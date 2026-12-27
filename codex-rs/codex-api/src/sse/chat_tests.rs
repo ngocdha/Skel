@@ -1018,6 +1018,150 @@ fn context_error_only_allows_recovery_before_output() {
     ));
 }
 
+const RATE_LIMIT: &str = r#"{"error":{"message":"Rate limit reached","type":"rate_limit_error","code":"rate_limit_exceeded"}}"#;
+
+fn limited(data: &str) -> (String, Option<RetryAfter>) {
+    match Answer::default().push(data) {
+        Err(ApiError::RateLimitExceeded {
+            message,
+            retry_after,
+        }) => (message, retry_after),
+        Err(other) => panic!("{data}: {other:?}"),
+        Ok(_) => panic!("{data}"),
+    }
+}
+
+#[test]
+fn a_rate_limit_or_overload_before_output_can_be_asked_again() {
+    let empty =
+        json!([{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":"error"}]);
+    for (data, expected) in [
+        (
+            serde_json::from_str(RATE_LIMIT).unwrap(),
+            "Rate limit reached (rate_limit_exceeded)",
+        ),
+        // OpenRouter's shape: a number for a code, and a choice with nothing in it.
+        (
+            json!({"id":"g","error":{"code":429,"message":"Slow down"},"choices":empty}),
+            "Slow down (429)",
+        ),
+        (
+            json!({"choices":[{"index":0,"delta":{},"error":{"code":429,"message":"Slow down"}}]}),
+            "Slow down (429)",
+        ),
+        (
+            json!({"error":{"type":"RateLimitError","code":null,"message":"busy"}}),
+            "busy (RateLimitError)",
+        ),
+        (
+            json!({"error":{"code":"too_many_requests"}}),
+            "too_many_requests",
+        ),
+        (
+            json!({"error":{"type":"overloaded_error","message":"Overloaded"}}),
+            "the server is overloaded: Overloaded (overloaded_error)",
+        ),
+        (
+            json!({"error":{"type":"unavailable_error","code":503,"message":"Loading model"}}),
+            "the server is overloaded: Loading model (503)",
+        ),
+    ] {
+        let (message, retry_after) = limited(&data.to_string());
+        assert_eq!(message, expected);
+        assert!(retry_after.is_none());
+    }
+    // The server's own wait counts, as on Responses.
+    let wait = json!({"error":{"code":"rate_limit_exceeded","message":"Please try again in 20s."}});
+    let (_, retry_after) = limited(&wait.to_string());
+    let delay = retry_after.unwrap().remaining_delay();
+    assert!(delay > Duration::from_secs(15) && delay <= Duration::from_secs(20));
+    // A chunk with only a role or a usage report is no output.
+    let mut answer = Answer::default();
+    for chunk in [
+        r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":""}}]}"#,
+        r#"{"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":0}}"#,
+    ] {
+        answer.push(chunk).unwrap();
+    }
+    assert!(matches!(
+        answer.push(RATE_LIMIT),
+        Err(ApiError::RateLimitExceeded { .. })
+    ));
+}
+
+#[test]
+fn every_error_after_output_is_final_and_says_what_the_server_said() {
+    let call = r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0}]}}]}"#;
+    for output in [
+        r#"{"choices":[{"index":0,"delta":{"content":" "}}]}"#,
+        r#"{"choices":[{"index":0,"delta":{"reasoning_content":"Hm."}}]}"#,
+        call,
+        r#"{"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}"#,
+    ] {
+        for (error, told) in [
+            (RATE_LIMIT, "Rate limit reached (rate_limit_exceeded)"),
+            (
+                r#"{"error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+                "Overloaded (overloaded_error)",
+            ),
+            (
+                r#"{"error":{"code":"context_length_exceeded","message":"Too long"}}"#,
+                "Too long (context_length_exceeded)",
+            ),
+            (r#"{"error":{"code":503}}"#, "503"),
+        ] {
+            let mut answer = Answer::default();
+            answer.push(output).unwrap();
+            let Err(ApiError::ResponseIncomplete(error)) = answer.push(error) else {
+                panic!("{output} {error}");
+            };
+            assert_eq!(
+                error.reason,
+                format!("Chat Completions: provider reported a stream error: {told}"),
+                "{output}"
+            );
+        }
+    }
+    // Output in the very chunk that has the error counts as well.
+    for delta in [
+        json!({"content":"par"}),
+        json!({"reasoning":"Hm."}),
+        json!({"tool_calls":[{"index":0}]}),
+    ] {
+        let data = json!({"error":{"code":429},"choices":[{"index":0,"delta":delta}]});
+        assert!(reason(data).ends_with("stream error: 429"));
+    }
+}
+
+#[test]
+fn another_error_is_final_and_what_the_server_said_stays_short() {
+    let long = "é\n\u{1b}[31m".repeat(100);
+    for (error, told) in [
+        (
+            json!({"message":"No such thing","code":"bad_request"}),
+            "No such thing (bad_request)",
+        ),
+        (
+            json!({"message":"Boom","type":"server_error","code":500}),
+            "Boom (500)",
+        ),
+        (json!("Boom"), "Boom"),
+        (json!({"message":{"text":"x"}}), "no reason given"),
+        (json!({}), "no reason given"),
+        (json!(7), "no reason given"),
+    ] {
+        assert_eq!(
+            reason(json!({"error":error})),
+            format!("Chat Completions: provider reported a stream error: {told}")
+        );
+    }
+    let cleaned = reason(json!({"error":{"message":long,"code":long}}));
+    assert!(cleaned.len() <= 300, "{}", cleaned.len());
+    assert!(cleaned.chars().all(|c| c == ' ' || c.is_ascii_graphic()));
+    let (cleaned, _) = limited(&json!({"error":{"message":long,"code":429}}).to_string());
+    assert!(cleaned.len() <= 200 && cleaned.chars().all(|c| c == ' ' || c.is_ascii_graphic()));
+}
+
 #[tokio::test(start_paused = true)]
 async fn silent_stream_times_out() {
     let mut pending = response(b"", 1);

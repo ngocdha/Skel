@@ -93,10 +93,13 @@ pub(super) fn parse_failed_response(response: Option<Value>) -> ApiError {
 }
 
 fn try_parse_retry_delay(err: &Error) -> Option<Duration> {
+    retry_delay_in(err.message.as_deref()?)
+}
+
+/// The wait that a rate limit's message asks for, as in "try again in 1.5s".
+pub(super) fn retry_delay_in(message: &str) -> Option<Duration> {
     let re = rate_limit_regex();
-    if let Some(message) = &err.message
-        && let Some(captures) = re.captures(message)
-    {
+    if let Some(captures) = re.captures(message) {
         let seconds = captures.get(1);
         let unit = captures.get(2);
 

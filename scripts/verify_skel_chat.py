@@ -55,6 +55,7 @@ FAILURES = (
     "bare-done",
     "mismatched",
     "late-error",
+    "text-then-error",
     "late-text",
     "wrong-type",
 )
@@ -88,6 +89,7 @@ CASES = (
     *REFUSED,
     "repeated-wrong",
     "ephemeral-wrong",
+    "first-error",
     *FAILURES,
     *HTTP_ERRORS,
     "no-headers",
@@ -98,6 +100,9 @@ RETRIED = ("unavailable", "rate-limited", "no-headers")
 HOST = "chat.fixture.invalid"
 TOKEN = "synthetic-hosted-chat-token"
 DONE = b"data: [DONE]\n\n"
+# Some servers answer 200 and report a rate limit in the stream.
+LIMIT_ERROR = {"message": "Rate limit reached", "code": "rate_limit_exceeded"}
+STREAM_ERROR = b"data: " + encode({"error": LIMIT_ERROR}) + b"\n\n"
 PATCH_TEXT = PATCH.split("\n", 1)[1].removesuffix("PATCH")
 INSPECTIONS = ("inspect-read-only", "inspect-workspace-write")
 # Writes a workspace-write policy must refuse: above the working directory and
@@ -227,6 +232,10 @@ def calls_for(case):
 def reply(case):
     if case == "bare-done":
         return DONE
+    if case == "first-error":
+        return STREAM_ERROR
+    if case == "text-then-error":
+        return frame({"role": "assistant", "content": "Checking."}) + STREAM_ERROR
     first, last = [], []
     for i, call in enumerate(calls_for(case)):
         function = call["function"]
@@ -290,7 +299,7 @@ def reply(case):
         # A second answer after the finish is never taken for a usage chunk.
         result += frame({"role": "assistant", "content": "More."}, finish)
     if case == "late-error":
-        result += b'data: {"error":{"code":"context_length_exceeded"},"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}\n\n'
+        result += b'data: {"error":{"code":"context_length_exceeded","message":"Too long"},"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}\n\n'
     return result if case == "truncated" else result + DONE
 
 
@@ -643,7 +652,7 @@ def check(cli, server, case, root):
         config = config.replace("max_retries = 0", "max_retries = 2")
     if case == "no-headers":
         config += "stream_idle_timeout_ms = 1000\n"
-    if case in HTTP_ERRORS or case == "no-headers":
+    if case in HTTP_ERRORS or case in ("no-headers", "first-error"):
         config = config.replace("request_max_retries = 0", "request_max_retries = 1")
         config = config.replace("stream_max_retries = 0", "stream_max_retries = 3")
     if case in ("patch", "invalid-patch", "read"):
@@ -754,6 +763,18 @@ def check(cli, server, case, root):
                 detail,
             )
             return None
+        if case == "first-error":
+            # Nothing had come before the error, so the same request goes out again.
+            require(
+                proc.returncode == 0
+                and len(server.requests) == 2
+                and server.requests[0] == server.requests[1]
+                and kinds[-1] == "turn.completed"
+                and "command.started" not in kinds,
+                "error before output",
+                detail,
+            )
+            return None
         if not resume and (
             case in FAILURES or case in HTTP_ERRORS or case == "no-headers"
         ):
@@ -771,6 +792,13 @@ def check(cli, server, case, root):
             if case in FAILURES:
                 (path,) = (home / "sessions").rglob("*.jsonl")
                 check_no_calls(path)
+                told = {
+                    "late-error": "Too long (context_length_exceeded)",
+                    "text-then-error": "Rate limit reached (rate_limit_exceeded)",
+                }.get(case, "")
+                require(
+                    told in events[-1]["data"]["message"], "server's message", detail
+                )
             if case == "usage-refused":
                 require(
                     "refuses `stream_options.include_usage`" in proc.stdout

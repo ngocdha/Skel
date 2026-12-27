@@ -10,8 +10,10 @@ use crate::ChatCall;
 use crate::ResponseEvent;
 use crate::ResponseStream;
 use crate::error::parse_terminal_provider_error;
+use crate::sse::responses_error::retry_delay_in;
 use codex_client::StreamResponse;
 use codex_http_client::CodexHeaderMap;
+use codex_http_client::RetryAfter;
 use codex_protocol::ResponseItemId;
 use codex_protocol::error::ResponseIncompleteError;
 use codex_protocol::models::ContentItem;
@@ -35,6 +37,7 @@ const MAX_CALLS: usize = 64;
 // The most of a server's own words that a reason may carry.
 const MAX_REASON: usize = 160;
 const MAX_FINISH: usize = 32;
+const MAX_CODE: usize = 64;
 
 type Events = mpsc::Sender<Result<ResponseEvent, ApiError>>;
 
@@ -59,6 +62,63 @@ fn bounded(text: &str, limit: usize) -> String {
             }
         })
         .collect()
+}
+
+/// The server's own message and code, as far as it gave them.
+fn told(error: &Value) -> String {
+    let message = [error.get("message"), Some(error)]
+        .into_iter()
+        .flatten()
+        .find_map(Value::as_str)
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+        .map(|message| bounded(message, MAX_REASON));
+    let code = [error.get("code"), error.get("type")]
+        .into_iter()
+        .flatten()
+        .find_map(|code| match code {
+            Value::String(code) if !code.is_empty() => Some(bounded(code, MAX_CODE)),
+            Value::Number(code) => Some(code.to_string()),
+            _ => None,
+        });
+    match (message, code) {
+        (Some(message), Some(code)) => format!("{message} ({code})"),
+        (Some(text), None) | (None, Some(text)) => text,
+        (None, None) => "no reason given".into(),
+    }
+}
+
+/// The same request again can succeed after these. The kind is the one that
+/// Core asks again for on Chat and that keeps the message.
+fn passing_error(error: &Value) -> Option<ApiError> {
+    let names = [error.get("code"), error.get("type")];
+    let names = names.into_iter().flatten().map(|name| match name {
+        Value::String(name) => name.to_ascii_lowercase().replace(['_', '-', ' '], ""),
+        name => name.to_string(),
+    });
+    let mut told = told(error);
+    let mut limited = false;
+    let mut overloaded = false;
+    for name in names {
+        limited |= ["ratelimit", "toomanyrequests"]
+            .iter()
+            .any(|own| name.contains(own))
+            || matches!(name.as_str(), "slowdown" | "429");
+        overloaded |= name.contains("overload") || matches!(name.as_str(), "503" | "529");
+    }
+    if !limited && !overloaded {
+        return None;
+    }
+    if !limited {
+        told.insert_str(0, "the server is overloaded: ");
+    }
+    let message = error.get("message").and_then(Value::as_str);
+    Some(ApiError::RateLimitExceeded {
+        message: told,
+        retry_after: message
+            .and_then(retry_delay_in)
+            .and_then(RetryAfter::from_delay),
+    })
 }
 
 // Each function puts its field's name before an error from inside the field,
@@ -134,6 +194,12 @@ impl Delta {
         [&self.reasoning_content, &self.reasoning]
             .into_iter()
             .find_map(|value| value.as_ref()?.as_str().filter(|text| !text.is_empty()))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.content.as_deref().is_none_or(str::is_empty)
+            && self.tool_calls.as_deref().is_none_or(<[_]>::is_empty)
+            && self.thought().is_none()
     }
 }
 
@@ -260,18 +326,29 @@ impl Answer {
             let error = bounded(&error.to_string(), MAX_REASON);
             incomplete(&format!("unreadable chunk: {error}"))
         })?;
-        if let Some(error) = chunk.error {
-            // Never turn a late error into a compaction retry after output.
-            if self.finish.is_none()
+        let choices = chunk.choices.iter().flatten();
+        let error = chunk
+            .error
+            .as_ref()
+            .or_else(|| choices.clone().find_map(|choice| choice.error.as_ref()));
+        if let Some(error) = error {
+            // Never turn a late error into a retry or a compaction after output.
+            // OpenRouter's error has a choice beside it, with nothing in it.
+            let before_output = self.finish.is_none()
                 && !self.thought
                 && self.text.is_empty()
                 && self.calls.is_empty()
-                && chunk.choices.as_ref().is_none_or(Vec::is_empty)
-                && let Some(terminal) = parse_terminal_provider_error(Some(&error), None)
+                && choices.clone().all(|choice| choice.delta.is_empty());
+            if before_output
+                && let Some(kind) = parse_terminal_provider_error(Some(error), None)
+                    .or_else(|| passing_error(error))
             {
-                return Err(terminal);
+                return Err(kind);
             }
-            return Err(incomplete("provider reported a stream error"));
+            return Err(incomplete(&format!(
+                "provider reported a stream error: {}",
+                told(error)
+            )));
         }
         retain(&mut self.id, chunk.id)?;
         let choices = chunk.choices.ok_or_else(|| incomplete("missing choices"))?;
@@ -290,8 +367,8 @@ impl Answer {
         let [choice]: [Choice; 1] = choices
             .try_into()
             .map_err(|_| incomplete("expected one choice"))?;
-        if choice.index != 0 || choice.message.is_some() || choice.error.is_some() {
-            return Err(incomplete("unexpected choice index, message or error"));
+        if choice.index != 0 || choice.message.is_some() {
+            return Err(incomplete("unexpected choice index or message"));
         }
         let delta = choice.delta;
         if delta
@@ -309,10 +386,8 @@ impl Answer {
         if let Some(finish) = &self.finish {
             // OpenRouter ends with a usage chunk whose choice repeats the
             // finish reason. Anything more would be a second answer.
-            let empty = delta.content.as_deref().is_none_or(str::is_empty)
-                && delta.tool_calls.as_deref().is_none_or(<[_]>::is_empty)
-                && thought.is_none();
-            return if empty && choice.finish_reason.as_ref().is_none_or(|r| r == finish) {
+            return if delta.is_empty() && choice.finish_reason.as_ref().is_none_or(|r| r == finish)
+            {
                 Ok(Step::default())
             } else {
                 Err(incomplete("text, thinking or a call after the finish"))

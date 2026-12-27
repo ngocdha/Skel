@@ -2355,6 +2355,7 @@ tested twice.
 | The llama.cpp trials on device Chat | Live hosted Chat checks, which cost money |
 | Showing thinking fields, never returning them | |
 | Ignoring response fields Skel does not act on | |
+| Asking again after a rate limit or overload before any output, as over HTTP | |
 | Asking for token usage, since the meter and compaction depend on it | |
 | Sending a wrong call back to the model, since Core's group check covers both APIs | |
 
@@ -2479,6 +2480,7 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    Audit the [current retry policy](codex-rs/core/src/responses_retry.rs#L38)
    for Responses-only fallbacks that must never run on Chat.
    Retry transient failures only before committed output or tool execution,
+   which includes a rate limit or overload that a Chat stream reports first,
    honoring cancellation, deadline and server backoff. Distinguish invalid auth,
    unsupported fields, rate limits, context overflow and interrupted generation.
    No blind retry after a side effect. Record intent before a mutating tool,

@@ -1126,18 +1126,24 @@ A Chat stream still fails the turn, and the error says why, when
 - a call lacks an `index`, an ID, a name or arguments, or two calls share an ID,
 - the arguments of a call are not a JSON object, which a server may refuse to take back,
 - text, thinking or a call follows the finish reason,
-- the server reports an error in the stream, or the response ID changes,
+- the server reports an error in the stream, with the exception below, or the
+  response ID changes,
 - a field Skel acts on has the wrong type or comes twice, or
 - an event passes 1 MiB, the stream 16 MiB, or the idle time runs out.
 
 `length`, `model_length` and `content_filter` end the turn as a cut-off answer.
 
+An error in the stream ends the turn with the server's own message and code. If
+it is a rate limit or an overload, and no text, thinking or call came before it,
+Skel sends the request again after a wait, as it does for HTTP 429. After any
+output an error is final.
+
 Hosted Chat requires its own environment key and rejects redirects. It can
 use a configured HTTPS proxy. A real hosted endpoint may incur API charges.
 The local verifier supplies a synthetic key and needs no account.
 Neither Chat route falls back to Responses. The smaller of
-`request_max_retries` and `stream_max_retries` bounds retries before the stream
-opens. Skel waits for completion before releasing a tool batch.
+`request_max_retries` and `stream_max_retries` bounds retries before the answer
+begins. Skel waits for completion before releasing a tool batch.
 Remote thread configuration remains Responses-only. The retired
 `ollama-chat` alias stays invalid. Use a fresh thread for each route.
 Both Chat routes passed [crash recovery fixtures](#phase-4-qualification). Hosted
