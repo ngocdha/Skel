@@ -91,7 +91,9 @@ Continue with `skel resume`.
 
 `exec`, `--json` and piped stdin select one unattended turn. Batch stdout
 carries JSONL objects with `version` equal to 1, a `type` and a `data` object.
-Read the ID from `thread.started.data.thread_id`. The final record is
+Read the ID from `thread.started.data.thread_id`. Its `sandbox` is `ok`, or
+`unavailable` when commands cannot run in their sandbox on this machine and
+so will all fail. The final record is
 `turn.completed`, `turn.failed`, `turn.denied` or `turn.cancelled`. A
 `request.retrying` record says that a request broke and is being sent again.
 At the prompt, a failed request prints its error and asks for the next line. Startup
@@ -198,6 +200,8 @@ commands or file contents.
 - `stop_reason`: `completed`, `failed`, `denied`, `cancelled` or
   `empty_answer`. A failure or cancellation with a known cause appends its
   code, as in `failed:context_window_exceeded` or `cancelled:interrupted`.
+  A cause that came with an HTTP status appends the number too, as in
+  `failed:http_connection_failed:402`. An unreachable server has no status.
 
 | Exit | Meaning |
 | ---: | --- |

@@ -286,13 +286,13 @@ impl Terminal {
         temperature: Option<f64>,
         truncation: TruncationPolicy,
         skel_tools: bool,
+        sandbox_available: bool,
         signals: &mut Signals,
     ) -> anyhow::Result<()> {
-        let mut data = json!({"thread_id": id});
-        if let Some(value) = temperature {
-            data["temperature"] = json!(value);
-        }
-        self.emit("thread.started", data)?;
+        self.emit(
+            "thread.started",
+            started(&id, temperature, sandbox_available),
+        )?;
         if !self.batch {
             eprintln!("Thread {id}");
         }
@@ -515,6 +515,22 @@ impl Terminal {
     }
 }
 
+/// The data of `thread.started`. A script cannot read the warning on stderr,
+/// and without `sandbox` a machine where no command can run looks like a
+/// model whose commands all fail.
+fn started(id: &ThreadId, temperature: Option<f64>, sandbox_available: bool) -> Value {
+    let sandbox = if sandbox_available {
+        "ok"
+    } else {
+        "unavailable"
+    };
+    let mut data = json!({"thread_id": id, "sandbox": sandbox});
+    if let Some(value) = temperature {
+        data["temperature"] = json!(value);
+    }
+    data
+}
+
 /// Say `text` on stderr. The terminal may be gone, and `eprintln!` would then
 /// panic in the middle of an orderly shutdown.
 pub fn complain(text: &str) {
@@ -563,6 +579,19 @@ pub async fn interrupt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_started_says_whether_commands_can_run_in_their_sandbox() {
+        let id = ThreadId::new();
+        assert_eq!(
+            started(&id, None, true),
+            json!({"thread_id": id, "sandbox": "ok"})
+        );
+        assert_eq!(
+            started(&id, Some(0.5), false),
+            json!({"thread_id": id, "sandbox": "unavailable", "temperature": 0.5})
+        );
+    }
 
     #[test]
     fn a_failure_shows_the_last_line_without_control_characters() {

@@ -149,6 +149,8 @@ pub struct Counters {
     rejected_names: BTreeSet<String>,
     parse_errors: u64,
     error_code: Option<&'static str>,
+    /// The HTTP status that came with `error_code`, when there was one.
+    error_status: Option<u16>,
     empty_answer: bool,
     /// Requests sent again after the connection broke or the server failed.
     reconnects: u64,
@@ -342,6 +344,15 @@ impl Counters {
     fn error(&mut self, info: Option<&CodexErrorInfo>) {
         if let (None, Some(info)) = (self.error_code, info) {
             self.error_code = Some(info.into());
+            self.error_status = match info {
+                CodexErrorInfo::HttpConnectionFailed { http_status_code }
+                | CodexErrorInfo::ResponseStreamConnectionFailed { http_status_code }
+                | CodexErrorInfo::ResponseStreamDisconnected { http_status_code }
+                | CodexErrorInfo::ResponseTooManyFailedAttempts { http_status_code } => {
+                    *http_status_code
+                }
+                _ => None,
+            };
         }
     }
 
@@ -491,7 +502,11 @@ impl Counters {
         let reason = kind.strip_prefix("turn.").unwrap_or(kind);
         match (reason, self.error_code) {
             ("denied", _) => reason.to_owned(),
-            ("failed" | "cancelled", Some(code)) => format!("{reason}:{code}"),
+            // A status is a number, so it carries no provider text.
+            ("failed" | "cancelled", Some(code)) => match self.error_status {
+                Some(status) => format!("{reason}:{code}:{status}"),
+                None => format!("{reason}:{code}"),
+            },
             ("failed" | "completed", _) if self.empty_answer => "empty_answer".to_owned(),
             _ => reason.to_owned(),
         }
@@ -1011,6 +1026,35 @@ mod tests {
         let empty = feed(&[complete(Some(" \n"))]);
         assert_eq!(empty.stop_reason("turn.failed"), "empty_answer");
         assert_eq!(empty.stop_reason("turn.denied"), "denied");
+        // A refused payment and a dead server differ only in the status.
+        let refused = feed(&[event(json!({"type":"error","message":"secret text 402",
+            "codex_error_info":{"http_connection_failed":{"http_status_code":402}}}))]);
+        assert_eq!(
+            refused.stop_reason("turn.failed"),
+            "failed:http_connection_failed:402"
+        );
+        assert!(
+            !refused
+                .to_json("turn.failed")
+                .to_string()
+                .contains("secret")
+        );
+        let unreachable = feed(&[event(json!({"type":"error","message":"m",
+            "codex_error_info":{"http_connection_failed":{"http_status_code":null}}}))]);
+        assert_eq!(
+            unreachable.stop_reason("turn.failed"),
+            "failed:http_connection_failed"
+        );
+        let cut = feed(&[
+            event(json!({"type":"error","message":"m",
+                "codex_error_info":{"response_stream_disconnected":{"http_status_code":503}}})),
+            event(json!({"type":"error","message":"m",
+                "codex_error_info":{"http_connection_failed":{"http_status_code":402}}})),
+        ]);
+        assert_eq!(
+            cut.stop_reason("turn.failed"),
+            "failed:response_stream_disconnected:503"
+        );
         assert_eq!(feed(&[]).stop_reason("turn.cancelled"), "cancelled");
         assert_eq!(
             feed(&[complete(Some("ok"))]).stop_reason("turn.completed"),

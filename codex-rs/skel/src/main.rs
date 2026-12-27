@@ -834,6 +834,7 @@ async fn session(
                 temperature,
                 truncation,
                 skel_tools,
+                sandbox.is_none(),
                 &mut signals,
             )
             .await
