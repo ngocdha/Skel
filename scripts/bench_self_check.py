@@ -50,6 +50,7 @@ from bench_skel import (
     probe,
     run,
     run_agent,
+    signals,
     sse,
     usage_for,
     validate,
@@ -711,8 +712,12 @@ def check_with_binary(case, binary, manifest, base):
     right = (base / localise["positive_answers"][0]).read_text() + MODEL_MARK
     look = "cat ledger/money.py"
 
-    def go(model, tasks, steps, arms=(arm,), **options):
-        """One run of the engine. `steps` may depend on the attempt."""
+    def go(model, tasks, steps, arms=(arm,), planned=False, **options):
+        """One run of the engine. `steps` may depend on the attempt.
+
+        A signal that the case did not send itself, as `planned` says, is
+        meant for the self-check, which ends.
+        """
         model.total = 0
 
         def before(arm_, task, repetition, round_):
@@ -734,6 +739,8 @@ def check_with_binary(case, binary, manifest, base):
             ledger = Path(tmp) / "ledger.jsonl"
             result = run(tasks, list(arms), ledger, **settings)
             result["ledger"] = ledger.read_text()
+        if result["interrupted"] and not planned:
+            raise KeyboardInterrupt
         # Nothing the model or the task wrote: no key, answer, command or prompt.
         for secret in (KEY, MODEL_MARK, "git apply", "DEFECT", "uncommitted"):
             expect(secret not in result["ledger"], f"{secret!r} is in the ledger")
@@ -952,6 +959,8 @@ def check_with_binary(case, binary, manifest, base):
             started_with = signal.getsignal(signal.SIGINT)
             if background:
                 signal.signal(signal.SIGINT, signal.SIG_IGN)
+            caught = (signal.SIGINT, signal.SIGTERM)
+            before = [signal.getsignal(each) for each in caught]
             try:
                 with planted() as model:
                     threading.Thread(target=press, args=(model,), daemon=True).start()
@@ -960,13 +969,13 @@ def check_with_binary(case, binary, manifest, base):
                             model,
                             [repair, localise],
                             [("run", "printf one"), ("sleep", None)],
+                            planned=True,
                         )
                     except KeyboardInterrupt:
                         raise RuntimeError("the signal ended the runner") from None
                 expect(
-                    signal.getsignal(signal.SIGINT)
-                    == (signal.SIG_IGN if background else started_with),
-                    "the runner did not put the handler back",
+                    [signal.getsignal(each) for each in caught] == before,
+                    "the runner did not put the handlers back",
                 )
             finally:
                 if started_with is not None:
@@ -995,7 +1004,7 @@ def check_with_binary(case, binary, manifest, base):
 
         with planted() as model:
             try:
-                result = go(model, [localise, repair], steps)
+                result = go(model, [localise, repair], steps, planned=True)
             except KeyboardInterrupt:
                 raise RuntimeError("the signal ended the runner") from None
             expect(result["halted"] == "interrupted", result["halted"])
@@ -1005,6 +1014,47 @@ def check_with_binary(case, binary, manifest, base):
             )
             expect(result["forwarded"] == 1, f"{result['forwarded']} requests")
         return "1 attempt kept, the second never started"
+
+    def interrupted_early():
+        # The signal comes before the first preflight, and during it.
+        class Pressed(list):
+            def __iter__(self):
+                # The run's first record lists the tasks.
+                signal.raise_signal(signal.SIGINT)
+                return super().__iter__()
+
+        started = []
+
+        class Counted(Arm):
+            def command(self, prompt):
+                started.append(self.name)
+                signal.raise_signal(signal.SIGINT)
+                return super().command(prompt)
+
+        arms = (Counted("a", binary), Counted("b", binary))
+        for tasks, wanted in ((Pressed([repair]), []), ([repair], ["a"])):
+            started.clear()
+            with planted() as model:
+                result = go(model, tasks, [], arms, planned=True)
+            expect(started == wanted, f"preflights started: {started}")
+            expect(
+                result["halted"] == "interrupted" and result["skipped"] == 2,
+                f"{result['halted']}, {result['skipped']} skipped",
+            )
+        return "no other preflight starts, and both attempts are skipped"
+
+    def interrupted_check():
+        # A signal from outside must end the self-check, not one case of it.
+        def steps(arm_, task, repetition, round_):
+            signal.raise_signal(signal.SIGTERM)
+            return []
+
+        with planted() as model:
+            try:
+                go(model, [localise], steps)
+            except KeyboardInterrupt:
+                return "the signal reaches the self-check"
+        raise RuntimeError("the self-check would go on")
 
     class Refusing(Tunnel):
         def do_POST(self):
@@ -1197,6 +1247,8 @@ def check_with_binary(case, binary, manifest, base):
     )
     case("ceiling: and one that is ended with `kill`", interrupted(signal.SIGTERM))
     case("ceiling: a signal between two attempts starts no other", interrupted_between)
+    case("ceiling: a signal at the preflight starts no other", interrupted_early)
+    case("self-check: a signal from outside ends it", interrupted_check)
     case("records: the final record and thread.started say the cause", records)
     case("live checks: a timed-out stage reports its spend", live_stages)
 
@@ -1220,12 +1272,17 @@ def self_check(binary):
         if not ok:
             failed.append(name)
 
-    check_manifests(case, manifest, base)
-    check_statistics(case)
-    check_meter(case, manifest)
-    check_labels_without_a_binary(case)
-    if binary:
-        check_with_binary(case, str(binary), manifest, base)
+    def stop(signum, frame):
+        raise KeyboardInterrupt
+
+    # An agent that a case started is stopped before the self-check ends.
+    with signals(stop):
+        check_manifests(case, manifest, base)
+        check_statistics(case)
+        check_meter(case, manifest)
+        check_labels_without_a_binary(case)
+        if binary:
+            check_with_binary(case, str(binary), manifest, base)
     summary = {
         "self_check": "failed" if failed else "passed",
         "binary": bool(binary),

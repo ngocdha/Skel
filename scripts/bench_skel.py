@@ -942,7 +942,8 @@ def run(
     statistics use the last round. The run stops early at the spend
     ceiling, at the time ceiling, on a failure that no rerun can cure and
     after ENVIRONMENT_STREAK environment failures in a row. What was not
-    run is written down as skipped.
+    run is written down as skipped. On Ctrl-C or `kill` it still returns,
+    with `interrupted` set, so that the caller can stop too.
     """
     rng = random.Random(seed)
     started = time.monotonic()
@@ -1019,6 +1020,9 @@ def run(
         )
         try:
             state["agent"] = True
+            if state["interrupted"]:
+                # It came before the first agent could start.
+                raise KeyboardInterrupt
             unfit = {arm.name: preflight(arm, model) for arm in arms}
             state["agent"] = False
         except KeyboardInterrupt:
@@ -1108,7 +1112,13 @@ def run(
         }
         write(summary)
         metered = len(proxy.meter.records)
-    return {**summary, "rows": rows, "skipped_records": skipped, "metered": metered}
+    return {
+        **summary,
+        "rows": rows,
+        "skipped_records": skipped,
+        "metered": metered,
+        "interrupted": state["interrupted"],
+    }
 
 
 def unstarted():
