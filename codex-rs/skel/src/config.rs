@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
@@ -11,6 +12,7 @@ use codex_config::ConfigLayerSource;
 use codex_config::LoaderOverrides;
 use codex_config::NetworkDomainPermissionToml;
 use codex_config::ProfileV2Name;
+use codex_config::TomlValue;
 use codex_config::config_toml::ConfigToml;
 use codex_config::config_toml::ResponseProcessMode;
 use codex_config::config_toml::SkelTheme;
@@ -942,6 +944,16 @@ pub async fn load(
             .r#set
             .retain(|key, _| !key.eq_ignore_ascii_case(token));
     }
+    // So must the key of another profile, which may be exported beside this one's. These come
+    // last: see `recorded_excludes`.
+    let others = named_keys(&home).into_iter().filter(|other| {
+        !own_key
+            .as_ref()
+            .is_some_and(|own| own.eq_ignore_ascii_case(other))
+    });
+    shell
+        .exclude
+        .extend(others.map(|key| EnvironmentVariablePattern::new_case_insensitive(&key)));
     if chatgpt {
         let policy = config.permissions.file_system_sandbox_policy();
         let auth_dir = home.join("chatgpt-auth");
@@ -1084,6 +1096,40 @@ pub fn profile_names(home: &Path) -> Vec<ProfileV2Name> {
     let mut names: Vec<ProfileV2Name> = names.collect();
     names.sort_by_key(ToString::to_string);
     names
+}
+
+/// The variables that the providers of every profile in `home` take their keys from, besides
+/// `CREDENTIALS`. A file that cannot be read names none.
+pub(crate) fn named_keys(home: &Path) -> BTreeSet<String> {
+    let profiles = profile_names(home).into_iter();
+    let files = profiles.map(|name| format!("{name}.config.toml"));
+    let mut keys = BTreeSet::new();
+    for file in files.chain(["config.toml".to_string()]) {
+        let text = std::fs::read_to_string(home.join(file)).unwrap_or_default();
+        let Ok(settings) = text.parse().map(TomlValue::Table) else {
+            continue;
+        };
+        let providers = settings
+            .get("model_providers")
+            .and_then(TomlValue::as_table);
+        let named = providers.into_iter().flat_map(|all| all.values());
+        let named = named.filter_map(|provider| provider.get("env_key")?.as_str());
+        keys.extend(named.filter(|key| own_name(key)).map(str::to_owned));
+    }
+    keys
+}
+
+/// The variables kept from commands that a session's record holds. The keys of other profiles are
+/// not among them, so that a profile added later does not stop the session from resuming.
+pub(crate) fn recorded_excludes(config: &Config) -> &[EnvironmentVariablePattern] {
+    let exclude = &config.permissions.shell_environment_policy.exclude;
+    let last = CREDENTIALS[CREDENTIALS.len() - 1];
+    let Some(fixed) = exclude.iter().rposition(|own| own.pattern() == last) else {
+        return exclude;
+    };
+    let own = config.model_provider.env_key.as_deref();
+    let own = own.is_some_and(|key| !CREDENTIALS.contains(&key));
+    &exclude[..=fixed + usize::from(own)]
 }
 
 /// The settings of `profile` as its files say them, without a project's and without the checks of a

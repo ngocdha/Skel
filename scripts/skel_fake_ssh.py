@@ -24,7 +24,8 @@ settings = json.loads((root / "ssh.json").read_text())
 arguments = sys.argv[1:]
 with (root / "ssh.log").open("a") as log:
     log.write(json.dumps(arguments) + "\n")
-leaked = [name for name in ("HOSTED_CHAT_API_KEY", "CODEX_HOME") if name in os.environ]
+kept = ("HOSTED_CHAT_API_KEY", "DEEPSEEK_API_KEY", "CODEX_HOME")
+leaked = [name for name in kept if name in os.environ]
 (root / "leaked").write_text(" ".join(leaked))
 
 if "-G" in arguments:

@@ -1048,10 +1048,11 @@ show how to select the protocol independently of where the model runs.
 | A server on another machine of your network, under any name | Responses or Chat | Known by its private address, such as `http://192.168.1.20:8080/v1`. See [A server on your network](#a-server-on-your-network). |
 
 Give each hosted service a key variable of its own. Skel refuses a variable
-that belongs to another service, such as `OPENAI_API_KEY`, and no command or
-alert command sees the one you name. Until 27 December 2026 every service on a
-wire read the same variable, so a profile started with another service's key
-still exported sent that key to the wrong company.
+that belongs to another service, such as `OPENAI_API_KEY`. Whichever profile runs,
+no command, alert command or `ssh` sees a variable that a profile in the Skel home
+names as `env_key`, so name none that your commands need. Until 27 December 2026
+every service on a wire read the same variable, so a profile started with another
+service's key still exported sent that key to the wrong company.
 
 Check the subscription profile’s spending controls before inference.
 Other hosted profiles can incur charges.
@@ -2094,8 +2095,9 @@ unnecessary.
 
 Copy the [example profile](studio.config.toml) once from the repository root.
 Match the model ID and port to the values Studio displays. Keep the key out of TOML and shell startup files.
-Skel unsets every provider key it knows once a command's shell has started, but
-a command that may read a startup file can still print the key from it.
+Skel unsets every provider key it knows, and each one that a profile names, once a
+command's shell has started, but a command that may read a startup file can still
+print the key from it.
 
 ```sh
 mkdir -p -m 700 "${SKEL_HOME:-$HOME/.skel}"
