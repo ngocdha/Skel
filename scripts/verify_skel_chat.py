@@ -48,8 +48,20 @@ FAILURES = (
     "mismatched",
     "invalid-patch",
     "late-error",
+    "late-text",
     "wrong-type",
 )
+# Streams with what servers add to the plain shape. Skel acts on none of it.
+EXTRAS = ("thinking", "openrouter")
+MARK = "Zebrafish"
+THOUGHT = f"{MARK}: I should run the command first."
+# A total that counts thinking outside the completion, as some servers report it.
+FIRST_USAGE = {
+    "prompt_tokens": 30,
+    "completion_tokens": 7,
+    "total_tokens": 45,
+    "completion_tokens_details": {"reasoning_tokens": 8},
+}
 HTTP_ERRORS = {
     "unauthorized": 401,
     "unsupported": 400,
@@ -63,6 +75,7 @@ CASES = (
     "wide-batch",
     "patch",
     "read",
+    *EXTRAS,
     *FAILURES,
     *HTTP_ERRORS,
     "no-headers",
@@ -149,9 +162,9 @@ def fixture_tls(root, host=HOST):
     return tls
 
 
-def frame(delta, finish=None):
+def frame(delta, finish=None, **top):
     choice = {"index": 0, "delta": delta, "finish_reason": finish}
-    return b"data: " + encode({"choices": [choice]}) + b"\r\n\r\n"
+    return b"data: " + encode({"choices": [choice], **top}) + b"\r\n\r\n"
 
 
 def calls_for(case):
@@ -220,11 +233,46 @@ def reply(case):
     finish = {"filter": "content_filter", "length": "length", "mismatched": "stop"}.get(
         case, "tool_calls"
     )
-    result = frame({"role": "assistant", "content": "Checking."})
+    if case == "thinking":
+        # llama.cpp with its default settings: the thinking has its own field.
+        result = frame({"role": "assistant", "content": None})
+        for word in THOUGHT.split(" "):
+            result += frame({"reasoning_content": f"{word} "})
+        result += frame({"content": "Checking."})
+    elif case == "openrouter":
+        details = [{"type": "reasoning.text", "text": THOUGHT, "index": 0}]
+        result = b": OPENROUTER PROCESSING\n\n"
+        result += frame(
+            {
+                "role": "assistant",
+                "content": "",
+                "reasoning": THOUGHT,
+                "reasoning_details": details,
+            }
+        )
+        result += frame(
+            {"content": "Checking.", "reasoning": None, "reasoning_details": []}
+        )
+    else:
+        result = frame({"role": "assistant", "content": "Checking."})
     result += frame({"tool_calls": first})
     if case == "refusal":
         result += frame({"refusal": "no"})
     result += frame({"tool_calls": last[::-1]}, finish)
+    if case == "thinking":
+        timings = {"prompt_n": 30, "predicted_n": 7}
+        usage = encode({"choices": [], "usage": FIRST_USAGE, "timings": timings})
+        result += b"data: " + usage + b"\n\n"
+    elif case == "openrouter":
+        # Its usage chunk has a choice that repeats the finish reason.
+        result += frame(
+            {"role": "assistant", "content": ""},
+            finish,
+            usage={**FIRST_USAGE, "cost": 0.0001, "is_byok": False},
+        )
+    elif case == "late-text":
+        # A second answer after the finish is never taken for a usage chunk.
+        result += frame({"role": "assistant", "content": "More."}, finish)
     if case == "late-error":
         result += b'data: {"error":{"code":"context_length_exceeded"},"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}\n\n'
     return result if case == "truncated" else result + DONE
@@ -740,6 +788,16 @@ def check(cli, server, case, root):
             "usage",
             str(usage),
         )
+    if case in EXTRAS:
+        # The first answer's report counts too, with the larger total.
+        require(
+            usage[0]["input_tokens"] == 30
+            and usage[0]["output_tokens"] == 7
+            and usage[0]["total_tokens"] == 45
+            and usage[0]["reasoning_output_tokens"] == 8,
+            "usage of a stream with extras",
+            str(usage),
+        )
     first, second = server.requests
     # Only the device route asks for usage. Hosted Chat awaits a provider probe.
     options = set() if server.hosted else {"stream_options"}
@@ -768,6 +826,14 @@ def check(cli, server, case, root):
         "history",
         f"{case}: {str(group)[:900]}",
     )
+    if case in EXTRAS:
+        # Thinking is read and never sent back, in the same run or a resumed one.
+        require(
+            MARK not in json.dumps(server.requests)
+            and all("reasoning" not in key for m in second["messages"] for key in m),
+            "thinking was sent back",
+            case,
+        )
     for call, result in zip(calls, group[1:], strict=True):
         require(
             result["role"] == "tool" and result["tool_call_id"] == call["id"],
@@ -828,6 +894,7 @@ def check(cli, server, case, root):
         "cold replay",
         case,
     )
+    require(MARK not in json.dumps(server.requests), "thinking was replayed", case)
     if case == "wide-batch":
         require(
             journal_records(path.read_text()) == records

@@ -105,40 +105,552 @@ async fn interleaved_arguments_are_ordered_by_index() {
     );
 }
 
-async fn assert_reasoning_content_rejected(value: Value) {
-    let reasoning = event(
-        json!({"role":"assistant","content":null,"reasoning_content":value}),
-        None,
-    );
-    let calls = event(
-        json!({"tool_calls":[
-            {"index":0,"id":"a","type":"function","function":{"name":"one","arguments":"{}"}}
-        ]}),
-        Some("tool_calls"),
-    );
-    let body = format!("{reasoning}{calls}{DONE}");
-    let events = spawn_stream(
-        response(body.as_bytes(), 7),
-        Duration::from_secs(2),
-        |_, _| panic!("unsupported reasoning reached batch validation"),
+fn release(calls: Vec<ChatCall>, _: &str) -> Result<Vec<ResponseItem>, ApiError> {
+    Ok(calls
+        .into_iter()
+        .map(|call| ResponseItem::FunctionCall {
+            id: None,
+            status: None,
+            call_id: call.id,
+            name: call.function.name,
+            arguments: call.function.arguments,
+            namespace: None,
+            encrypted_content: None,
+            encrypted_function_args: None,
+            internal_chat_message_metadata_passthrough: None,
+        })
+        .collect())
+}
+
+fn shape(item: &ResponseItem) -> String {
+    match item {
+        ResponseItem::Message { content, .. } => match content.as_slice() {
+            [ContentItem::OutputText { text, .. }] => format!("message {text:?}"),
+            other => format!("{other:?}"),
+        },
+        ResponseItem::FunctionCall {
+            call_id,
+            name,
+            arguments,
+            ..
+        } => format!("call {call_id} {name} {arguments}"),
+        other => format!("{other:?}"),
+    }
+}
+
+/// What Core is told, without the IDs that differ from one stream to the next.
+/// It must not depend on how the transport split the body.
+async fn told(body: &str) -> Vec<String> {
+    let mut runs = Vec::new();
+    for width in [1, 7, body.len()] {
+        let events = spawn_stream(
+            response(body.as_bytes(), width),
+            Duration::from_secs(2),
+            release,
+        )
+        .collect::<Vec<_>>()
+        .await;
+        let lines = events
+            .iter()
+            .map(|event| match event {
+                Ok(ResponseEvent::Created { .. }) => "created".to_string(),
+                Ok(ResponseEvent::OutputItemAdded(item)) => format!("added {}", shape(item)),
+                Ok(ResponseEvent::OutputItemDone(item)) => format!("done {}", shape(item)),
+                Ok(ResponseEvent::OutputTextDelta(text)) => format!("text {text:?}"),
+                Ok(ResponseEvent::Completed { token_usage, .. }) => format!(
+                    "completed {:?}",
+                    token_usage.as_ref().map(|u| (
+                        u.input_tokens,
+                        u.output_tokens,
+                        u.total_tokens,
+                        u.cached_input_tokens,
+                        u.reasoning_output_tokens
+                    ))
+                ),
+                Ok(other) => format!("{other:?}"),
+                Err(ApiError::ResponseIncomplete(error)) => format!("failed {}", error.reason),
+                Err(other) => format!("failed {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        runs.push(lines);
+    }
+    assert!(runs.windows(2).all(|pair| pair[0] == pair[1]), "{runs:?}");
+    runs.pop().unwrap()
+}
+
+/// The same answer as a server without extras would send it.
+fn plain(text: &[&str], calls: &[(&str, &str, &str)], usage: Value) -> String {
+    let mut body = String::new();
+    for part in text {
+        body += &event(json!({"content":part}), None);
+    }
+    for (index, (id, name, arguments)) in calls.iter().enumerate() {
+        body += &event(
+            json!({"tool_calls":[{"index":index,"id":id,"type":"function",
+                "function":{"name":name,"arguments":arguments}}]}),
+            None,
+        );
+    }
+    let finish = if calls.is_empty() {
+        "stop"
+    } else {
+        "tool_calls"
+    };
+    body += &event(json!({}), Some(finish));
+    format!(
+        "{body}data: {}\n\n{DONE}",
+        json!({"choices":[],"usage":usage})
     )
-    .collect::<Vec<_>>()
-    .await;
+}
+
+// The six streams below have the shape each server documents, with made-up
+// text. None is a live capture.
+
+/// llama.cpp with a thinking model and its default settings: `content: null`
+/// beside the role, `reasoning_content`, a call in fragments, `timings` and a
+/// usage chunk.
+const LLAMA_CPP: &str = r#"data: {"choices":[{"finish_reason":null,"index":0,"delta":{"role":"assistant","content":null}}],"created":1766800000,"id":"chatcmpl-8Qd0","model":"qwen3.5-4b-q4","system_fingerprint":"b6123-0a1b2c3d","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":"I should read"}}],"created":1766800000,"id":"chatcmpl-8Qd0","model":"qwen3.5-4b-q4","system_fingerprint":"b6123-0a1b2c3d","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"reasoning_content":" the file first."}}],"created":1766800000,"id":"chatcmpl-8Qd0","model":"qwen3.5-4b-q4","system_fingerprint":"b6123-0a1b2c3d","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"tool_calls":[{"index":0,"id":"Zx81kq0MPTbGvqVfT2CZ7aJ0wLaPnSkG","type":"function","function":{"name":"read","arguments":""}}]}}],"created":1766800000,"id":"chatcmpl-8Qd0","model":"qwen3.5-4b-q4","system_fingerprint":"b6123-0a1b2c3d","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":"}}]}}],"created":1766800000,"id":"chatcmpl-8Qd0","model":"qwen3.5-4b-q4","system_fingerprint":"b6123-0a1b2c3d","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a.txt\"}"}}]}}],"created":1766800000,"id":"chatcmpl-8Qd0","model":"qwen3.5-4b-q4","system_fingerprint":"b6123-0a1b2c3d","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":"tool_calls","index":0,"delta":{}}],"created":1766800000,"id":"chatcmpl-8Qd0","model":"qwen3.5-4b-q4","system_fingerprint":"b6123-0a1b2c3d","object":"chat.completion.chunk","timings":{"cache_n":0,"prompt_n":812,"prompt_ms":96.4,"prompt_per_token_ms":0.119,"prompt_per_second":8423.2,"predicted_n":41,"predicted_ms":512.7,"predicted_per_token_ms":12.5,"predicted_per_second":79.97}}
+
+data: {"choices":[],"created":1766800000,"id":"chatcmpl-8Qd0","model":"qwen3.5-4b-q4","system_fingerprint":"b6123-0a1b2c3d","object":"chat.completion.chunk","usage":{"completion_tokens":41,"prompt_tokens":812,"total_tokens":853,"prompt_tokens_details":{"cached_tokens":0}},"timings":{"cache_n":0,"prompt_n":812,"prompt_ms":96.4,"prompt_per_token_ms":0.119,"prompt_per_second":8423.2,"predicted_n":41,"predicted_ms":512.7,"predicted_per_token_ms":12.5,"predicted_per_second":79.97}}
+
+data: [DONE]
+
+"#;
+
+/// Ollama: `reasoning`, and the role with empty content on every chunk.
+const OLLAMA: &str = r#"data: {"id":"chatcmpl-411","object":"chat.completion.chunk","created":1766800001,"model":"qwen3:8b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning":"The answer"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-411","object":"chat.completion.chunk","created":1766800001,"model":"qwen3:8b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning":" is short."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-411","object":"chat.completion.chunk","created":1766800001,"model":"qwen3:8b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"role":"assistant","content":"It is"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-411","object":"chat.completion.chunk","created":1766800001,"model":"qwen3:8b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"role":"assistant","content":" 42."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-411","object":"chat.completion.chunk","created":1766800001,"model":"qwen3:8b","system_fingerprint":"fp_ollama","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-411","object":"chat.completion.chunk","created":1766800001,"model":"qwen3:8b","system_fingerprint":"fp_ollama","choices":[],"usage":{"prompt_tokens":26,"completion_tokens":58,"total_tokens":84}}
+
+data: [DONE]
+
+"#;
+
+/// vLLM with `continuous_usage_stats`: `reasoning`, and usage on every chunk.
+const VLLM: &str = r#"data: {"id":"chatcmpl-9f2e","object":"chat.completion.chunk","created":1766800002,"model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}],"usage":{"prompt_tokens":19,"total_tokens":19,"completion_tokens":0}}
+
+data: {"id":"chatcmpl-9f2e","object":"chat.completion.chunk","created":1766800002,"model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"reasoning":"Simple sum."},"logprobs":null,"finish_reason":null}],"usage":{"prompt_tokens":19,"total_tokens":23,"completion_tokens":4}}
+
+data: {"id":"chatcmpl-9f2e","object":"chat.completion.chunk","created":1766800002,"model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"content":"4"},"logprobs":null,"finish_reason":null}],"usage":{"prompt_tokens":19,"total_tokens":25,"completion_tokens":6}}
+
+data: {"id":"chatcmpl-9f2e","object":"chat.completion.chunk","created":1766800002,"model":"Qwen/Qwen3-8B","choices":[{"index":0,"delta":{"content":""},"logprobs":null,"finish_reason":"stop","stop_reason":null}],"usage":{"prompt_tokens":19,"total_tokens":26,"completion_tokens":7}}
+
+data: {"id":"chatcmpl-9f2e","object":"chat.completion.chunk","created":1766800002,"model":"Qwen/Qwen3-8B","choices":[],"usage":{"prompt_tokens":19,"total_tokens":26,"completion_tokens":7}}
+
+data: [DONE]
+
+"#;
+
+/// LM Studio since 0.3.23: `reasoning` in the delta.
+const LM_STUDIO: &str = r#"data: {"id":"chatcmpl-k2v7","object":"chat.completion.chunk","created":1766800003,"model":"openai/gpt-oss-20b","system_fingerprint":"openai/gpt-oss-20b","choices":[{"index":0,"delta":{"role":"assistant","reasoning":"Greet"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-k2v7","object":"chat.completion.chunk","created":1766800003,"model":"openai/gpt-oss-20b","system_fingerprint":"openai/gpt-oss-20b","choices":[{"index":0,"delta":{"reasoning":" back."},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-k2v7","object":"chat.completion.chunk","created":1766800003,"model":"openai/gpt-oss-20b","system_fingerprint":"openai/gpt-oss-20b","choices":[{"index":0,"delta":{"content":"Hello."},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-k2v7","object":"chat.completion.chunk","created":1766800003,"model":"openai/gpt-oss-20b","system_fingerprint":"openai/gpt-oss-20b","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-k2v7","object":"chat.completion.chunk","created":1766800003,"model":"openai/gpt-oss-20b","system_fingerprint":"openai/gpt-oss-20b","choices":[],"usage":{"prompt_tokens":70,"completion_tokens":14,"total_tokens":84}}
+
+data: [DONE]
+
+"#;
+
+/// OpenRouter: a comment while it waits, `reasoning` with `reasoning_details`,
+/// text before two calls, and a usage chunk whose one choice repeats the
+/// finish reason.
+const OPENROUTER: &str = r#": OPENROUTER PROCESSING
+
+data: {"id":"gen-1766800004-aB3x","provider":"Example","model":"vendor/model","object":"chat.completion.chunk","created":1766800004,"choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning":"Two files.","reasoning_details":[{"type":"reasoning.text","text":"Two files.","format":"unknown","index":0}]},"finish_reason":null,"native_finish_reason":null,"logprobs":null}]}
+
+data: {"id":"gen-1766800004-aB3x","provider":"Example","model":"vendor/model","object":"chat.completion.chunk","created":1766800004,"choices":[{"index":0,"delta":{"role":"assistant","content":"Reading.","reasoning":null,"reasoning_details":[]},"finish_reason":null,"native_finish_reason":null,"logprobs":null}]}
+
+data: {"id":"gen-1766800004-aB3x","provider":"Example","model":"vendor/model","object":"chat.completion.chunk","created":1766800004,"choices":[{"index":0,"delta":{"role":"assistant","content":null,"tool_calls":[{"index":0,"id":"call_a1","type":"function","function":{"name":"read","arguments":"{\"path\":\"a.txt\"}"}}]},"finish_reason":null,"native_finish_reason":null,"logprobs":null}]}
+
+data: {"id":"gen-1766800004-aB3x","provider":"Example","model":"vendor/model","object":"chat.completion.chunk","created":1766800004,"choices":[{"index":0,"delta":{"role":"assistant","content":null,"tool_calls":[{"index":1,"id":"call_b2","type":"function","function":{"name":"read","arguments":"{\"path\":\"b.txt\"}"}}]},"finish_reason":null,"native_finish_reason":null,"logprobs":null}]}
+
+data: {"id":"gen-1766800004-aB3x","provider":"Example","model":"vendor/model","object":"chat.completion.chunk","created":1766800004,"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":"tool_calls","native_finish_reason":"tool_calls","logprobs":null}]}
+
+data: {"id":"gen-1766800004-aB3x","provider":"Example","model":"vendor/model","object":"chat.completion.chunk","created":1766800004,"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":"tool_calls","native_finish_reason":"tool_calls","logprobs":null}],"usage":{"prompt_tokens":140,"completion_tokens":35,"total_tokens":175,"cost":0.000123,"is_byok":false,"prompt_tokens_details":{"cached_tokens":64,"audio_tokens":0},"cost_details":{"upstream_inference_cost":null},"completion_tokens_details":{"reasoning_tokens":12,"image_tokens":0}}}
+
+data: [DONE]
+
+"#;
+
+/// DeepSeek in thinking mode: `reasoning_content` and `content` take turns
+/// being null, and the usage comes on the finish chunk.
+const DEEPSEEK: &str = r#"data: {"id":"3f0c61a2","object":"chat.completion.chunk","created":1766800005,"model":"deepseek-reasoner","system_fingerprint":"fp_8a1c","choices":[{"index":0,"delta":{"role":"assistant","content":null,"reasoning_content":""},"logprobs":null,"finish_reason":null}],"usage":null}
+
+data: {"id":"3f0c61a2","object":"chat.completion.chunk","created":1766800005,"model":"deepseek-reasoner","system_fingerprint":"fp_8a1c","choices":[{"index":0,"delta":{"content":null,"reasoning_content":"Check the sign."},"logprobs":null,"finish_reason":null}],"usage":null}
+
+data: {"id":"3f0c61a2","object":"chat.completion.chunk","created":1766800005,"model":"deepseek-reasoner","system_fingerprint":"fp_8a1c","choices":[{"index":0,"delta":{"content":"Negative.","reasoning_content":null},"logprobs":null,"finish_reason":null}],"usage":null}
+
+data: {"id":"3f0c61a2","object":"chat.completion.chunk","created":1766800005,"model":"deepseek-reasoner","system_fingerprint":"fp_8a1c","choices":[{"index":0,"delta":{"content":"","reasoning_content":null},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":15,"completion_tokens":40,"total_tokens":55,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":30},"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":15}}
+
+data: [DONE]
+
+"#;
+
+#[tokio::test]
+async fn each_servers_thinking_stream_gives_the_plain_answer() {
+    let a = r#"{"path":"a.txt"}"#;
+    let b = r#"{"path":"b.txt"}"#;
+    for (server, body, text, calls, usage) in [
+        (
+            "llama.cpp",
+            LLAMA_CPP,
+            vec![],
+            vec![("Zx81kq0MPTbGvqVfT2CZ7aJ0wLaPnSkG", "read", a)],
+            json!({"prompt_tokens":812,"completion_tokens":41,"total_tokens":853}),
+        ),
+        (
+            "Ollama",
+            OLLAMA,
+            vec!["It is", " 42."],
+            vec![],
+            json!({"prompt_tokens":26,"completion_tokens":58,"total_tokens":84}),
+        ),
+        (
+            "vLLM",
+            VLLM,
+            vec!["4"],
+            vec![],
+            json!({"prompt_tokens":19,"completion_tokens":7,"total_tokens":26}),
+        ),
+        (
+            "LM Studio",
+            LM_STUDIO,
+            vec!["Hello."],
+            vec![],
+            json!({"prompt_tokens":70,"completion_tokens":14,"total_tokens":84}),
+        ),
+        (
+            "OpenRouter",
+            OPENROUTER,
+            vec!["Reading."],
+            vec![("call_a1", "read", a), ("call_b2", "read", b)],
+            json!({"prompt_tokens":140,"completion_tokens":35,"total_tokens":175,
+                "prompt_tokens_details":{"cached_tokens":64},
+                "completion_tokens_details":{"reasoning_tokens":12}}),
+        ),
+        (
+            "DeepSeek",
+            DEEPSEEK,
+            vec!["Negative."],
+            vec![],
+            json!({"prompt_tokens":15,"completion_tokens":40,"total_tokens":55,
+                "completion_tokens_details":{"reasoning_tokens":30}}),
+        ),
+    ] {
+        let expected = told(&plain(&text, &calls, usage)).await;
+        assert!(
+            expected
+                .last()
+                .is_some_and(|l| l.starts_with("completed Some")),
+            "{server}: {expected:?}"
+        );
+        assert_eq!(told(body).await, expected, "{server}");
+    }
+}
+
+#[tokio::test]
+async fn the_llama_cpp_stream_is_told_in_this_order() {
+    assert_eq!(
+        told(LLAMA_CPP).await,
+        [
+            "created",
+            r#"added call Zx81kq0MPTbGvqVfT2CZ7aJ0wLaPnSkG read {"path":"a.txt"}"#,
+            r#"done call Zx81kq0MPTbGvqVfT2CZ7aJ0wLaPnSkG read {"path":"a.txt"}"#,
+            "completed Some((812, 41, 853, 0, 0))",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_null_or_unknown_delta_field_changes_nothing() {
+    let usage = json!({"prompt_tokens":1,"completion_tokens":1,"total_tokens":2});
+    let expected = told(&plain(&["OK"], &[], usage.clone())).await;
+    for delta in [
+        // DeepSeek without thinking, and OpenAI's own null refusal.
+        json!({"role":"assistant","content":"OK","reasoning_content":null,"refusal":null}),
+        json!({"content":"OK","reasoning":null,"reasoning_details":null}),
+        // Thinking that is no text is not Skel's to read.
+        json!({"content":"OK","reasoning":{"summary":"x"},"reasoning_content":["x"]}),
+        json!({"content":"OK","annotations":[],"audio":null,"title":"t","server_tool_calls":[]}),
+    ] {
+        let body = format!(
+            "{}{}data: {}\n\n{DONE}",
+            event(delta.clone(), None),
+            event(json!({}), Some("stop")),
+            json!({"choices":[],"usage":usage})
+        );
+        assert_eq!(told(&body).await, expected, "{delta}");
+    }
+}
+
+#[tokio::test]
+async fn thinking_alone_is_not_an_answer() {
+    for (field, finish, reason) in [
+        ("reasoning_content", "stop", "the answer was only thinking"),
+        ("reasoning", "stop", "the answer was only thinking"),
+        (
+            "reasoning",
+            "tool_calls",
+            "finish reason tool_calls without a tool call",
+        ),
+        ("reasoning", "length", "length"),
+        ("ignored", "stop", "empty answer"),
+    ] {
+        let body = format!(
+            "{}{}{}{DONE}",
+            event(json!({"role":"assistant","content":null}), None),
+            event(json!({field:"Thinking it over."}), None),
+            event(json!({"content":""}), Some(finish)),
+        );
+        let events = final_error(&body).await;
+        assert!(
+            matches!(events.last(), Some(Err(ApiError::ResponseIncomplete(error)))
+                if error.reason == format!("Chat Completions: {reason}")),
+            "{field} {finish}: {events:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn thinking_excuses_nothing_that_was_refused_before() {
+    let thinking = event(json!({"reasoning_content":"Hm."}), None);
+    let call = json!({"index":0,"id":"a","function":{"name":"one","arguments":"{}"}});
+    for body in [
+        // A refusal, a legacy call or another role beside the thinking.
+        format!(
+            "{}{DONE}",
+            event(
+                json!({"reasoning":"Hm.","refusal":"no","content":"x"}),
+                Some("stop")
+            )
+        ),
+        format!(
+            "{}{DONE}",
+            event(
+                json!({"reasoning":"Hm.","function_call":{"name":"one"},"content":"x"}),
+                Some("stop")
+            )
+        ),
+        format!(
+            "{}{DONE}",
+            event(
+                json!({"reasoning":"Hm.","role":"tool","content":"x"}),
+                Some("stop")
+            )
+        ),
+        // `stop` while a call is pending, and a finished call with no `[DONE]`.
+        format!(
+            "{thinking}{}{DONE}",
+            event(json!({"tool_calls":[call.clone()]}), Some("stop"))
+        ),
+        format!(
+            "{thinking}{}",
+            event(json!({"tool_calls":[call.clone()]}), Some("tool_calls"))
+        ),
+        // A call without an ID is still never given one.
+        format!(
+            "{thinking}{}{DONE}",
+            event(
+                json!({"tool_calls":[{"index":0,"function":{"name":"one","arguments":"{}"}}]}),
+                Some("tool_calls")
+            )
+        ),
+    ] {
+        let events = final_error(&body).await;
+        assert!(
+            matches!(events.last(), Some(Err(ApiError::ResponseIncomplete(_)))),
+            "{events:?}"
+        );
+    }
+}
+
+#[test]
+fn a_known_field_given_twice_fails_the_chunk() {
+    // The last of two would win otherwise, and could hide a refusal or a call.
+    for delta in [
+        r#"{"refusal":"no","refusal":null,"content":"x"}"#,
+        r#"{"content":"x","content":"y"}"#,
+        r#"{"role":"tool","role":"assistant","content":"x"}"#,
+        r#"{"tool_calls":[{"index":0,"id":"a"}],"tool_calls":null,"content":"x"}"#,
+        r#"{"tool_calls":[{"index":0,"index":1,"id":"a"}]}"#,
+        r#"{"tool_calls":[{"index":0,"function":{"name":"one","name":"two"}}]}"#,
+    ] {
+        let data = format!(r#"{{"choices":[{{"index":0,"delta":{delta}}}]}}"#);
+        let mut answer = Answer::default();
+        let Err(ApiError::ResponseIncomplete(error)) = answer.push(&data) else {
+            panic!("{data}");
+        };
+        assert!(error.reason.contains("duplicate field"), "{}", error.reason);
+    }
+    // A field Skel does not read may repeat. It is ignored each time.
+    let mut answer = Answer::default();
+    answer
+        .push(r#"{"choices":[{"index":0,"delta":{"content":"x","extra":1,"extra":2}}]}"#)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn harmless_shapes_do_not_change_the_answer() {
+    let usage = json!({"prompt_tokens":1,"completion_tokens":1,"total_tokens":2});
+    let call = ("call_1", "read", r#"{"path":"a.txt"}"#);
+    let tail = format!(
+        "data: {}\n\n{DONE}",
+        json!({"choices":[],"usage":usage.clone()})
+    );
+    let text = format!(
+        "{}{}{tail}",
+        event(json!({"role":"assistant","content":"OK"}), None),
+        event(json!({}), Some("stop"))
+    );
+    // Azure opens with a chunk that has no choice.
+    let azure = r#"data: {"choices":[],"created":0,"id":"","model":"","object":"","prompt_filter_results":[{"prompt_index":0,"content_filter_results":{}}]}"#;
+    let expected = told(&plain(&["OK"], &[], usage.clone())).await;
+    assert_eq!(told(&format!("{azure}\n\n{text}")).await, expected);
+    // An event with no data, as some gateways send to keep a stream open.
+    for empty in ["data: \n\n", "data:\n\n", "data:\r\ndata:\r\n\r\n"] {
+        assert_eq!(told(&format!("{empty}{text}")).await, expected, "{empty:?}");
+        let middle = text.replacen("\r\n\r\n", &format!("\r\n\r\n{empty}"), 1);
+        assert_eq!(told(&middle).await, expected, "{empty:?}");
+    }
+    // A field Skel does not know inside a call, such as Gemini's signature.
+    let extra = json!({"index":0,"id":"call_1","type":"function",
+        "extra_content":{"google":{"thought_signature":"abc"}},
+        "function":{"name":"read","arguments":"{\"path\":\"a.txt\"}","parsed":null}});
+    let calls = format!(
+        "{}{}{tail}",
+        event(json!({"tool_calls":[extra]}), None),
+        event(json!({}), Some("tool_calls"))
+    );
+    assert_eq!(told(&calls).await, told(&plain(&[], &[call], usage)).await);
+}
+
+#[tokio::test]
+async fn model_length_is_a_length_cut_off() {
+    let body = format!(
+        "{}{}{DONE}",
+        event(json!({"content":"partial"}), Some("model_length")),
+        usage_chunk(None)
+    );
+    let events = final_error(&body).await;
     assert!(
-        matches!(events.as_slice(), [Err(ApiError::ResponseIncomplete(error))]
-            if error.reason == "Chat Completions: malformed or unsupported chunk"),
+        matches!(events.last(), Some(Err(ApiError::ResponseIncomplete(error)))
+            if error.reason == "Chat Completions: length"
+                && error.token_usage.as_ref().is_some_and(|u| u.total_tokens == 13)),
         "{events:?}"
     );
 }
 
-#[tokio::test]
-async fn reasoning_content_before_tool_calls_is_rejected_until_supported() {
-    assert_reasoning_content_rejected(json!("Checking the available tools.")).await;
+fn reason(data: Value) -> String {
+    let mut answer = Answer::default();
+    match answer.push(&data.to_string()) {
+        Err(ApiError::ResponseIncomplete(error)) => error.reason,
+        other => panic!("{data}: {:?}", other.map(|_| ())),
+    }
 }
 
-#[tokio::test]
-async fn null_reasoning_content_is_rejected_until_supported() {
-    assert_reasoning_content_rejected(Value::Null).await;
+#[test]
+fn a_reason_names_what_was_wrong_and_stays_short() {
+    let chunk = |delta: Value, finish: Value| json!({"choices":[{"index":0,"delta":delta,"finish_reason":finish}]});
+    let long = "é\u{1b}[31m\n".repeat(4000);
+    for (data, named) in [
+        // Mistral can send text as a list of parts.
+        (
+            chunk(json!({"content":[{"type":"text","text":"x"}]}), Value::Null),
+            "choices: delta: content: invalid type: sequence",
+        ),
+        (
+            chunk(
+                json!({"tool_calls":[{"id":"a","function":{"name":"one"}}]}),
+                Value::Null,
+            ),
+            "choices: delta: tool_calls: missing field `index`",
+        ),
+        (
+            chunk(
+                json!({"tool_calls":[{"index":0,"function":{"arguments":{"a":1}}}]}),
+                Value::Null,
+            ),
+            "choices: delta: tool_calls: function: arguments: invalid type: map",
+        ),
+        (
+            chunk(json!({"tool_calls":[{"index":long}]}), Value::Null),
+            "choices: delta: tool_calls: index: invalid type: string",
+        ),
+        (
+            chunk(json!({"tool_calls":[{"index":0,"type":7}]}), Value::Null),
+            "choices: delta: tool_calls: type: invalid type: integer",
+        ),
+        (
+            chunk(json!({"content":"x"}), json!(7)),
+            "choices: finish_reason: invalid type: integer",
+        ),
+        (json!({"id":7,"choices":[]}), "id: invalid type: integer"),
+        (
+            chunk(json!({"content":"x"}), json!("eos")),
+            "unsupported finish reason `eos`",
+        ),
+        (
+            chunk(json!({"content":"x"}), json!("error")),
+            "unsupported finish reason `error`",
+        ),
+        (
+            chunk(json!({"content":"x"}), json!(long)),
+            "unsupported finish reason `",
+        ),
+        (chunk(json!({}), json!("stop")), "empty answer"),
+        (
+            chunk(json!({"tool_calls":[{"index":0,"id":"a"}]}), json!("stop")),
+            "finish reason stop with a tool call pending",
+        ),
+    ] {
+        let reason = reason(data);
+        assert!(reason.contains(named), "{reason}");
+        // Whatever the server put in the chunk, little of it reaches the reason.
+        assert!(reason.len() <= 220, "{}", reason.len());
+        assert!(
+            reason.chars().all(|c| c == ' ' || c.is_ascii_graphic()),
+            "{reason:?}"
+        );
+    }
+    // JSON that is broken or cut short.
+    for (data, expected) in [
+        ("bad", "unreadable chunk: expected value at line 1 column 1"),
+        (
+            r#"{"choices":[{"index":0,"delta":{"content":"x"}"#,
+            "unreadable chunk: choices: EOF while parsing",
+        ),
+    ] {
+        let mut answer = Answer::default();
+        let Err(ApiError::ResponseIncomplete(error)) = answer.push(data) else {
+            panic!("{data}");
+        };
+        assert!(error.reason.contains(expected), "{}", error.reason);
+    }
 }
 
 #[tokio::test]
@@ -340,25 +852,287 @@ fn enforce_argument_and_call_limits_before_completion() {
     assert!(answer.push(&fragment).is_err());
 }
 
+const FINISH: &str =
+    r#"{"id":"answer","choices":[{"index":0,"delta":{"content":"text"},"finish_reason":"stop"}]}"#;
+
+fn counts(usage: &TokenUsage) -> (i64, i64, i64, i64, i64) {
+    (
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.total_tokens,
+        usage.cached_input_tokens,
+        usage.reasoning_output_tokens,
+    )
+}
+
 #[test]
-fn malformed_counts_and_conflicting_response_ids_are_terminal() {
-    let finish = json!({"id":"answer","choices":[{"index":0,"delta":{"content":"text"},"finish_reason":"stop"}]});
-    for usage in [
-        json!({"prompt_tokens":2,"completion_tokens":3,"total_tokens":6}),
-        json!({"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,"prompt_tokens_details":{"cached_tokens":3}}),
-        json!({"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,"completion_tokens_details":{"reasoning_tokens":4}}),
+fn usage_that_does_not_add_up_is_settled_toward_the_larger_total() {
+    let none = None::<(i64, i64, i64, i64, i64)>;
+    for (usage, expected) in [
+        (
+            json!({"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}),
+            Some((2, 3, 5, 0, 0)),
+        ),
+        // Gemini's compatible endpoint counts thinking in the total alone.
+        (
+            json!({"prompt_tokens":11,"completion_tokens":2,"total_tokens":45,
+                "completion_tokens_details":{"reasoning_tokens":32}}),
+            Some((11, 2, 45, 0, 32)),
+        ),
+        // A total below the sum would start compaction later. The sum stands.
+        (
+            json!({"prompt_tokens":2,"completion_tokens":3,"total_tokens":4}),
+            Some((2, 3, 5, 0, 0)),
+        ),
+        (
+            json!({"prompt_tokens":2,"completion_tokens":3,"total_tokens":-9}),
+            Some((2, 3, 5, 0, 0)),
+        ),
+        (
+            json!({"prompt_tokens":11,"completion_tokens":2}),
+            Some((11, 2, 13, 0, 0)),
+        ),
+        (
+            json!({"prompt_tokens":i64::MAX,"completion_tokens":3,"total_tokens":5}),
+            Some((i64::MAX, 3, i64::MAX, 0, 0)),
+        ),
+        // No more can come from the cache than was sent.
+        (
+            json!({"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,
+                "prompt_tokens_details":{"cached_tokens":3}}),
+            Some((2, 3, 5, 2, 0)),
+        ),
+        (
+            json!({"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,
+                "prompt_tokens_details":{"cached_tokens":-1},
+                "completion_tokens_details":{"reasoning_tokens":-1}}),
+            Some((2, 3, 5, 0, 0)),
+        ),
+        (
+            json!({"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,
+                "prompt_tokens_details":null,
+                "completion_tokens_details":{"reasoning_tokens":null}}),
+            Some((2, 3, 5, 0, 0)),
+        ),
+        (
+            json!({"prompt_tokens":2,"completion_tokens":3,"total_tokens":5,
+                "prompt_tokens_details":7,"completion_tokens_details":"none"}),
+            Some((2, 3, 5, 0, 0)),
+        ),
+        // Without both counts the report says nothing Skel can use.
+        (
+            json!({"prompt_tokens":-2,"completion_tokens":3,"total_tokens":1}),
+            none,
+        ),
+        (
+            json!({"prompt_tokens":2,"completion_tokens":-3,"total_tokens":5}),
+            none,
+        ),
+        (json!({"completion_tokens":3,"total_tokens":5}), none),
+        (json!({"prompt_tokens":2,"total_tokens":5}), none),
+        (
+            json!({"prompt_tokens":2.5,"completion_tokens":3,"total_tokens":5}),
+            none,
+        ),
+        (
+            json!({"prompt_tokens":"2","completion_tokens":3,"total_tokens":5}),
+            none,
+        ),
+        (
+            json!({"prompt_tokens":u64::MAX,"completion_tokens":3}),
+            none,
+        ),
+        (json!({}), none),
+        (json!([2, 3, 5]), none),
+        (json!("2+3=5"), none),
+    ] {
+        // On its own chunk after the finish, and on the finish chunk itself.
+        let mut answer = Answer::default();
+        answer.push(FINISH).unwrap();
+        answer
+            .push(&json!({"choices":[],"usage":usage}).to_string())
+            .unwrap();
+        assert_eq!(answer.usage.as_ref().map(counts), expected, "{usage}");
+        let mut inline: Value = serde_json::from_str(FINISH).unwrap();
+        inline["usage"] = usage.clone();
+        let mut answer = Answer::default();
+        answer.push(&inline.to_string()).unwrap();
+        assert_eq!(answer.usage.as_ref().map(counts), expected, "{usage}");
+        assert!(answer.take_calls().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn the_latest_readable_usage_counts_wherever_it_comes() {
+    let usage = |n: i64| json!({"prompt_tokens":10,"completion_tokens":n,"total_tokens":10 + n});
+    let text = |part: &str, finish: Option<&str>, usage: Value| {
+        json!({"choices":[{"index":0,"delta":{"content":part},"finish_reason":finish}],
+            "usage":usage})
+        .to_string()
+    };
+    let alone = |usage: Value| json!({"choices":[],"usage":usage}).to_string();
+    let total = |answer: &Answer| answer.usage.as_ref().map(|u| u.total_tokens);
+
+    // Before the finish, on it and after it. A report never ends the answer.
+    let mut answer = Answer::default();
+    answer.push(&alone(usage(0))).unwrap();
+    assert_eq!(total(&answer), Some(10));
+    answer.push(&text("a", None, usage(1))).unwrap();
+    answer.push(&text("b", None, Value::Null)).unwrap();
+    assert_eq!(total(&answer), Some(11));
+    assert!(answer.take_calls().is_err());
+    answer.push(&text("", Some("stop"), usage(2))).unwrap();
+    assert_eq!(total(&answer), Some(12));
+    answer.push(&alone(usage(3))).unwrap();
+    answer.push(&alone(usage(4))).unwrap();
+    assert_eq!(total(&answer), Some(14));
+    // One that cannot be read leaves the last good one in place.
+    answer.push(&alone(json!({"prompt_tokens":-1}))).unwrap();
+    answer.push(&alone(Value::Null)).unwrap();
+    answer.push(r#"{"choices":[]}"#).unwrap();
+    assert_eq!(total(&answer), Some(14));
+    assert_eq!(answer.text, "ab");
+    assert!(answer.take_calls().unwrap().is_empty());
+}
+
+#[test]
+fn only_an_empty_repeat_of_the_finish_may_follow_it() {
+    let usage = json!({"prompt_tokens":8,"completion_tokens":5,"total_tokens":13});
+    let after = |delta: Value, finish: Value| {
+        json!({"id":"answer","choices":[{"index":0,"delta":delta,"finish_reason":finish,
+            "native_finish_reason":finish}],"usage":usage})
+        .to_string()
+    };
+    let call = json!({"index":0,"id":"a","function":{"name":"one","arguments":"{}"}});
+    // OpenRouter's usage chunk, with the finish reason again or without it.
+    for (delta, finish) in [
+        (json!({"role":"assistant","content":""}), json!("stop")),
+        (json!({"role":"assistant","content":""}), Value::Null),
+        (
+            json!({"content":null,"tool_calls":[],"reasoning":null}),
+            json!("stop"),
+        ),
+        (json!({}), json!("stop")),
     ] {
         let mut answer = Answer::default();
-        answer.push(&finish.to_string()).unwrap();
+        answer.push(FINISH).unwrap();
+        answer.push(&after(delta.clone(), finish)).unwrap();
+        assert_eq!(answer.usage.as_ref().map(counts), Some((8, 5, 13, 0, 0)));
+        assert_eq!(answer.text, "text");
+        assert!(answer.take_calls().unwrap().is_empty(), "{delta}");
+    }
+    // Anything more would be a second answer.
+    for (delta, finish) in [
+        (json!({"content":"more"}), Value::Null),
+        (json!({"content":"more"}), json!("stop")),
+        (json!({"content":" "}), json!("stop")),
+        (json!({"tool_calls":[call]}), Value::Null),
+        (
+            json!({"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]}),
+            json!("stop"),
+        ),
+        (json!({"tool_calls":[{"index":0}]}), json!("stop")),
+        (json!({"reasoning_content":"more"}), json!("stop")),
+        (json!({"reasoning":"more"}), Value::Null),
+        (json!({"content":""}), json!("tool_calls")),
+        (json!({"content":""}), json!("length")),
+        (json!({"content":""}), json!("content_filter")),
+        (json!({"refusal":"no"}), json!("stop")),
+        (json!({"role":"user"}), json!("stop")),
+        (json!({"function_call":{"name":"one"}}), json!("stop")),
+    ] {
+        let mut answer = Answer::default();
+        answer.push(FINISH).unwrap();
         assert!(
-            answer
-                .push(&json!({"choices":[],"usage":usage}).to_string())
-                .is_err()
+            answer.push(&after(delta.clone(), finish.clone())).is_err(),
+            "{delta} {finish}"
         );
     }
+    for chunk in [
+        json!({"choices":[{"index":1,"delta":{},"finish_reason":"stop"}]}),
+        json!({"choices":[{"index":0,"delta":{}},{"index":0,"delta":{}}]}),
+        json!({"choices":[{"index":0,"delta":{},"message":{"content":"x"}}]}),
+        json!({"choices":[{"index":0,"delta":{},"error":{"code":"x"}}]}),
+        json!({"choices":[],"error":{"code":"x"}}),
+        json!({"usage":usage}),
+    ] {
+        let mut answer = Answer::default();
+        answer.push(FINISH).unwrap();
+        assert!(answer.push(&chunk.to_string()).is_err(), "{chunk}");
+    }
+    // A cut-off answer keeps its reason, and a finished call still needs `[DONE]`.
     let mut answer = Answer::default();
-    answer.push(&finish.to_string()).unwrap();
-    assert!(answer.push(&json!({"id":"other","choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}).to_string()).is_err());
+    answer
+        .push(r#"{"choices":[{"index":0,"delta":{"content":"x"},"finish_reason":"length"}]}"#)
+        .unwrap();
+    answer.push(&after(json!({}), json!("length"))).unwrap();
+    assert!(answer.push(&after(json!({}), json!("stop"))).is_err());
+}
+
+#[tokio::test]
+async fn text_or_a_call_after_the_finish_still_fails_the_stream() {
+    let call = json!({"index":0,"id":"a","function":{"name":"one","arguments":"{}"}});
+    let stop = event(json!({"content":"ok"}), Some("stop"));
+    let calls = event(json!({"tool_calls":[call.clone()]}), Some("tool_calls"));
+    for body in [
+        format!("{stop}{}{DONE}", event(json!({"content":"more"}), None)),
+        format!(
+            "{stop}{}{DONE}",
+            event(json!({"content":"more"}), Some("stop"))
+        ),
+        format!(
+            "{stop}{}{DONE}",
+            event(json!({"tool_calls":[call.clone()]}), None)
+        ),
+        format!(
+            "{calls}{}{DONE}",
+            event(
+                json!({"tool_calls":[{"index":0,"function":{"arguments":" "}}]}),
+                Some("tool_calls")
+            )
+        ),
+        format!(
+            "{calls}{}{DONE}",
+            event(
+                json!({"tool_calls":[{"index":1,"id":"b","function":{"name":"one","arguments":"{}"}}]}),
+                None
+            )
+        ),
+        format!(
+            "{calls}{}{DONE}",
+            event(json!({"content":"more"}), Some("tool_calls"))
+        ),
+    ] {
+        let events = final_error(&body).await;
+        assert!(
+            matches!(events.last(), Some(Err(ApiError::ResponseIncomplete(error)))
+                if error.reason == "Chat Completions: text, thinking or a call after the finish"),
+            "{events:?}"
+        );
+    }
+}
+
+#[test]
+fn conflicting_response_ids_are_terminal() {
+    let usage = json!({"prompt_tokens":2,"completion_tokens":3,"total_tokens":5});
+    for chunk in [
+        json!({"id":"other","choices":[],"usage":usage}),
+        json!({"id":"other","choices":[{"index":0,"delta":{"content":""},"finish_reason":"stop"}],
+            "usage":usage}),
+        json!({"id":"other","choices":[]}),
+    ] {
+        let mut answer = Answer::default();
+        answer.push(FINISH).unwrap();
+        assert!(answer.push(&chunk.to_string()).is_err(), "{chunk}");
+    }
+    // The same ID again, or none, is no conflict.
+    let mut answer = Answer::default();
+    answer.push(FINISH).unwrap();
+    for id in [json!("answer"), json!(""), Value::Null] {
+        answer
+            .push(&json!({"id":id,"choices":[],"usage":usage}).to_string())
+            .unwrap();
+    }
 }
 
 fn usage_chunk(id: Option<&str>) -> String {
