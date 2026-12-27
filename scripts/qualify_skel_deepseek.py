@@ -1,4 +1,7 @@
-"""Check DeepSeek Responses against a synthetic checkout. Live calls incur API usage."""
+"""Check DeepSeek Responses against a synthetic checkout. Live calls incur API usage.
+
+--base-url, --model and --key-env point the same check at another hosted Responses API.
+"""
 
 import argparse
 import getpass
@@ -12,7 +15,9 @@ import sys
 import tempfile
 import time
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from probe_agent_profile import fixture_env
 from qualify_skel_device import calls_in, context, sha, temperature_value
@@ -28,22 +33,167 @@ KEY_NAME = "HOSTED_RESPONSES_API_KEY"
 WINDOW = 1_048_576
 
 
-def listing(key):
-    """Return DeepSeek's own entry for MODEL from GET /models, which is free.
+@dataclass(frozen=True)
+class Target:
+    """The Responses API that a run asks, and the variable that holds its key."""
 
-    The API lists aliases only, so this pins what the alias reports, not the
-    dated revision behind it.
+    base_url: str = ENDPOINT
+    model: str = MODEL
+    key_name: str = KEY_NAME
+
+    @property
+    def host(self):
+        return urlsplit(self.base_url).hostname
+
+    @property
+    def name(self):
+        return "DeepSeek" if self.base_url == ENDPOINT else self.host
+
+    @property
+    def pinned(self):
+        """Whether this is the model whose listing and window are known here."""
+        return (self.base_url, self.model) == (ENDPOINT, MODEL)
+
+
+DEEPSEEK = Target()
+
+
+def base_url(text):
+    """A hosted HTTPS base. The errors never repeat the value, which may hold a key."""
+    try:
+        url = urlsplit(text)
+        plain = url.scheme == "https" and url.hostname and url.username is None
+    except ValueError:
+        plain = False
+    if not plain or "?" in text or "#" in text:
+        raise argparse.ArgumentTypeError(
+            "expected https://host/path with no user, query or fragment"
+        )
+    return text.rstrip("/")
+
+
+def key_variable(text):
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", text):
+        raise argparse.ArgumentTypeError(
+            "expected the name of an environment variable, never the key itself"
+        )
+    return text
+
+
+def add_target_arguments(parser):
+    parser.add_argument(
+        "--base-url",
+        type=base_url,
+        default=ENDPOINT,
+        help="the Responses API to ask, without /responses (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--model", default=MODEL, help="the model to ask for (default: %(default)s)"
+    )
+    parser.add_argument(
+        "--key-env",
+        type=key_variable,
+        default=KEY_NAME,
+        help="the environment variable that holds the key (default: %(default)s)",
+    )
+
+
+def target_of(args):
+    return Target(args.base_url, args.model, args.key_env)
+
+
+def listing(key, target=DEEPSEEK):
+    """Return the provider's own entry for the model from GET /models, which is free.
+
+    DeepSeek's API lists aliases only, so this pins what the alias reports, not
+    the dated revision behind it. Another provider may list the model under
+    another name or not at all, which gives None.
     """
     request = urllib.request.Request(
-        ENDPOINT + "/models", headers={"Authorization": f"Bearer {key}"}
+        target.base_url + "/models", headers={"Authorization": f"Bearer {key}"}
     )
     with urllib.request.urlopen(request, timeout=15) as response:
         models = json.load(response)["data"]
+    if not target.pinned:
+        names = ("id", "canonical_slug", "name", "context_window", "context_length")
+        return next(
+            (
+                {k: m[k] for k in names if k in m}
+                for m in models
+                if target.model in (m.get("id"), m.get("canonical_slug"))
+            ),
+            None,
+        )
     (entry,) = [m for m in models if m.get("id") == MODEL]
     return {
         k: entry.get(k)
         for k in ("id", "display_name", "context_window", "max_output_tokens", "effort")
     }
+
+
+def key_for_run(parser, target):
+    """Read the key, then print what the provider lists for the model.
+
+    The key comes from the environment or a hidden prompt, and is never printed.
+    """
+    key = os.environ.get(target.key_name, "").strip()
+    if not key and sys.stdin.isatty():
+        key = getpass.getpass(f"{target.name} API key for this run (hidden): ").strip()
+    if not key:
+        parser.error(f"missing {target.key_name}, no request sent")
+    try:
+        model = listing(key, target)
+    except Exception as error:  # Never echo the response, which may hold the key.
+        sys.exit(f"model listing failed ({type(error).__name__}), no request sent")
+    print(json.dumps({"model_listing": model}), flush=True)
+    if target.pinned and model["context_window"] != WINDOW:
+        sys.exit(
+            f"DeepSeek now reports a {model['context_window']}-token window, not {WINDOW}"
+        )
+    return key
+
+
+def print_responses(home, key, target):
+    """Print the id and token counts of every response in the saved sessions.
+
+    Called however a run ends, so that a failed one can be looked up at the
+    provider too. Skel does not keep the `model` or `provider` field of a
+    response, so only the provider's own record says what served it. A request
+    that failed before it reported usage leaves no id.
+    """
+    names = {
+        "input": "input_tokens",
+        "cached_input": "cached_input_tokens",
+        "output": "output_tokens",
+        "reasoning": "reasoning_output_tokens",
+    }
+    responses = []
+    for path in sorted((home / "sessions").rglob("*.jsonl")):
+        for line in path.read_text().splitlines():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:  # The last line of a killed process.
+                continue
+            if record["type"] == "token_usage_record":
+                payload = record["payload"]
+                usage = payload["usage"]
+                responses.append(
+                    {
+                        "id": payload["response_id"],
+                        **{name: usage.get(k) for name, k in names.items()},
+                    }
+                )
+    line = json.dumps(
+        {
+            "requested_endpoint": target.base_url + "/responses",
+            "requested_model": target.model,
+            "served_model": "not recorded by Skel",
+            "tokens": {n: sum(r[n] or 0 for r in responses) for n in names},
+            "responses": responses,
+        }
+    )
+    require(key not in line, "responses", "credential in a response id")
+    print(line, flush=True)
 
 
 # The meter that `skel_checkpoint` puts at the end of a step's last tool result.
@@ -114,9 +264,10 @@ def profile(
     skel_tools=False,
     skel_prompt=False,
     skel_checkpoint=False,
+    target=DEEPSEEK,
 ):
     access = "write" if repair else "read"
-    text = f"""model = "{MODEL}"
+    text = f"""model = {json.dumps(target.model)}
 model_provider = "hosted_responses"
 model_reasoning_effort = "{effort}"
 default_permissions = "trial"
@@ -129,9 +280,9 @@ check_for_update_on_startup = false
 ":workspace_roots" = "{access}"
 
 [model_providers.hosted_responses]
-name = "DeepSeek"
-base_url = "{ENDPOINT}"
-env_key = "{KEY_NAME}"
+name = {json.dumps(target.name)}
+base_url = {json.dumps(target.base_url)}
+env_key = "{target.key_name}"
 wire_api = "responses"
 request_max_retries = 0
 stream_max_retries = 0
@@ -220,13 +371,21 @@ def check_checkpoint(records, ticket, count=None):
     )
 
 
-def run(
+def run(binary, root, key, *case, target=DEEPSEEK, **settings):
+    try:
+        probe_or_repair(binary, root, key, *case, target=target, **settings)
+    finally:
+        print_responses(root / "home", key, target)
+
+
+def probe_or_repair(
     binary,
     root,
     key,
     temperature,
     repair,
     *,
+    target,
     effort="high",
     compact=False,
     fixture=None,
@@ -247,7 +406,7 @@ def run(
             HTTPS_PROXY=f"http://127.0.0.1:{fixture.server_port}",
             CODEX_CA_CERTIFICATE=str(fixture.ca),
         )
-    env[KEY_NAME] = key
+    env[target.key_name] = key
     settings = profile(
         repair,
         temperature,
@@ -257,13 +416,14 @@ def run(
         skel_tools,
         skel_prompt,
         skel_checkpoint,
+        target,
     )
     (home / "trial.config.toml").write_text(settings)
     (home / "config.toml").write_text("")
     report = {
         "live": fixture is None,
-        "endpoint": ENDPOINT + "/responses",
-        "model": MODEL,
+        "endpoint": target.base_url + "/responses",
+        "model": target.model,
         "auth": "api_key",
         "transport": "HTTPS SSE",
         "reasoning_effort": effort,
@@ -352,11 +512,11 @@ def run(
             "unexpected base instructions",
         )
         require(
-            route["base_url"] == ENDPOINT
+            route["base_url"] == target.base_url
             and route["provider"] == "hosted_responses"
-            and route["model"] == MODEL
+            and route["model"] == target.model
             and route["wire_api"] == "responses"
-            and route["credential_source"] == f"env:{KEY_NAME}",
+            and route["credential_source"] == f"env:{target.key_name}",
             stage,
             "unexpected route",
         )
@@ -455,6 +615,7 @@ def run(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
+    add_target_arguments(parser)
     parser.add_argument("--temperature", type=temperature_value)
     parser.add_argument(
         "--reasoning-effort",
@@ -476,7 +637,7 @@ if __name__ == "__main__":
         "--live",
         action="store_true",
         required=True,
-        help="allow billable DeepSeek API usage",
+        help="allow billable API usage",
     )
     parser.add_argument(
         "--skel-tools",
@@ -505,20 +666,8 @@ if __name__ == "__main__":
         parser.error("--suite specifies its own cases and temperatures")
     binary = args.binary.resolve(strict=True)
     os.umask(0o077)
-    key = os.environ.get(KEY_NAME, "").strip()
-    if not key and sys.stdin.isatty():
-        key = getpass.getpass("DeepSeek API key for this run (hidden): ").strip()
-    if not key:
-        parser.error(f"missing {KEY_NAME}, no request sent")
-    try:
-        model = listing(key)
-    except Exception as error:  # Never echo the response, which may hold the key.
-        sys.exit(f"model listing failed ({type(error).__name__}), no request sent")
-    print(json.dumps({"model_listing": model}), flush=True)
-    if model["context_window"] != WINDOW:
-        sys.exit(
-            f"DeepSeek now reports a {model['context_window']}-token window, not {WINDOW}"
-        )
+    target = target_of(args)
+    key = key_for_run(parser, target)
     try:
         cases = (
             [(None, False), (0.0, False), (0.0, True)]
@@ -538,6 +687,7 @@ if __name__ == "__main__":
                     skel_tools=args.skel_tools,
                     skel_prompt=args.skel_prompt,
                     skel_checkpoint=args.skel_checkpoint,
+                    target=target,
                 )
     except subprocess.TimeoutExpired:
         sys.exit("trial timed out")

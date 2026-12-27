@@ -24,10 +24,12 @@ Only numbers and yes-or-no facts are printed, never text the model wrote.
                  requests it sent. A trace holds the model's text. It stays local.
   --fallback     turn the setting off and run the same survey, so the automatic
                  fallback compacts instead; then the same cold resume
+  --base-url, --model, --key-env
+                 use another hosted Responses API instead; with --self-check, the
+                 stand-in takes its place
 """
 
 import argparse
-import getpass
 import hashlib
 import json
 import os
@@ -38,22 +40,23 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from bench_skel import run_stage
 from probe_agent_profile import asks_for_summary, encode, fixture_env
 from qualify_skel_deepseek import (
-    ENDPOINT,
-    KEY_NAME,
-    MODEL,
-    WINDOW,
-    listing,
+    DEEPSEEK,
+    add_target_arguments,
+    key_for_run,
     meter_facts,
+    print_responses,
     profile,
     reading,
+    target_of,
     usage_sequence,
 )
 from qualify_skel_deepseek import run as run_repair
-from qualify_skel_device import calls_in, context, sha
+from qualify_skel_device import context, sha
 from verify_skel import require, snapshot
 
 HERE = Path(__file__).resolve().parent
@@ -271,18 +274,31 @@ def run(
     trace=None,
     size=None,
     fallback=False,
+    target=DEEPSEEK,
 ):
     try:
         survey_and_resume(
-            binary, root, key, effort, trigger, fixture, trace, size or {}, fallback
+            binary,
+            root,
+            key,
+            effort,
+            trigger,
+            fixture,
+            trace,
+            size or {},
+            fallback,
+            target,
         )
     finally:
-        if trace is not None and trace.exists():
-            check_trace(trace, key)
+        try:
+            if trace is not None and trace.exists():
+                check_trace(trace, key)
+        finally:
+            print_responses(root / "home", key, target)
 
 
 def survey_and_resume(
-    binary, root, key, effort, trigger, fixture, trace, size, fallback
+    binary, root, key, effort, trigger, fixture, trace, size, fallback, target
 ):
     sections = size.get("sections", survey.SECTIONS)
     lines = size.get("lines", survey.LINES)
@@ -301,7 +317,7 @@ def survey_and_resume(
             HTTPS_PROXY=f"http://127.0.0.1:{fixture.server_port}",
             CODEX_CA_CERTIFICATE=str(fixture.ca),
         )
-    env[KEY_NAME] = key
+    env[target.key_name] = key
     # With the setting off there is no tool, no meter and no cue, and the
     # fallback alone keeps the survey inside the window.
     settings = window(trigger) + profile(
@@ -313,6 +329,7 @@ def survey_and_resume(
         skel_tools=True,
         skel_prompt=True,
         skel_checkpoint=not fallback,
+        target=target,
     )
     (home / "trial.config.toml").write_text(settings)
     (home / "config.toml").write_text("")
@@ -321,8 +338,8 @@ def survey_and_resume(
             {
                 "live": fixture is None,
                 "task": "survey",
-                "endpoint": ENDPOINT + "/responses",
-                "model": MODEL,
+                "endpoint": target.base_url + "/responses",
+                "model": target.model,
                 "reasoning_effort": effort,
                 "skel_tools": True,
                 "skel_prompt": True,
@@ -359,8 +376,8 @@ def survey_and_resume(
         records = [json.loads(line) for line in history.splitlines()]
         route = records[0]["payload"]["route"]
         require(
-            route["base_url"] == ENDPOINT
-            and route["model"] == MODEL
+            route["base_url"] == target.base_url
+            and route["model"] == target.model
             and route["wire_api"] == "responses",
             stage,
             "unexpected route",
@@ -575,11 +592,11 @@ def scripted(server, request, index):
     return shell(f"section {number + 1} --key {key}")
 
 
-def stand_in():
+def stand_in(target=DEEPSEEK):
     from verify_skel_chat import ChatFixture
 
     class Scripted(ChatFixture):
-        host = "api.deepseek.com"
+        host = target.host
 
         def do_GET(self):
             self.send_error(404)
@@ -731,7 +748,18 @@ def check_resumed_view(requests):
     )
 
 
-def self_check(binary):
+def check_requests(server, target):
+    """Every request asked the chosen endpoint for the chosen model."""
+    path = urlsplit(target.base_url).path + "/responses"
+    require(
+        {(a[0], a[1]) for a in server.attempts if a[0] != "CONNECT"} == {("POST", path)}
+        and {r["model"] for r in server.requests} == {target.model},
+        "self-check",
+        "a request asked another address or model",
+    )
+
+
+def self_check(binary, target=DEEPSEEK):
     report = {"self_check": "passed", "tool": check_tool(), "stand_in": bool(binary)}
     if binary:
         from verify_agent_routes import listener
@@ -742,9 +770,12 @@ def self_check(binary):
             "never": "the fallback ran before any checkpoint",
             "stops": "the turn ended at section",
         }
-        with tempfile.TemporaryDirectory() as certs, listener(stand_in()) as server:
+        with (
+            tempfile.TemporaryDirectory() as certs,
+            listener(stand_in(target)) as server,
+        ):
             server.hosted = True
-            server.tls = fixture_tls(Path(certs), host="api.deepseek.com")
+            server.tls = fixture_tls(Path(certs), host=target.host)
             server.ca = Path(certs) / "ca.pem"
             for case, error in expected.items():
                 server.case, server.requests, server.attempts = case, [], []
@@ -758,6 +789,7 @@ def self_check(binary):
                             "high",
                             SELF_CHECK_TRIGGER,
                             server,
+                            target=target,
                         )
                     except RuntimeError as failed:
                         outcome = str(failed)
@@ -768,6 +800,7 @@ def self_check(binary):
                     "self-check",
                     f"{case}: {outcome}",
                 )
+                check_requests(server, target)
                 report[case] = outcome or "passed"
                 if case == "checkpoint":
                     check_kept_reasoning(server.requests[-1]["input"])
@@ -784,7 +817,9 @@ def self_check(binary):
                     SELF_CHECK_TRIGGER,
                     server,
                     fallback=True,
+                    target=target,
                 )
+            check_requests(server, target)
             require(
                 not any("checkpoint" in str(r["tools"]) for r in server.requests),
                 "self-check",
@@ -806,15 +841,14 @@ def main():
         action="store_true",
         help="offline: check the tool and the harness",
     )
-    mode.add_argument(
-        "--live", action="store_true", help="allow billable DeepSeek API usage"
-    )
+    mode.add_argument("--live", action="store_true", help="allow billable API usage")
     parser.add_argument(
         "--binary",
         type=Path,
         action="append",
         help="the Skel build to check. Repeat it, with a --note each, to compare builds",
     )
+    add_target_arguments(parser)
     parser.add_argument("--reasoning-effort", choices=("high", "low"), default="high")
     parser.add_argument(
         "--trigger", type=int, default=TRIGGER, help="the fallback's trigger, in tokens"
@@ -850,6 +884,7 @@ def main():
     )
     args = parser.parse_args()
     os.umask(0o077)
+    target = target_of(args)
     if args.stage_timeout:
         global STAGE_TIMEOUT
         STAGE_TIMEOUT = args.stage_timeout
@@ -860,26 +895,13 @@ def main():
     binary = binaries[0] if binaries else None
     if args.self_check:
         try:
-            self_check(binary)
+            self_check(binary, target)
         except RuntimeError as error:
             sys.exit(f"self-check: {error}")
         return
     if not binary:
         parser.error("--live requires --binary")
-    key = os.environ.get(KEY_NAME, "").strip()
-    if not key and sys.stdin.isatty():
-        key = getpass.getpass("DeepSeek API key for this run (hidden): ").strip()
-    if not key:
-        parser.error(f"missing {KEY_NAME}, no request sent")
-    try:
-        model = listing(key)
-    except Exception as error:  # Never echo the response, which may hold the key.
-        sys.exit(f"model listing failed ({type(error).__name__}), no request sent")
-    print(json.dumps({"model_listing": model}), flush=True)
-    if model["context_window"] != WINDOW:
-        sys.exit(
-            f"DeepSeek now reports a {model['context_window']}-token window, not {WINDOW}"
-        )
+    key = key_for_run(parser, target)
     failures = []
     for build, binary in enumerate(binaries):
         note = notes[build] if notes else None
@@ -911,6 +933,7 @@ def main():
                         trace=trace,
                         size=REAL_SIZE if real_size else None,
                         fallback=args.fallback,
+                        target=target,
                     )
             except subprocess.TimeoutExpired:
                 failures.append(f"{label} {number}: survey timed out")
@@ -932,6 +955,7 @@ def main():
                     skel_tools=True,
                     skel_prompt=True,
                     skel_checkpoint=True,
+                    target=target,
                 )
         except subprocess.TimeoutExpired:
             failures.append("repair timed out")

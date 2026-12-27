@@ -18,10 +18,11 @@ reported apart from the verdict on the work.
   --self-check   check the fixture and hidden check with reference fixes, offline;
                  with --binary, also check that the stale patch fails and a fresh one applies
   --live         run the task on DeepSeek, which costs money
+  --base-url, --model, --key-env
+                 run it on another hosted Responses API instead
 """
 
 import argparse
-import getpass
 import json
 import os
 import secrets
@@ -33,7 +34,13 @@ from pathlib import Path
 
 from bench_skel import run_stage
 from probe_agent_profile import fixture_env
-from qualify_skel_deepseek import ENDPOINT, KEY_NAME, MODEL, WINDOW, listing, profile
+from qualify_skel_deepseek import (
+    add_target_arguments,
+    key_for_run,
+    print_responses,
+    profile,
+    target_of,
+)
 from qualify_skel_device import calls_in, context, sha
 from verify_skel import require, snapshot
 
@@ -282,7 +289,14 @@ def turn(binary, cwd, env, thread, prompt):
     return result, round(result.elapsed, 2)
 
 
-def live(binary, root, key, effort):
+def live(binary, root, key, effort, target):
+    try:
+        return run_stages(binary, root, key, effort, target)
+    finally:
+        print_responses(root / "home", key, target)
+
+
+def run_stages(binary, root, key, effort, target):
     env = fixture_env(root)
     env["PATH"] = f"{Path(sys.executable).parent}:/usr/bin:/bin"
     # Model-editable fixture code runs outside Skel's sandbox in check_work(),
@@ -293,9 +307,16 @@ def live(binary, root, key, effort):
     home = root / "home"
     for name in ("NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY"):
         env.pop(name)
-    env[KEY_NAME] = key
+    env[target.key_name] = key
     settings = profile(
-        True, None, cwd, effort, False, skel_tools=True, skel_prompt=True
+        True,
+        None,
+        cwd,
+        effort,
+        False,
+        skel_tools=True,
+        skel_prompt=True,
+        target=target,
     )
     (home / "trial.config.toml").write_text(settings)
     (home / "config.toml").write_text("")
@@ -304,8 +325,8 @@ def live(binary, root, key, effort):
             {
                 "live": True,
                 "task": "ledger",
-                "endpoint": ENDPOINT + "/responses",
-                "model": MODEL,
+                "endpoint": target.base_url + "/responses",
+                "model": target.model,
                 "reasoning_effort": effort,
                 "skel_tools": True,
                 "skel_prompt": True,
@@ -377,8 +398,8 @@ def live(binary, root, key, effort):
         records = [json.loads(line) for line in history.splitlines()]
         route = records[0]["payload"]["route"]
         require(
-            route["base_url"] == ENDPOINT
-            and route["model"] == MODEL
+            route["base_url"] == target.base_url
+            and route["model"] == target.model
             and route["wire_api"] == "responses",
             stage,
             "unexpected route",
@@ -510,10 +531,9 @@ def main():
         action="store_true",
         help="offline: check the fixture and hidden check",
     )
-    mode.add_argument(
-        "--live", action="store_true", help="allow billable DeepSeek API usage"
-    )
+    mode.add_argument("--live", action="store_true", help="allow billable API usage")
     parser.add_argument("--binary", type=Path)
+    add_target_arguments(parser)
     parser.add_argument("--reasoning-effort", choices=("high", "low"), default="high")
     args = parser.parse_args()
     if args.self_check:
@@ -526,23 +546,13 @@ def main():
         parser.error("--live requires --binary")
     binary = args.binary.resolve(strict=True)
     os.umask(0o077)
-    key = os.environ.get(KEY_NAME, "").strip()
-    if not key and sys.stdin.isatty():
-        key = getpass.getpass("DeepSeek API key for this run (hidden): ").strip()
-    if not key:
-        parser.error(f"missing {KEY_NAME}, no request sent")
-    try:
-        model = listing(key)
-    except Exception as error:  # Never echo the response, which may hold the key.
-        sys.exit(f"model listing failed ({type(error).__name__}), no request sent")
-    print(json.dumps({"model_listing": model}), flush=True)
-    if model["context_window"] != WINDOW:
-        sys.exit(
-            f"DeepSeek now reports a {model['context_window']}-token window, not {WINDOW}"
-        )
+    target = target_of(args)
+    key = key_for_run(parser, target)
     try:
         with tempfile.TemporaryDirectory() as tmp:
-            exercised = live(binary, Path(tmp).resolve(), key, args.reasoning_effort)
+            exercised = live(
+                binary, Path(tmp).resolve(), key, args.reasoning_effort, target
+            )
     except subprocess.TimeoutExpired:
         sys.exit("stage timed out")
     except RuntimeError as error:
