@@ -361,6 +361,28 @@ fn is_checkpoint_call(item: &ResponseItem) -> bool {
     )
 }
 
+/// Whether the item at `position` is the result of an accepted `checkpoint`
+/// call. A command can print the same words, so the call must be one.
+pub(crate) fn is_accepted_checkpoint(items: &[ResponseItemEnvelope], position: usize) -> bool {
+    let ResponseItem::FunctionCallOutput {
+        call_id: Some(id),
+        output,
+        ..
+    } = &items[position].item
+    else {
+        return false;
+    };
+    matches!(&output.body, FunctionCallOutputBody::Text(text) if text.starts_with(ACCEPTED_PREFIX))
+        && items[..position]
+            .iter()
+            .rev()
+            .map(|envelope| &envelope.item)
+            .find(
+                |item| matches!(item, ResponseItem::FunctionCall { call_id, .. } if call_id == id),
+            )
+            .is_some_and(is_checkpoint_call)
+}
+
 /// Whether the journaled step at the positions `group` ran nothing: a
 /// `checkpoint` call that was not accepted, a call or a group that was refused,
 /// or calls that a message or an interrupt kept from starting. Decided from

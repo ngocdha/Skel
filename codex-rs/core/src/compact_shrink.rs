@@ -22,6 +22,7 @@ use codex_utils_output_truncation::approx_token_count;
 use codex_utils_output_truncation::recut_lines_head_tail;
 use tracing::warn;
 
+use crate::checkpoint::is_accepted_checkpoint;
 use crate::checkpoint::strip_meter;
 use crate::compact::idle_step_work;
 use crate::context::BaseInstructionsFragment;
@@ -224,7 +225,10 @@ fn body_bytes(body: &FunctionCallOutputBody) -> usize {
 /// Replace older tool results with a one-line note, oldest first, until the
 /// view is under the mark. Each masked result keeps its call, its call ID and
 /// its journal tags, so the resume rules still hold. Results of the newest
-/// group and results retained across windows are left alone. Without
+/// group and results retained across windows are left alone. So are notes from
+/// an earlier pass, which state the size of the original, and the result of an
+/// accepted `checkpoint` call, which says that its summary replaced the
+/// conversation and by which the call is known to have done something. Without
 /// `keep_work` the newest group is the latest step alone, even if it did
 /// nothing. Returns the number of results masked.
 pub(crate) fn mask_older_results(
@@ -246,6 +250,8 @@ pub(crate) fn mask_older_results(
             is_tool_result(&envelope.item)
                 && !envelope.is_always_retained()
                 && !newest.contains(pos)
+                && !is_masked_note(&envelope.item)
+                && !is_accepted_checkpoint(items, *pos)
         })
         .map(|(pos, _)| pos)
         .collect();
