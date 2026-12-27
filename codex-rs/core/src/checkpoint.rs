@@ -32,8 +32,10 @@ use tokio_util::sync::CancellationToken;
 use tracing::info;
 use tracing::warn;
 
+use crate::compact::assemble_compaction_history;
 use crate::compact::build_checkpoint_history;
-use crate::compact::build_compaction_replacement_history;
+use crate::compact::render_compaction_context;
+use crate::compact_extras::Extras;
 use crate::compact_shrink::ShrinkLimits;
 use crate::compact_shrink::estimate_view;
 use crate::context::world_state::WorldStateSnapshot;
@@ -56,6 +58,12 @@ const ACCEPTED_PREFIX: &str = "checkpoint accepted:";
 /// What an accepted call's result says before its reading.
 const ACCEPTED: &str = "checkpoint accepted: your summary in this call replaces the earlier \
                         conversation; continue from its next step.";
+
+/// The whole result of an accepted call that a later view keeps. Its reading is
+/// stale by then, and the next step it points to may be too.
+const OLDER_ACCEPTED: &str = "checkpoint accepted: an older record, kept as written. Later records \
+                              and later user messages override it; its open items, running \
+                              commands and next step may be out of date.";
 
 /// The same for a call that named `from_step`.
 fn accepted_from(number: u32) -> String {
@@ -83,6 +91,10 @@ pub(crate) const STANDALONE: &str = "checkpoint must be the only call in its ste
                                      this group ran. Resend the other calls first, then call \
                                      checkpoint alone.";
 
+/// Why a call is rejected whose view would hold as much as the history does.
+pub(crate) const NOTHING_OLDER: &str =
+    "nothing older than the last two steps exists to replace. Continue the task.";
+
 /// Ends a rejection the model cannot fix by calling again.
 const DO_NOT_RETRY: &str =
     "Do not call checkpoint again in this task. Skel compacts on its own at the limit.";
@@ -100,7 +112,7 @@ pub(crate) fn trigger(step: &StepContext) -> Option<i64> {
 }
 
 /// Whether steps are numbered and `checkpoint` takes `from_step`.
-fn numbers_steps(step: &StepContext) -> bool {
+pub(crate) fn numbers_steps(step: &StepContext) -> bool {
     let features = &step.turn.config.features;
     features.enabled(Feature::SkelCheckpoint) && features.enabled(Feature::SkelFromStep)
 }
@@ -361,6 +373,42 @@ fn is_checkpoint_call(item: &ResponseItem) -> bool {
     )
 }
 
+/// Whether the item at `position` is the result of an accepted `checkpoint`
+/// call. A command can print the same words, so the call must be one.
+pub(crate) fn is_accepted_checkpoint(items: &[ResponseItemEnvelope], position: usize) -> bool {
+    let ResponseItem::FunctionCallOutput {
+        call_id: Some(id),
+        output,
+        ..
+    } = &items[position].item
+    else {
+        return false;
+    };
+    matches!(&output.body, FunctionCallOutputBody::Text(text) if text.starts_with(ACCEPTED_PREFIX))
+        && items[..position]
+            .iter()
+            .rev()
+            .map(|envelope| &envelope.item)
+            .find(
+                |item| matches!(item, ResponseItem::FunctionCall { call_id, .. } if call_id == id),
+            )
+            .is_some_and(is_checkpoint_call)
+}
+
+/// Whether the journaled step at the positions `group` is an accepted
+/// `checkpoint` call, and so holds an earlier summary.
+pub(crate) fn is_accepted_step(items: &[ResponseItemEnvelope], group: &[usize]) -> bool {
+    matches!(group, [_, result] if is_accepted_checkpoint(items, *result))
+}
+
+/// Say on the result of an accepted `checkpoint` call that its summary is an
+/// older record. The call itself, which holds the summary, cannot change.
+pub(crate) fn mark_older_checkpoint(item: &mut ResponseItem) {
+    if let ResponseItem::FunctionCallOutput { output, .. } = item {
+        output.body = FunctionCallOutputBody::Text(OLDER_ACCEPTED.to_string());
+    }
+}
+
 /// Whether the journaled step at the positions `group` ran nothing: a
 /// `checkpoint` call that was not accepted, a call or a group that was refused,
 /// or calls that a message or an interrupt kept from starting. Decided from
@@ -411,10 +459,97 @@ pub(crate) fn step_did_nothing(items: &[ResponseItemEnvelope], group: &[usize]) 
 /// A result without the meter's line, which the last one of a step ends with.
 fn without_meter(text: &str) -> &str {
     match text.rsplit_once('\n') {
-        Some((result, line)) if line.starts_with("context: ") && line.contains(" tokens (") => {
-            result
-        }
+        Some((result, line)) if is_meter_line(line) => result,
         _ => text,
+    }
+}
+
+/// Whether `line` looks like a meter's, whatever its trigger. A resumed step is
+/// told by this: the trigger its line was written against may have changed.
+fn is_meter_line(line: &str) -> bool {
+    line.starts_with("context: ") && line.contains(" tokens (")
+}
+
+/// Whether `line` is exactly what the meter writes against `trigger`. Output
+/// that only looks like a reading is not Skel's to remove.
+fn is_meter_line_of(line: &str, trigger: i64) -> bool {
+    let reading = || {
+        let (used, rest) = line.strip_prefix("context: ")?.split_once(" of ")?;
+        let used = used.replace(',', "").parse().ok()?;
+        let step = rest.split_once("%), step ").and_then(|(_, step)| {
+            let digits = step.find(|c: char| !c.is_ascii_digit());
+            step[..digits.unwrap_or(step.len())].parse().ok()
+        });
+        Some((used, step))
+    };
+    reading().is_some_and(|(used, step)| {
+        line == meter_line(used, trigger, step) || line == meter_line_with_cue(used, trigger, step)
+    })
+}
+
+/// The trigger in the readings a view keeps, if they are only stale once a
+/// compaction has shrunk the request. A thread without a meter has none, and
+/// under `skel_from_step` the line carries the number a later call can name.
+pub(crate) fn stale_meter_trigger(step: &StepContext) -> Option<i64> {
+    trigger(step).filter(|_| !numbers_steps(step))
+}
+
+/// Take back the meter's line from the steps of `view` that a fallback keeps.
+/// Its reading, and its cue to call `checkpoint`, are false in a view that has
+/// just shrunk. Only results from position `start` on are changed, and of each
+/// step only the last, the one [`append_meter`] writes on.
+pub(crate) fn strip_stale_meters(view: &mut [ResponseItemEnvelope], start: usize, trigger: i64) {
+    let last: Vec<usize> = ToolJournalEntry::groups_newest_first(view)
+        .filter_map(|group| {
+            group
+                .into_iter()
+                .rfind(|&pos| is_tool_result(&view[pos].item))
+        })
+        .take_while(|&pos| pos >= start)
+        .collect();
+    for pos in last {
+        strip_meter(&mut view[pos].item, trigger);
+    }
+}
+
+/// Take back the line that [`with_trailing_line`] added to a tool result, if
+/// it is the meter's against `trigger`.
+///
+/// A command can print such a line itself. Once the meter's own is gone the
+/// printed one is last, and the next pass must not take it for the meter's, so
+/// it is then left with a line end after it.
+fn strip_meter(item: &mut ResponseItem, trigger: i64) {
+    let (ResponseItem::FunctionCallOutput { output, .. }
+    | ResponseItem::CustomToolCallOutput { output, .. }) = item
+    else {
+        return;
+    };
+    let protect = |text: &mut String| {
+        if is_meter_line(text.rsplit('\n').next().unwrap_or_default()) {
+            text.push('\n');
+        }
+    };
+    match &mut output.body {
+        FunctionCallOutputBody::Text(text) => {
+            // On an empty result the line is the whole text.
+            let (kept, line) = text.rsplit_once('\n').unwrap_or(("", text));
+            if is_meter_line_of(line, trigger) {
+                text.truncate(kept.len());
+                protect(text);
+            }
+        }
+        FunctionCallOutputBody::ContentItems(parts) => {
+            if matches!(parts.last(), Some(FunctionCallOutputContentItem::InputText { text })
+                if is_meter_line_of(text, trigger))
+            {
+                parts.pop();
+                if let Some(FunctionCallOutputContentItem::InputText { text }) = parts.last_mut()
+                    && !text.contains('\n')
+                {
+                    protect(text);
+                }
+            }
+        }
     }
 }
 
@@ -435,10 +570,10 @@ fn start_of_step(expected: &[ResponseItemEnvelope], number: u32) -> Option<usize
     Some(start)
 }
 
-/// How many items a checkpoint over `expected` could replace from `start` on
-/// that are older than what its view keeps whole: its own step, the step
-/// before it, and the text or reasoning sent with the older of the two.
-fn older_replaceable(expected: &[ResponseItemEnvelope], start: usize) -> CodexResult<usize> {
+/// The items a checkpoint over `expected` could replace from `start` on that
+/// are older than what its view keeps whole: its own step, the step before it,
+/// and the text or reasoning sent with the older of the two.
+fn older_replaceable(expected: &[ResponseItemEnvelope], start: usize) -> CodexResult<Vec<usize>> {
     let journal = |reason: &'static str| {
         CodexErr::Fatal(format!("cannot safely compact tool journal: {reason}"))
     };
@@ -452,12 +587,38 @@ fn older_replaceable(expected: &[ResponseItemEnvelope], start: usize) -> CodexRe
     while first > 0 && is_step_preamble(&expected[first - 1].item) {
         first -= 1;
     }
-    Ok(expected[start.min(first)..first]
-        .iter()
+    Ok((start.min(first)..first)
+        .filter(|&position| is_replaceable(&expected[position].item))
         // The summary of what came before a named step stays with it.
-        .filter(|envelope| is_replaceable(&envelope.item))
-        .filter(|envelope| start == 0 || !crate::compact::is_summary_item(&envelope.item))
-        .count())
+        .filter(|&position| {
+            start == 0 || !crate::compact::is_summary_item(&expected[position].item)
+        })
+        .collect())
+}
+
+/// How many tokens the server counts for the current history beyond Skel's
+/// estimate of it: dense text, and what the estimate leaves out, such as the
+/// tool declarations. How much of it a smaller view would still carry is not
+/// known, so a view with extras is charged all of it.
+pub(crate) fn uncounted(reported: i64, estimate: i64) -> i64 {
+    reported.saturating_sub(estimate).max(0)
+}
+
+/// Whether a checkpoint's view of `used` tokens has room for its extras. The
+/// next cue follows the server's count, so by that count too the view must be
+/// under the mark. Otherwise the extras would bring that cue closer.
+pub(crate) fn extras_fit(used: i64, gap: i64, mark: i64) -> bool {
+    used.saturating_add(gap) <= mark
+}
+
+/// A checkpoint's view with the call's own result in place.
+struct MeasuredView {
+    view: Vec<ResponseItemEnvelope>,
+    /// Where the call's result sits in `view`.
+    result_index: usize,
+    result: ResponseItemEnvelope,
+    /// The reading that `result` states, which is the size of `view`.
+    used: i64,
 }
 
 fn result_item(call_id: &str, payload: &ToolPayload, text: String) -> ResponseItem {
@@ -581,16 +742,17 @@ async fn build_and_check(
             }
         },
     };
-    let kept = build_checkpoint_history(&history, &expected, start)?;
+    let kept = build_checkpoint_history(&history, &expected, start, /*extras*/ None)?;
     let replaceable =
         |items: &[ResponseItemEnvelope]| items.iter().filter(|e| is_replaceable(&e.item)).count();
+    let kept: Vec<_> = kept.into_values().collect();
     // The view always drops the text and reasoning sent with its own two
     // steps, and any attempt that did nothing. Those alone are not a reason
     // to replace the history.
-    if older_replaceable(&expected, start)? == 0 || replaceable(&kept) >= replaceable(&expected) {
+    let older = older_replaceable(&expected, start)?;
+    if older.is_empty() || replaceable(&kept) >= replaceable(&expected) {
         return Ok(rejected(match from_step {
-            None => "nothing older than the last two steps exists to replace. Continue the task."
-                .to_string(),
+            None => NOTHING_OLDER.to_string(),
             Some(named) => format!(
                 "nothing from step {named} on is older than the last two steps, which stay. \
                  Name an earlier step, or continue the task."
@@ -598,14 +760,17 @@ async fn build_and_check(
         }));
     }
 
-    let (mut view, world_state_baseline, reference_context_item) = if start == 0 {
+    let (rendered, world_state_baseline, reference_context_item) = if start == 0 {
         // Render the instructions again from the current state, as compaction does.
         let world_state = sess
             .build_world_state_for_step(step, /*new_window*/ true)
             .await?;
-        let (view, baseline) =
-            build_compaction_replacement_history(sess, step, &world_state, kept).await;
-        (view, baseline, step.to_turn_context_item())
+        let (prefix, context, baseline) = render_compaction_context(sess, step, &world_state).await;
+        (
+            Some((prefix, context)),
+            baseline,
+            step.to_turn_context_item(),
+        )
     } else {
         // The kept steps come after the instructions as they were recorded.
         // Rendering them again would change the start of the request, which
@@ -619,35 +784,86 @@ async fn build_and_check(
         let reference = history
             .reference_context_item()
             .unwrap_or_else(|| step.to_turn_context_item());
-        (kept, baseline, reference)
-    };
-    let Some(result_index) = view.iter().rposition(|envelope| {
-        envelope
-            .metadata
-            .as_ref()
-            .is_some_and(|metadata| metadata.tool_journal == outcome_entry)
-    }) else {
-        return Err(CodexErr::Fatal(
-            "checkpoint view lost the call's own result".to_string(),
-        ));
+        (None, baseline, reference)
     };
 
-    // Measure the view with the meter's own count, this line included.
     let base_instructions = sess.get_base_instructions().await;
     let audio = &history.file_audio_durations;
-    let rest = estimate_view(&view, &base_instructions, audio).saturating_sub(
-        estimate_item_token_count_with_audio(&view[result_index].item, audio),
-    );
     let accepted = from_step.map_or_else(|| ACCEPTED.to_string(), accepted_from);
-    let (used, item) = settle(rest, audio, |used| {
-        result_item(
-            call_id,
-            payload,
-            format!("{accepted} {}", meter_line(used, trigger, number)),
-        )
-    });
-    let result = tagged(item)?;
-    view[result_index] = result.clone();
+    let measure = |kept: Vec<ResponseItemEnvelope>| -> CodexResult<MeasuredView> {
+        let mut view = match &rendered {
+            Some((prefix, context)) => {
+                assemble_compaction_history(kept, prefix.clone(), context.clone())
+            }
+            None => kept,
+        };
+        let Some(result_index) = view.iter().rposition(|envelope| {
+            envelope
+                .metadata
+                .as_ref()
+                .is_some_and(|metadata| metadata.tool_journal == outcome_entry)
+        }) else {
+            return Err(CodexErr::Fatal(
+                "checkpoint view lost the call's own result".to_string(),
+            ));
+        };
+        // Measure the view with the meter's own count, this line included.
+        let rest = estimate_view(&view, &base_instructions, audio).saturating_sub(
+            estimate_item_token_count_with_audio(&view[result_index].item, audio),
+        );
+        let (used, item) = settle(rest, audio, |used| {
+            result_item(
+                call_id,
+                payload,
+                format!("{accepted} {}", meter_line(used, trigger, number)),
+            )
+        });
+        let result = tagged(item)?;
+        view[result_index] = result.clone();
+        Ok(MeasuredView {
+            view,
+            result_index,
+            result,
+            used,
+        })
+    };
+    // A view that holds every extra is used if it passes every check. Otherwise
+    // the call is judged as if there were none.
+    let before = estimate_view(&expected, &base_instructions, audio);
+    let gap = uncounted(
+        sess.get_total_token_usage().await,
+        estimate_view(items, &base_instructions, audio),
+    );
+    let with_extras = (start == 0 && !numbers_steps(step))
+        .then(|| build_checkpoint_history(&history, &expected, start, Some(Extras::new(trigger))))
+        .and_then(Result::ok)
+        .and_then(|kept| {
+            let replaces = older.iter().any(|position| !kept.contains_key(position));
+            Some((measure(kept.into_values().collect()).ok()?, replaces))
+        })
+        .filter(|(measured, _)| {
+            extras_fit(measured.used, gap, limits.mark)
+                && ToolJournalScan::check_replacement(&expected, &measured.view).is_ok()
+        });
+    // All that is older are the summaries that this view keeps. A call right
+    // after another would otherwise be accepted for dropping them.
+    if let Some((_, /*replaces*/ false)) = with_extras {
+        return Ok(rejected(NOTHING_OLDER));
+    }
+    let with_extras = with_extras
+        .map(|(measured, _)| measured)
+        // In a history that is itself under the mark the call can free less than
+        // the marks on the older records add. That is no reason to drop them.
+        .filter(|measured| measured.used < before || before <= limits.mark);
+    let MeasuredView {
+        view,
+        result_index,
+        result,
+        used,
+    } = match with_extras {
+        Some(measured) => measured,
+        None => measure(kept)?,
+    };
     if let Some(last) = expected.last_mut() {
         *last = result.clone();
     }

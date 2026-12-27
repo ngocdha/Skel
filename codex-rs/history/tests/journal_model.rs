@@ -27,6 +27,11 @@
 //! - An interrupt has no action of its own. Calls that have not started are
 //!   answered as aborted, and a turn that ends before the install leaves what a
 //!   crash and a resume leave.
+//! - Extras, which a view holds only if there is room, are a choice of the
+//!   action that builds it, since there are no sizes. With them a view also
+//!   keeps every earlier accepted checkpoint, and a fallback the work before a
+//!   latest step that did nothing. Without them it holds what the ordinary
+//!   rules keep. Core's compaction tests cover the choice.
 //! - Damaged and retried lines are left to the thread store's own tests, and
 //!   masked results to Core's compaction tests.
 //!
@@ -122,6 +127,7 @@ const FROM_INSTALLED: &str = "a checkpoint from a named step is installed";
 const KEPT_STEPS: &str = "a checkpoint from a step keeps earlier steps";
 const STACKED: &str = "a checkpoint from a step is installed over an earlier checkpoint";
 const WRITE_AHEAD: &str = "a call runs only when every journal record before it is durable";
+const KEPT_SUMMARIES: &str = "a view keeps an earlier checkpoint besides the ordinary steps";
 const UNKNOWN_STEP: &str = "a checkpoint that names a step no longer there is rejected";
 
 /// The calls of one model step. A task is one side effect the model wants done
@@ -297,6 +303,7 @@ enum Record {
         checkpoint: bool,
         /// The step a checkpoint named, if it named one.
         from: Option<u8>,
+        extras: bool,
     },
 }
 
@@ -376,13 +383,36 @@ fn did_nothing(item: &Item) -> bool {
     )
 }
 
+/// Whether the step at the positions `group` did nothing.
+fn nothing_ran(items: &[Item], group: &[usize]) -> bool {
+    let mut results = group
+        .iter()
+        .map(|&position| &items[position])
+        .filter(|item| matches!(item, Item::Result { .. }));
+    results.all(did_nothing)
+}
+
+/// Whether an item is the result of an accepted `checkpoint`.
+fn is_accepted(item: &Item) -> bool {
+    matches!(
+        item,
+        Item::Result {
+            output: Output::Accepted | Output::AcceptedRewritten,
+            ..
+        }
+    )
+}
+
 /// The positions of the last `steps` whole steps. A checkpoint keeps two: its
 /// own, and the newest before it that did something, so that a second attempt
-/// after a rejection still keeps the work its summary describes.
+/// after a rejection still keeps the work its summary describes. A fallback
+/// keeps one, and with extras the same two when the latest step did nothing.
+/// With `extras`, every accepted checkpoint before the latest step stays too.
 fn kept_positions(
     items: &[Item],
     steps: usize,
     pass_over: bool,
+    extras: bool,
 ) -> Result<BTreeSet<usize>, &'static str> {
     let history = envelopes(items);
     let mut keep = BTreeSet::new();
@@ -390,17 +420,18 @@ fn kept_positions(
         keep.extend(ToolJournalEntry::latest_group(&history)?);
     }
     if steps > 1 {
-        let nothing_ran = |group: &[usize]| {
-            let mut results = group
-                .iter()
-                .map(|&position| &items[position])
-                .filter(|item| matches!(item, Item::Result { .. }));
-            pass_over && results.all(did_nothing)
-        };
         keep.extend(ToolJournalEntry::group_before_latest_skipping(
             &history,
-            nothing_ran,
+            |group| pass_over && nothing_ran(items, group),
         )?);
+    }
+    if extras {
+        keep.extend(
+            ToolJournalEntry::groups_newest_first(&history)
+                .skip(1)
+                .filter(|group| group.iter().any(|&position| is_accepted(&items[position])))
+                .flatten(),
+        );
     }
     Ok(keep)
 }
@@ -412,8 +443,9 @@ fn retained(
     start: usize,
     steps: usize,
     pass_over: bool,
+    extras: bool,
 ) -> Result<Vec<Item>, &'static str> {
-    let keep = kept_positions(items, steps, pass_over)?;
+    let keep = kept_positions(items, steps, pass_over, extras)?;
     Ok(items
         .iter()
         .enumerate()
@@ -428,7 +460,7 @@ fn retained(
 /// something the model wrote or a tool returned before the steps it keeps. A
 /// step that did nothing between the two kept steps does not count.
 fn replaces_something(items: &[Item], start: usize, pass_over: bool) -> Result<bool, &'static str> {
-    let first = kept_positions(items, 2, pass_over)?
+    let first = kept_positions(items, 2, pass_over, /*extras*/ false)?
         .first()
         .copied()
         .unwrap_or(0);
@@ -469,20 +501,30 @@ fn all_steps(items: &[Item]) -> Vec<Item> {
 /// the journal, so that the journal's own lookup is checked against it. Every
 /// view keeps the newest step. A checkpoint also keeps the newest step before
 /// it that did something, and one that named a step keeps every step before
-/// that one.
-fn steps_to_keep(items: &[Item], checkpoint: bool, from: Option<u8>) -> Vec<Item> {
+/// that one. With extras a fallback keeps that step if the newest did nothing,
+/// and every view keeps the accepted checkpoints before the newest step.
+fn steps_to_keep(items: &[Item], checkpoint: bool, from: Option<u8>, extras: bool) -> Vec<Item> {
     let start = from.and_then(|number| start_of(items, number)).unwrap_or(0);
     let ids: BTreeSet<_> = items.iter().filter_map(step_id).collect();
     let of = |id: u8| items.iter().filter(move |item| step_id(item) == Some(id));
     let mut newest = ids.into_iter().rev();
-    let mut keep: BTreeSet<_> = newest.next().into_iter().collect();
-    if checkpoint {
-        let did_something = |id: &u8| {
-            !of(*id)
-                .filter(|item| matches!(item, Item::Result { .. }))
-                .all(did_nothing)
-        };
+    let did_something = |id: &u8| {
+        !of(*id)
+            .filter(|item| matches!(item, Item::Result { .. }))
+            .all(did_nothing)
+    };
+    let latest = newest.next();
+    let mut keep: BTreeSet<_> = latest.into_iter().collect();
+    if checkpoint || (extras && !latest.as_ref().is_some_and(did_something)) {
         keep.extend(newest.find(did_something));
+    }
+    if extras {
+        keep.extend(
+            items
+                .iter()
+                .filter(|item| is_accepted(item))
+                .filter_map(step_id),
+        );
     }
     items
         .iter()
@@ -528,6 +570,7 @@ struct Candidate {
     view: Vec<Item>,
     /// The step the call named, if it named one.
     from: Option<u8>,
+    extras: bool,
     built_at: usize,
     result: Item,
     /// Set by the actions that make the candidate stale, and never read by the
@@ -592,8 +635,11 @@ enum Action {
     Begin(Request),
     /// The pending journal append is synced, with everything before it.
     Sync,
-    /// Run the next call. Its side effect happens here.
-    Run,
+    /// Run the next call. Its side effect happens here. A `checkpoint` builds its
+    /// view, with extras or without.
+    Run {
+        extras: bool,
+    },
     /// Append the result of the call that ran.
     RecordResult {
         rewritten: bool,
@@ -601,7 +647,9 @@ enum Action {
     /// Close the step, then install or drop its candidate.
     Finish,
     UserMessage,
-    Fallback,
+    Fallback {
+        extras: bool,
+    },
     /// The process dies and the last `lost` unsynced records go with it.
     Crash {
         lost: usize,
@@ -620,7 +668,15 @@ enum Bug {
     InstallWithoutCheck,
     InstallOnLengthAlone,
     FallbackDropsLatestStep,
+    /// A fallback keeps the step before the latest even when the latest did
+    /// something.
     FallbackKeepsTwoSteps,
+    /// A fallback with extras keeps the latest step alone even when it did
+    /// nothing, and drops the work before it.
+    FallbackKeepsOnlyIdleStep,
+    /// A view with extras drops an earlier accepted checkpoint, which holds the
+    /// only copy of its summary.
+    ExtrasDropSummaries,
     InstallWithoutRecord,
     ReuseStepId,
     /// The bug the recovery fixtures found on 22 December 2026: the group is
@@ -660,7 +716,14 @@ impl Thread {
         group.output.is_none() && group.index + early >= group.step.calls()
     }
 
-    fn install(&self, state: &mut State, view: Vec<Item>, checkpoint: bool, from: Option<u8>) {
+    fn install(
+        &self,
+        state: &mut State,
+        view: Vec<Item>,
+        checkpoint: bool,
+        from: Option<u8>,
+        extras: bool,
+    ) {
         let Session::Live { history, .. } = &mut state.session else {
             unreachable!("only a live thread installs a view");
         };
@@ -674,6 +737,7 @@ impl Thread {
                 items: view,
                 checkpoint,
                 from,
+                extras,
             });
         }
     }
@@ -713,13 +777,15 @@ impl Thread {
     }
 
     /// What the `checkpoint` handler builds over `expected`, which is the
-    /// history plus the result it is about to return: the view, or `None`
-    /// when the call is rejected.
+    /// history plus the result it is about to return: the view and whether it
+    /// holds extras, or `None` when the call is rejected. The call is judged
+    /// without extras, and a view that replaces nothing with them has none.
     fn checkpoint_view(
         &self,
         expected: &[Item],
         from: Option<u8>,
-    ) -> Result<Option<Vec<Item>>, &'static str> {
+        extras: bool,
+    ) -> Result<Option<(Vec<Item>, bool)>, &'static str> {
         let start = match from {
             None => 0,
             Some(number) => match self.start_from(expected, number) {
@@ -736,7 +802,15 @@ impl Thread {
         } else {
             start
         };
-        retained(expected, start, 2, pass_over).map(Some)
+        if extras {
+            let kept = !self.has(Bug::ExtrasDropSummaries);
+            let view = retained(expected, start, 2, pass_over, kept)?;
+            if view.len() < expected.len() {
+                return Ok(Some((view, true)));
+            }
+        }
+        let view = retained(expected, start, 2, pass_over, /*extras*/ false)?;
+        Ok(Some((view, false)))
     }
 }
 
@@ -824,7 +898,7 @@ impl Model for Thread {
                         }
                         let has_step = history.iter().any(|i| matches!(i, Item::Call { .. }));
                         if state.fallbacks < self.bound.fallbacks && has_step {
-                            actions.push(Action::Fallback);
+                            actions.extend([false, true].map(|extras| Action::Fallback { extras }));
                         }
                     }
                     Some(group) => {
@@ -838,7 +912,11 @@ impl Model for Thread {
                             }
                         } else if group.acknowledged || self.has(Bug::RunBeforeSync) {
                             if group.index < group.step.calls() {
-                                actions.push(Action::Run);
+                                actions.push(Action::Run { extras: false });
+                                let builds = Step::Checkpoint { from: None };
+                                if group.step == builds {
+                                    actions.push(Action::Run { extras: true });
+                                }
                             }
                             if self.is_finished(group) {
                                 actions.push(Action::Finish);
@@ -911,7 +989,7 @@ impl Model for Thread {
                     group.acknowledged = true;
                 }
             }
-            Action::Run => {
+            Action::Run { extras } => {
                 let Session::Live {
                     history,
                     group: Some(group),
@@ -945,11 +1023,12 @@ impl Model for Thread {
                     state.unknown_step |= from.is_some_and(|number| {
                         number > 0 && number < group.number && start_of(&expected, number).is_none()
                     });
-                    match self.checkpoint_view(&expected, from) {
-                        Ok(Some(view)) => {
+                    match self.checkpoint_view(&expected, from, extras) {
+                        Ok(Some((view, extras))) => {
                             *candidate = Some(Candidate {
                                 view,
                                 from,
+                                extras,
                                 built_at: history.len(),
                                 result,
                                 stale: false,
@@ -1021,8 +1100,13 @@ impl Model for Thread {
                         || (grew_by_one && self.has(Bug::InstallOnLengthAlone))
                     {
                         state.stale_install |= candidate.stale;
-                        let from = candidate.from;
-                        self.install(&mut state, candidate.view, /*checkpoint*/ true, from);
+                        self.install(
+                            &mut state,
+                            candidate.view,
+                            /*checkpoint*/ true,
+                            candidate.from,
+                            candidate.extras,
+                        );
                     } else {
                         state.dropped = true;
                     }
@@ -1039,22 +1123,28 @@ impl Model for Thread {
                 state.record(Item::User(state.user_messages));
                 state.user_messages += 1;
             }
-            Action::Fallback => {
+            Action::Fallback { extras } => {
                 let Session::Live { history, .. } = &state.session else {
                     return None;
                 };
-                let steps = match self.bug {
-                    Some(Bug::FallbackDropsLatestStep) => 0,
-                    Some(Bug::FallbackKeepsTwoSteps) => 2,
-                    _ => 1,
-                };
-                let view = retained(history, /*start*/ 0, steps, /*pass_over*/ true);
+                let view = ToolJournalEntry::latest_group(&envelopes(history)).and_then(|latest| {
+                    let steps = match self.bug {
+                        Some(Bug::FallbackDropsLatestStep) => 0,
+                        Some(Bug::FallbackKeepsTwoSteps) => 2,
+                        Some(Bug::FallbackKeepsOnlyIdleStep) => 1,
+                        _ if extras && nothing_ran(history, &latest) => 2,
+                        _ => 1,
+                    };
+                    retained(
+                        history, /*start*/ 0, steps, /*pass_over*/ true, extras,
+                    )
+                });
                 state.fallbacks += 1;
                 match view {
                     Ok(mut view) => {
                         view.push(Item::Summary);
                         self.install(
-                            &mut state, view, /*checkpoint*/ false, /*from*/ None,
+                            &mut state, view, /*checkpoint*/ false, /*from*/ None, extras,
                         );
                     }
                     Err(_) => state.refused_view = true,
@@ -1136,12 +1226,13 @@ impl Model for Thread {
                         items,
                         checkpoint,
                         from,
+                        extras,
                     } = record
                     else {
                         return true;
                     };
                     let replaced = replay(&state.rollout[..position]);
-                    all_steps(items) == steps_to_keep(&replaced, *checkpoint, *from)
+                    all_steps(items) == steps_to_keep(&replaced, *checkpoint, *from, *extras)
                 })
             }),
             // The reason for `from_step`: a request built from the view
@@ -1248,6 +1339,20 @@ impl Model for Thread {
                             }
                         )
                     })
+                })
+            }));
+            properties.push(Property::sometimes(KEPT_SUMMARIES, |_, state: &State| {
+                state.rollout.iter().any(|record| {
+                    let Record::View {
+                        items,
+                        extras: true,
+                        ..
+                    } = record
+                    else {
+                        return false;
+                    };
+                    let ids: BTreeSet<_> = items.iter().filter_map(step_id).collect();
+                    ids.len() > 2 && items.iter().filter(|item| is_accepted(item)).count() > 1
                 })
             }));
             properties.push(Property::sometimes(UNKNOWN_STEP, |_, state: &State| {
@@ -1368,6 +1473,8 @@ fn each_property_catches_its_bug() {
         (Bug::FinishBeforeLastResult, CAN_RESUME, wide),
         (Bug::FallbackDropsLatestStep, VIEW_PASSES, wide),
         (Bug::FallbackKeepsTwoSteps, KEEPS_NEWEST, wide),
+        (Bug::FallbackKeepsOnlyIdleStep, KEEPS_NEWEST, wide),
+        (Bug::ExtrasDropSummaries, KEEPS_NEWEST, deep),
         (Bug::InstallWithoutCheck, NOT_STALE, wide),
         (Bug::InstallWithoutCheck, KEEPS_USER, wide),
         (Bug::InstallOnLengthAlone, NOT_STALE, wide),

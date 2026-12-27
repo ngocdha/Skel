@@ -90,27 +90,55 @@ struct SnapshotRunOptions {
     shell_environment_set: HashMap<String, String>,
 }
 
+/// Waits for the one snapshot a session keeps. A session can build two at once, the one it starts
+/// with and the one its first turn asks for, and the one it does not keep is renamed into place
+/// and removed straight away. So a snapshot counts only when it is alone in the folder on two
+/// looks in a row.
 async fn wait_for_snapshot(codex_home: &Path) -> Result<PathBuf> {
     let snapshot_dir = codex_home.join("shell_snapshots");
     let deadline = Instant::now() + Duration::from_secs(5);
+    let mut seen_alone: Option<PathBuf> = None;
     loop {
+        let mut snapshots = Vec::new();
+        let mut unfinished = false;
         if let Ok(mut entries) = fs::read_dir(&snapshot_dir).await {
             while let Some(entry) = entries.next_entry().await? {
                 let path = entry.path();
-                let Some(extension) = path.extension().and_then(|ext| ext.to_str()) else {
-                    continue;
-                };
-                if extension == "sh" || extension == "ps1" {
-                    return Ok(path);
+                match path.extension().and_then(|ext| ext.to_str()) {
+                    Some("sh" | "ps1") => snapshots.push(path),
+                    _ => unfinished = true,
                 }
             }
         }
+        let alone = match snapshots.as_slice() {
+            [snapshot] if !unfinished => Some(snapshot.clone()),
+            _ => None,
+        };
+        if alone.is_some() && alone == seen_alone {
+            return Ok(alone.expect("checked above"));
+        }
+        seen_alone = alone;
 
         if Instant::now() >= deadline {
             anyhow::bail!("timed out waiting for shell snapshot");
         }
 
         sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Reads the session's snapshot, and looks again when the file found was replaced before it
+/// could be read.
+async fn wait_for_snapshot_content(codex_home: &Path) -> Result<(PathBuf, String)> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let path = wait_for_snapshot(codex_home).await?;
+        match fs::read_to_string(&path).await {
+            Ok(content) => return Ok((path, content)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && Instant::now() < deadline => {
+            }
+            Err(err) => return Err(err.into()),
+        }
     }
 }
 
@@ -223,8 +251,7 @@ async fn run_snapshot_command_with_options(
         _ => None,
     })
     .await;
-    let snapshot_path = wait_for_snapshot(&codex_home).await?;
-    let snapshot_content = fs::read_to_string(&snapshot_path).await?;
+    let (snapshot_path, snapshot_content) = wait_for_snapshot_content(&codex_home).await?;
 
     let end = wait_for_event_match(&codex, |ev| match ev {
         EventMsg::ExecCommandEnd(ev) if ev.call_id == call_id => Some(ev.clone()),
@@ -871,8 +898,7 @@ exec /bin/bash --noprofile --norc "$@"
             };
         });
     let harness = TestCodexHarness::with_auto_env_builder(builder).await?;
-    let snapshot_path = wait_for_snapshot(harness.test().home.path()).await?;
-    let snapshot = fs::read_to_string(&snapshot_path).await?;
+    let (snapshot_path, snapshot) = wait_for_snapshot_content(harness.test().home.path()).await?;
     for sentinel in [
         "token-sentinel",
         "denied-sentinel",
@@ -1003,8 +1029,8 @@ async fn shell_snapshot_v2_preserves_legacy_snapshots_for_user_shell() -> Result
             .expect("test config should enable in-memory snapshots");
     });
     let harness = TestCodexHarness::with_auto_env_builder(builder).await?;
-    let snapshot_path = wait_for_snapshot(harness.test().home.path()).await?;
-    assert_posix_snapshot_sections(&fs::read_to_string(snapshot_path).await?);
+    let (_, snapshot) = wait_for_snapshot_content(harness.test().home.path()).await?;
+    assert_posix_snapshot_sections(&snapshot);
     let codex = &harness.test().codex;
     codex
         .submit(Op::RunUserShellCommand {
@@ -1176,8 +1202,7 @@ async fn unified_exec_snapshot_still_intercepts_apply_patch() -> Result<()> {
     })
     .await;
 
-    let snapshot_path = wait_for_snapshot(&codex_home).await?;
-    let snapshot_content = fs::read_to_string(&snapshot_path).await?;
+    let (_, snapshot_content) = wait_for_snapshot_content(&codex_home).await?;
     assert_posix_snapshot_sections(&snapshot_content);
 
     assert!(
