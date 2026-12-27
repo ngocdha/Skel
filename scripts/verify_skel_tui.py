@@ -1704,9 +1704,11 @@ def project(start):
     s.close()
     (s.cwd / ".codex").mkdir()
     settings = 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
+    settings += 'model_instructions_file = "/nowhere"\n'
     (s.cwd / ".codex/config.toml").write_text(settings)
     s = start(["Done."])
     s.until("warning · this project's settings", "Not applied: approval_policy, sandbox_mode")
+    s.until("config.toml: model_instructions_file.")
     s.until(READY)
     s.say("/status")
     s.until("workspace-write", "on-request")
