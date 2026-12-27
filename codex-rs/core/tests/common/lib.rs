@@ -302,7 +302,7 @@ fn default_test_overrides() -> ConfigOverrides {
 }
 
 // On musl the test binary cannot dispatch helper arguments before libtest
-// starts. Use the CLI and sandbox binaries that Bazel provides as runfiles.
+// starts. Use the CLI and sandbox binaries that `CARGO_BIN_EXE_*` names.
 pub fn exec_server_helper_exe() -> std::io::Result<PathBuf> {
     if cfg!(target_env = "musl")
         && let Ok(exe) = codex_utils_cargo_bin::cargo_bin("codex")
