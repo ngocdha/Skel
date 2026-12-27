@@ -4,8 +4,8 @@
 //!
 //! Enter sends; Shift+Enter, Alt+Enter or Ctrl+J start a new line, as does a line ending in `\`;
 //! a paste keeps its lines. Left and right move by character as a person sees it (`clusters.rs`),
-//! with Alt (or Ctrl) by word; Home, End, Ctrl+A and Ctrl+E go to the line's ends; Up and Down move between the rows as they are
-//! drawn, and past the first or the last one walk the earlier entries; Ctrl+R finds an earlier one
+//! with Alt (or Ctrl) by word; Home, End, Ctrl+A and Ctrl+E go to the line's ends; Up and Down move
+//! between the rows as they are drawn, and past the first or the last one walk the earlier entries; Ctrl+R finds an earlier one
 //! with the words typed. Ctrl+U, Ctrl+K, Ctrl+W and Alt+D delete to the start, to the end, the
 //! word before and the word after, and Ctrl+Y puts the last of these back; Ctrl+_ undoes the last
 //! edit (`undo.rs`). Ctrl+B, F, P, N, H and D are Left, Right, Up, Down, Backspace and Delete. Shift with Left, Right, Home or End selects; Backspace or

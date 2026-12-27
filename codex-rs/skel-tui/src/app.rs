@@ -731,7 +731,9 @@ impl App {
                 self.words_over();
                 // The card says there what its keys do.
                 self.notice = None;
-                self.approvals.push_back(Approval::new(ask));
+                let mut card = Approval::new(ask);
+                card.joining(self.composer.joins);
+                self.approvals.push_back(card);
             }
             Event::Withdrawn { id } => {
                 let unsent = self.unsent(|ask| ask.id == id);
@@ -1166,6 +1168,9 @@ impl App {
         self.panels.store(look.paint.panels(), Ordering::Relaxed);
         self.shift_enter.store(look.shift_enter, Ordering::Relaxed);
         self.composer.joins = look.joins;
+        for card in &mut self.approvals {
+            card.joining(look.joins);
+        }
         self.watch.focused = None;
         self.away = false;
         if self.approvals.is_empty() && !look.typed.is_empty() {

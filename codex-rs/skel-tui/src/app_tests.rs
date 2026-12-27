@@ -2908,3 +2908,39 @@ fn the_key_for_a_new_line_is_one_that_works_in_this_terminal() {
     person.app.shown_on(&look(true), person.now);
     assert!(person.transcript().contains("  shift+enter"));
 }
+
+#[test]
+fn a_reason_for_a_no_has_its_cursor_where_the_terminal_draws_it() {
+    let mut person = Person::new();
+    let mut look = Look {
+        size: (80, 40),
+        typed: String::new(),
+        paint: crate::style::Paint::detect(None, None),
+        way: crate::Way::Bell,
+        ascii: false,
+        tmux: false,
+        links: false,
+        shift_enter: false,
+        joins: true,
+    };
+    person.app.shown_on(&look, person.now);
+    person.ask(1, "rm x");
+    person.draw();
+    person.wait(1_000);
+    person.hit(KeyCode::Char('3'));
+    assert!(person.draw().contains("What should Skel do instead?"));
+    let column = |person: &mut Person| {
+        person.draw();
+        let (_, cursor) = live::render(&person.app, person.now);
+        cursor.expect("a cursor").column
+    };
+    let empty = column(&mut person);
+    person
+        .app
+        .paste("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", person.now);
+    assert_eq!(column(&mut person), empty + 2);
+    // Another terminal, which draws the three side by side.
+    look.joins = false;
+    person.app.shown_on(&look, person.now);
+    assert_eq!(column(&mut person), empty + 6);
+}

@@ -325,6 +325,11 @@ impl Approval {
         self.quiet.is_none_or(|until| now < until)
     }
 
+    /// Whether the terminal draws an emoji made of others as one sign.
+    pub(crate) fn joining(&mut self, joins: bool) {
+        self.why.joins = joins;
+    }
+
     pub(crate) fn key(&mut self, key: KeyEvent, now: Instant) -> Option<Picked> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && key.code == KeyCode::Char('c') {
