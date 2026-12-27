@@ -11,8 +11,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -106,13 +108,23 @@ CLAUDE_VERIFIERS = [("verify_skel_claude.py",), ("verify_skel_window.py", "--cla
 class Suite:
     def __init__(self):
         self.results = []
+        self.lock = threading.Lock()
 
-    def run(self, name, command, **options):
-        print(f"\n== {name}", flush=True)
+    def run(self, name, command, whole=False, **options):
+        """Run a check. With `whole`, show its output at once when it ends, for checks side by side."""
         start = time.monotonic()
-        code = subprocess.run(command, check=False, **options).returncode
-        self.results.append((name, code, time.monotonic() - start))
-        return code == 0
+        if whole:
+            options |= {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
+        else:
+            print(f"\n== {name}", flush=True)
+        proc = subprocess.run(command, check=False, **options)
+        with self.lock:
+            if whole:
+                print(f"\n== {name}", flush=True)
+                sys.stdout.buffer.write(proc.stdout)
+                sys.stdout.buffer.flush()
+            self.results.append((name, proc.returncode, time.monotonic() - start))
+        return proc.returncode == 0
 
     def report(self):
         print("\n== Summary")
@@ -184,11 +196,23 @@ def modified_crates(known):
     return sorted(extra)
 
 
-def crate_tests(suite, cargo):
-    packages = list(CRATES)
-    if sys.platform == "linux":
-        packages.append("codex-linux-sandbox")
-    extra = modified_crates(set(packages))
+def crate_packages():
+    """The packages whose tests run in one build. Another selection would build them anew."""
+    linux = ["codex-linux-sandbox"] if sys.platform == "linux" else []
+    return [flag for name in [*CRATES, *linux] for flag in ("-p", name)]
+
+
+# Cargo starts each test program through this. Of several Cargos with the same programs, the first
+# to make a program's folder runs it, so each runs once, and with what Cargo sets for it.
+CLAIM = """#!/bin/sh
+mkdir "$SKEL_CLAIMS/$(basename "$1")" 2>/dev/null || exit 0
+exec "$@"
+"""
+
+
+def crate_tests(suite, cargo, jobs):
+    packages = crate_packages()
+    extra = modified_crates(set(packages[1::2]))
     if extra:
         print(
             f"\n== modified crates not in CRATES: {', '.join(extra)}. "
@@ -197,10 +221,39 @@ def crate_tests(suite, cargo):
         )
         suite.results.append(("every modified crate is in CRATES", 1, 0))
     test = ["cargo", "test", *cargo, "--no-fail-fast"]
-    test += [flag for name in packages for flag in ("-p", name)]
+    test += packages
+    skip = []
     if sys.platform == "linux":
-        test += ["--", *(f"--skip={name}" for name in EXEC_SERVER_LINUX_SKIP)]
-    suite.run("changed crates", test, cwd=WORKSPACE, env=cargo_env())
+        skip = ["--", *(f"--skip={name}" for name in EXEC_SERVER_LINUX_SKIP)]
+    if jobs == 1:
+        suite.run("changed crates", [*test, *skip], cwd=WORKSPACE, env=cargo_env())
+        return
+    build = [*test, "--no-run"]
+    if not suite.run("build changed crates", build, cwd=WORKSPACE, env=cargo_env()):
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        claim = Path(tmp) / "claim"
+        claim.write_text(CLAIM)
+        claim.chmod(0o755)
+        claims = Path(tmp) / "claims"
+        claims.mkdir()
+        env = cargo_env() | {"SKEL_CLAIMS": str(claims)}
+        runner = ["--config", f"target.'cfg(all())'.runner = {json.dumps(str(claim))}"]
+        # The programs have the documentation's examples to themselves.
+        test[2:2] = [*runner, "--lib", "--bins", "--tests"]
+
+        def run(job):
+            name = f"changed crates, {job} of {jobs} side by side"
+            suite.run(name, [*test, *skip], True, cwd=WORKSPACE, env=env)
+
+        with ThreadPoolExecutor(jobs) as pool:
+            list(pool.map(run, range(1, jobs + 1)))
+        ran = len(list(claims.iterdir()))
+        print(f"\n{ran} test programs ran, each once", flush=True)
+        if not ran:
+            suite.results.append(("a test program ran", 1, 0))
+    doc = ["cargo", "test", *cargo, "--no-fail-fast", "--doc"]
+    suite.run("documentation examples", [*doc, *packages], cwd=WORKSPACE, env=cargo_env())
 
 
 def core_tests(suite, cargo):
@@ -213,11 +266,16 @@ def core_tests(suite, cargo):
     )
 
 
-def integration_tests(suite, cargo):
-    """Build the programs Core's integration tests start, then run the tests."""
-    name = "build core test helpers"
-    command = ["cargo", "build", *cargo, "--bins"]
-    command += [flag for helper in CORE_HELPERS for flag in ("-p", helper)]
+def part_of(names, part, parts):
+    """Every `parts`-th name. Tests that are slow together stand together, so this spreads them."""
+    return sorted(names)[part - 1 :: parts]
+
+
+def integration_tests(suite, cargo, part, parts):
+    """Build Core's integration tests and the programs they start in one go, then run the tests."""
+    name = "build core integration tests"
+    packages = [flag for own in ("codex-core", *CORE_HELPERS) for flag in ("-p", own)]
+    command = ["cargo", "build", *cargo, *packages, "--bins", "--test", "all"]
     print(f"\n== {name}", flush=True)
     start = time.monotonic()
     proc = subprocess.run(
@@ -235,13 +293,30 @@ def integration_tests(suite, cargo):
         if message.get("executable"):
             env[f"CARGO_BIN_EXE_{message['target']['name']}"] = message["executable"]
     # Threads are capped because many of these tests time real processes.
-    test = ["cargo", "test", *cargo, "-p", "codex-core", "--test", "all"]
-    suite.run(
-        "core integration",
-        [*test, "--", "--test-threads", "6"],
-        cwd=WORKSPACE,
-        env=env,
-    )
+    # The same packages, so that nothing is built again.
+    test = ["cargo", "test", *cargo, *packages, "--test", "all", "--"]
+    name, chosen = "core integration", []
+    if parts > 1:
+        listed = subprocess.run(
+            [*test, "--list", "--format", "terse"],
+            cwd=WORKSPACE,
+            env=env,
+            stdout=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        names = [
+            line.removesuffix(": test")
+            for line in listed.stdout.splitlines()
+            if line.endswith(": test")
+        ]
+        chosen = part_of(names, part, parts)
+        name += f", part {part} of {parts}, {len(chosen)} of {len(names)} tests"
+        if listed.returncode or not chosen:
+            suite.results.append((name, 1, 0))
+            return
+        chosen = ["--exact", *chosen]
+    suite.run(name, [*test, "--test-threads", "6", *chosen], cwd=WORKSPACE, env=env)
 
 
 def build(suite, cargo, target, *features):
@@ -269,17 +344,22 @@ def build(suite, cargo, target, *features):
     return shutil.copy2(built[-1], target)
 
 
-def fixtures(suite, binary, claude_binary):
+def fixtures(suite, binary, claude_binary, jobs):
     verifiers = VERIFIERS + (MAC_VERIFIERS if sys.platform == "darwin" else [])
     runs = [(binary, v) for v in verifiers]
     if claude_binary:
         runs += [(claude_binary, verifier) for verifier in CLAUDE_VERIFIERS]
-    for path, (script, *args) in runs:
-        suite.run(
-            script,
-            [sys.executable, ROOT / "scripts" / script, *args, "--binary", path],
-            cwd=ROOT,
-        )
+
+    def check(run):
+        path, (script, *args) = run
+        command = [sys.executable, ROOT / "scripts" / script, *args, "--binary", path]
+        suite.run(script, command, jobs > 1, cwd=ROOT)
+
+    # The one that takes as long as half of the others begins first.
+    if jobs > 1:
+        runs.sort(key=lambda run: run[1][0] != "verify_skel_recovery.py")
+    with ThreadPoolExecutor(jobs) as pool:
+        list(pool.map(check, runs))
 
 
 def main():
@@ -312,7 +392,26 @@ def main():
     parser.add_argument(
         "--offline", action="store_true", help="do not let Cargo download crates"
     )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=1,
+        help="run this many fixtures, or programs with crate tests, side by side",
+    )
+    parser.add_argument(
+        "--part",
+        default="1/1",
+        metavar="N/OF",
+        help="run only this part of Core's integration tests",
+    )
     args = parser.parse_args()
+    part, _, parts = args.part.partition("/")
+    if not (part.isdecimal() and parts.isdecimal() and 1 <= int(part) <= int(parts)):
+        parser.error("--part takes a part and the number of parts, such as 1/2")
+    if args.part != "1/1" and not args.integration:
+        parser.error("--part only applies to --integration")
+    if args.jobs < 1:
+        parser.error("--jobs takes 1 or more")
     if args.binary and (args.rust or args.crates or args.core or args.integration):
         parser.error("--binary only applies to the fixtures")
     if args.binary and not args.binary.is_file():
@@ -323,13 +422,13 @@ def main():
         cargo.append("--offline")
     suite = Suite()
     if args.integration:
-        integration_tests(suite, cargo)
+        integration_tests(suite, cargo, int(part), int(parts))
         return suite.report()
     everything = not (args.fixtures or args.crates or args.core or args.rust)
     with tempfile.TemporaryDirectory() as tmp:
         if args.binary:
             print("Skipping Claude Code. Its offline checks need a fixture build.")
-            fixtures(suite, args.binary.resolve(), None)
+            fixtures(suite, args.binary.resolve(), None, args.jobs)
             return suite.report()
         if everything or args.fixtures:
             # The fixture build cannot start the real Claude CLI. Build it first
@@ -337,9 +436,9 @@ def main():
             claude = build(suite, cargo, Path(tmp) / "skel-claude", "claude-fixtures")
             binary = build(suite, cargo, Path(tmp) / "skel")
             if binary:
-                fixtures(suite, binary, claude)
+                fixtures(suite, binary, claude, args.jobs)
     if everything or args.rust or args.crates:
-        crate_tests(suite, cargo)
+        crate_tests(suite, cargo, args.jobs)
     if everything or args.rust or args.core:
         core_tests(suite, cargo)
     return suite.report()

@@ -60,7 +60,7 @@ jobs:
       - id: setup
         uses: ./.github/actions/setup-skel-linux
       - name: Run the fixtures
-        run: python3 scripts/test_skel.py --fixtures --offline
+        run: python3 scripts/test_skel.py --fixtures --offline --jobs 3
       # Graph drift on every run, with startup and memory for the suite's build.
       - name: Report the build
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -87,7 +87,7 @@ jobs:
       - id: setup
         uses: ./.github/actions/setup-skel-linux
       - name: Test the changed crates
-        run: python3 scripts/test_skel.py --crates --offline
+        run: python3 scripts/test_skel.py --crates --offline --jobs 2
       - name: Check that no sandbox test was skipped
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: python3 scripts/check_linux_sandbox.py --offline
@@ -119,14 +119,19 @@ jobs:
     # Skip only on a clear no. GitHub takes a skipped job for one that passed.
     if: ${{ !cancelled() && needs.changes.outputs.core != 'false' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # Together they are every test.
+        part: ["1/2", "2/2"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-skel-linux
       - name: Run Core's integration tests
-        run: python3 scripts/test_skel.py --integration --offline
+        run: python3 scripts/test_skel.py --integration --offline --part ${{ matrix.part }}
 
   # The check to require. The others are skipped when nothing here has to run, which GitHub
   # takes for a pass, also when they were skipped because something broke.

@@ -7,9 +7,12 @@ runs:
     - name: Free disk space
       shell: bash
       run: |
-        # The build and the crate sources need more than the runner leaves free.
-        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+        # Runners have had room enough since late 2026, and the removal takes over a minute.
         df -h /
+        if (( $(df --output=avail -BG / | tail -1 | tr -dc 0-9) < 50 )); then
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+        fi
 
     - name: Install build and sandbox packages
       shell: bash
