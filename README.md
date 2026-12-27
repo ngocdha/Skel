@@ -48,14 +48,13 @@ cargo install --locked --path skel
 ```
 
 Skel needs a model. Start a server on your machine that speaks the Responses API, such as
-llama.cpp's `llama-server` on port 8080, and copy the example profile:
+llama.cpp's `llama-server`, and let Skel write a profile for the model it has loaded:
 
 ```sh
-mkdir -p ~/.skel
-cp -n ../docs/skel/local.config.toml ~/.skel
+skel init
 ```
 
-In `~/.skel/local.config.toml`, set the model and the context size to what your server has loaded.
+`skel doctor` checks the [setup](docs/skel/setup.md) at any time, without using a token.
 Then go to the folder you want Skel to work in:
 
 ```sh

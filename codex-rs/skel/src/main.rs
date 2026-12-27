@@ -5,14 +5,18 @@ mod config;
 mod counters;
 #[cfg_attr(not(unix), path = "detach_other.rs")]
 mod detach;
+mod doctor;
 mod effort;
 mod failure;
+mod hygiene;
+mod init;
 mod preview;
 mod profile;
 mod prompt;
 mod read;
 mod recall;
 mod route;
+mod servers;
 mod sessions;
 #[cfg(unix)]
 mod ssh;
@@ -211,6 +215,22 @@ enum Command {
         #[arg(value_parser = ThreadId::from_string)]
         thread_id: Option<ThreadId>,
     },
+    /// Write a profile for a model server that runs on this device. Asks no model anything and
+    /// contacts no hosted service.
+    Init {
+        /// The server, on this device or your own network, instead of looking for one here.
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
+        /// The model, by the ID its server has for it.
+        #[arg(long, value_name = "ID")]
+        model: Option<String>,
+        /// Replace the profile if it is there. The old one is kept beside it.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Check the settings, the sandbox, the model servers and where keys are kept. Asks no model
+    /// anything and contacts no hosted service. Exits with 1 if a check failed.
+    Doctor,
     /// List the saved sessions of this folder, the last used first, and which of them run.
     Sessions {
         /// Those of every folder.
@@ -388,6 +408,34 @@ async fn session(
         let folder = args.cd.unwrap_or_else(|| ".".into());
         return detach::stop(&find_codex_home()?, thread_id, &folder).await;
     }
+    if let Some(Command::Init { url, model, force }) = args.command {
+        ensure!(
+            args.ssh.is_none() && args.cd.is_none() && args.worktree.is_none() && !args.json,
+            "skel init takes --profile, --url, --model and --force"
+        );
+        let wanted = init::Wanted {
+            profile: args.profile,
+            url,
+            model,
+            force,
+        };
+        return init::run(&find_codex_home()?, wanted).await;
+    }
+    if let Some(Command::Doctor) = args.command {
+        ensure!(
+            args.ssh.is_none() && args.cd.is_none() && args.worktree.is_none() && !args.json,
+            "skel doctor takes only --profile. For another machine, run it there"
+        );
+        return match doctor::run(&find_codex_home()?, args.profile).await? {
+            true => Ok(()),
+            // Each failure was said already.
+            false => Err(Exit {
+                code: 1,
+                error: None,
+            }
+            .into()),
+        };
+    }
     if let Some(Command::Sessions { all, most, find }) = args.command {
         ensure!(
             args.worktree.is_none() && !args.json && !args.detachable,
@@ -553,9 +601,13 @@ async fn session(
             (Some(resume), prompt, false, confirm_legacy_route)
         }
         None => (None, None, false, false),
-        Some(Command::Stop { .. } | Command::Sessions { .. } | Command::ExecServer) => {
-            unreachable!("it was done above")
-        }
+        Some(
+            Command::Stop { .. }
+            | Command::Init { .. }
+            | Command::Doctor
+            | Command::Sessions { .. }
+            | Command::ExecServer,
+        ) => unreachable!("it was done above"),
         Some(Command::Chatgpt(command)) => {
             // One login serves every ChatGPT profile, and needs none to be there: Skel itself says
             // `--profile chatgpt` for it, a session that renews its token included.
