@@ -1391,3 +1391,215 @@ fn every_page_holds_at_the_largest_size() {
         assert!(found.is_empty(), "{size:?}: {found:#?}");
     }
 }
+
+/// Saved sessions as the engine lists them: what was asked first, the folder and the profile.
+const SAVED: [(&str, &str, Option<&str>); 10] = [
+    (
+        "Fix the failing test in the parser",
+        "/home/you/work/parser",
+        Some("p"),
+    ),
+    (
+        "Why does the build take four minutes?",
+        "/home/you/work/website",
+        Some("p"),
+    ),
+    (
+        "Rename the config module",
+        "/home/you/work/parser",
+        Some("flash"),
+    ),
+    ("Draw the logo", "/srv/art", Some("p")),
+    ("Parser of dates", "/srv/art", None),
+    ("", "/home/you/notes", Some("flash")),
+    ("Write the changelog", "/home/you/work/website", Some("p")),
+    ("Count 1 and 2", "/home/you", Some("p")),
+    ("Move the tests", "/tmp/x", Some("p")),
+    ("Update the lock file", "/tmp/x", Some("claude")),
+];
+
+/// Lists the first `count` of them, as if the engine had.
+fn lists(rt: &mut Runtime<App>, count: usize, more: bool) {
+    let saved = |(at, (asked, folder, profile)): (usize, &(&str, &str, Option<&str>))| Listed {
+        id: at.to_string(),
+        asked: (*asked).into(),
+        profile: profile.map(Into::into),
+        folder: folder.into(),
+        used: 0,
+        busy: false,
+    };
+    let sessions: Vec<Listed> = SAVED.iter().take(count).enumerate().map(saved).collect();
+    rt.update(move |app, tx| {
+        app.home_folder = Some("/home/you".into());
+        let profiles = app.profiles().to_vec();
+        app.known = Known::Is(Home {
+            profiles,
+            sessions,
+            more,
+        });
+        tx.instant();
+    });
+    rt.frame(1.0 / 60.0);
+}
+
+impl Window {
+    /// What has the keys.
+    fn focused(&mut self) -> String {
+        let (says, hears) = mpsc::channel();
+        self.rt.update(move |_, tx| {
+            let _ = says.send(tx.focused().unwrap_or_default().to_owned());
+        });
+        hears.try_recv().unwrap_or_default()
+    }
+}
+
+/// The sessions that the list shows, by their place in `SAVED`.
+fn listed(rt: &Runtime<App>) -> Vec<usize> {
+    let all = 0..SAVED.len();
+    all.filter(|at| rt.find(&format!("saved-{at}")).is_some())
+        .collect()
+}
+
+#[test]
+fn a_long_list_of_sessions_can_be_narrowed() {
+    let mut w = Window::live();
+    lists(&mut w.rt, 8, false);
+    assert!(!w.has("filter"), "a few sessions need no filter");
+    lists(&mut w.rt, 10, true);
+    assert!(w.has("filter"));
+    assert_eq!(listed(&w.rt), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    let found = w.rt.a11y_audit();
+    assert!(found.is_empty(), "{found:#?}");
+    w.click("filter");
+    assert!(w.rt.state.filter.focused && !w.rt.state.edit.focused);
+    // What was asked first or the folder, in capitals or not.
+    w.types("PARSER");
+    assert_eq!(listed(&w.rt), [0, 2, 4]);
+    // Every word counts, and the folder is as it is shown, from the home folder.
+    w.types(" ~/work");
+    assert_eq!(listed(&w.rt), [0, 2]);
+    w.types(" fail");
+    assert_eq!(listed(&w.rt), [0]);
+    w.key(Key::Escape);
+    assert_eq!(w.rt.state.filter.text, "");
+    assert!(w.rt.state.filter.focused, "the keys left the filter");
+    assert_eq!(listed(&w.rt).len(), 10);
+    // The folder alone, the profile alone, and one that has no name.
+    for (words, found) in [
+        ("~/work/web", vec![1, 6]),
+        ("/srv", vec![3, 4]),
+        ("flash", vec![2, 5]),
+        ("claude lock", vec![9]),
+        ("untitled", vec![5]),
+        ("the tests", vec![8]),
+        ("  ", (0..10).collect()),
+    ] {
+        w.types(words);
+        assert_eq!(listed(&w.rt), found, "{words}");
+        w.key(Key::Escape);
+    }
+    // Nothing of it went to the session.
+    assert_eq!((w.written(), w.told()), ("", vec![]));
+    // What matches nothing says so, and the field stays to be emptied. Its button does that, and
+    // leaves the keys there.
+    w.types("nowhere");
+    assert!(listed(&w.rt).is_empty());
+    assert!(w.has("filter-none") && w.has("filter"));
+    let found = w.rt.a11y_audit();
+    assert!(found.is_empty(), "{found:#?}");
+    w.click("filter/action");
+    w.waits(0.1);
+    assert_eq!(listed(&w.rt).len(), 10);
+    w.types("logo");
+    assert_eq!(
+        (w.rt.state.filter.text.as_str(), listed(&w.rt)),
+        ("logo", vec![3])
+    );
+    w.types(" nowhere");
+    // The list becomes short while it is narrowed: the filter is still there.
+    lists(&mut w.rt, 3, false);
+    assert!(w.has("filter") && w.has("filter-none"));
+    w.click("filter/action");
+    assert_eq!(w.rt.state.filter.text, "");
+    assert_eq!(listed(&w.rt), [0, 1, 2]);
+    assert!(!w.has("filter") && !w.has("filter-none"));
+}
+
+#[test]
+fn the_filter_is_between_the_new_session_and_the_list() {
+    let mut w = Window::opened((1100.0, 760.0), session());
+    lists(&mut w.rt, 10, false);
+    w.rt.update(|_, tx| tx.focus("new-session", true));
+    w.waits(0.1);
+    let mut order = vec![];
+    for _ in 0..3 {
+        w.key(Key::Tab);
+        order.push(w.focused());
+    }
+    assert_eq!(order, ["input", "saved-0", "saved-1"]);
+    assert!(!w.rt.state.filter.focused);
+    // The keys of the window work from it, and write nothing into it.
+    w.click("filter");
+    w.types("p");
+    w.chord('=', false);
+    assert_eq!((w.rt.zoom(), w.rt.state.filter.text.as_str()), (1.1, "p"));
+    w.chord('0', false);
+    // Escape empties it, and then gives the keys back to the message.
+    w.key(Key::Escape);
+    assert!(w.rt.state.filter.focused && w.rt.state.filter.text.is_empty());
+    w.key(Key::Escape);
+    w.waits(0.1);
+    assert!(!w.rt.state.filter.focused && w.rt.state.edit.focused);
+    assert_eq!(w.told(), [], "it stopped a turn that does not run");
+}
+
+#[test]
+fn what_is_written_into_the_filter_answers_no_question() {
+    let mut w = Window::live();
+    lists(&mut w.rt, 10, false);
+    w.click("filter");
+    w.types("1");
+    // A question comes while the person writes a number there.
+    w.is_asked(1, &[]);
+    assert!(w.rt.state.filter.focused && !w.rt.state.card_has_keys);
+    w.types("1");
+    w.key(Key::Enter);
+    assert_eq!(w.rt.state.filter.text, "11");
+    assert_eq!(w.told(), []);
+    // Escape empties the filter, then leaves it for the question, and only then says no.
+    w.key(Key::Escape);
+    assert_eq!((w.rt.state.filter.text.as_str(), w.told()), ("", vec![]));
+    w.key(Key::Escape);
+    w.waits(0.1);
+    assert!(!w.rt.state.filter.focused && w.rt.state.card_has_keys);
+    assert_eq!(w.told(), []);
+    w.key(Key::Escape);
+    assert_eq!(w.told(), answers(1, false));
+}
+
+#[test]
+fn the_filter_works_in_the_list_that_lies_over_the_session() {
+    let mut w = Window::sized((500.0, 600.0));
+    lists(&mut w.rt, 10, false);
+    w.rt.update(App::toggle_side);
+    w.waits(0.3);
+    assert!(w.has("side-over") && w.has("filter"));
+    w.click("filter");
+    w.types("logo");
+    assert_eq!(listed(&w.rt), [3]);
+    // The first Escape is for the filter, the next one for the list.
+    w.key(Key::Escape);
+    assert!(w.has("side-over") && listed(&w.rt).len() == 10);
+    w.key(Key::Escape);
+    w.waits(0.3);
+    assert!(!w.has("side-over") && !w.rt.state.filter.focused);
+    assert_eq!(w.told(), [], "it stopped the turn");
+    // A question closes the list, and gets the keys although the filter had them.
+    w.rt.update(App::toggle_side);
+    w.waits(0.3);
+    w.click("filter");
+    w.types("7");
+    w.is_asked(1, &[]);
+    assert!(!w.has("side-over") && !w.rt.state.filter.focused);
+    assert!(w.rt.state.card_has_keys);
+}

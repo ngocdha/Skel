@@ -65,7 +65,7 @@ use crate::words;
 use crate::zoom;
 
 /// The most saved sessions that are listed.
-const LISTED: usize = 100;
+pub const LISTED: usize = 100;
 /// The narrowest window that has room for the list of sessions beside a session.
 pub const WIDE: f32 = 860.0;
 /// The width of that list, and of the changes beside a session.
@@ -147,6 +147,8 @@ pub struct App {
     desk: Option<Engine>,
     questions: usize,
     pub known: Known<Home>,
+    /// The words that the listed sessions are narrowed to.
+    pub filter: TextEdit,
     /// How the accounts stand that were asked about.
     pub standings: BTreeMap<String, Known<Standing>>,
     pub form: Form,
@@ -236,6 +238,7 @@ impl App {
             desk: None,
             questions: 0,
             known: Known::Asked,
+            filter: TextEdit::new(""),
             standings: BTreeMap::new(),
             engine: None,
             stage: Stage::Home,
@@ -315,7 +318,37 @@ impl App {
 
     pub fn toggle_side(&mut self, tx: &mut Tx) {
         self.side = Some(!self.side_open());
+        if !self.side_open() {
+            self.filter.focused = false;
+        }
         tx.instant();
+    }
+
+    /// Lists every session again. The keys stay where the filter is written.
+    pub fn clear_filter(&mut self, tx: &mut Tx) {
+        self.filter = TextEdit::new("");
+        self.filter.focused = true;
+        tx.focus_when_shown(FILTER, false);
+        tx.instant();
+    }
+
+    /// Escape where the filter is written: it empties that first. With nothing in it, the keys
+    /// go back to the session, if there is one.
+    pub fn leave_filter(&mut self, tx: &mut Tx) -> bool {
+        if self.filter.is_composing() {
+            return false;
+        }
+        if !self.filter.text.is_empty() {
+            self.clear_filter(tx);
+            return true;
+        }
+        // A list that lies over the session is closed by this key.
+        if !self.wide() || self.stage != Stage::Live {
+            return false;
+        }
+        self.filter.focused = false;
+        self.focus(tx);
+        true
     }
 
     /// Whether something lies over the session, and with it over a question there.
@@ -763,9 +796,12 @@ impl App {
                     self.changes = false;
                     self.side = self.side.filter(|open| !open);
                 }
+                self.filter.focused &= self.side_open();
                 // Keys go to the card only from someone who is not writing. From anywhere else they do,
-                // so that none is left on an answer to the question before.
-                if !self.edit.focused || self.edit.text.is_empty() && !self.edit.is_composing() {
+                // so that none is left on an answer to the question before. A number that is
+                // written into the filter is no answer either.
+                let writes = !self.edit.text.is_empty() || self.edit.is_composing();
+                if !(self.edit.focused && writes || self.filter.focused) {
                     self.edit.focused = false;
                     tx.focus_when_shown(CARD, false);
                 }
@@ -1243,6 +1279,7 @@ pub fn request_key(id: u64) -> String {
 }
 
 /// The keys of elements that others look for.
+pub const FILTER: &str = "filter/input";
 pub const CARD: &str = "ask-card";
 pub const WHY: &str = "ask-why";
 

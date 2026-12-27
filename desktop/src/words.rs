@@ -138,6 +138,14 @@ pub fn command(text: &str) -> Option<&str> {
     (named && !Path::new(first).exists()).then_some(first)
 }
 
+/// Whether every word of `filter` is in one of `texts`, in capitals or not. A filter without a word
+/// finds everything.
+pub fn found(filter: &str, texts: &[&str]) -> bool {
+    let texts: Vec<String> = texts.iter().map(|own| own.to_lowercase()).collect();
+    let mut words = filter.split_whitespace().map(str::to_lowercase);
+    words.all(|word| texts.iter().any(|own| own.contains(&word)))
+}
+
 /// How long ago something was, briefly.
 pub fn ago(then: u64, now: u64) -> String {
     let seconds = now.saturating_sub(then);
@@ -266,6 +274,29 @@ mod tests {
         ] {
             assert_eq!(command(text), own, "{text}");
         }
+    }
+
+    #[test]
+    fn a_filter_finds_what_has_every_word_of_it() {
+        let texts = ["Fix the Parser's tests", "~/Work/skel", "deepseek-flash"];
+        for (filter, there) in [
+            ("", true),
+            ("  \t ", true),
+            ("parser", true),
+            ("PARSER fix", true),
+            ("fix  flash\twork", true),
+            ("~/work/sk", true),
+            ("ser's", true),
+            ("parser website", false),
+            ("fixes", false),
+            // A word is in one of them whole, and not half in one and half in the next.
+            ("testswork", false),
+            ("tests ~", true),
+        ] {
+            assert_eq!(found(filter, &texts), there, "{filter:?}");
+        }
+        assert!(found("ÄRGER é", &["ärger", "É"]));
+        assert!(found("", &[]) && !found("a", &[]));
     }
 
     #[test]

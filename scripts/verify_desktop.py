@@ -26,6 +26,7 @@ from pathlib import Path
 
 import desktop_display
 import verify_skel_tui as tui
+import verify_skel_window as engines
 from probe_agent_profile import HEADLESS, fixture_config, fixture_env
 from verify_skel_tui import ESCALATED, WAIT, alive, coming, require, run
 
@@ -600,6 +601,131 @@ def zoom(p):
     press("cmd+0", 100, 733, False)
 
 
+SAVED = (
+    ("fix the parser", "work", "freehand"),
+    ("rename the config module", "work", "freehand"),
+    ("why is the build slow", "work", "freehand"),
+    ("draw the logo", "site/art", "freehand"),
+    ("write the changelog", "site/docs", "freehand"),
+    ("count the words", "site/docs", "freehand"),
+    ("update the lock file", "work", "freehand"),
+    ("move the tests", "work", "freehand"),
+    ("PARSER of dates", "site/art", "freehand"),
+    ("explain the cache", "work", "second"),
+)
+
+
+def saved(p, said, folder, profile):
+    """A session that was held before, by the engine alone."""
+    p.server.script.append("Done.")
+    engine = engines.Engine(p.options.binary, p.root, p.server, cwd=p.root / folder)
+    try:
+        engine.open(profile=profile)
+        engine.do({"say": said})
+        engine.until("turn_ended")
+        engine.do("quit")
+        engine.until("over")
+        engine.ends(0)
+    finally:
+        engine.close()
+
+
+def filter_(p):
+    """A long list of sessions is narrowed by words, and says so when nothing is left."""
+    home = p.root / "home"
+    (home / "second.config.toml").write_text(HEADLESS)
+    trusted = ""
+    for folder in sorted({folder for _, folder, _ in SAVED} - {"work"}):
+        (p.root / folder).mkdir(parents=True)
+        trusted += f'[projects.{json.dumps(str(p.root / folder))}]\ntrust_level = "trusted"\n'
+    (home / "config.toml").write_text((home / "config.toml").read_text() + trusted)
+
+    def rows():
+        found = [own for own in p.shown(role="button") if (own["key"] or "").startswith("saved-")]
+        return sorted(own["label"].split(",")[0] for own in found)
+
+    def narrowed(words, *left):
+        p.tap("filter")
+        p.keys(f"text:{words}")
+        p.until(lambda: rows() == sorted(left), f"{words!r} to leave {left}, not {rows()}")
+
+    for own in SAVED[:8]:
+        saved(p, *own)
+    p.open()
+    p.until(lambda: len(rows()) == 8, "eight sessions")
+    require(not p.shown(key="filter"), "a filter over a few sessions")
+    p.w.close()
+    for own in SAVED[8:]:
+        saved(p, *own)
+    p.open()
+    p.until(lambda: len(rows()) == 10, "ten sessions")
+    p.there("filter")
+    # What was asked first, in capitals or not. Escape lists them all again.
+    narrowed("parser", "fix the parser", "PARSER of dates")
+    if p.options.pictures:
+        for look in ("Dark", "Light"):
+            p.look(look)
+            p.picture(f"filter-wide-{look.lower()}")
+    p.tap("filter")
+    p.keys("Escape")
+    p.until(lambda: len(rows()) == 10, "all of them after Escape")
+    require(p.shown(key="filter")[0].get("text", "") == "", "Escape left the words")
+    # The folder as it is shown, the profile, and every word of several.
+    narrowed("~/SITE/docs", "write the changelog", "count the words")
+    p.keys("Escape")
+    narrowed("second", "explain the cache")
+    p.keys("Escape")
+    narrowed("the site", "draw the logo", "write the changelog", "count the words")
+    p.keys("Escape")
+    # Nothing matches: it says where it looked, and names no session.
+    narrowed("nothing like this")
+    p.sees("No session matches.")
+    p.sees("in the 100 newest sessions")
+    p.picture("filter-none")
+    p.keys("Escape")
+    p.until(lambda: len(rows()) == 10, "all of them again")
+    # Tab goes from the filter into the list, and a session that was found opens.
+    narrowed("changelog", "write the changelog")
+    p.keys("Tab")
+    [row] = [own for own in p.shown(role="button") if (own["key"] or "").startswith("saved-")]
+    require(row["focused"], f"Tab went elsewhere than to the session that is left: {row}")
+    p.keys("Enter")
+    p.there("prompt")
+    p.sees("Done.")
+    require(rows() == ["write the changelog"], "the list forgot the filter")
+    # In a narrow window the list lies over the session, with the filter in it.
+    p.w("window.resize", width=480, height=760)
+    p.gone(key="side")
+    p.keys("cmd+b")
+    p.there("side-over")
+    require(rows() == ["write the changelog"], f"the narrow list: {rows()}")
+    p.picture("filter-narrow-light")
+    # The first Escape empties the filter, the second closes the list.
+    p.tap("filter")
+    p.keys("Escape")
+    p.until(lambda: len(rows()) == 10, "all of them in the narrow list")
+    p.keys("Escape")
+    p.gone(key="side-over")
+    if not p.options.pictures:
+        return
+    # The same at the largest size, where the list lies over the rest in every window. A wide
+    # window has the room for that size.
+    p.w("window.resize", width=1100, height=760)
+    for _ in range(5):
+        p.keys("cmd+=")
+    p.until(lambda: p.kept("zoom") == 200, "the largest size")
+    for look in ("Dark", "Light"):
+        p.look(look)
+        for size, width in (("narrow", 480), ("wide", 1100)):
+            p.w("window.resize", width=width, height=760)
+            p.keys("cmd+b")
+            p.there("side-over")
+            narrowed("the site", "draw the logo", "write the changelog", "count the words")
+            p.picture(f"filter-zoom-{size}-{look.lower()}")
+            p.keys("Escape", "Escape")
+            p.gone(key="side-over")
+
+
 def drafts(p):
     """What was written and not sent comes back with its session, and what was sent with the arrow."""
     p.server.script = ["To the first.", "To the second."]
@@ -715,6 +841,7 @@ def alerted(p):
 CASES = {
     "chat": chat,
     "zoom": zoom,
+    "filter": filter_,
     "drafts": drafts,
     "comments": comments,
     "alerted": alerted,

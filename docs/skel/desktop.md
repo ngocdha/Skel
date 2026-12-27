@@ -45,6 +45,8 @@ logins are kept.
 - **Size.** The window follows the text size of your system, which is GNOME's
   `text-scaling-factor`. The keys go from 80 to 200 percent on top of that. A larger size never
   leaves a window fewer than 320 by 380 points, so that a question stays in view.
+- **Sessions.** A list of more than eight has a filter. It keeps those of the 100 newest that have
+  every word in what was asked first, the folder or the profile. Esc empties it.
 - **Comments on changes.** Point at a line in the changes and click its `+`. To comment on several
   lines, mark their numbers first. The comments wait until you send them, and go out as one message
   with the lines they are about.
