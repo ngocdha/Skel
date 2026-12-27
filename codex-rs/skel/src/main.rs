@@ -697,6 +697,8 @@ async fn session(
             eprintln!("warning: {}", skel_events::printable(&warning));
         }
     }
+    // They are printed or among the notes of the interface. Core would tell them once more.
+    config.startup_warnings.clear();
     // It starts a process, so it goes beside the start.
     let sandbox = tokio::task::spawn_blocking({
         let permissions = config.permissions.effective_permission_profile();

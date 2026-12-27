@@ -63,6 +63,7 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 mod launch;
@@ -109,6 +110,8 @@ pub struct UnifiedExecRuntime<'a> {
 pub(crate) struct UnifiedExecAttempt {
     pub(crate) command_approval: CommandApproval,
     pub(crate) process: UnifiedExecProcess,
+    /// When the process was about to start, after any approval.
+    pub(crate) started_at: Instant,
     pub(crate) metrics_sidecar: Option<PluginMetricsSidecar>,
     pub(crate) permissions: TerminalPermissions,
 }
@@ -658,6 +661,7 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
         if prepared.completion_timeout.is_none() && ctx.cancellation_token.is_cancelled() {
             return Err(ToolError::Codex(CodexErr::TurnAborted));
         }
+        let started_at = Instant::now();
         let launch = self.manager.open_session_with_exec_env(
             req.reservation.id(),
             ctx,
@@ -674,6 +678,7 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
         Ok(UnifiedExecAttempt {
             command_approval: std::mem::take(&mut self.command_approval),
             process,
+            started_at,
             metrics_sidecar,
             permissions,
         })

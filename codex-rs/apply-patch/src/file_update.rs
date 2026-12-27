@@ -46,6 +46,8 @@ pub(crate) async fn derive_new_contents_from_chunks(
     let path_text = path.inferred_native_path_string();
     let mut source_file = SourceFile::parse(&original_contents);
     let original_lines = source_file.line_texts();
+    let unmarked = source_file.unmarked_chunks(chunks);
+    let chunks = unmarked.as_deref().unwrap_or(chunks);
     let replacements = compute_replacements(&original_lines, &path_text, chunks)?;
     source_file.apply_replacements(&replacements);
     let new_contents = source_file.into_contents();

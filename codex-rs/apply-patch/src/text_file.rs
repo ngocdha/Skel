@@ -1,3 +1,8 @@
+use crate::UpdateFileChunk;
+
+/// The UTF-8 byte-order mark that some editors put at the start of a file.
+const MARK: char = '\u{feff}';
+
 pub(super) type Replacement = (usize, usize, Vec<String>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,6 +28,8 @@ struct SourceLine {
 }
 
 pub(super) struct SourceFile {
+    /// The file starts with a byte-order mark. It is in no line, and is written back.
+    marked: bool,
     lines: Vec<SourceLine>,
     preferred_ending: LineEnding,
 }
@@ -34,6 +41,9 @@ impl SourceFile {
     /// so one stray CR does not decide it. Ties go to the first ending seen,
     /// and files without an ending default to LF.
     pub(super) fn parse(contents: &str) -> Self {
+        let unmarked = contents.strip_prefix(MARK);
+        let marked = unmarked.is_some();
+        let contents = unmarked.unwrap_or(contents);
         let mut lines = Vec::new();
         let mut counts: Vec<(LineEnding, usize)> = Vec::new();
         let mut line_start = 0;
@@ -71,6 +81,7 @@ impl SourceFile {
         }
 
         Self {
+            marked,
             lines,
             // `max_by_key` keeps the last maximum, so reverse to favour the first.
             preferred_ending: counts
@@ -83,6 +94,27 @@ impl SourceFile {
 
     pub(super) fn line_texts(&self) -> Vec<String> {
         self.lines.iter().map(|line| line.text.clone()).collect()
+    }
+
+    /// `chunks` without the mark, if a patch copied it from the file along with line 1. `None` when
+    /// they can be used as they are.
+    pub(super) fn unmarked_chunks(
+        &self,
+        chunks: &[UpdateFileChunk],
+    ) -> Option<Vec<UpdateFileChunk>> {
+        if !self.marked || self.lines.iter().any(|line| line.text.starts_with(MARK)) {
+            return None;
+        }
+        let mut chunks = chunks.to_vec();
+        for chunk in &mut chunks {
+            let lines = chunk.old_lines.iter_mut().chain(&mut chunk.new_lines);
+            for line in lines.chain(&mut chunk.change_context) {
+                if line.starts_with(MARK) {
+                    line.remove(0);
+                }
+            }
+        }
+        Some(chunks)
     }
 
     /// Rebuilds the file from source-ordered, non-overlapping replacements.
@@ -119,6 +151,9 @@ impl SourceFile {
 
     pub(super) fn into_contents(self) -> String {
         let mut contents = String::new();
+        if self.marked {
+            contents.push(MARK);
+        }
         for line in self.lines {
             contents.push_str(&line.text);
             if let Some(ending) = line.ending {

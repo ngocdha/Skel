@@ -369,9 +369,9 @@ gaps have a probe showing that no test catches the behaviour.
 | 22 | `skel/src/terminal.rs:437`, `skel/src/main.rs:143` | An `Error` event containing ESC, OSC 52 and bidi characters prints escaped on stderr. | U | Terminal injection from a provider | Fixed and tested (bug 15) |
 | 23 | `codex-api/src/endpoint/responses_websocket.rs:1111-1212` | Run the strict frame sequences above through the WebSocket processor. | U | Same check, different framing, and no fixture reaches it | Suspected |
 | 24 | `skel/src/config.rs:158` (`isolate_home`) | Stock Codex at a custom `CODEX_HOME` and `SKEL_HOME` set inside it must be refused. Only `~/.codex` is checked today. | U | Skel writes into a stock home it does not recognise | Suspected |
-| 25 | `apply-patch/src/text_file.rs:46` | A lone CR in an LF file, CRLF on the first line only, and a CRLF file without a final newline. A BOM file is matched ignoring the BOM and keeps it on write. | I | Mixed endings corrupt files on either system | Confirmed (lone CR; BOM fails cleanly) |
+| 25 | `apply-patch/src/text_file.rs:46` | A lone CR in an LF file, CRLF on the first line only, and a CRLF file without a final newline. A BOM file is matched ignoring the BOM and keeps it on write. | I | Mixed endings corrupt files on either system | Fixed (lone CR on 20 December, BOM on 27 December) |
 | 26 | `core/src/client/response_delivery.rs` (`Held`), `client.rs:3253` | An answer of more than 65,535 deltas in complete-response mode. It must fail once and not be retried as the same request. | U | Costly retry loop on long answers | Fixed and tested: it failed and was sent five times. Deltas are now joined, so it passes. A response over the byte bound fails once (`core/src/client/response_delivery_tests.rs`) |
-| 27 | `skel/src/read.rs:258`, `exec-server/src/sandboxed_file_system.rs:515` | `read` reports a sandbox denial differently from a directory, FIFO or device. All four give “invalid input parameter” today. | U | The model cannot tell a policy refusal from a wrong path | Confirmed |
+| 27 | `skel/src/read.rs:258`, `exec-server/src/sandboxed_file_system.rs:515` | `read` reports a sandbox denial differently from a directory, FIFO or device. All four share one sentence, which names both causes. | U | The model cannot tell a policy refusal from a wrong path | Confirmed |
 | 28 | `protocol/src/permissions.rs:2804` | `git init && printf … > .git/hooks/pre-commit` in one command, and writes to `vendor/x/.git/hooks/`. Only a top-level `.git` that already exists is protected. | I | Hooks can later run outside the sandbox | Suspected |
 | 29 | `scripts/verify_skel.py` (`OUTSIDE`) | Symlinked file and directory pointing outside the workspace, for `exec_command` and `apply_patch`, and `apply_patch` adding `.git/hooks/pre-commit`. Assert the denial is reported as a sandbox refusal. | I | Regression only. All are blocked on macOS today | Confirmed blocked |
 | 30 | Linux deny-read globs | Create `x.env` after the command starts, then read it. Linux expands globs when the command starts. | I | Deny-read bypass on Linux only | Suspected |
@@ -386,8 +386,8 @@ gaps have a probe showing that no test catches the behaviour.
   ([history/src/tool_journal.rs:15-25](../../codex-rs/history/src/tool_journal.rs#L15))
   carries no result digest. `into_outcome` checks only the call ID, and the
   checkpoint step hash covers intents alone. See test idea 18.
-- **Finding 10** is still open. `(None, _) => true` remains at
-  [skel/src/chatgpt.rs:520](../../codex-rs/skel/src/chatgpt.rs#L520).
+- **Finding 10** was fixed on 27 December. Sign-out says when it had no
+  refresh token to revoke.
 
 ## Fail-closed compatibility rejections
 

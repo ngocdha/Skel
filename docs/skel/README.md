@@ -1011,6 +1011,11 @@ any other feature at startup and on resume, including `token_budget` and
 `context_management`, whether it comes from a profile, a project or managed
 policy. A model catalog cannot turn on context resets either.
 
+Settings for what Skel does not have, such as `[mcp_servers]`, `notify`, hooks
+and plugins, do nothing. One warning at the start names the ones in your own
+files that Skel leaves out. A setting that only turns such a thing off gives no
+warning. For `notify`, see `alert_command` under `[skel]`.
+
 Skel offers no skills. No extension in it shows one to the model, so it
 does not copy the bundled skills into its home or scan the skill folders,
 whatever `[skills]` says. The
@@ -1111,10 +1116,11 @@ patch result adds the changed lines, up to 3,000 characters: an added line
 as its new line number, a tab and the text, a removed one as `-`, a tab and
 the text. The final JSONL record counts patches with a line that starts
 with such a number, which the model should have left out, as
-`patches_with_line_numbers`. A model that types `apply_patch` as a shell command
-still goes through patch verification. Threads started on DeepSeek or
-Studio with a build from before 18 December 2026 do not resume, since the
-declaration changes their tool policy.
+`patches_with_line_numbers`. A patch needs no byte-order mark to match line 1
+of a file that has one, and the file keeps it. A model that types
+`apply_patch` as a shell command still goes through patch verification.
+Threads started on DeepSeek or Studio with a build from before 18 December
+2026 do not resume, since the declaration changes their tool policy.
 
 ## Choose a route
 
@@ -1165,14 +1171,17 @@ without starting a shell. For example, `{"path":"src/main.rs","offset":21,"limit
 requests lines 21 through 30 relative to the working directory. Absolute
 paths also work within those permissions. A path containing `..` is
 refused, because dropping the segment before it as text can step over a
-symbolic link and open a different file than the shell would.
+symbolic link and open a different file than the shell would. An error says
+what is wrong, such as a missing file, a directory or text that is not UTF-8,
+in Skel's own words, since the executor's can hold credentials.
 
 Commands run on plain pipes with stdin closed unless `tty` is true.
 `wait_command` waits for any running command or stops it, and
 sends input only to a `tty` command. When the approval policy rejects
 escalation, Skel leaves those options out of `exec_command`. Every model gets
 the `apply_patch` tool. A patch typed as a shell command gets the same
-verification and permissions.
+verification and permissions. A command's wall time includes starting it, and
+not the wait for your approval.
 
 The result of `read` is a page of numbered lines. It ends with the offset to
 continue from, or `[End of file]`. The first line is 1. A page holds as much as shell
@@ -1909,8 +1918,8 @@ by the token endpoint. Signing in can succeed with plan usage disabled.
   It sends no prompts and never falls back to a key.
 - `"$agent" --profile chatgpt logout` attempts remote revocation and clears
   the selected account’s local tokens. Add `--account work` to target a
-  label. If revocation cannot be confirmed, disconnect Skel in ChatGPT
-  Settings.
+  label. If revocation cannot be confirmed, or the login has no refresh token
+  to revoke, Skel says so. Then disconnect Skel in ChatGPT Settings.
 
 Skel stores a stable host ID, registrations and tokens in
 `$SKEL_HOME/chatgpt-auth/siwc.json` (default `~/.skel/chatgpt-auth/siwc.json`).

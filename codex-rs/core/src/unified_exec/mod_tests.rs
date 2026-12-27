@@ -536,6 +536,63 @@ async fn failed_launch_releases_only_its_own_id(drop_launch: bool) -> anyhow::Re
     Ok(())
 }
 
+/// Wall time covers starting the command, and not the wait for a person's answer before it.
+#[tokio::test]
+async fn wall_time_runs_from_before_the_start_and_after_the_approval() -> anyhow::Result<()> {
+    use crate::session::tests::make_session_and_context_with_rx;
+    use crate::state::ActiveTurn;
+    use crate::tools::handlers::unified_exec::preparation::ExecCommandLifetime;
+    use crate::tools::handlers::unified_exec::preparation::ParsedExecCommand;
+    use codex_protocol::protocol::EventMsg;
+    use codex_protocol::protocol::ReviewDecision;
+
+    skip_if_sandbox!(Ok(()));
+    let (session, turn, events) = make_session_and_context_with_rx().await;
+    *session.active_turn.lock().await = Some(ActiveTurn::default());
+    let manager = &session.services.unified_exec_manager;
+    let context = UnifiedExecContext::new(
+        Arc::clone(&session),
+        crate::session::step_context::StepContext::for_test(Arc::clone(&turn)),
+        CancellationToken::new(),
+        "timed".to_string(),
+    );
+    let environment = turn.initial_environments.resolve_env(/*target*/ None)?;
+    let prepared = ParsedExecCommand::parse(
+        r#"{"cmd":"sleep 0.3","login":false,"yield_time_ms":30000,"sandbox_permissions":"require_escalated","justification":"test"}"#,
+        &session,
+        &context.step_context,
+        environment,
+    )?.prepare(ExecCommandLifetime::Interactive)?;
+    let request = ExecCommandRequest {
+        prepared,
+        reservation: manager.reserve_process_id().await,
+        network: None,
+    };
+    let mut launch = Box::pin(manager.exec_command(request, &context));
+    let approval_id = loop {
+        tokio::select! {
+            result = &mut launch => panic!("launch ended before approval: {result:?}"),
+            event = events.recv() => if let EventMsg::ExecApprovalRequest(approval) = event?.msg {
+                break approval.effective_approval_id();
+            }
+        }
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let approved = Instant::now();
+    session
+        .notify_approval(&approval_id, ReviewDecision::Approved)
+        .await;
+    let output = launch.await?;
+    let most = approved.elapsed();
+    assert_eq!(output.exit_code, Some(0));
+    let wall_time = output.wall_time;
+    assert!(
+        wall_time >= Duration::from_millis(300) && wall_time <= most,
+        "{wall_time:?} of {most:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn unified_exec_timeouts() -> anyhow::Result<()> {
     skip_if_sandbox!(Ok(()));

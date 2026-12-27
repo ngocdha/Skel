@@ -432,7 +432,7 @@ has already passed live repair, compaction and cold resume.
   a broken item or an unparsed batch. History keeps the model's order, and an
   empty answer or a denial cannot pass as success. Both stages run unattended
   repairs, and the Phase 4 control will include the fixes. Finding 5 waits for
-  Chat work, 6 is extra protection and 10 belongs with the live sign-out check.
+  Chat work and 6 is extra protection. Finding 10 was fixed on 27 December.
 - **Done, 18 December 2026, except quoting.** Report reads, token usage, compactions and stop reasons in JSONL as
   content-free counters. The live checks read them to confirm a tool was
   used, and Phase 9 compares runs with them without raw session logs.
