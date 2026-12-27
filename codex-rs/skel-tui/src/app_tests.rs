@@ -2965,6 +2965,7 @@ fn the_key_for_a_new_line_is_one_that_works_in_this_terminal() {
         ascii: false,
         tmux: false,
         links: false,
+        files: false,
         shift_enter,
         joins: false,
     };
@@ -3005,6 +3006,7 @@ fn a_reason_for_a_no_has_its_cursor_where_the_terminal_draws_it() {
         ascii: false,
         tmux: false,
         links: false,
+        files: false,
         shift_enter: false,
         joins: true,
     };
