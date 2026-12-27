@@ -52,6 +52,9 @@ pub(crate) const COMMANDS: [(&str, &str); 10] = [
     ("quit", "leave; the session can be resumed"),
 ];
 
+/// How the terminal's side begins what it says of a file that it did not write.
+pub(crate) const UNWRITTEN: &str = "not written: ";
+
 /// What people look for because other tools have it, and what to say of it.
 const ELSEWHERE: [(&[&str], &str); 8] = [
     (
@@ -377,8 +380,10 @@ impl App {
             }
             None => "no answer to write yet",
             Some(answer) => {
+                let text = answer.to_string();
+                self.to_file = Some(typed.to_string());
                 return Some(Action::Write {
-                    text: answer.to_string(),
+                    text,
                     to: to.to_string(),
                 });
             }
@@ -492,6 +497,22 @@ impl App {
     /// The same, that it was not, and why.
     pub(crate) fn refuse(&mut self, text: String, now: Instant) {
         self.tell(Tone::Refused, text, now);
+    }
+
+    /// What the terminal's side says came of a copy or of a file. A file that was not written
+    /// leaves its command to be changed, unless something else is typed by now.
+    pub(crate) fn copied(&mut self, told: String, now: Instant) {
+        if told.starts_with("wrote ") || told.starts_with(UNWRITTEN) {
+            let typed = self.to_file.take().filter(|_| self.composer.is_empty());
+            if let Some(typed) = typed.filter(|_| told.starts_with(UNWRITTEN)) {
+                self.composer.set(&typed);
+            }
+        }
+        match told.split(' ').next() {
+            Some("copied" | "wrote") => self.done(told, now),
+            Some("sent") => self.notice(told, now),
+            _ => self.refuse(told, now),
+        }
     }
 
     pub(crate) fn paste(&mut self, text: &str, now: Instant) {

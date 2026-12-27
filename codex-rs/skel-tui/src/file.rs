@@ -8,6 +8,8 @@ use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
+use crate::keys::UNWRITTEN;
+
 /// Writes `text` to the file the person named `to`; what came of it, for them. A name that is not
 /// whole begins at `cwd`, and `~/` is `home`. `host` is this machine when it is not the person's
 /// own.
@@ -18,10 +20,6 @@ pub(crate) fn write(
     cwd: Option<&Path>,
     home: Option<&Path>,
 ) -> String {
-    let path = match place(to, cwd, home) {
-        Ok(path) => path,
-        Err(why) => return format!("not written: {why}"),
-    };
     let shown = |path: &Path| {
         let near = home.and_then(|home| path.strip_prefix(home).ok());
         let near = near.filter(|rest| !rest.as_os_str().is_empty());
@@ -34,22 +32,27 @@ pub(crate) fn write(
             None => path,
         }
     };
-    match put(text, &path) {
-        Ok(()) => format!(
-            "wrote the last answer to {}, {} characters",
-            shown(&path),
-            text.chars().count()
-        ),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => format!(
-            "not written: {} is there already · choose another name",
-            shown(&path)
-        ),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let folder = path.parent().unwrap_or(&path);
-            format!("not written: there is no folder {}", shown(folder))
-        }
-        Err(error) => format!("not written: {}: {error}", shown(&path)),
-    }
+    let written = place(to, cwd, home)
+        .map_err(str::to_string)
+        .and_then(|path| {
+            let count = text.chars().count();
+            match put(text, &path) {
+                Ok(()) => Ok(format!(
+                    "wrote the last answer to {}, {count} characters",
+                    shown(&path)
+                )),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(format!(
+                    "{} is there already · choose another name",
+                    shown(&path)
+                )),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let folder = path.parent().unwrap_or(&path);
+                    Err(format!("there is no folder {}", shown(folder)))
+                }
+                Err(error) => Err(format!("{}: {error}", shown(&path))),
+            }
+        });
+    written.unwrap_or_else(|why| format!("{UNWRITTEN}{why}"))
 }
 
 /// Where the name `to` leads.

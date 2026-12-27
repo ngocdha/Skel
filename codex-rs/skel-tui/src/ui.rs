@@ -29,6 +29,7 @@ use crate::app::App;
 use crate::attention;
 use crate::git;
 use crate::git::Git;
+use crate::keys::UNWRITTEN;
 use crate::live;
 use crate::mention::Files;
 use crate::relay;
@@ -685,10 +686,11 @@ fn run(
                 }
                 Some(Action::Copy(text)) => own.send(Down::Copy(text)),
                 // One from before files would end at a message that it does not know.
-                Some(Action::Write { .. }) if !own.look.files => app.refuse(
-                    "the Skel in this terminal is from before /copy FILE · come back with a \
-                     newer one"
-                        .into(),
+                Some(Action::Write { .. }) if !own.look.files => app.copied(
+                    format!(
+                        "{UNWRITTEN}the Skel in this terminal is from before /copy FILE · come \
+                         back with a newer one"
+                    ),
                     now,
                 ),
                 Some(Action::Write { text, to }) => {
@@ -751,11 +753,7 @@ fn told(app: &mut App, port: &mut Port, up: Up, now: Instant) -> Option<Action> 
                 app.card_drawn(port.card, now);
             }
         }
-        Up::Copied(notice) => match notice.split(' ').next() {
-            Some("copied" | "wrote") => app.done(notice, now),
-            Some("sent") => app.notice(notice, now),
-            _ => app.refuse(notice, now),
-        },
+        Up::Copied(told) => app.copied(told, now),
         Up::Edited { text, size } => {
             app.edited(&text);
             port.came_back(app, size);

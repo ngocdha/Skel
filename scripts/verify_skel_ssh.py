@@ -274,6 +274,9 @@ def copies(far):
     s.forget()
     s.say("/copy out.md")
     s.until("not written: ~/out.md on box is there already")
+    # The command is back, to be given another name.
+    s.say("\x7f" * len("out.md") + "more.md")
+    s.until("wrote the last answer to ~/more.md on box")
     s.leave()
 
 

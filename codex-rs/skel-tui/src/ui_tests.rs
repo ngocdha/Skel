@@ -738,6 +738,8 @@ fn a_file_is_written_by_a_terminal_that_knows_how() {
         "wrote the last answer to ~/a\u{1b}]52;c;eA==\u{7}.md, 7 characters".into(),
     ));
     terminal.shows("✓ wrote the last answer to ~/a\\u{1b}]52;c;eA==\\u{7}.md, 7 characters");
+    terminal.enter("/copy notes/out.md");
+    terminal.until(|down| matches!(down, Down::Write { .. }));
     terminal.up(Up::Copied("not written: ~/out.md is there already".into()));
     terminal.shows("not written: ~/out.md is there already");
 }
@@ -755,9 +757,15 @@ fn a_terminal_from_before_files_is_not_sent_one() {
     let mut sent = vec![];
     terminal.until(|down| {
         sent.push(matches!(down, Down::Write { .. }));
-        matches!(down, Down::Frame { text, .. } if text.contains("is from before /copy FILE"))
+        matches!(down, Down::Frame { text, .. }
+            if text.contains("not written: the Skel in this terminal is from before /copy FILE"))
     });
     assert!(!sent.contains(&true));
+    // What was typed is back to be changed, and Ctrl+U takes it away.
+    terminal.up(Up::Key(KeyEvent::new(
+        KeyCode::Char('u'),
+        KeyModifiers::CONTROL,
+    )));
     // It copies as before.
     terminal.enter("/copy");
     assert_eq!(

@@ -528,6 +528,30 @@ fn copy_with_a_name_writes_the_last_answer_to_that_file() {
             to: to.into(),
         })
     };
+    // What was not written is there to be changed, unless something else is typed by now.
+    assert_eq!(person.enter("/copy out.md"), write("out.md"));
+    let there = "not written: ~/out.md is there already · choose another name";
+    person.app.copied(there.into(), person.now);
+    assert_eq!(person.app.composer.text(), "/copy out.md");
+    assert!(person.draw().contains(there), "{}", person.draw());
+    person.app.composer.clear();
+    assert_eq!(person.enter("/copy out.md"), write("out.md"));
+    person.hit(KeyCode::Char('x'));
+    person.app.copied(there.into(), person.now);
+    assert_eq!(person.app.composer.text(), "x");
+    person.app.composer.clear();
+    // Nor after one that was written, or for what a copy came to.
+    assert_eq!(person.enter("/copy new.md"), write("new.md"));
+    person.app.copied(
+        "wrote the last answer to ~/new.md, 12 characters".into(),
+        person.now,
+    );
+    person.app.copied(
+        "could not copy: none of these works (xclip)".into(),
+        person.now,
+    );
+    person.app.copied(there.into(), person.now);
+    assert!(person.app.composer.is_empty());
     for (typed, to) in [
         ("/copy out.md", "out.md"),
         ("/copy   ~/notes/my answer.md ", "~/notes/my answer.md"),
