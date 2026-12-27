@@ -15,7 +15,8 @@ fixture scripts below, then tests the changed crates
 and the Core library. `just test-skel` does the same. Later checks still run
 after a failure, and the exit code is 1 if any failed. Use `--fixtures`,
 `--crates` or `--core` for one part, `--rust` for the last two, or
-`--binary "$agent"` to check an existing build with the fixtures. No check
+`--binary "$agent"` to check an existing build with the fixtures. For the CLI's own
+tests alone, run `(cd codex-rs && cargo test --locked -p skel)`. No check
 contacts a model or an account. Cargo may download locked crates unless you pass
 `--offline`. On an M4 Mac it takes about 15 minutes, mostly compilation and the
 recovery suite. It leaves out the stock comparison, timing probes, live trials
@@ -49,6 +50,8 @@ python3 scripts/verify_skel_saved_output.py --binary "$agent"
 python3 scripts/verify_skel_startup.py --binary "$agent"
 python3 scripts/verify_skel_chatgpt.py --binary "$agent"
 python3 scripts/verify_skel_recovery.py --binary "$agent"
+python3 scripts/qualify_skel_deepseek_checkpoint.py --self-check --binary "$agent"
+python3 scripts/bench_skel.py --self-check --binary "$agent"
 python3 scripts/probe_agent_profile.py --cli stock --binary "$stock" --timing-pairs 3
 python3 scripts/probe_agent_profile.py --cli skel --binary "$agent" --timing-pairs 3
 python3 scripts/agent_dependency_graph.py skel
@@ -92,11 +95,12 @@ the harness against binaries you trust.
 
 The [Linux workflow](../../.github/workflows/skel-linux.yml) runs on GitHub's
 x86-64 Ubuntu 24.04 runners. Every pull request and push to `main` runs the
-suite above, unless only `.md` files at the root or in `docs` changed. Its three
-parts run at the same time, each on a machine of its own:
+suite above, unless only `.md` files at the root or in `docs`, or only the desktop
+window, changed. Its parts run at the same time, each on a machine of its own:
 
 - **Fixtures**, then the [build report](release.md#build-report).
-- **Changed crates**, then [check_linux_sandbox.py](../../scripts/check_linux_sandbox.py),
+- **Changed crates**.
+- **Linux sandbox**, by [check_linux_sandbox.py](../../scripts/check_linux_sandbox.py),
   which fails if a sandbox test skipped itself unexpectedly.
 - **Core library**, then the [schemas](release.md#schemas), which fail if
   regenerating them changes a checked-in file.
@@ -110,8 +114,8 @@ approvals that the suite does not.
 
 The workflow starts for every pull request, and
 [ci_changes.py](../../scripts/ci_changes.py) decides which tests have to run.
-**CI result** is the check to require before a merge. It passes when every test job
-did, or was skipped because nothing in the change matters to it. Do not require the
+**CI result** is the check to require before a merge. It passes when the links hold and every
+test job passed, or was skipped because nothing in the change matters to it. Do not require the
 test jobs themselves: GitHub takes a skipped job for one that passed.
 
 Tests for Windows Subsystem for Linux (WSL) may skip. So may
