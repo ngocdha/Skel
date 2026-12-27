@@ -5,17 +5,20 @@ a notifier, analytics and skills. Skel must run the session with none of them.
 The user's own alert command is for the terminal interface alone:
 every connection goes through the proxy to the route's own endpoint, the model
 is offered only Skel's tools, nothing the settings name is started, and the
-home gains only the files Skel uses. A setting that managed policy would make
-mandatory is refused before anything is contacted.
+home gains only the files Skel uses, with one database among them. A setting
+that managed policy would make mandatory is refused before anything is contacted.
+A fault in a database Skel does not use leaves the session and its index alone.
 """
 
 import argparse
 import fnmatch
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 from probe_agent_profile import fixture_env, reply
@@ -40,9 +43,9 @@ HOME = [
     "hooks.json",
     "installation_id",
     ".sandbox_migration",
-    "*_[0-9]*.sqlite",
-    "*_[0-9]*.sqlite-wal",
-    "*_[0-9]*.sqlite-shm",
+    "state_5.sqlite",
+    "state_5.sqlite-wal",
+    "state_5.sqlite-shm",
     "sessions",
     "shell_snapshots",
     "skel-output",
@@ -50,6 +53,10 @@ HOME = [
     "thread-writer-locks",
     "tmp",
 ]
+
+
+# Databases Core has a store for and Skel never uses.
+UNUSED = ["logs_2.sqlite", "goals_1.sqlite", "memories_1.sqlite", "queue_1.sqlite"]
 
 
 class Startup(ChatFixture):
@@ -200,6 +207,15 @@ def connections(root):
     return log.read_text().splitlines() if log.exists() else []
 
 
+def check_home(home, case):
+    unexpected = sorted(
+        path.name
+        for path in home.iterdir()
+        if not any(fnmatch.fnmatchcase(path.name, pattern) for pattern in HOME)
+    )
+    require(not unexpected, case, unexpected)
+
+
 def check_inherited(binary, server, root):
     env, home, cwd, sentinels = prepare(root, server, inherited)
     proc = run(binary, env, cwd, "exec", "Write started.txt.")
@@ -210,6 +226,7 @@ def check_inherited(binary, server, root):
         "inherited",
         "the command did not run",
     )
+    check_home(home, "home after a new session")
     proc = run(binary, env, cwd, "resume", thread, "Confirm.")
     require(proc.returncode == 0, "inherited resume", proc.stderr[-900:])
     require(len(server.requests) == 3, "inherited", len(server.requests))
@@ -247,12 +264,7 @@ def check_inherited(binary, server, root):
     # Nothing the settings name was started, and the home holds only Skel's files.
     started = sorted(path.name for path in sentinels.iterdir())
     require(not started, "started", started)
-    unexpected = sorted(
-        path.name
-        for path in home.iterdir()
-        if not any(fnmatch.fnmatchcase(path.name, pattern) for pattern in HOME)
-    )
-    require(not unexpected, "home", unexpected)
+    check_home(home, "home after a resumed session")
     require(
         sorted(path.name for path in (home / "skills").iterdir()) == [SKILL],
         "home",
@@ -263,6 +275,30 @@ def check_inherited(binary, server, root):
         f"{len(sockets)} connections, all to the proxy)",
         flush=True,
     )
+
+
+def check_broken_databases(binary, server, root):
+    """A fault in a database Skel never uses must not cost the session index."""
+    case = "broken unused databases"
+    env, home, cwd, _ = prepare(root, server, lambda _: "")
+    for name in UNUSED:
+        (home / name).mkdir()
+    proc = run(binary, env, cwd, "exec", "Write started.txt.")
+    require(proc.returncode == 0, case, (proc.stdout + proc.stderr)[-900:])
+    thread = json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
+    resumed = run(binary, env, cwd, "resume", thread, "Confirm.")
+    require(resumed.returncode == 0, case, resumed.stderr[-900:])
+    for stderr in (proc.stderr, resumed.stderr):
+        require(
+            not any(word in stderr for word in ("sqlite", "database", "state runtime")),
+            case,
+            stderr[-900:],
+        )
+    require((home / "state_5.sqlite").is_file(), case, "no state database")
+    with closing(sqlite3.connect(home / "state_5.sqlite")) as db:
+        indexed = [row[0] for row in db.execute("SELECT id FROM threads")]
+    require(indexed == [thread], case, indexed)
+    print(f"startup {case} passed", flush=True)
 
 
 def check_refused(binary, server, root, case, settings, reason):
@@ -321,6 +357,8 @@ if __name__ == "__main__":
         server.ca = Path(certs) / "ca.pem"
         with tempfile.TemporaryDirectory() as temp:
             check_inherited(binary, server, Path(temp).resolve())
+        with tempfile.TemporaryDirectory() as temp:
+            check_broken_databases(binary, server, Path(temp).resolve())
         for case, settings, reason in REFUSED:
             with tempfile.TemporaryDirectory() as temp:
                 check_refused(
