@@ -39,6 +39,10 @@
   - **Tool calls that could not be saved are recorded as not run**, and the session goes on once
     it can be saved. Before, it refused every later call. If Skel ends before then, such a session
     can still be refused on resume.
+- Fixed five small faults: `read` says why it failed, a patch can touch line 1 of a file with a
+  byte-order mark and the file keeps the mark, sign-out says when nothing was revoked at ChatGPT, a
+  command's wall time includes starting it, and one warning at the start names settings that Skel
+  leaves out, such as `[mcp_servers]` and `notify`.
 - **A patch that does not match says more to the model**: the closest lines of the file, whether
   the text is in another place, and whether the patch has the line numbers that `read` shows.
 - **A model that repeats itself is stopped.** The third time that it makes the same calls and gets
