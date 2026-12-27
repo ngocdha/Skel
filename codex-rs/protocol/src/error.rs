@@ -702,6 +702,7 @@ impl CodexErr {
                 }
                 _ => None,
             },
+            retry_at: None,
         }
     }
 

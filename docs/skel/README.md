@@ -94,7 +94,10 @@ carries JSONL objects with `version` equal to 1, a `type` and a `data` object.
 Read the ID from `thread.started.data.thread_id`. The final record is
 `turn.completed`, `turn.failed`, `turn.denied` or `turn.cancelled`. A
 `request.retrying` record says that a request broke and is being sent again,
-after `wait_ms` milliseconds, as retry `attempt` of at most `limit`.
+after `wait_ms` milliseconds, as retry `attempt` of at most `limit`. If a
+request ended the turn, `turn.failed` has a `cause`: `no_answer`, `key`, `model`,
+`spent`, `busy`, `broke`, `full` or `other`. Where the server said when to try
+again, `retry_at` is that time in Unix seconds.
 At the prompt, a failed request prints its error and asks for the next line. Startup
 errors can exit before emitting any events. Diagnostics go to stderr.
 

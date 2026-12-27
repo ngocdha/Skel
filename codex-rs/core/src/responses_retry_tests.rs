@@ -14,6 +14,8 @@ use crate::session::tests::fill_event_queue;
 use crate::session::tests::make_session_and_context;
 use crate::session::tests::make_session_and_context_with_auth_and_config_and_rx;
 use crate::session::turn_context::TurnContext;
+use chrono::DateTime;
+use chrono::Utc;
 use codex_analytics::CompactionPhase;
 use codex_http_client::RetryAfter;
 use codex_login::CodexAuth;
@@ -643,6 +645,25 @@ async fn a_final_error_of_a_busy_server_names_the_time_it_gave() {
         named(&status(401, "bad key").with_retry_after(advice)),
         refused.to_string()
     );
+    // The same time goes along as a number, and so does the end of a plan's limit.
+    let time = |err: &CodexErr| terminal_error_event(&turn, err, /*message_prefix*/ None).retry_at;
+    let due = time(&too_many_requests().with_retry_after(advice)).expect("a time");
+    assert!(
+        (598..=602).contains(&(due - Utc::now().timestamp())),
+        "{due}"
+    );
+    assert_eq!(time(&plain), None);
+    assert_eq!(time(&refused.with_retry_after(advice)), None);
+    let resets_at = DateTime::from_timestamp(1_798_300_000, 0);
+    let limit = CodexErr::UsageLimitReached(UsageLimitReachedError {
+        plan_type: None,
+        resets_at,
+        limit_window_minutes: None,
+        rate_limits: None,
+        promo_message: None,
+        rate_limit_reached_type: None,
+    });
+    assert_eq!(time(&limit), Some(1_798_300_000));
 }
 
 /// A server may ask Skel to wait five minutes and no longer. Past that the turn ends at once,
@@ -676,6 +697,8 @@ async fn a_wait_of_more_than_five_minutes_ends_the_turn_on_skel_routes() {
                 "{}",
                 event.message
             );
+            let wait = event.retry_at.expect("a time") - Utc::now().timestamp();
+            assert!((300..=302).contains(&wait), "{wait}");
             assert!(!event.message.contains("retry limit"), "{}", event.message);
         }
     }

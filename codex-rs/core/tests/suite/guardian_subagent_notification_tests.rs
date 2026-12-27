@@ -190,6 +190,7 @@ async fn guardian_circuit_breaker_notifies_parent(action: CircuitBreakAction) ->
                 message: warning.clone(),
                 codex_error_info: Some(CodexErrorInfo::TooManyDenials),
                 misalignment: None,
+                retry_at: None,
             }),
             AgentStatus::Interrupted,
         ),

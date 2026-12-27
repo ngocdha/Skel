@@ -73,6 +73,15 @@ CASES = (
 )
 WIDE_LETTERS = "ABCDEFGH"
 RETRIED = ("unavailable", "rate-limited", "no-headers")
+# What `turn.failed` says of the kind of failure.
+CAUSES = {
+    "unauthorized": "key",
+    "unavailable": "busy",
+    "rate-limited": "busy",
+    "long-wait": "busy",
+    "spent": "spent",
+    "failed-once": "spent",
+}
 HOST = "chat.fixture.invalid"
 TOKEN = "synthetic-hosted-chat-token"
 DONE = b"data: [DONE]\n\n"
@@ -600,6 +609,8 @@ def check(cli, server, case, root):
                 detail,
             )
             failed = events[-1]["data"]
+            if case in CAUSES:
+                require(failed["cause"] == CAUSES[case], "cause", detail)
             waits = [e["data"] for e in events if e["type"] == "request.retrying"]
             require(
                 len(waits) == int(case in RETRIED)
@@ -626,9 +637,10 @@ def check(cli, server, case, root):
                     detail,
                 )
             if case == "long-wait":
-                # More than five minutes is not slept.
+                # More than five minutes is not slept. The caller learns when to come back.
                 require(
-                    ". Try again at 2" in failed["message"]
+                    3500 < failed["retry_at"] - time.time() <= 3601
+                    and ". Try again at 2" in failed["message"]
                     and "retry limit" not in failed["message"],
                     "long wait",
                     detail,

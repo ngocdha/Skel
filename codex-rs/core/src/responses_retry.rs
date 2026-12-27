@@ -129,9 +129,13 @@ fn validated_route_error_event(
     if is_busy(err) || matches!(err.details(), CodexErrorDetails::Stream(_)) {
         if let Some(retry_at) = retry_time(err) {
             error_event.message.push_str(&try_again_at(retry_at));
+            error_event.retry_at = Some(retry_at.timestamp());
         } else if too_many {
             error_event.message.push_str(RETRY_LATER);
         }
+    } else if let CodexErrorDetails::UsageLimitReached(limit) = err.details() {
+        // Its own words name the time already.
+        error_event.retry_at = limit.resets_at.map(|resets_at| resets_at.timestamp());
     }
     error_event
 }

@@ -15,6 +15,7 @@ use codex_core_api::StartIfIdleSubmission;
 use codex_core_api::ThreadId;
 use codex_core_api::TurnInputRequest;
 use codex_core_api::UserInput;
+use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::ExecCommandStatus;
 use codex_protocol::protocol::PatchApplyStatus;
 use codex_protocol::protocol::ReviewDecision;
@@ -48,11 +49,11 @@ impl std::error::Error for Outcome {}
 /// good or the context is full. The thread is intact, so someone at the prompt
 /// can go on.
 #[derive(Debug)]
-struct RequestFailed(String);
+struct RequestFailed(ErrorEvent);
 
 impl fmt::Display for RequestFailed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.0.message)
     }
 }
 
@@ -60,6 +61,19 @@ impl std::error::Error for RequestFailed {}
 
 /// How long a turn whose request failed gets to end by itself, before it is interrupted.
 const SETTLES: Duration = Duration::from_secs(3);
+
+/// The data of the record that ends a turn without an answer. A failed request also names its
+/// kind, and the time the server gave to try again.
+fn ending(err: &anyhow::Error, denied: bool, counters: Value) -> Value {
+    let mut data = json!({"message": err.to_string(), "denied": denied, "counters": counters});
+    if let Some(RequestFailed(error)) = err.downcast_ref() {
+        data["cause"] = json!(crate::failure::cause(error.codex_error_info.as_ref()));
+        if let Some(retry_at) = error.retry_at {
+            data["retry_at"] = json!(retry_at);
+        }
+    }
+    data
+}
 
 /// The data of `request.retrying`, and the line at the plain prompt.
 fn retrying(e: StreamErrorEvent) -> (Value, String) {
@@ -364,10 +378,7 @@ impl Terminal {
                     Some(Outcome::Cancelled) => "turn.cancelled",
                     None => "turn.failed",
                 };
-                self.emit(
-                    kind,
-                    json!({"message":err.to_string(),"denied":denied,"counters":counters.to_json(kind)}),
-                )?;
+                self.emit(kind, ending(&err, denied, counters.to_json(kind)))?;
                 // A caller must not retry a declined request because the turn
                 // failed later. Keep the failure as the cause of the denial.
                 return Err(if denied && kind == "turn.failed" {
@@ -517,11 +528,11 @@ impl Terminal {
                     if settled(thread, counters).await {
                         *running = false;
                     }
-                    return Err(RequestFailed(e.message).into());
+                    return Err(RequestFailed(e).into());
                 }
                 EventMsg::TurnComplete(e) => {
                     if let Some(error) = e.error {
-                        return Err(RequestFailed(error.message).into());
+                        return Err(RequestFailed(error).into());
                     }
                     let answer = e.last_agent_message.filter(|m| !m.trim().is_empty());
                     if let Some(message) = &answer {
@@ -644,6 +655,30 @@ mod tests {
             printable("👩\u{200d}💻 می\u{200c}خواهم"),
             "👩\u{200d}💻 می\u{200c}خواهم"
         );
+    }
+
+    #[test]
+    fn a_failed_request_names_its_kind_and_when_to_try_again() {
+        let failed = |value| -> anyhow::Error {
+            RequestFailed(serde_json::from_value(value).unwrap()).into()
+        };
+        let busy = failed(json!({
+            "message": "busy",
+            "codex_error_info": {"response_too_many_failed_attempts": {"http_status_code": 429}},
+            "retry_at": 1_798_300_000,
+        }));
+        let whole = json!({
+            "message": "busy", "denied": false, "counters": {},
+            "cause": "busy", "retry_at": 1_798_300_000,
+        });
+        assert_eq!(ending(&busy, false, json!({})), whole);
+        let key = failed(json!({"message": "no", "codex_error_info": "unauthorized"}));
+        let whole = json!({"message": "no", "denied": true, "counters": {}, "cause": "key"});
+        assert_eq!(ending(&key, true, json!({})), whole);
+        // What is not the server's doing has no such cause.
+        let other = anyhow::anyhow!("the model returned an empty answer");
+        let said = ending(&other, false, json!({}));
+        assert!(said.get("cause").is_none() && said.get("retry_at").is_none());
     }
 
     #[test]
