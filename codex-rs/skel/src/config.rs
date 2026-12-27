@@ -104,6 +104,9 @@ const OWN: [Feature; 4] = [
     Feature::SkelCheckpoint,
     Feature::SkelFromStep,
 ];
+/// The most tokens of tool output that a project may ask for when your own settings name no more.
+/// Every limit stopped here until 27 December 2026.
+const PROJECT_OUTPUT_TOKENS: usize = 10_000;
 const DEVICE_DISABLED: &[Feature] = &[Feature::SystemProxyFallback, Feature::RespectSystemProxy];
 
 /// Codex's prompt and tools in place of Skel's, for `--codex-defaults`. It wins over
@@ -615,8 +618,11 @@ pub async fn load(
                 "configuration redirects the selected profile",
             ));
         }
+        // A project's own output limit is cut below, so it is no reason to stop.
+        let mut resolved = resolved.clone();
+        resolved.tool_output_token_limit = base.tool_output_token_limit;
         route
-            .validate_settings(resolved)
+            .validate_settings(&resolved)
             .map_err(std::io::Error::other)
     };
     let first_party = route == Route::OpenAi;
@@ -685,6 +691,7 @@ pub async fn load(
         .build()
         .await?;
         refuse_project_permissions(&config, &own, &projects)?;
+        cut_project_output(&mut config, own.tool_output_token_limit);
     }
     ensure!(
         config.responses_temperature == base.responses.as_ref().and_then(|r| r.temperature),
@@ -1243,6 +1250,21 @@ fn refuse_project_permissions(
          the project's AGENTS.md too and asks before more commands unless the profile sets \
          approval_policy"
     )
+}
+
+/// Hold a project's `tool_output_token_limit` to `own`, the person's, or to
+/// [`PROJECT_OUTPUT_TOKENS`] if that is more. A larger one costs money with every request.
+fn cut_project_output(config: &mut Config, own: Option<usize>) {
+    let most = own.unwrap_or_default().max(PROJECT_OUTPUT_TOKENS);
+    if let Some(limit) = config.tool_output_token_limit
+        && limit > most
+    {
+        config.tool_output_token_limit = Some(most);
+        config.startup_warnings.push(format!(
+            "this project's tool_output_token_limit of {limit} was cut to {most}. \
+             Only your own settings, in the Skel home, can raise it"
+        ));
+    }
 }
 
 /// Whether the session's sandbox leaves commands nowhere to write.
@@ -2111,6 +2133,77 @@ base_url = "http://127.0.0.1:9999/v1"
         let config = load_workspace_write(&root.join("home"), work.as_path(), &user).await?;
         let profile = config.permissions.effective_permission_profile();
         assert!(!profile.network_sandbox_policy().is_enabled());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_your_own_settings_raise_the_output_limit() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let (home, work) = (root.join("home"), root.join("work"));
+        std::fs::create_dir_all(&home)?;
+        std::fs::create_dir_all(work.join(".codex"))?;
+        std::fs::write(
+            home.join("config.toml"),
+            format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display()),
+        )?;
+        let claude = include_str!("../../../docs/skel/claude.config.toml");
+        let studio = include_str!("../../../docs/skel/studio.config.toml")
+            .replace("tool_output_token_limit = 2048\n", "");
+        let huge = Some(2_000_000);
+        for (own, project, expected, cut) in [
+            (None, huge, Some(10_000), true),
+            (Some(50_000), huge, Some(50_000), true),
+            (Some(2_000), huge, Some(10_000), true),
+            (None, Some(10_001), Some(10_000), true),
+            (None, Some(10_000), Some(10_000), false),
+            (Some(50_000), Some(2_000), Some(2_000), false),
+            (Some(50_000), Some(50_000), Some(50_000), false),
+            // A project that says nothing of it, and no project settings at all.
+            (Some(50_000), None, Some(50_000), false),
+            (None, None, None, false),
+        ] {
+            let line = |limit: Option<usize>| {
+                limit.map_or(String::new(), |n| {
+                    format!("tool_output_token_limit = {n}\n")
+                })
+            };
+            let file = work.join(".codex/config.toml");
+            // Claude's route refuses more than 100,000 of your own, and a project's is cut first.
+            for (profile, text) in [("claude", claude), ("studio", studio.as_str())] {
+                let case = format!("{profile}: {own:?} {project:?}");
+                std::fs::write(
+                    home.join(format!("{profile}.config.toml")),
+                    format!("{}{text}", line(own)),
+                )?;
+                std::fs::write(&file, line(project))?;
+                let load = async || {
+                    Box::pin(load(
+                        home.clone(),
+                        profile.parse()?,
+                        Arg0DispatchPaths::default(),
+                        true,
+                        Some(work.to_path_buf()),
+                    ))
+                    .await
+                };
+                let config = load().await?;
+                assert_eq!(config.tool_output_token_limit, expected, "{case}");
+                let warnings = config.startup_warnings;
+                let told: Vec<_> = warnings
+                    .iter()
+                    .filter(|warning| warning.contains("tool_output_token_limit"))
+                    .collect();
+                assert_eq!(told.len(), usize::from(cut), "{case}: {told:?}");
+                if let (Some(told), Some(expected)) = (told.first(), expected) {
+                    let to = format!("was cut to {expected}. Only your own settings");
+                    assert!(told.contains(&to), "{told}");
+                }
+                std::fs::remove_file(&file)?;
+                let config = load().await?;
+                assert_eq!(config.tool_output_token_limit, own, "{case}");
+            }
+        }
         Ok(())
     }
 
