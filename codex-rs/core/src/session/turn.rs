@@ -3278,6 +3278,7 @@ async fn run_journaled_group(
             return Err(err);
         }
     };
+    let wrong = refusals.is_some();
     // Under `skel_from_step` the step has a number, on each of its records.
     let number = crate::checkpoint::next_step_number(sess, step).await;
     // Write the whole step in model order. Text can explain the call before it.
@@ -3322,6 +3323,7 @@ async fn run_journaled_group(
     let mut entries = entries.into_iter();
     let mut refusals = refusals.map(Vec::into_iter);
     let guard = TurnGuard::of(&step.turn);
+    let mut ran = false;
     let mut calls_left = items.iter().filter(|item| is_deferred_call(item)).count();
     let mut items = items.into_iter().peekable();
     let mut running = VecDeque::new();
@@ -3359,6 +3361,7 @@ async fn run_journaled_group(
                 Err(repeats) => (None, Some(repeats)),
             };
             let not_run = refusal.is_some();
+            ran |= !not_run;
             let future =
                 crate::stream_events_utils::dispatch_journaled_call(&ctx, &item, call, refusal)
                     .await;
@@ -3412,10 +3415,18 @@ async fn run_journaled_group(
         return Err(err.into());
     }
     // Every call has its answer, so the session can go on with another turn.
-    match guard.step_ended() {
-        true => Err(CodexErr::InvalidRequest(repeat_guard::STOPPED.to_owned())),
-        false => Ok(()),
+    if ran {
+        guard.went_on();
     }
+    let keeps_failing = wrong && guard.wrong_step();
+    let stopped = match guard.step_ended() {
+        true => repeat_guard::STOPPED,
+        false if keeps_failing => repeat_guard::STOPPED_WRONG,
+        false => return Ok(()),
+    };
+    // The answer was billed even though it ends the turn.
+    sess.send_token_count_event(&step.turn).await;
+    Err(CodexErr::InvalidRequest(stopped.to_owned()))
 }
 
 /// What the model is told of a call that was held back because it could not be saved first.
@@ -4601,6 +4612,10 @@ async fn try_run_sampling_request(
         record_without_calls(&sess, &step_context, &mut deferred_items).await;
         if recorded && usage_covers_output {
             mark_output_counted(&sess).await;
+        }
+        let answered = |own: &SamplingRequestResult| own.last_agent_message.final_answer.is_some();
+        if response_completed && outcome.as_ref().is_ok_and(answered) {
+            TurnGuard::of(&turn_context).went_on();
         }
     }
     let mut repeats = false;

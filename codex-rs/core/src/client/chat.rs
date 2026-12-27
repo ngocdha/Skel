@@ -512,9 +512,7 @@ impl ModelClientSession {
         prompt: &Arc<Prompt>,
         model: &ModelInfo,
         telemetry: &SessionTelemetry,
-        // Only Claude Code takes one. The Chat wire carries none.
-        effort: Option<ReasoningEffortConfig>,
-        group_checked: bool,
+        sampling: SamplingOptions,
         metadata: &CodexResponsesMetadata,
         inference: &InferenceTraceContext,
     ) -> Result<OpenedModelResponse> {
@@ -549,7 +547,9 @@ impl ModelClientSession {
         );
         let trace = inference.start_attempt();
         if route == codex_model_provider_info::ValidatedRoute::ClaudeCode {
-            let input = proposal::encode(&request, effort.as_ref(), budget)?;
+            // Only Claude Code takes an effort. The Chat wire carries none.
+            let effort = sampling.reasoning_effort.as_ref();
+            let input = proposal::encode(&request, effort, budget)?;
             trace.record_started(
                 input.clone(),
                 client.prepared_prompt_for_trace(&trace, prompt),
@@ -609,7 +609,7 @@ impl ModelClientSession {
                     )
                 },
                 move |calls, group| {
-                    if !group_checked {
+                    if !sampling.group_checked {
                         check_offered(&catalog, &calls)?;
                     }
                     batch_items(calls, group)

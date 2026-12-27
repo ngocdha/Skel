@@ -298,8 +298,10 @@ the route.
 On both APIs, Skel then resolves every call in the group against the offered
 tools and parses it with the handler's own parser. If one is invalid, none
 run. Each call gets a recorded result, the invalid one with its error, so the
-model can send a corrected group. Missing files, permissions and command
-failures are still reported by the call itself.
+model can send a corrected group. The
+[eighth such step in a row](sessions.md#when-a-model-repeats-itself) ends the turn.
+Missing files, permissions and command failures are still reported by the call
+itself.
 
 Skel saves the whole step in the order the model sent it before the first
 call starts. Text between two calls stays between them in later requests, on

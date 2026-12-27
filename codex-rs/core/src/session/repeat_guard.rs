@@ -6,6 +6,9 @@
 //! so in the end the turn stops. Unlike Plank's, this guard also compares the results, and a call
 //! counts only while the calls before it repeat as well. So a test that runs again after an edit,
 //! or that says something else, is no repetition.
+//!
+//! It also stops a model that keeps sending wrong calls. Those can differ each time, so what is
+//! counted is the steps in a row in which nothing ran because of one.
 
 use std::collections::VecDeque;
 use std::hash::BuildHasher;
@@ -37,10 +40,17 @@ const STEPS_REFUSED: usize = 3;
 const RELAPSES: usize = 4;
 /// The steps in a row without a refused call after which the model has moved on.
 const RECOVERED: usize = 2;
+/// The steps in a row that end the turn when a wrong call kept each of them from running.
+const STEPS_WRONG: usize = 8;
 
 /// What the person is told when the turn is stopped.
 pub(crate) const STOPPED: &str = "The model kept making the same calls and got the same results, \
      so this turn was stopped. Say what it should do instead, or ask it to go on.";
+
+/// What the person is told when the turn is stopped after [`STEPS_WRONG`] steps.
+pub(crate) const STOPPED_WRONG: &str = "For eight steps in a row the model made calls that could \
+     not run, such as an unknown tool or wrong arguments, so this turn was stopped. Say what it \
+     should do instead, or ask it to go on.";
 
 /// What was called, and what came back.
 #[derive(Clone, PartialEq, Eq)]
@@ -58,6 +68,7 @@ pub(super) struct RepeatGuard {
     refused_steps: usize,
     relapses: usize,
     clean_steps: usize,
+    wrong_steps: usize,
     /// The calls of the step that is running, and how many of them were refused.
     in_step: (usize, usize),
 }
@@ -129,6 +140,19 @@ impl TurnGuard {
         };
         let (calls, refused) = std::mem::take(&mut guard.in_step);
         calls > 0 && guard.step(calls, refused)
+    }
+
+    /// Notes a step in which nothing ran because one of its calls was wrong. Whether the turn has
+    /// to stop.
+    pub(crate) fn wrong_step(&self) -> bool {
+        self.guard().is_some_and(|mut guard| guard.wrong_step())
+    }
+
+    /// A call ran, or the model answered without one.
+    pub(crate) fn went_on(&self) {
+        if let Some(mut guard) = self.guard() {
+            guard.wrong_steps = 0;
+        }
     }
 }
 
@@ -209,6 +233,11 @@ impl RepeatGuard {
             false => 0,
         };
         self.refused_steps >= STEPS_REFUSED || self.relapses >= RELAPSES
+    }
+
+    fn wrong_step(&mut self) -> bool {
+        self.wrong_steps += 1;
+        self.wrong_steps >= STEPS_WRONG
     }
 
     /// How many times the newest `round` calls were made one round after the other.

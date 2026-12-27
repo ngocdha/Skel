@@ -283,7 +283,8 @@ impl codex_tools::ToolExecutor for Same {
 /// Runs `steps`, each the calls of one answer of the model by tool and arguments, with
 /// `skel_repeat_guard` as `guarded` says. `journal` is whether the session is saved, so that
 /// the calls of a step run as a group. Without one each call starts as it arrives. What each
-/// call came back with, whether the turn ended, and how many calls ran.
+/// call came back with, whether the turn ended, and how many calls ran. A step without a call is
+/// an answer.
 async fn stepped(
     journal: bool,
     guarded: bool,
@@ -316,6 +317,10 @@ async fn stepped(
     let cancel = CancellationToken::new();
     let mut ended = None;
     for (index, calls) in steps.iter().enumerate() {
+        if calls.is_empty() {
+            TurnGuard::of(&step.turn).went_on();
+            continue;
+        }
         let calls = calls.iter().enumerate().map(|(nth, (tool, arguments))| {
             let item: ResponseItem = serde_json::from_value(serde_json::json!({
                 "type":"function_call", "name":tool, "call_id":format!("call-{index}-{nth}"),
@@ -516,6 +521,34 @@ async fn calls_that_run_at_the_same_time_keep_their_answers_and_their_order() {
         assert_eq!((told(&answers).as_str(), ran), ("..wwwrrr", 0), "{tool}");
         assert_eq!(ended.as_deref(), Some(repeat_guard::STOPPED), "{tool}");
     }
+}
+
+/// Each wrong call is another one, so the guard against repetitions does not see a loop.
+#[tokio::test]
+async fn a_model_that_makes_a_different_wrong_call_each_step_is_stopped() {
+    let wrong: Vec<_> = (0..20).map(|n| format!(r#"{{"wrong":{n}}}"#)).collect();
+    let wrong: Vec<_> = wrong.iter().map(|own| [("edit", own.as_str())]).collect();
+    let wrong: Vec<&[_]> = wrong.iter().map(|own| &own[..]).collect();
+    let (answers, ended, ran) = stepped(true, true, &wrong).await;
+    assert_eq!((answers.len(), ran), (8, 0));
+    assert_eq!(ended.as_deref(), Some(repeat_guard::STOPPED_WRONG));
+    assert!(answers.iter().all(|own| own.contains("wrong arguments")));
+
+    // A call that runs, or an answer without a call, starts the count again.
+    let call: &[(&str, &str)] = &[("edit", "{}")];
+    for (between, runs) in [(call, 1), (&[][..], 0)] {
+        let steps = [&wrong[..7], &[between], &wrong[7..14]].concat();
+        let (answers, ended, ran) = stepped(true, true, &steps).await;
+        assert_eq!((answers.len(), ended, ran), (14 + runs, None, runs));
+        let steps = [&steps[..], &wrong[14..]].concat();
+        let (answers, ended, ran) = stepped(true, true, &steps).await;
+        assert_eq!((answers.len(), ran), (15 + runs, runs));
+        assert_eq!(ended.as_deref(), Some(repeat_guard::STOPPED_WRONG));
+    }
+
+    // `skel_repeat_guard = false` turns this off too.
+    let (answers, ended, ran) = stepped(true, false, &wrong).await;
+    assert_eq!((answers.len(), ended, ran), (20, None, 0));
 }
 
 /// Only until the disk has room again: the calls that could not be saved never ran.

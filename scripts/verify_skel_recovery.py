@@ -272,6 +272,7 @@ CASES = (
     "invalid-summary",
     "interrupted-summary",
     "refused-groups",
+    "wrong-calls",
     "ordered-text",
     "damaged-groups",
     "context-reset",
@@ -312,6 +313,10 @@ REFUSED = [
     [("w5", "exec_command", WRITE), ("r5", "read", {"path": None})],
     [("w6", "exec_command", WRITE), ("u6", "not_a_tool", {})],
 ]
+
+# How many wrong calls in a row, each another one, end the turn.
+WRONG_STEPS = 8
+GO_ON = "Go on."
 
 
 def output(
@@ -495,6 +500,19 @@ def ordered_transcript(index):
         (f"function_call_output a_{index}", None),
         (f"function_call_output b_{index}", None),
     ]
+
+
+def wrong_step(chat, request, index):
+    """One wrong call too few to end the turn, twice, and then enough of them."""
+    if GO_ON in str(request):
+        return output(chat, index, "OK")
+    if index == WRONG_STEPS:
+        return step(chat, index, "", [("ran", "exec_command", WRITE)])
+    if index == 2 * WRONG_STEPS and not chat:
+        # The server can ask for another step after an answer without a call.
+        payload = output(chat, index, "Still looking.")
+        return payload.replace(b'"usage"', b'"end_turn":false,"usage"')
+    return step(chat, index, "", [(f"n{index}", "read", {"path": "a", "limit": -index})])
 
 
 def poll_step(server, request, index):
@@ -731,6 +749,8 @@ class RecoveryFixture(ChatFixture):
                 if index <= len(REFUSED)
                 else output(server.chat, index, "OK")
             )
+        elif case == "wrong-calls":
+            payload = wrong_step(server.chat, request, index)
         elif case == "context-reset":
             payload = (
                 step(server.chat, index, "", [("reset", "new_context", {})])
@@ -1557,6 +1577,54 @@ def check_refused_groups(cli, server, root, env, cwd):
         and results_for(server.requests[-1]) == results,
         "refused group replay",
         server.case,
+    )
+
+
+def check_wrong_calls(cli, server, root, env, cwd):
+    def run(prompt, thread=None):
+        proc = subprocess.run(
+            cli.args(prompt, resume=thread),
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=40,
+            check=False,
+        )
+        events = list(map(json.loads, proc.stdout.splitlines()))
+        return proc.returncode, events, proc.stderr[-500:] + proc.stdout[-800:]
+
+    status, events, detail = run("Look around.")
+    # Chat has no way to ask for a step after a plain answer.
+    count = (2 if server.chat else 3) * WRONG_STEPS
+    require(
+        status == 1
+        and len(server.requests) == count
+        and events[-1]["type"] == "turn.failed"
+        and "For eight steps in a row" in events[-1]["data"]["message"]
+        and [e["type"] for e in events].count("command.started") == 1,
+        "wrong calls not stopped",
+        f"{len(server.requests)} requests: {detail}",
+    )
+    # The last answer was billed too.
+    (path,) = (root / "home/sessions").rglob("*.jsonl")
+    totals = [
+        record["payload"]["info"]["total_token_usage"]["total_tokens"]
+        for record in map(json.loads, path.read_text().splitlines())
+        if record["type"] == "event_msg" and record["payload"]["type"] == "token_count"
+    ]
+    require(totals[-1] == 101 * count, "usage of the last answer lost", totals[-3:])
+    # Every call has its answer, so the session goes on when it is asked to.
+    status, events, detail = run(GO_ON, events[0]["data"]["thread_id"])
+    results = results_for(server.requests[-1])
+    require(
+        status == 0
+        and events[-1]["type"] == "turn.completed"
+        and len(server.requests) == count + 1
+        and len(results) == (count if server.chat else count - 1),
+        "resume after wrong calls",
+        detail,
     )
 
 
@@ -2571,6 +2639,8 @@ def check(cli, server, case, root):
         return check_journal(cli, server, root, env, cwd)
     if case == "refused-groups":
         return check_refused_groups(cli, server, root, env, cwd)
+    if case == "wrong-calls":
+        return check_wrong_calls(cli, server, root, env, cwd)
     if case == "context-reset":
         return check_context_reset(cli, server, root, env, cwd)
     if case == "ordered-text":

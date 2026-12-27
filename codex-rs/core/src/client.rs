@@ -2902,8 +2902,7 @@ impl ModelClientSession {
                     prompt,
                     model_info,
                     session_telemetry,
-                    sampling.reasoning_effort,
-                    sampling.group_checked,
+                    sampling,
                     responses_metadata,
                     inference_trace,
                 )

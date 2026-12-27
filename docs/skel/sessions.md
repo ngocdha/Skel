@@ -247,8 +247,15 @@ So waiting for a server or for CI is no loop, whether the wait is in the command
 that asks or in a call of its own. They do count when they failed before they
 waited, as with a process that does not exist or with wrong arguments.
 
-The limits are [Plank's](https://github.com/aovestdipaperino/plank/blob/main/docs/LOOP-FINDINGS.md),
-found with recorded loops of other models. They have no setting.
+Wrong calls that differ each time are no repetition, but nothing runs either.
+After eight steps in a row in which a wrong call kept everything from running,
+the turn ends too. A call that runs, or an answer without a call, starts that
+count again. `--ephemeral` sessions do not check a group of calls before it
+runs, so they have no such count.
+
+The limits for repeated calls are
+[Plank's](https://github.com/aovestdipaperino/plank/blob/main/docs/LOOP-FINDINGS.md), found with
+recorded loops of other models. No limit has a setting.
 
 The guard is on by default, also in `--ephemeral` sessions and with
 `--codex-defaults`. To turn it off, use

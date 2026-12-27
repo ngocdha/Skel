@@ -694,7 +694,9 @@ the command does not inherit.
        wait that did wait starts the count again. It covers `--ephemeral`
        sessions, and `skel_repeat_guard = false` turns it off. The
        [Chat fixture](scripts/verify_skel_chat.py) has a model that repeats a
-       wrong call. Still open: runs of Skel's own models.
+       wrong call. Wrong calls that differ each time end the turn at the eighth
+       step in a row in which none ran. That needs the group check, so not under
+       `--ephemeral`. Still open: runs of Skel's own models.
    - **`apply_patch`.** This is Skel's one editor. Leave the patch grammar,
      the parser and the way a patch is applied unchanged. How a file reaches
      the disk is Skel's own: on Linux each file is
