@@ -693,9 +693,15 @@ def filter_(p):
     p.there("prompt")
     p.sees("Done.")
     require(rows() == ["write the changelog"], "the list forgot the filter")
-    # In a narrow window the list lies over the session, with the filter in it.
+    # In a narrow window the list lies over the session, with the filter in it. Whoever wrote there
+    # as it became narrow has the keys in the message box.
+    p.tap("filter")
     p.w("window.resize", width=480, height=760)
     p.gone(key="side")
+    p.until(lambda: p.shown(key="prompt")[0]["focused"], "the keys in the message box")
+    p.keys("text:x")
+    p.until(lambda: p.written() == "x", "what was typed in the message box")
+    p.keys("Backspace")
     p.keys("cmd+b")
     p.there("side-over")
     require(rows() == ["write the changelog"], f"the narrow list: {rows()}")

@@ -1522,7 +1522,10 @@ fn a_long_list_of_sessions_can_be_narrowed() {
     w.click("filter/action");
     assert_eq!(w.rt.state.filter.text, "");
     assert_eq!(listed(&w.rt), [0, 1, 2]);
-    assert!(!w.has("filter") && !w.has("filter-none"));
+    // It goes once nobody writes there.
+    assert!(w.has("filter") && !w.has("filter-none"));
+    w.key(Key::Escape);
+    assert!(!w.has("filter") && w.rt.state.edit.focused);
 }
 
 #[test]
@@ -1602,4 +1605,58 @@ fn the_filter_works_in_the_list_that_lies_over_the_session() {
     w.is_asked(1, &[]);
     assert!(!w.has("side-over") && !w.rt.state.filter.focused);
     assert!(w.rt.state.card_has_keys);
+}
+
+#[test]
+fn words_for_the_filter_never_become_a_message() {
+    let gone: [fn(&mut Window); 3] = [
+        |w| w.happens(Event::Withdrawn { id: 1 }),
+        |w| lists(&mut w.rt, 3, false),
+        // The sessions are looked for again then, which fails here, without an engine.
+        |w| {
+            w.happens(Event::TurnEnded {
+                end: skel_events::End::Done,
+                unread: vec![],
+            })
+        },
+    ];
+    for goes in gone {
+        let mut w = Window::live();
+        lists(&mut w.rt, 10, false);
+        w.is_asked(1, &[]);
+        w.click("filter");
+        w.types("par");
+        // The question, or what made the list long, goes away while they write there.
+        goes(&mut w);
+        w.types("ser");
+        w.key(Key::Enter);
+        assert_eq!(w.rt.state.filter.text, "parser");
+        assert_eq!((w.written(), w.told()), ("", vec![]));
+    }
+}
+
+#[test]
+fn a_filter_that_goes_away_gives_the_keys_back() {
+    let goes: [fn(&mut Window); 2] = [
+        |w| w.chord('b', false),
+        // The window has no room for the list any more.
+        |w| (0..3).for_each(|_| w.chord('=', false)),
+    ];
+    for (at, goes) in goes.into_iter().enumerate() {
+        for asks in [false, true] {
+            let mut w = Window::live();
+            lists(&mut w.rt, 10, false);
+            if asks {
+                w.is_asked(1, &[]);
+            }
+            w.click("filter");
+            assert!(w.rt.state.filter.focused);
+            goes(&mut w);
+            w.waits(0.2);
+            assert!(!w.has("filter") && !w.rt.state.filter.focused, "{at}");
+            assert_eq!(w.rt.state.card_has_keys, asks, "{at}");
+            assert_eq!(w.rt.state.edit.focused, !asks, "{at}");
+            assert_eq!(w.told(), [], "{at}");
+        }
+    }
 }

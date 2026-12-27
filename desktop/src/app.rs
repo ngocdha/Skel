@@ -66,6 +66,8 @@ use crate::zoom;
 
 /// The most saved sessions that are listed.
 pub const LISTED: usize = 100;
+/// A list of more sessions than this has a filter.
+const FEW: usize = 8;
 /// The narrowest window that has room for the list of sessions beside a session.
 pub const WIDE: f32 = 860.0;
 /// The width of that list, and of the changes beside a session.
@@ -318,10 +320,25 @@ impl App {
 
     pub fn toggle_side(&mut self, tx: &mut Tx) {
         self.side = Some(!self.side_open());
-        if !self.side_open() {
-            self.filter.focused = false;
-        }
+        self.settle_filter(tx);
         tx.instant();
+    }
+
+    /// Whether the list has a filter: a long one, and any while someone writes there or has. What
+    /// they type would go into the message if it went away under them.
+    pub fn has_filter(&self) -> bool {
+        let long = matches!(&self.known, Known::Is(home) if home.sessions.len() > FEW);
+        self.side_open() && (long || self.filter.focused || !self.filter.text.is_empty())
+    }
+
+    /// A filter that is not drawn any more gives the keys back to the session, if there is one.
+    fn settle_filter(&mut self, tx: &mut Tx) {
+        if self.filter.focused && !self.has_filter() {
+            self.filter.focused = false;
+            if self.stage == Stage::Live {
+                self.focus(tx);
+            }
+        }
     }
 
     /// Lists every session again. The keys stay where the filter is written.
@@ -796,7 +813,7 @@ impl App {
                     self.changes = false;
                     self.side = self.side.filter(|open| !open);
                 }
-                self.filter.focused &= self.side_open();
+                self.filter.focused &= self.has_filter();
                 // Keys go to the card only from someone who is not writing. From anywhere else they do,
                 // so that none is left on an answer to the question before. A number that is
                 // written into the filter is no answer either.
@@ -807,6 +824,8 @@ impl App {
                 }
                 self.watch(tx);
             }
+            // Words for the filter are no message, and Enter after them must not send any.
+            None if self.filter.focused && self.has_filter() => {}
             None => self.write(tx),
         }
     }
@@ -1312,6 +1331,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     let before = std::mem::replace(&mut app.clock, now);
     app.now_ms = now_ms();
     let mut changed = app.hear_desk() | app.hear_engine(tx) | app.come(tx);
+    app.settle_filter(tx);
     // A question that something lay over is read once more when that is gone.
     let covered = app.covered();
     if std::mem::replace(&mut app.covered, covered) != covered {

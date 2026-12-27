@@ -65,9 +65,8 @@ logins are kept.
   every [check of the engine](README.md#never-spend-claude-credits) stays.
 
 What it remembers is in `~/.config/skel-desktop.json`: the theme, the size, the last folder and
-profile. The
-24 newest drafts are in `~/.local/state/skel-desktop-drafts.json`, for you alone, unless
-`persistence` under `[history]` is `"none"`.
+profile. The 24 newest drafts are in `~/.local/state/skel-desktop-drafts.json`, for you alone,
+unless `persistence` under `[history]` is `"none"`.
 
 ## Not in the window
 

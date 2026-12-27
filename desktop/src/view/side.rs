@@ -37,9 +37,6 @@ use crate::keys;
 use crate::prefs::Look;
 use crate::words;
 
-/// A list of more sessions than this has a filter.
-const FEW: usize = 8;
-
 /// The list over the session, in a window that has no room beside it.
 pub fn over(app: &App, p: &Pal) -> El {
     let behind = el()
@@ -101,13 +98,10 @@ pub fn list(app: &App, p: &Pal) -> El {
 
 /// Where the words are written that narrow the list, once it is long.
 fn filter(app: &App, p: &Pal) -> Option<El> {
-    let Known::Is(home) = &app.known else {
-        return None;
-    };
-    let written = !app.filter.text.is_empty();
-    if home.sessions.len() <= FEW && !written {
+    if !app.has_filter() {
         return None;
     }
+    let written = !app.filter.text.is_empty();
     let mut field = TextInput::new(&app.filter)
         .label("Filter sessions")
         .placeholder("Filter sessions")
