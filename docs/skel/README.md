@@ -1048,7 +1048,9 @@ show how to select the protocol independently of where the model runs.
 | A server on another machine of your network, under any name | Responses or Chat | Known by its private address, such as `http://192.168.1.20:8080/v1`. See [A server on your network](#a-server-on-your-network). |
 
 Give each hosted service a key variable of its own. Skel refuses a variable
-that belongs to another service, such as `OPENAI_API_KEY`. Whichever profile runs,
+that belongs to another service, such as `OPENAI_API_KEY`. If another profile
+names the same variable for another host, the service starts with a warning, since
+one company's key may go to another. Whichever profile runs,
 no command, alert command or `ssh` sees a variable that a profile in the Skel home
 names as `env_key`, so name none that your commands need. Until 27 December 2026
 every service on a wire read the same variable, so a profile started with another
@@ -1201,7 +1203,10 @@ address (`fe80::`) is refused because a URL cannot carry its zone, and so are po
 server on this machine use `localhost`, not the machine's own network address.
 
 Skel connects as it does to a device server: past inherited proxies, with no
-redirects and with no other service's key. The model can open images only with a
+redirects and with no other service's key. A server on your network or on this
+device does not start with an `env_key` that a profile in the Skel home names for
+another host, or that a profile Skel cannot read may name. Ports do not count: the
+servers of one machine may share a variable. The model can open images only with a
 catalog that you select. Skel never calls such a server a device.
 `/status` says that it is another machine, and with `--json`
 `thread.started.data.server` says it. A session begun on this device, on your
