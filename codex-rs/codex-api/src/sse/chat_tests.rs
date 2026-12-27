@@ -324,6 +324,183 @@ async fn silent_stream_times_out() {
     assert!(events.next().await.is_none());
 }
 
+const GAP: Duration = Duration::from_millis(600);
+const COMMENT: &str = ": keep-alive\n\n";
+
+/// `count` comments, each after a wait of [`GAP`].
+fn comments(count: usize) -> Vec<(Duration, String)> {
+    vec![(GAP, COMMENT.to_owned()); count]
+}
+
+/// A stream with a limit of 1 s whose parts each come after a wait, followed by `then`.
+fn timed(
+    parts: Vec<(Duration, String)>,
+    then: impl futures::Stream<Item = (Duration, String)> + Send + 'static,
+) -> ResponseStream {
+    let sent = stream::iter(parts)
+        .chain(then)
+        .then(|(wait, part)| async move {
+            tokio::time::sleep(wait).await;
+            Ok(Bytes::from(part))
+        });
+    let mut response = response(b"", 1);
+    response.bytes = Box::pin(sent);
+    spawn_stream(response, Duration::from_secs(1), |calls, _| {
+        assert!(calls.is_empty());
+        Ok(vec![])
+    })
+}
+
+/// How the stream ended, and after how many milliseconds.
+async fn end(stream: ResponseStream) -> (Option<Result<ResponseEvent, ApiError>>, u128) {
+    let start = Instant::now();
+    let last = stream.collect::<Vec<_>>().await.pop();
+    (last, start.elapsed().as_millis())
+}
+
+#[tokio::test(start_paused = true)]
+async fn keep_alive_comments_keep_a_waiting_stream_open() {
+    // The request waits in a queue for 4.8 s, far past the limit of 1 s, and is then answered.
+    let mut parts = comments(8);
+    parts.push(first_text());
+    // An event starts the count of comments again.
+    parts.extend(comments(8));
+    parts.push((GAP, event(json!({"content":"K"}), Some("stop"))));
+    parts.push((GAP, DONE.to_owned()));
+    let (last, took) = end(timed(parts, stream::pending())).await;
+    assert!(
+        matches!(&last, Some(Ok(ResponseEvent::Completed { .. }))),
+        "{last:?}"
+    );
+    assert_eq!(took, 19 * 600);
+}
+
+/// The stream ends as one that went silent, after `at` milliseconds.
+async fn assert_silent(parts: Vec<(Duration, String)>, at: u128) {
+    let (last, took) = end(timed(parts, stream::pending())).await;
+    assert!(
+        matches!(&last, Some(Err(ApiError::ResponseIncomplete(error)))
+            if error.reason == "Chat Completions: idle timeout"),
+        "{last:?}"
+    );
+    assert_eq!(took, at);
+}
+
+fn first_text() -> (Duration, String) {
+    (GAP, event(json!({"role":"assistant","content":"O"}), None))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_falls_silent_times_out_as_before() {
+    // A dead connection sends no bytes. It ends one limit after the start or the last event.
+    assert_silent(vec![], 1000).await;
+    assert_silent(vec![first_text()], 1600).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn silence_after_comments_times_out_one_limit_after_the_last_bytes() {
+    assert_silent(comments(2), 2200).await;
+    assert_silent(
+        [comments(2), vec![first_text()], comments(1)].concat(),
+        3400,
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn comments_alone_end_at_six_idle_limits() {
+    let forever = || stream::repeat((GAP, COMMENT.to_owned()));
+    let (last, took) = end(timed(vec![], forever())).await;
+    assert!(
+        matches!(&last, Some(Err(ApiError::ResponseIncomplete(error)))
+            if error.reason == "Chat Completions: no event for 6s, only keep-alive bytes"),
+        "{last:?}"
+    );
+    assert_eq!(took, 6000);
+
+    // 5.4 s of comments, an event, and comments without end: 6 s more, counted from the event.
+    let mut parts = comments(9);
+    parts.push(first_text());
+    let (last, took) = end(timed(parts, forever())).await;
+    assert!(
+        matches!(&last, Some(Err(ApiError::ResponseIncomplete(_)))),
+        "{last:?}"
+    );
+    assert_eq!(took, 6000 + 6000);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_look_at_the_clock_does_not_turn_comments_into_silence() {
+    let start = Instant::now();
+    let idle = Duration::from_secs(1);
+    let mut wait = Wait::new(idle, start, start);
+    tokio::time::advance(Duration::from_millis(5900)).await;
+    wait.bytes();
+    assert_eq!(wait.deadline(), start + 6 * idle);
+    // The machine is busy, and both limits have passed before anyone looks.
+    tokio::time::advance(Duration::from_secs(60)).await;
+    assert!(wait.quiet().is_some());
+
+    let wait = Wait::new(idle, start, start);
+    assert_eq!(wait.deadline(), start + idle);
+    assert!(wait.quiet().is_none());
+}
+
+/// One token as llama.cpp and DeepSeek write it, with what they repeat in every chunk.
+fn full_chunk(delta: Value, finish: Option<&str>) -> String {
+    let chunk = json!({
+        "id": "chatcmpl-0123456789abcdef0123456789abcdef",
+        "object": "chat.completion.chunk",
+        "created": 1766800000,
+        "model": "fixture-model",
+        "system_fingerprint": "fp_0123456789",
+        "choices": [{"index": 0, "delta": delta, "logprobs": null, "finish_reason": finish}],
+    });
+    format!("data: {chunk}\n\n")
+}
+
+#[tokio::test]
+async fn an_answer_of_seventy_thousand_chunks_arrives_whole() {
+    let mut body = full_chunk(json!({"content":"w "}), None).repeat(70_000);
+    body.push_str(&full_chunk(json!({}), Some("stop")));
+    body.push_str(DONE);
+    let events = spawn_stream(
+        response(body.as_bytes(), 64 * 1024),
+        Duration::from_secs(60),
+        |_, _| Ok(vec![]),
+    )
+    .collect::<Vec<_>>()
+    .await;
+    assert!(matches!(
+        events.last(),
+        Some(Ok(ResponseEvent::Completed { .. }))
+    ));
+    let whole = message("", "w ".repeat(70_000));
+    let ResponseItem::Message { content: whole, .. } = whole else {
+        unreachable!()
+    };
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Ok(ResponseEvent::OutputItemDone(ResponseItem::Message { content, .. })) if *content == whole
+    )));
+}
+
+#[tokio::test]
+async fn a_stream_over_the_byte_limit_ends_incomplete() {
+    // Comments count too.
+    let part = Bytes::from(format!(":{}\n\n", "x".repeat(MAX_EVENT / 2)));
+    let mut endless = response(b"", 1);
+    endless.bytes = Box::pin(stream::repeat_with(move || Ok(part.clone())));
+    let events = spawn_stream(endless, Duration::from_secs(600), |_, _| unreachable!())
+        .collect::<Vec<_>>()
+        .await;
+    assert!(
+        matches!(events.as_slice(), [Err(ApiError::ResponseIncomplete(error))]
+            if error.reason == "Chat Completions: stream too large"),
+        "{events:?}"
+    );
+}
+
 #[test]
 fn enforce_argument_and_call_limits_before_completion() {
     let mut answer = Answer::default();

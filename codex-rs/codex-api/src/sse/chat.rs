@@ -5,6 +5,7 @@ use crate::ChatCall;
 use crate::ResponseEvent;
 use crate::ResponseStream;
 use crate::error::parse_terminal_provider_error;
+use crate::sse::Wait;
 use codex_client::StreamResponse;
 use codex_http_client::CodexHeaderMap;
 use codex_protocol::ResponseItemId;
@@ -23,7 +24,9 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 const MAX_EVENT: usize = 1024 * 1024;
-const MAX_STREAM: usize = 16 * MAX_EVENT;
+/// Bytes on the wire, not of text. A server wraps each token in about 280 bytes of JSON, so this
+/// is some 240,000 tokens.
+const MAX_STREAM: usize = 64 * MAX_EVENT;
 const MAX_ARGUMENTS: usize = 2 * MAX_EVENT;
 const MAX_CALLS: usize = 64;
 
@@ -380,12 +383,12 @@ async fn read_answer(
 ) -> Result<(), ApiError> {
     let mut frames = Frames::default();
     let mut remaining = MAX_STREAM;
-    let mut deadline = Instant::now() + idle;
+    let mut wait = Wait::new(idle, Instant::now(), Instant::now());
     let mut started = false;
     loop {
-        let bytes = tokio::time::timeout_at(deadline, stream.bytes.next())
+        let bytes = tokio::time::timeout_at(wait.deadline(), stream.bytes.next())
             .await
-            .map_err(|_| incomplete("idle timeout"))?
+            .map_err(|_| incomplete(wait.quiet().as_deref().unwrap_or("idle timeout")))?
             .ok_or_else(|| incomplete("EOF before [DONE]"))?
             .map_err(|_| incomplete("stream disconnected"))?;
         // The `[DONE]` frame ends the answer. Count bytes only through it and
@@ -423,7 +426,11 @@ async fn read_answer(
                 }
                 send(tx, ResponseEvent::OutputTextDelta(text)).await?;
             }
-            deadline = Instant::now() + idle;
+            wait.event();
+        }
+        // A comment or a part of a frame is no event, and still shows the server is there.
+        if !bytes.is_empty() {
+            wait.bytes();
         }
         remaining -= bytes.len();
     }

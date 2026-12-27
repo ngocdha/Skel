@@ -1,3 +1,4 @@
+use super::Wait;
 use super::output_check::OutputCheck;
 use super::responses_error::parse_error_event;
 use super::responses_error::parse_failed_response;
@@ -27,11 +28,14 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::OnceLock;
+use std::sync::PoisonError;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio::time::timeout;
+use tokio::time::timeout_at;
 use tracing::debug;
 use tracing::trace;
 
@@ -641,15 +645,36 @@ async fn process_sse_with_treatment(
     mut output_check: OutputCheck,
     chunked: bool,
 ) {
-    let mut stream = (&mut body).eventsource();
+    // The event parser hides comments and unfinished events. Note the bytes on their way to it.
+    let bytes_at = Arc::new(Mutex::new(Instant::now()));
+    let noted = Arc::clone(&bytes_at);
+    let mut stream = (&mut body)
+        .inspect(move |chunk| {
+            if matches!(chunk, Ok(bytes) if !bytes.is_empty()) {
+                *noted.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+            }
+        })
+        .eventsource();
     let mut last_server_model: Option<String> = None;
 
     loop {
         let start = Instant::now();
-        let response = tokio::select! {
-            biased;
-            _ = tx_event.closed() => return,
-            response = timeout(idle_timeout, stream.next()) => response,
+        // Every pass of this loop follows an event or the start of the stream.
+        let wait = || {
+            let bytes_at = *bytes_at.lock().unwrap_or_else(PoisonError::into_inner);
+            Wait::new(idle_timeout, start, start.max(bytes_at))
+        };
+        let response = loop {
+            let response = tokio::select! {
+                biased;
+                _ = tx_event.closed() => return,
+                response = timeout_at(wait().deadline(), stream.next()) => response,
+            };
+            // Bytes that made no event came while this waited: the server is there.
+            if response.is_err() && wait().deadline() > Instant::now() {
+                continue;
+            }
+            break response;
         };
         if let Some(t) = telemetry.as_ref() {
             t.on_sse_poll(&response, start.elapsed());
@@ -673,9 +698,12 @@ async fn process_sse_with_treatment(
                 return;
             }
             Err(_) => {
-                let _ = tx_event
-                    .send(Err(ApiError::Stream("idle timeout waiting for SSE".into())))
-                    .await;
+                let error = match wait().quiet() {
+                    // The server answers but does not start. Another request would wait as long.
+                    Some(reason) => incomplete_error(/*response*/ None, &reason),
+                    None => ApiError::Stream("idle timeout waiting for SSE".into()),
+                };
+                let _ = tx_event.send(Err(error)).await;
                 return;
             }
         };
@@ -762,6 +790,10 @@ mod body_tests;
 #[cfg(test)]
 #[path = "responses_error_tests.rs"]
 mod error_tests;
+
+#[cfg(test)]
+#[path = "responses_idle_tests.rs"]
+mod idle_tests;
 
 #[cfg(test)]
 mod tests {

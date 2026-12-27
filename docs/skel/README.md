@@ -1106,9 +1106,24 @@ The loopback tests below need no account.
 
 On both HTTP APIs, `stream_idle_timeout_ms` bounds each attempt to open
 the stream, including the wait for response headers. After the stream
-opens, the idle timer applies to the incoming events. The default is
+opens, the idle timer applies to the incoming bytes. The default is
 five minutes. A retry starts a new timer. This setting does not limit
 the total duration of a turn.
+
+Any bytes count, so the keep-alive comments a server sends while a request
+waits in its queue keep the stream open. DeepSeek
+[sends them](https://api-docs.deepseek.com/quick_start/rate_limit) for up
+to ten minutes. A stream that sends bytes but no whole event for six times
+the limit, thirty minutes by default, ends the turn with `no event for
+1800s, only keep-alive bytes` and is not requested again. A connection that
+sends nothing still ends after one limit.
+
+Skel holds a response until it is whole, on every route. The pieces of an
+answer, a thought or a patch are joined as they come, so a long answer is
+held like a short one. A response with more than 64 MiB of such text, or
+more than 65,535 other events, ends the turn with `Incomplete response returned`
+and is not requested again. On Chat the limit is 64 MiB of the stream itself,
+with the JSON around each piece: about 240,000 tokens.
 
 Skel exposes `exec_command`, `wait_command`, `checkpoint`, `apply_patch`
 and [`read`](../../codex-rs/skel/src/read.rs). Both protocols use the same

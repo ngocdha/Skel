@@ -47,6 +47,17 @@
   - Core edits: `thread_store_builder.rs` passes a comparison of routes in place of a list. Outside
     Core, `SessionRoute` has the settings by name, and `exec-server` can leave out all environments
     but the default.
+- **Long and slow answers are kept.** Both used to be thrown away, and could be requested up to five
+  times.
+  - **A long answer arrives whole.** Skel holds a response until it is complete, and more than
+    65,535 pieces failed as a broken stream. Pieces of the same text are now joined. A response
+    with more than 64 MiB of streamed text ends the turn once, with the reason. On Chat the limit
+    is 64 MiB of the stream itself, about 240,000 tokens; it was 16 MiB.
+  - **Keep-alive comments count as a sign of life**, on both HTTP APIs. DeepSeek sends them for up
+    to ten minutes while a request waits. A server that sends nothing else for six idle limits, 30
+    minutes by default, ends the turn. A silent connection still ends after one limit.
+  - Core edits: `client/response_delivery.rs` and the one place in `client.rs` that reports the
+    limit.
 - **A full disk or a cut-off file costs less.**
   - **A session file cut off inside a character**, such as `é`, can be resumed. Skel skips that
     line as it skips any other that was cut off. The bug is
