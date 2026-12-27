@@ -12,6 +12,7 @@ use crate::context::ContextualUserFragment;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
+use crate::util::backoff;
 use chrono::DateTime;
 use chrono::DurationRound;
 use chrono::TimeDelta;
@@ -125,14 +126,13 @@ fn validated_route_error_event(
     if let Some(prefix) = message_prefix {
         error_event.message = format!("{prefix}: {}", error_event.message);
     }
-    // A stream can carry the advice too. A refusal is final whenever the server says to come back.
-    if is_busy(err) || matches!(err.details(), CodexErrorDetails::Stream(_)) {
-        if let Some(retry_at) = retry_time(err) {
-            error_event.message.push_str(&try_again_at(retry_at));
-            error_event.retry_at = Some(retry_at.timestamp());
-        } else if too_many {
-            error_event.message.push_str(RETRY_LATER);
-        }
+    // A refusal is final whenever the server says to come back.
+    let can_wait = !is_refused(err) && err.retry_delay(/*retry_count*/ 1).is_some();
+    if can_wait && let Some(retry_at) = retry_time(err) {
+        error_event.message.push_str(&try_again_at(retry_at));
+        error_event.retry_at = Some(retry_at.timestamp());
+    } else if too_many {
+        error_event.message.push_str(RETRY_LATER);
     } else if let CodexErrorDetails::UsageLimitReached(limit) = err.details() {
         // Its own words name the time already.
         error_event.retry_at = limit.resets_at.map(|resets_at| resets_at.timestamp());
@@ -212,12 +212,7 @@ pub(crate) async fn handle_response_stream_error(
     // recovery has already run. Reopening with identical credentials cannot
     // fix a terminal rejection. Leave the stock retry policy unchanged.
     let validated = provider.has_validated_route();
-    if validated
-        && matches!(
-            err.http_status_code_value(),
-            Some(400 | 401 | 402 | 403 | 404 | 422)
-        )
-    {
+    if validated && is_refused(&err) {
         return Err(err);
     }
     // Waiting does not refill a balance. Say so in place of a rate limit.
@@ -267,8 +262,11 @@ pub(crate) async fn handle_response_stream_error(
         }
     };
     let retry_count = retry_state.retries.saturating_add(1);
+    let mut retry_after = err.retry_after();
     let delay = if validated {
-        validated_route_delay(&err, retry_count)
+        // `Retry-After: 0` or a date that has passed does not say when a server is ready again.
+        retry_after = retry_after.filter(|advice| !advice.remaining_delay().is_zero());
+        validated_route_delay(&err, retry_after, retry_count)
     } else {
         err.retry_delay(retry_count)
     };
@@ -280,7 +278,6 @@ pub(crate) async fn handle_response_stream_error(
         }
         return Err(err);
     };
-    let retry_after = err.retry_after();
 
     let post_turn = matches!(phase, Some(CompactionPhase::PostTurn));
     if !chat
@@ -357,7 +354,9 @@ pub(crate) async fn handle_response_stream_error(
                     additional_details: Some(said(&err)),
                     // What is left of the server's wait, or the local one that starts now.
                     retry_delay_ms: Some(
-                        err.server_retry_delay().unwrap_or(delay).as_millis() as u64
+                        retry_after
+                            .map_or(delay, RetryAfter::remaining_delay)
+                            .as_millis() as u64,
                     ),
                     retry_attempt: Some(retry_count),
                     retry_limit: Some(max_retries),
@@ -417,14 +416,29 @@ pub(crate) async fn handle_response_stream_error(
 /// The stock backoff starts at 200 ms, which suits a dropped stream and outlasts no overload. A
 /// busy server that gave no delay gets the slower [`busy_delay`]. Other errors keep the stock one.
 ///
-/// A server may ask for at most [`MAX_SERVER_WAIT`]. A longer wait ends the turn.
-fn validated_route_delay(err: &CodexErr, retry_count: u64) -> Option<Duration> {
-    if err.retry_after().is_none() && is_busy(err) {
+/// A server may ask for at most [`MAX_SERVER_WAIT`]. A longer wait ends the turn. `advice` is
+/// what it asked for, if that is still ahead: without a wait the retries would be gone at once.
+fn validated_route_delay(
+    err: &CodexErr,
+    advice: Option<RetryAfter>,
+    retry_count: u64,
+) -> Option<Duration> {
+    if advice.is_none() && is_busy(err) {
         return Some(busy_delay(retry_count));
     }
     let delay = err.retry_delay(retry_count)?;
-    let asked = err.server_retry_delay().unwrap_or_default();
-    (asked <= MAX_SERVER_WAIT).then_some(delay)
+    match advice {
+        Some(_) => (delay <= MAX_SERVER_WAIT).then_some(delay),
+        None => Some(backoff(retry_count)),
+    }
+}
+
+/// The server refused the request, and would refuse the same one again.
+fn is_refused(err: &CodexErr) -> bool {
+    matches!(
+        err.http_status_code_value(),
+        Some(400 | 401 | 402 | 403 | 404 | 422)
+    )
 }
 
 /// About 1, 2, 4, 8, 16 and then 30 seconds for the first and later retries, each up to a tenth

@@ -556,6 +556,40 @@ async fn the_slow_schedule_is_for_busy_skel_routes_without_advice_only() {
     );
 }
 
+/// `Retry-After: 0` or a date that has passed is no advice: without a wait of Skel's own, every
+/// retry of the step would be gone within a tenth of a second. Stock Codex obeys it.
+#[tokio::test]
+async fn advice_that_has_run_out_does_not_use_up_the_retries_at_once() {
+    let route = Some(ValidatedRoute::HostedChat);
+    let over = || RetryAfter::from_delay(Duration::ZERO).expect("deadline");
+    let busy: Vec<fn() -> CodexErr> =
+        vec![too_many_requests, || status(503, "unavailable"), || {
+            CodexErr::ServerOverloaded
+        }];
+    for make in busy {
+        let err = make().with_retry_after(over());
+        let tried = tried(route, /*limit*/ 4, /*retries*/ 2, err).await;
+        assert!(tried.result.is_ok());
+        let waited = tried.waited.as_millis() as u64;
+        assert!((3600..=4401).contains(&waited), "{waited}");
+        let [EventMsg::StreamError(notice)] = tried.events.as_slice() else {
+            panic!("one notice, not {:?}", tried.events);
+        };
+        assert!(notice.retry_delay_ms.expect("a wait").abs_diff(waited) <= 2);
+    }
+    // What is not a busy server keeps the quick backoff.
+    let err = status(408, "timeout").with_retry_after(over());
+    let quick = tried(route, /*limit*/ 4, /*retries*/ 0, err).await;
+    assert!(quick.result.is_ok());
+    assert!((180..=221).contains(&quick.waited.as_millis()));
+    let err = too_many_requests().with_retry_after(over());
+    let stock = tried(
+        /*route*/ None, /*limit*/ 4, /*retries*/ 0, err,
+    )
+    .await;
+    assert!(stock.result.is_ok() && stock.waited < Duration::from_millis(5));
+}
+
 /// A 429 is the status it is. Nothing claims a retry limit where no retry was made.
 #[tokio::test]
 async fn a_final_429_says_how_often_it_was_tried_again() {
@@ -682,6 +716,7 @@ async fn a_wait_of_more_than_five_minutes_ends_the_turn_on_skel_routes() {
         || status(503, "maintenance"),
         || CodexErr::ServerOverloaded,
         || CodexErr::Stream("closed early".into()),
+        || status(408, "timeout"),
     ];
     for route in SKEL_ROUTES {
         for make in &busy {
