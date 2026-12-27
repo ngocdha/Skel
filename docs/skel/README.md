@@ -694,7 +694,8 @@ Earlier unmarked calls and `--ephemeral` sessions lack this protection.
 On resume, Skel checks the original rollout under the writer lock, including
 records before the latest compaction. This adds a full scan on restart.
 Completed call/result pairs replay through normal history. If a result is
-missing, Skel stops before inference, even for a read-only call. Inspect
+missing, Skel stops before inference, even for a read-only call. The message
+names each call that has no result and, for a patch, its files. Inspect
 the working tree, running processes and any external effects of the command.
 Resolve uncertain changes before starting a fresh thread. There is no
 in-place reconciliation command yet. A shell command can have effects

@@ -1266,9 +1266,13 @@ def check_journal(cli, server, root, env, cwd):
     # continues like crash-complete.
     if count < 4:
         reason = "uncertain tool outcome"
+        # The refusal names the calls that were recorded and have no result.
+        unfinished = ["exec_command"] * (min(count, 2) - max(count - 2, 0))
+        named = f"No result was recorded for {', '.join(unfinished)}."
         require(
             resumed.returncode == 1
             and reason in resumed.stderr
+            and named in resumed.stderr
             and not resumed.stdout
             and len(server.attempts) == attempts
             and path.read_bytes() == original,

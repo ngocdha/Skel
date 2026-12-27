@@ -436,7 +436,11 @@ async fn check_tool_journal(path: &std::path::Path) -> ThreadStoreResult<()> {
             Err(_) => {}
         }
     }
-    scan.finish().map_err(invalid)
+    // What is refused stays the same. Naming the calls tells the person where to look.
+    scan.finish().map_err(|message| match scan.unfinished() {
+        Some(calls) => invalid(&format!("{message}. {calls}")),
+        None => invalid(message),
+    })
 }
 
 /// Whether an unreadable line may be a tool journal record that was
