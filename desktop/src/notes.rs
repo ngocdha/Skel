@@ -339,6 +339,11 @@ impl App {
         tx.instant();
     }
 
+    /// Whether someone is writing a comment.
+    pub fn comments(&self) -> bool {
+        self.changes && self.notes.writes.is_some() && self.notes.edit.focused
+    }
+
     /// The box or button that a key was pressed in goes away.
     fn back_to_lines(&mut self, tx: &mut Tx) {
         if tx.by_keys() {

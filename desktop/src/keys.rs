@@ -71,7 +71,7 @@ pub static ALL: [Shortcut; 9] = [
     Shortcut {
         name: "Write",
         keys: LazyLock::new(|| Keybind::new("mod+l")),
-        does: App::write,
+        does: App::go_write,
     },
     Shortcut {
         name: "Thoughts",

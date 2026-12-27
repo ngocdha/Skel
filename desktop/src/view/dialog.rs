@@ -53,6 +53,10 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     };
     let stay = |app: &mut App, tx: &mut Tx| {
         app.dialog = None;
+        if !app.wide() {
+            // The session that was chosen in the list is gone with the list.
+            app.give_back_keys(tx);
+        }
         tx.instant();
     };
     let next = next.clone();

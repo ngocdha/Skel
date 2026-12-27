@@ -858,8 +858,13 @@ def keyboard(p):
     require("b.txt, lines 1-2:\n> new\n> newer\n[c] Why two?" in said, f"the comment is {said!r}")
     p.has_keys("prompt")
     p.gone(text="Working")
-    p.keys("cmd+d")
+    # Drawn larger, the changes lie over the message box, which can be reached all the same.
+    p.keys("cmd+=", "cmd+=", "cmd+=")
+    p.has_keys("changes-lines")
+    p.keys("cmd+l")
     p.gone(key="changes")
+    p.has_keys("prompt")
+    p.keys("cmd+0")
     # What the keys are is told by one that is typed as any other.
     p.keys("text:?")
     p.there("keys")

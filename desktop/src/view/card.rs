@@ -244,6 +244,8 @@ fn hint(app: &App, p: &Pal, card: &Card, settling: bool) -> El {
         () if card.saying => "enter says no and sends this · esc goes back",
         () if settling => "answers count in a moment",
         () if !card.is_seen() => "to allow it, read to its end: page down, or scroll",
+        // Escape is for what is written there.
+        () if app.comments() || app.filter.focused => "click an answer, or tab to this card",
         () if !app.card_has_keys => "esc says no · click an answer, or tab to this card",
         () if !app.edit.text.is_empty() && !card.moved => "↑ ↓, then enter answers · esc says no",
         () => "↑ ↓ and enter, or a number · esc says no",

@@ -50,8 +50,9 @@ logins are kept.
   Linux screen readers use. That was read back by a program; no screen reader was tried yet.
 - **Questions** follow the rules of the [terminal interface](README.md#use-the-terminal-interface).
   An answer counts half a second after the question was on the screen, and a yes only once you have
-  scrolled through all of it. If you are writing a message, the keys stay with that. Click an answer,
-  or press Esc to say no.
+  scrolled through all of it. If you are writing, or go through the changes or the sessions by key,
+  the keys stay there. Click an answer, or press Tab until the question has the keys. Esc says no,
+  except where you write a comment or a filter.
 - **Size.** The window follows the text size of your system, which is GNOME's
   `text-scaling-factor`. The keys go from 80 to 200 percent on top of that. A larger size never
   leaves a window fewer than 320 by 380 points, so that a question stays in view.

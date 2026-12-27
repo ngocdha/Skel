@@ -1800,9 +1800,12 @@ fn escape_leaves_the_changes_and_stops_nothing_there() {
     w.is_asked(1, &[]);
     w.rt.update(|app, tx| app.enter_changes(tx));
     w.waits(0.1);
-    for key in [Key::Down, Key::Up, Key::Text("j".into())] {
+    for key in [Key::Down, Key::Up, Key::Home] {
         w.key(key);
     }
+    // Nor is it for the message where there is nothing further on.
+    w.types("[kjjj]]");
+    assert!(w.shows(LINES) && w.written().is_empty());
     assert_eq!(w.told(), []);
     w.key(Key::Escape);
     assert_eq!(w.told(), answers(1, false));
@@ -2057,8 +2060,9 @@ fn the_list_of_keys_can_be_read_to_its_end_in_a_low_window() {
     }
 }
 
-#[test]
-fn a_session_that_goes_on_has_the_keys_on_what_it_needs() {
+/// A session that needs a box ticked is to go on. The person presses a key before that is there, if
+/// one `goes_on`.
+fn resumes(goes_on: bool) -> Window {
     let mut rt = runtime(WIDE_ENOUGH);
     let ready = Known::Is(Standing::Ready {
         labels: vec!["you".into()],
@@ -2078,7 +2082,6 @@ fn a_session_that_goes_on_has_the_keys_on_what_it_needs() {
             profiles: vec![profile("claude", Confirms::TeamCredits)],
             ..Home::default()
         });
-        app.standings.insert("claude".into(), ready);
     });
     let mut w = Window {
         rt,
@@ -2086,7 +2089,223 @@ fn a_session_that_goes_on_has_the_keys_on_what_it_needs() {
         says: mpsc::channel().0,
     };
     w.waits(0.2);
+    if goes_on {
+        w.key(Key::Tab);
+    }
+    // The account was asked about, which takes a while.
+    w.rt.update(|app, tx| {
+        app.standings.insert("claude".into(), ready);
+        tx.instant();
+    });
+    w.waits(0.2);
+    w
+}
+
+#[test]
+fn a_session_that_goes_on_has_the_keys_on_what_it_needs() {
+    let mut w = resumes(false);
     assert!(w.shows("confirm"));
     w.key(Key::Enter);
     assert!(w.rt.state.form.confirmed.is_some());
+    // Whoever went elsewhere meanwhile stays there, and ticks nothing by a key that was for that.
+    let mut w = resumes(true);
+    assert!(w.has("confirm") && w.focused() != "confirm");
+    w.key(Key::Enter);
+    assert_eq!(w.rt.state.form.confirmed, None);
+}
+
+#[test]
+fn a_comment_keeps_the_keys_from_a_question() {
+    for narrow in [false, true] {
+        let mut w = changed();
+        w.happens(Event::TurnStarted);
+        if narrow {
+            w.rt.set_viewport((500.0, 600.0), 1.0);
+            w.waits(0.2);
+        }
+        w.rt.update(|app, tx| app.enter_changes(tx));
+        w.waits(0.2);
+        w.key(Key::Enter);
+        w.waits(0.2);
+        w.types("Use ");
+        // They think for a while before they write the number.
+        w.is_asked(1, &[]);
+        w.types("1");
+        assert_eq!(w.told(), [], "{narrow}");
+        assert_eq!(w.rt.state.talk.as_ref().unwrap().front(), Some(1));
+        // The changes lay over the question, and are closed then.
+        assert_eq!(w.focused(), if narrow { "prompt" } else { NOTE });
+        let escapes = w.rt.elements().iter().any(|own| {
+            let text = own.text.as_deref().unwrap_or_default();
+            text.starts_with("esc says no")
+        });
+        assert_eq!(escapes, narrow, "Escape is the comment's in its box");
+        let written = if narrow { ("1", "Use ") } else { ("", "Use 1") };
+        assert_eq!((w.written(), w.rt.state.notes.edit.text.as_str()), written);
+        // It does not lose them either when the question is gone.
+        w.happens(Event::Withdrawn { id: 1 });
+        w.types("2");
+        let written = if narrow { "12" } else { "Use 12" };
+        let own = &w.rt.state;
+        let found = if narrow { &own.edit } else { &own.notes.edit };
+        assert_eq!(found.text, written);
+    }
+}
+
+#[test]
+fn what_comes_to_lie_over_the_message_box_gets_the_keys() {
+    for (open, key) in [
+        (App::toggle_changes as fn(&mut App, &mut Tx), LINES),
+        (App::toggle_side, "input"),
+    ] {
+        for asks in [false, true] {
+            let mut w = changed();
+            lists(&mut w.rt, 10, false);
+            w.rt.update(App::toggle_changes);
+            w.rt.update(|app, _| app.side = Some(false));
+            w.rt.update(open);
+            w.happens(Event::TurnStarted);
+            if asks {
+                w.is_asked(1, &[]);
+            }
+            w.chord('l', false);
+            w.types("ab");
+            assert!(w.rt.state.wide() && w.written() == "ab");
+            // Drawn larger, the window has no room beside the session.
+            (0..5).for_each(|_| w.chord('=', false));
+            w.waits(0.3);
+            assert!(w.rt.state.covered());
+            assert_eq!(w.focused(), key);
+            // Ctrl+L goes to the message wherever the keys are, and nothing answered the question.
+            w.chord('l', false);
+            w.waits(0.3);
+            w.types("c");
+            assert!(!w.rt.state.covered() && w.written() == "abc", "{key}");
+            assert_eq!(w.told(), []);
+        }
+    }
+}
+
+#[test]
+fn whoever_stays_in_a_narrow_window_has_the_keys() {
+    let mut w = Window::sized((500.0, 600.0));
+    lists(&mut w.rt, 3, false);
+    w.chord('b', false);
+    w.waits(0.3);
+    assert_eq!(w.focused(), "saved-0");
+    w.key(Key::Enter);
+    w.waits(0.3);
+    assert!(w.shows("leave-stay"));
+    w.key(Key::Enter);
+    w.waits(0.3);
+    w.types("on");
+    assert_eq!((w.written(), w.told()), ("on", vec![]));
+    // The changes lay under the list. They still cover the message box, so they have the keys.
+    w.chord('d', false);
+    w.chord('b', false);
+    w.waits(0.3);
+    assert_eq!(w.focused(), "saved-0");
+    w.key(Key::Enter);
+    w.waits(0.3);
+    w.key(Key::Enter);
+    w.waits(0.3);
+    assert!(w.rt.state.covered() && w.shows("changes-close"));
+    // What opens or closes under the list takes them from nobody.
+    w.chord('b', false);
+    for _ in 0..2 {
+        w.chord('d', false);
+        w.waits(0.3);
+        assert!(w.shows("saved-0") && !w.rt.state.edit.focused);
+    }
+}
+
+#[test]
+fn the_key_for_the_message_goes_past_a_question() {
+    let mut w = Window::sized((500.0, 600.0));
+    lists(&mut w.rt, 10, false);
+    w.is_asked(1, &[]);
+    w.chord('b', false);
+    w.waits(0.3);
+    assert!(w.rt.state.filter.focused);
+    w.chord('l', false);
+    w.waits(0.3);
+    assert!(!w.has("side-over") && w.rt.state.edit.focused && !w.rt.state.card_has_keys);
+}
+
+#[test]
+fn a_change_that_comes_takes_no_mark_away() {
+    let mut w = changed();
+    w.happens(Event::TurnStarted);
+    w.rt.update(|app, tx| app.enter_changes(tx));
+    w.waits(0.1);
+    w.key(Key::End);
+    w.rt.key(KeyEvent {
+        key: Key::Up,
+        mods: Mods {
+            shift: true,
+            ..Mods::NONE
+        },
+    });
+    w.waits(0.1);
+    let marks = |w: &Window| {
+        let shown = &w.rt.state.changes_shown.state;
+        (shown.files().len(), shown.cursor(), shown.selection())
+    };
+    let (_, line, lines) = marks(&w);
+    assert!(line.is_some() && lines.is_some());
+    let tool = skel_events::Tool::Patch {
+        changes: vec![skel_events::Change {
+            path: "/0.rs".into(),
+            moved_to: None,
+            edit: skel_events::Edit::Added("x\n".into()),
+        }],
+    };
+    let id = String::from("3");
+    w.happens(Event::Started {
+        id: id.clone(),
+        tool,
+    });
+    w.happens(Event::Finished {
+        id,
+        finish: skel_events::Finish::Patched,
+    });
+    assert_eq!(marks(&w), (3, line, lines));
+    w.key(Key::Enter);
+    w.waits(0.2);
+    w.types("Both.");
+    w.key(Key::Enter);
+    w.rt.update(|app, tx| app.send_notes(tx));
+    let said = "My comments on your changes:\n\nb.rs, lines 2-3:\n> beta\n> gamma\nBoth.";
+    assert_eq!(w.told(), [Request::Say(said.into())]);
+}
+
+#[test]
+fn whoever_goes_through_the_window_by_key_answers_no_question() {
+    for key in [LINES, "changes-close", "saved-0", "new-session"] {
+        let mut w = changed();
+        lists(&mut w.rt, 3, false);
+        w.happens(Event::TurnStarted);
+        w.rt.update(move |_, tx| tx.focus(key, true));
+        w.waits(0.2);
+        // They read for a while, and the question comes meanwhile.
+        w.is_asked(1, &[]);
+        assert!(w.shows(key), "{key}: {}", w.focused());
+        w.key(Key::Enter);
+        w.waits(0.2);
+        assert_eq!(w.told(), [], "{key}");
+        assert_eq!(w.rt.state.talk.as_ref().unwrap().front(), Some(1));
+        // Nor are they moved when it goes.
+        if key == LINES {
+            w.key(Key::Escape);
+            w.waits(0.2);
+            w.happens(Event::Withdrawn { id: 1 });
+            assert!(w.shows(LINES));
+        }
+    }
+    // A click there leaves no keys behind.
+    let mut w = changed();
+    w.click("changes-mode/segment1");
+    w.happens(Event::TurnStarted);
+    w.is_asked(1, &[]);
+    assert!(w.rt.state.card_has_keys);
 }

@@ -98,6 +98,7 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
         .w_full()
         .h_full()
         .fill(p.bg_base)
+        .on_layout_tx(|app: &mut App, _, tx| app.laid_out(tx))
         .child(across);
     if over && app.changes {
         let mut whole = changes(app, p).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
