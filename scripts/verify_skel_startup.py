@@ -57,7 +57,13 @@ HOME = [
 
 
 # Databases that stock Codex and older versions of Skel keep in their home.
-UNUSED = ["logs_2.sqlite", "goals_1.sqlite", "memories_1.sqlite", "queue_1.sqlite"]
+UNUSED = [
+    "logs_2.sqlite",
+    "goals_1.sqlite",
+    "memories_1.sqlite",
+    "memories_v2_1.sqlite",
+    "queue_1.sqlite",
+]
 
 
 class Startup(ChatFixture):
