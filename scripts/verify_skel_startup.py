@@ -204,6 +204,13 @@ def check_inherited(binary, server, root):
     env, home, cwd, sentinels = prepare(root, server, inherited)
     proc = run(binary, env, cwd, "exec", "Write started.txt.")
     require(proc.returncode == 0, "inherited", (proc.stdout + proc.stderr)[-900:])
+    # They do nothing, and the start says so once.
+    told = [line for line in proc.stderr.splitlines() if "do nothing in Skel" in line]
+    require(
+        len(told) == 1 and f"mcp_servers.{SERVER}" in told[0] and "notify" in told[0],
+        "inherited",
+        proc.stderr[-900:],
+    )
     thread = json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
     require(
         (cwd / "started.txt").read_text() == "started",

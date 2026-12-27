@@ -924,6 +924,11 @@ any other feature at startup and on resume, including `token_budget` and
 `context_management`, whether it comes from a profile, a project or managed
 policy. A model catalog cannot turn on context resets either.
 
+Settings for what Skel does not have, such as `[mcp_servers]`, `notify`, hooks
+and plugins, do nothing. One warning at the start names those in your own files,
+and none is given for a setting that turns such a thing off. For `notify`, see
+`alert_command` under `[skel]`.
+
 Skel offers no skills. No extension in it shows one to the model, so it
 does not copy the bundled skills into its home or scan the skill folders,
 whatever `[skills]` says. The

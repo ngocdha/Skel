@@ -962,7 +962,107 @@ pub async fn load(
         Feature::SkelFromStep.key(),
         Feature::SkelCheckpoint.key()
     );
+    let ignored = ignored(base, &config);
+    if !ignored.is_empty() {
+        config.startup_warnings.push(format!(
+            "these settings do nothing in Skel: {}",
+            skel_events::one_row(&ignored.join(", "))
+        ));
+    }
     Ok(config)
+}
+
+/// The settings in the user's own files, `own`, that ask for something which [`load`] left out of
+/// `config`. One that only turns such a thing off gets what it asks for.
+fn ignored(own: &ConfigToml, config: &Config) -> Vec<String> {
+    let mut names = vec![];
+    let servers = own.mcp_servers.iter().filter(|(_, server)| server.enabled);
+    names.extend(servers.map(|(name, _)| format!("mcp_servers.{name}")));
+    let plugins = own.plugins.plugins.iter();
+    let plugins = plugins.filter(|(_, plugin)| plugin.enabled != Some(false));
+    names.extend(plugins.map(|(name, _)| format!("plugins.{name}")));
+    let variables = own.shell_environment_policy.r#set.iter().flatten();
+    let kept = &config.permissions.shell_environment_policy.r#set;
+    let variables = variables.filter(|(name, _)| !kept.contains_key(*name));
+    names.extend(variables.map(|(name, _)| format!("shell_environment_policy.set.{name}")));
+    let features = match &own.features {
+        Some(features) => features.entries(),
+        None => Default::default(),
+    };
+    let features = features.iter().filter(|(key, on)| {
+        // Multi-agent tools have a switch of their own, which is off.
+        let off = |feature| feature == Feature::Collab || !config.features.enabled(feature);
+        **on && feature_for_key(key).is_some_and(|own| !OPTIONAL.contains(&own) && off(own))
+    });
+    names.extend(features.map(|(key, _)| format!("features.{key}")));
+
+    let search = own
+        .web_search
+        .is_some_and(|own| own != WebSearchMode::Disabled);
+    let tools = own.tools.as_ref();
+    let agents = own.agents.as_ref().is_some_and(|own| {
+        own.enabled == Some(true)
+            || own.max_concurrent_threads_per_session.is_some()
+            || own.max_depth.is_some()
+            || own.default_subagent_model.is_some()
+            || own.default_subagent_reasoning_effort.is_some()
+            || !own.roles.is_empty()
+    });
+    let skills = own.skills.as_ref().is_some_and(|own| {
+        own.bundled.as_ref().is_some_and(|bundled| bundled.enabled)
+            || own.include_instructions == Some(true)
+            || own.config.iter().any(|skill| skill.enabled)
+    });
+    let streams = own.responses.as_ref().and_then(|own| own.process_mode)
+        == Some(ResponseProcessMode::Streaming);
+    for (name, set) in [
+        (
+            "notify",
+            own.notify.as_ref().is_some_and(|own| !own.is_empty()),
+        ),
+        (
+            "hooks",
+            own.hooks.as_ref().is_some_and(|own| !own.events.is_empty()),
+        ),
+        ("apps", own.apps.is_some()),
+        ("marketplaces", !own.marketplaces.is_empty()),
+        ("goals", own.goals.is_some()),
+        ("tool_suggest", own.tool_suggest.is_some()),
+        ("browser_use", own.browser_use.is_some()),
+        ("computer_use", own.computer_use.is_some()),
+        ("agents", agents),
+        ("skills", skills),
+        ("web_search", search),
+        (
+            "tools.web_search",
+            own.web_search != Some(WebSearchMode::Disabled)
+                && tools.is_some_and(|own| own.web_search.is_some()),
+        ),
+        (
+            "tools.update_plan",
+            tools.is_some_and(|own| own.update_plan.as_ref().is_some_and(|own| own.enabled)),
+        ),
+        (
+            "tools.experimental_request_user_input",
+            tools.is_some_and(|own| {
+                let asks = own.experimental_request_user_input.as_ref();
+                asks.is_some_and(|own| own.enabled)
+            }),
+        ),
+        ("responses.process_mode", streams),
+        (
+            "analytics",
+            own.analytics
+                .as_ref()
+                .is_some_and(|own| own.enabled == Some(true)),
+        ),
+    ] {
+        if set {
+            names.push(name.to_string());
+        }
+    }
+    names.sort();
+    names
 }
 
 /// The effort that `profile` and the settings around it name now.
@@ -1860,6 +1960,57 @@ base_url = "http://127.0.0.1:9999/v1"
         assert!(config.mcp_servers.get().is_empty());
         assert_eq!(config.analytics_enabled, Some(false));
         assert_eq!(config.notify, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn settings_that_do_nothing_are_named_in_one_warning() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let (home, work) = (root.join("home"), root.join("work"));
+        std::fs::create_dir_all(&work)?;
+        for (user, expected) in [
+            // What Skel sets for itself, and what only turns something off, is no news.
+            ("", None),
+            (
+                "[mcp_servers.off]\ncommand = 'true'\nenabled = false\n\
+                 [skills.bundled]\nenabled = false\n[agents]\nenabled = false\n\
+                 [analytics]\nenabled = false\n[features]\napps = false\nskel_tools = true\n\
+                 [shell_environment_policy.set]\nMINE = 'x'\n",
+                None,
+            ),
+            (
+                "[mcp_servers.docs]\ncommand = 'true'\n",
+                Some("mcp_servers.docs"),
+            ),
+            (
+                "[mcp_servers.\"a\\u001b[31m\\nb\"]\ncommand = 'true'\n",
+                Some("mcp_servers.a\\u{1b}[31m b"),
+            ),
+            (
+                "[agents.helper]\ndescription = 'x'\n[analytics]\nenabled = true\n\
+                 [features]\napps = true\nmulti_agent = true\n\
+                 [shell_environment_policy.set]\nOPENAI_API_KEY = 'secret'\n\
+                 [skills.bundled]\nenabled = true\n[tools.update_plan]\nenabled = true\n",
+                Some(
+                    "agents, analytics, features.apps, features.multi_agent, \
+                     shell_environment_policy.set.OPENAI_API_KEY, skills, tools.update_plan",
+                ),
+            ),
+        ] {
+            let config = load_workspace_write(&home, work.as_path(), user).await?;
+            let warnings = config.startup_warnings.iter();
+            let named: Vec<_> = warnings.filter(|own| own.contains("do nothing")).collect();
+            let expected = expected.map(|own| format!("these settings do nothing in Skel: {own}"));
+            assert_eq!(named, expected.iter().collect::<Vec<_>>(), "{user}");
+        }
+
+        // A key above the first table of the profile.
+        let mut own = ConfigToml::default();
+        let config = load_workspace_write(&home, work.as_path(), "").await?;
+        assert!(super::ignored(&own, &config).is_empty());
+        own.notify = Some(vec!["true".into()]);
+        assert_eq!(super::ignored(&own, &config), ["notify"]);
         Ok(())
     }
 
