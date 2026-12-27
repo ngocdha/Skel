@@ -68,7 +68,7 @@ fn golden_request_and_grouped_history_survive_serialization() {
     assert_eq!(
         wire,
         json!({
-            "model":"fixture", "stream":true, "n":1,
+            "model":"fixture", "stream":true, "stream_options":{"include_usage":true}, "n":1,
             "messages":[
                 {"role":"system","content":"base"},
                 {"role":"system","content":"rules"},
@@ -297,13 +297,47 @@ fn device_merges_only_the_initial_developer_prefix() {
 }
 
 #[test]
-fn only_device_requests_ask_for_usage() {
-    let wire = |device| {
+fn every_chat_request_asks_for_usage() {
+    for device in [true, false] {
         let (request, _) = project(&sample(), "fixture", device).unwrap();
-        serde_json::to_value(request).unwrap()
+        let wire = serde_json::to_value(request).unwrap();
+        assert_eq!(wire["stream_options"], json!({"include_usage": true}));
+    }
+}
+
+#[test]
+fn a_server_that_refuses_the_usage_field_is_named_as_the_cause() {
+    let unprocessable = |body: &str| {
+        CodexErr::new(CodexErrorDetails::UnexpectedStatus(
+            codex_protocol::error::UnexpectedResponseError {
+                status: http::StatusCode::UNPROCESSABLE_ENTITY,
+                body: body.into(),
+                user_message: None,
+                url: None,
+                cf_ray: None,
+                request_id: None,
+                identity_authorization_error: None,
+                identity_error_code: None,
+            },
+        ))
     };
-    assert_eq!(wire(true)["stream_options"], json!({"include_usage": true}));
-    assert_eq!(wire(false).get("stream_options"), None);
+    let body = r#"{"detail":"Extra inputs are not permitted: stream_options"}"#;
+    for err in [CodexErr::InvalidRequest(body.into()), unprocessable(body)] {
+        let told = invalid_message(&explain_refused_usage(err));
+        assert!(
+            told.contains("refuses `stream_options.include_usage`") && told.ends_with(body),
+            "{told}"
+        );
+    }
+    let other = CodexErr::InvalidRequest("no such model".into());
+    assert_eq!(
+        invalid_message(&explain_refused_usage(other)),
+        "no such model"
+    );
+    assert!(matches!(
+        explain_refused_usage(unprocessable("no such model")).details(),
+        CodexErrorDetails::UnexpectedStatus(_)
+    ));
 }
 
 /// A thread recorded with `write_stdin` must still replay once Skel's

@@ -2355,6 +2355,7 @@ tested twice.
 | The llama.cpp trials on device Chat | Live hosted Chat checks, which cost money |
 | Showing thinking fields, never returning them | |
 | Ignoring response fields Skel does not act on | |
+| Asking for token usage, since the meter and compaction depend on it | |
 | Sending a wrong call back to the model, since Core's group check covers both APIs | |
 
 **Narrowed 27 December 2026.** Reading a stream is no longer paused. A turn
@@ -2407,11 +2408,13 @@ Use these mappings for the initial text-and-tools contract.
 | Continuation | Preserve WebSocket reuse, native reasoning items and caching when supported. Replay full context for stateless servers. | Rebuild history from the last local compaction boundary. Omit Responses IDs, encrypted reasoning, continuation headers, unsupported sampling fields and remote compaction. Reuse [local compaction](codex-rs/core/src/compact.rs#L138) over the same provider. |
 
 **Keep optional fields narrow.** Default Chat to text, streaming and direct
-functions. Only send `stream_options.include_usage`, a completion limit or a
-parallel-call preference after a fixture and live probe verify the exact field
-for that route. Device Chat sends `stream_options.include_usage` after a
-llama.cpp probe. Hosted Chat omits it until a provider is probed. Never send two competing output limits. Reject an incompatible
-required option visibly. A server rejecting one field must not trigger a retry
+functions. Only send a completion limit or a parallel-call preference after a
+fixture and live probe verify the exact field for that route. The exception is
+`stream_options.include_usage`, which both Chat routes send: the meter and
+compaction depend on it, and the estimate can trail a tokenizer by half. It was
+probed on llama.cpp only. When a server refuses it, the error says so and no
+request goes out without it. Never send two competing output limits. Reject an
+incompatible required option visibly. A server rejecting one field must not trigger a retry
 against a different endpoint or a retry with tools silently stripped.
 
 **Patching needs an explicit conversion.** The [native handler](codex-rs/core/src/tools/handlers/apply_patch.rs#L320)

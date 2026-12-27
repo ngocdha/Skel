@@ -73,6 +73,7 @@ FIRST_USAGE = {
 HTTP_ERRORS = {
     "unauthorized": 401,
     "unsupported": 400,
+    "usage-refused": 400,
     "redirect": 307,
     "unavailable": 503,
     "rate-limited": 429,
@@ -349,9 +350,15 @@ class ChatFixture(BaseHTTPRequestHandler):
                 self.send_header("Location", "/v1/chat/completions")
             if server.case == "rate-limited":
                 self.send_header("Retry-After", "1")
+            message = server.case
+            if message == "usage-refused":
+                message = "Unrecognized request argument supplied: stream_options"
+            body = encode({"error": {"message": message}})
             self.send_header("Content-Type", "application/json")
+            # Over TLS a body that only the end of the connection ends is not read.
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(encode({"error": {"message": server.case}}))
+            self.wfile.write(body)
             return
         if server.case in ("compact", "compact-thinking"):
             # Count two bytes per token and, like llama.cpp, report it only on request.
@@ -394,7 +401,8 @@ class ChatFixture(BaseHTTPRequestHandler):
             payload = reply(server.case).replace(b'"call_0"', call_id)
         else:
             payload = frame({"content": "OK"}, "stop")
-            if server.case != "batch":
+            asked = request.get("stream_options") == {"include_usage": True}
+            if server.case != "batch" and asked:
                 usage = {
                     "prompt_tokens": 11,
                     "completion_tokens": 2,
@@ -763,6 +771,13 @@ def check(cli, server, case, root):
             if case in FAILURES:
                 (path,) = (home / "sessions").rglob("*.jsonl")
                 check_no_calls(path)
+            if case == "usage-refused":
+                require(
+                    "refuses `stream_options.include_usage`" in proc.stdout
+                    and "Unrecognized request argument" in proc.stdout,
+                    "refused usage field",
+                    detail,
+                )
             if case == "rate-limited":
                 require(
                     server.arrivals[1] - server.arrivals[0] >= 1,
@@ -777,6 +792,16 @@ def check(cli, server, case, root):
                 e["type"] == "message" and e["data"]["text"] == "OK" for e in events
             ),
             "completion",
+            detail,
+        )
+        # The server reports usage only when it is asked, and the counters have it.
+        reported = {} if case == "batch" else {"input": 11, "output": 2, "total": 13}
+        if case in EXTRAS and not resume:
+            reported = {"input": 41, "output": 9, "total": 58}
+        tokens = events[-1]["data"]["counters"]["tokens"]
+        require(
+            all(tokens[key] == count for key, count in reported.items()),
+            "usage counters",
             detail,
         )
         silent = resume or case in ("patch", "read", *REFUSED)
@@ -903,11 +928,9 @@ def check(cli, server, case, root):
             str(usage),
         )
     first, second = server.requests
-    # Only the device route asks for usage. Hosted Chat awaits a provider probe.
-    options = set() if server.hosted else {"stream_options"}
     require(
-        set(first) == {"model", "messages", "tools", "stream", "n"} | options
-        and (server.hosted or first["stream_options"] == {"include_usage": True})
+        set(first) == {"model", "messages", "tools", "stream", "stream_options", "n"}
+        and first["stream_options"] == {"include_usage": True}
         and first["stream"]
         and first["n"] == 1
         and first["model"] == "fixture-model"

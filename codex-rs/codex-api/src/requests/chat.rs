@@ -9,8 +9,7 @@ pub struct ChatRequest {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ChatTool>,
     stream: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    stream_options: Option<StreamOptions>,
+    stream_options: StreamOptions,
     n: u8,
 }
 
@@ -26,18 +25,12 @@ impl ChatRequest {
             messages,
             tools,
             stream: true,
-            stream_options: None,
+            // Servers report usage only on request.
+            stream_options: StreamOptions {
+                include_usage: true,
+            },
             n: 1,
         }
-    }
-
-    /// Ask for the final usage chunk. Servers report it only on request, and
-    /// some reject the field, so enable it per verified route.
-    pub fn with_usage(mut self) -> Self {
-        self.stream_options = Some(StreamOptions {
-            include_usage: true,
-        });
-        self
     }
 }
 

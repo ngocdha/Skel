@@ -454,16 +454,35 @@ fn project(prompt: &Prompt, model: &str, device: bool) -> Result<(ChatRequest, C
         ));
     }
     let (tools, catalog) = tools(&prompt.tools)?;
+    // The request asks for usage. Without a report the 4-bytes-per-token estimate can
+    // trail a tokenizer by half, so compaction starts after the window is full.
     let request = ChatRequest::streaming(model.to_owned(), history(prompt, device)?, tools);
-    // Without reported usage the 4-bytes-per-token estimate can trail a local
-    // tokenizer by half, so compaction starts after the window is full.
-    // Verified against llama.cpp. Hosted Chat stays off until a provider is probed.
-    let request = if device {
-        request.with_usage()
-    } else {
-        request
-    };
     Ok((request, catalog))
+}
+
+/// A server that refuses the usage field refuses every request, and its own words
+/// may not say what sent the field. Skel does not ask again without it.
+fn explain_refused_usage(err: CodexErr) -> CodexErr {
+    let answer = match err.details() {
+        CodexErrorDetails::InvalidRequest(body) => body.clone(),
+        CodexErrorDetails::UnexpectedStatus(status)
+            if status.status == http::StatusCode::UNPROCESSABLE_ENTITY =>
+        {
+            status.body.clone()
+        }
+        _ => return err,
+    };
+    if !["stream_options", "include_usage"]
+        .iter()
+        .any(|field| answer.contains(field))
+    {
+        return err;
+    }
+    invalid(&format!(
+        "this server refuses `stream_options.include_usage`, which Skel sends on every \
+         request to learn how many tokens were used. Use its Responses API or another \
+         server. The server said: {answer}"
+    ))
 }
 
 impl ModelClientSession {
@@ -578,7 +597,7 @@ impl ModelClientSession {
             .await
             .map_err(|err| {
                 let context = extract_response_debug_context_from_api_error(&err);
-                let err = client.state.provider.map_api_error(err);
+                let err = explain_refused_usage(client.state.provider.map_api_error(err));
                 trace.record_failed(&err, context.request_id.as_deref(), &[]);
                 err
             })?;

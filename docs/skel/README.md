@@ -760,11 +760,12 @@ threshold, but a context error ends the turn. If the remote compaction request
 is too large, Skel leaves the journaled results intact and stops the turn.
 Chat can also detect an oversized request locally, including its tool
 catalog. A fresh prompt that exceeds the estimate fails before dispatch.
-Device Chat requests token usage with `stream_options.include_usage`, so
-compaction starts from the server's count. llama.cpp reports usage only
+Both Chat routes request token usage with `stream_options.include_usage`, so
+the meter and compaction go by the server's count. llama.cpp reports usage only
 on request. Without it, the estimate of four bytes per token trailed the
 Nanbeige tokenizer by about half and a looping turn filled the window first.
-Hosted Chat does not send the option yet and still relies on the estimate.
+If a server refuses the option, the turn fails and the error says so. Skel does
+not ask again without it. No hosted provider has been tried with it.
 
 On those routes every automatic pass makes the request smaller or ends the
 turn. A pass aims for half of the compaction trigger, the low-water mark, so
