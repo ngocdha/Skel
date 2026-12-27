@@ -2259,8 +2259,11 @@ protocol change or deletion.
 
 ## Responses and Chat Completions
 
-**Location and protocol are independent.** Require a named profile on first
-use. Bind the destination and credentials to the selected provider explicitly.
+**Location and protocol are independent.** Require a named profile wherever
+there is a choice. A run that names none takes the profile of the session it
+resumes, then the user's `default_profile`, then the only profile, and says
+which; the subscription profiles still need their confirmation on every run.
+Bind the destination and credentials to the selected provider explicitly.
 Use one loop and one persisted history. Responses owns its native item protocol.
 Chat projects that history to messages at the HTTP boundary. No second agent,
 translation proxy, background router or universal provider framework is needed.

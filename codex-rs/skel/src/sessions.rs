@@ -55,6 +55,58 @@ pub async fn find(
     Ok(search(home, folder, profile, most).await?.0)
 }
 
+/// The session of `folder` that was last used, whatever its profile, and the profile it says it has.
+/// One that was left with only a draft in it is in no file, and counts by when it was left.
+pub async fn last(
+    home: &AbsolutePathBuf,
+    folder: &Path,
+) -> anyhow::Result<Option<(ThreadId, Option<String>)>> {
+    let (found, store) = search(home, Some(folder), None, 1).await?;
+    let saved = found.saved.first().map(|(saved, profile)| {
+        let used = u64::try_from(saved.recency_at.timestamp()).unwrap_or_default();
+        // One that runs may have been resumed under another name, which is then the one to ask by.
+        let runs = found
+            .running
+            .iter()
+            .find(|own| own.thread == saved.thread_id);
+        let profile = runs.map(|own| own.profile.clone()).or(profile.clone());
+        (used, saved.thread_id, profile)
+    });
+    let mut draft: Option<(u64, ThreadId, Option<String>)> = None;
+    for own in &found.running {
+        if own.cwd != folder || own.attached || draft.as_ref().is_some_and(|d| own.used < d.0) {
+            continue;
+        }
+        let params = ReadThreadParams {
+            thread_id: own.thread,
+            include_archived: false,
+            include_history: false,
+        };
+        if store.read_thread(params).await.is_err() {
+            draft = Some((own.used, own.thread, Some(own.profile.clone())));
+        }
+    }
+    let last = match (saved, draft) {
+        (Some(saved), Some(draft)) if draft.0 >= saved.0 => Some(draft),
+        (saved, draft) => saved.or(draft),
+    };
+    Ok(last.map(|(_, thread_id, profile)| (thread_id, profile)))
+}
+
+/// The profile on record for `thread`: the one it runs with now, or the one its file names.
+pub async fn recorded(home: &Path, thread: ThreadId) -> anyhow::Result<Option<String>> {
+    let (running, _) = detach::running(home).await?;
+    if let Some(own) = running.into_iter().find(|own| own.thread == thread) {
+        return Ok(Some(own.profile));
+    }
+    let id = thread.to_string();
+    let Some(path) = codex_rollout::find_thread_path_by_id_str(home, &id, None).await? else {
+        return Ok(None);
+    };
+    let meta = codex_rollout::read_session_meta_line(&path).await?;
+    Ok(meta.meta.route.map(|route| route.profile))
+}
+
 async fn search(
     home: &AbsolutePathBuf,
     folder: Option<&Path>,

@@ -501,12 +501,21 @@ fn here(sockets: &Sockets, folder: &Path) -> anyhow::Result<ThreadId> {
 }
 
 /// Starts the session's own process with this one's arguments, and shows it here.
-pub async fn launch(home: &Path, exe: Option<PathBuf>, visit: Visit) -> anyhow::Result<()> {
+pub async fn launch(
+    home: &Path,
+    exe: Option<PathBuf>,
+    visit: Visit,
+    named: bool,
+) -> anyhow::Result<()> {
     let exe = exe.context("cannot tell where this Skel is")?;
     let (mut mine, theirs) = UnixStream::pair()?;
     let mut host = std::process::Command::new(exe);
-    host.arg(HOST)
-        .args(std::env::args_os().skip(1))
+    host.arg(HOST);
+    // A profile that the command line did not name was taken here, and is not taken twice.
+    if !named {
+        host.arg(format!("--profile={}", visit.profile));
+    }
+    host.args(std::env::args_os().skip(1))
         .stdin(OwnedFd::from(theirs))
         .stdout(std::process::Stdio::null());
     // Until the session runs, what goes wrong is said here.

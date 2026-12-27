@@ -936,6 +936,41 @@ def begins(begin, start):
         require("open elsewhere" in b.text, f"{b.text!r}")
 
 
+@detachable
+def unnamed(begin, start):
+    """A session that began with no profile named has one, and so has the way back."""
+    s = begin(["One.", "Two."], profile=None)
+    require("Profile freehand: the only one in " in s.text, f"{s.text[:300]!r}")
+    thread, path = the_socket(s)
+    connection, reply = ask(path, {"want": "status"})
+    connection.close()
+    require(reply["profile"] == "freehand", f"its process has {reply}")
+    # With only a draft in it the session is in no file, and still says its profile.
+    s.key("a draft")
+    s.until("a draft")
+    s.key(DETACH)
+    s.exit()
+    home = Path(s.env["SKEL_HOME"])
+    (home / "other.config.toml").write_text((home / "freehand.config.toml").read_text())
+    began = f"Profile freehand: session {thread} began with it"
+    for arguments in ((), (thread,)):
+        b = back(start, s, *arguments, profile=None)
+        b.until(began, "a draft")
+        b.key(DETACH)
+        b.exit()
+    b = back(start, s, profile=None)
+    b.until("a draft")
+    b.key("\r")
+    b.until("One.", OVER)
+    b.key(DETACH)
+    b.exit()
+    # Now it is saved, and the file says the same.
+    b = back(start, s, profile=None)
+    b.until(began, "One.")
+    b.leave()
+    gone(s)
+
+
 CASES = {
     case.__name__: case
     for case in (
@@ -958,6 +993,7 @@ CASES = {
         no_answer,
         ending,
         begins,
+        unnamed,
     )
 }
 

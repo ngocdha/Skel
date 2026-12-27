@@ -756,6 +756,8 @@ pub struct SkelToml {
     /// Let sandboxed commands use Unix sockets. They can then reach programs outside the sandbox,
     /// and some of those start others for whoever asks. Defaults to false.
     pub allow_unix_sockets: Option<bool>,
+    /// The profile of a run that names none. Read from `config.toml` in Skel's home alone.
+    pub default_profile: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]

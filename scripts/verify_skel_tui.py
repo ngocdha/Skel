@@ -1021,10 +1021,10 @@ def alert_command(start):
     require(not ran.exists(), "a project's alert command ran")
 
 
-def batch(s, *arguments, code=0):
+def batch(s, *arguments, code=0, profile="freehand"):
     """Runs Skel unattended in the case's folder."""
     done = subprocess.run(
-        [s.proc.args[0], "--profile", "freehand", *arguments],
+        [s.proc.args[0], "--profile", profile, *arguments],
         cwd=s.cwd,
         env=s.env,
         stdin=subprocess.DEVNULL,
@@ -1085,6 +1085,36 @@ def latest(start):
     (home / "strict.config.toml").write_text('sandbox_mode = "read-only"\n' + profile)
     s = start(["Unused."], arguments=("resume",), profile="strict")
     s.until("then unattended", "resumed", READY)
+    s.leave()
+
+
+def unnamed(start):
+    """Without --profile a run has the only profile, or its session's own."""
+    s = start(["One."], profile=None)
+    s.until("Profile freehand: the only one in ", READY)
+    s.say("first of them")
+    s.until("One.", OVER)
+    s.leave()
+    # With a second one there is a choice, which a saved session has made already.
+    home = Path(s.env["SKEL_HOME"])
+    (home / "other.config.toml").write_text((home / "freehand.config.toml").read_text())
+    s = start(["Unused."], profile=None)
+    s.exit(1)
+    choice = "--profile NAME is required. There are: freehand, other. "
+    require(choice in s.text and "default_profile" in s.text, f"{s.text[-400:]!r}")
+    s = start(["Two."], arguments=("resume",), profile=None)
+    s.until("Profile freehand: session ", "first of them", "resumed", READY)
+    s.leave()
+    # The session that was last used in the folder says which profile, whoever began it.
+    batch(s, "exec", "then the other", profile="other")
+    s = start(["Unused."], arguments=("resume",), profile=None)
+    s.until("Profile other: session ", "then the other", "resumed", READY)
+    require("first of them" not in s.text, "an older session came back")
+    s.leave()
+    with (home / "config.toml").open("a") as file:
+        file.write('[skel]\ndefault_profile = "other"\n')
+    s = start(["Unused."], profile=None)
+    s.until("Profile other: default_profile in ", READY)
     s.leave()
 
 
@@ -1725,6 +1755,7 @@ CASES = {
         bells,
         alert_command,
         latest,
+        unnamed,
         earlier,
         recalled,
         drawings,

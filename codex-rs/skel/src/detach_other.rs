@@ -40,6 +40,7 @@ pub struct Runs {
     pub profile: String,
     pub cwd: PathBuf,
     pub attached: bool,
+    pub used: u64,
 }
 
 pub async fn running(_home: &Path) -> anyhow::Result<(Vec<Runs>, Vec<ThreadId>)> {
@@ -62,7 +63,12 @@ pub async fn stop(_home: &Path, _thread: Option<ThreadId>, _folder: &Path) -> an
     bail!("sessions do not run in the background on this system")
 }
 
-pub async fn launch(_home: &Path, _exe: Option<PathBuf>, _visit: Visit) -> anyhow::Result<()> {
+pub async fn launch(
+    _home: &Path,
+    _exe: Option<PathBuf>,
+    _visit: Visit,
+    _named: bool,
+) -> anyhow::Result<()> {
     bail!("--detachable is not supported on this system")
 }
 

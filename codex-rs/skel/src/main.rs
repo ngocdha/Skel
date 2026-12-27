@@ -7,6 +7,7 @@ mod counters;
 mod detach;
 mod effort;
 mod preview;
+mod profile;
 mod prompt;
 mod read;
 mod recall;
@@ -83,7 +84,9 @@ use uuid::Uuid;
 #[derive(Parser)]
 #[command(version, about = "Run an agent session using a named profile")]
 struct Args {
-    /// Load NAME.config.toml from SKEL_HOME (default ~/.skel).
+    /// Load NAME.config.toml from SKEL_HOME (default ~/.skel). Without it a session that is
+    /// resumed keeps its profile. Otherwise `default_profile` under `[skel]` in config.toml
+    /// there names it, or it is the only profile.
     #[arg(long, global = true, value_name = "NAME")]
     profile: Option<ProfileV2Name>,
     /// Use DIR for project configuration and tools. Resume requires the original directory.
@@ -409,17 +412,6 @@ async fn session(
             .await
             .map_err(|err| anyhow::anyhow!("{err}"));
     }
-    let profile = match args.profile {
-        Some(profile) => profile,
-        // It is the other machine's, whatever there is here.
-        None if let Some(host) = &args.ssh => bail!(
-            "--profile NAME is required: one that {host} has. skel --ssh {host} sessions shows those of its saved sessions"
-        ),
-        None => bail!(
-            "--profile NAME is required{}",
-            config::profiles(&find_codex_home()?)
-        ),
-    };
     #[cfg(unix)]
     if let Some(host) = args.ssh {
         let (resume, confirm_legacy_route, take_over) = match args.command {
@@ -446,7 +438,9 @@ async fn session(
         );
         return ssh::run(ssh::Remote {
             host,
-            profile: profile.to_string(),
+            // The profiles are the other machine's. Without a name its Skel takes one as this one
+            // would here, and shows which.
+            profile: args.profile.map(|profile| profile.to_string()),
             cd: args.cd,
             worktree: args.worktree,
             codex_defaults: args.codex_defaults,
@@ -460,6 +454,29 @@ async fn session(
     }
     #[cfg(not(unix))]
     ensure!(args.ssh.is_none(), "--ssh is not supported on this system");
+    let home = find_codex_home()?;
+    let unnamed = args.profile.is_none();
+    let known = match args.profile.clone() {
+        Some(profile) => profile::Known {
+            named: Some(profile),
+            ..Default::default()
+        },
+        None => profile::Known {
+            named: None,
+            recorded: on_record(&home, &args).await?,
+            default: config::default_profile(&home).await?,
+            there: config::profile_names(&home),
+        },
+    };
+    let took = profile::choose(known, &home)?;
+    // Said once to whoever named none. The session's own process is given the name, and a
+    // connection that is made again comes to a session that shows it.
+    if args.visit <= 1
+        && let Some(told) = took.told(&home)
+    {
+        eprintln!("{told}");
+    }
+    let profile = took.profile;
     let _ = set_default_originator("skel".to_string());
     // The session's own process has no terminal. The one that started it has.
     let batch = !host
@@ -509,25 +526,21 @@ async fn session(
             return chatgpt::run(command).await;
         }
     };
-    let chatgpt = profile.to_string() == "chatgpt";
-    ensure!(
-        chatgpt == args.verified_chatgpt_account.is_some()
-            && (!profile.eq_ignore_ascii_case("chatgpt") || chatgpt),
-        "ChatGPT subscription-only billing requires --profile chatgpt --verified-chatgpt-account LABEL after checking https://chatgpt.com/settings/usage"
+    // However the profile was come by, only the command line says this of its account.
+    let confirmed = profile::confirmed(
+        profile.as_str(),
+        args.verified_credits_disabled,
+        args.verified_chatgpt_account.is_some(),
     );
+    let (chatgpt, claude) = (profile.as_str() == "chatgpt", profile.as_str() == "claude");
+    // A profile that is not there is the first thing to say: the option is no use without it.
+    if claude && confirmed == Err(profile::Unconfirmed::Claude) {
+        config::has_profile(&home, &profile)?;
+    }
+    confirmed?;
     ensure!(
         !(chatgpt && confirm_legacy_route),
         "ChatGPT requires a recorded subscription route for resume"
-    );
-    let claude = profile.to_string() == "claude";
-    // A profile that is not there is the first thing to say: the option is no use without it.
-    if claude && !args.verified_credits_disabled {
-        config::has_profile(&find_codex_home()?, &profile)?;
-    }
-    ensure!(
-        claude == args.verified_credits_disabled
-            && (!profile.eq_ignore_ascii_case("claude") || claude),
-        "--profile claude, and no other, also needs --verified-credits-disabled: check first, in Claude's settings under Usage, that usage credits are off"
     );
     ensure!(
         !(claude && confirm_legacy_route),
@@ -537,7 +550,6 @@ async fn session(
         prompt.as_ref().is_none_or(|text| !text.trim().is_empty()),
         "empty prompt"
     );
-    let home = find_codex_home()?;
     let visit = detach::Visit {
         profile: profile.to_string(),
         take_over,
@@ -575,7 +587,8 @@ async fn session(
             if !args.detachable {
                 break;
             }
-            let shown = detach::launch(&home, paths.codex_self_exe.clone(), visit.clone()).await;
+            let exe = paths.codex_self_exe.clone();
+            let shown = detach::launch(&home, exe, visit.clone(), !unnamed).await;
             let again = shown
                 .as_ref()
                 .is_err_and(|err| Exit::of(err).code == detach::AGAIN);
@@ -831,6 +844,7 @@ async fn session(
                 &thread,
                 thread_id,
                 prompt.unwrap_or_default(),
+                profile.as_str(),
                 temperature,
                 truncation,
                 skel_tools,
@@ -1078,6 +1092,47 @@ async fn opens(home: &Path, thread_id: ThreadId) -> anyhow::Result<bool> {
     }
 }
 
+/// The session that the command line goes on with and the profile on its record, for a run that
+/// names no profile: the session it names, the one this visitor chose before, or for `skel resume`
+/// alone the one that was last used in the folder.
+async fn on_record(
+    home: &codex_core_api::AbsolutePathBuf,
+    args: &Args,
+) -> anyhow::Result<Option<(ThreadId, String)>> {
+    let resume = match &args.command {
+        Some(Command::Resume { thread_id, .. }) => Some(*thread_id),
+        _ => None,
+    };
+    let named = resume.flatten();
+    let mut thread = named.or(args.session_id);
+    #[cfg(unix)]
+    if let (None, Some(_), Some(visitor)) = (thread, resume, args.visitor) {
+        thread = ssh::chosen(home, visitor, None)?;
+    }
+    if let Some(thread_id) = thread {
+        let profile = sessions::recorded(home, thread_id).await?;
+        // Which profile to name is of no use for a session that is not there.
+        ensure!(
+            profile.is_some() || named.is_none() || saved_folder(home, thread_id).await?.is_some(),
+            "no saved session {thread_id}"
+        );
+        return Ok(profile.map(|profile| (thread_id, profile)));
+    }
+    if resume.is_none() {
+        return Ok(None);
+    }
+    let from = args.cd.clone().unwrap_or_else(|| ".".into());
+    let folder = match &args.worktree {
+        Some(branch) => worktree::open(branch, &from, home, false)?,
+        None => from
+            .canonicalize()
+            .with_context(|| format!("resolve --cd {}", from.display()))?,
+    };
+    let last = sessions::last(home, &folder).await?;
+    let (thread_id, profile) = last.context("no saved session for this folder")?;
+    Ok(profile.map(|profile| (thread_id, profile)))
+}
+
 /// The folder of a saved session, if there is one with this ID.
 async fn saved_folder(home: &Path, thread_id: ThreadId) -> anyhow::Result<Option<PathBuf>> {
     let id = thread_id.to_string();
@@ -1255,10 +1310,12 @@ async fn start(
                     false => which(err.into()),
                 },
             )?;
-        ensure!(
-            saved.cwd == config.cwd.as_path(),
-            "resume from the original project directory or specify it with --cd"
-        );
+        if saved.cwd != config.cwd.as_path() {
+            let folder = skel_tui::quoted(&saved.cwd.to_string_lossy());
+            return Err(which(anyhow::anyhow!(
+                "session {thread_id} belongs to {folder}: resume it from there, or add --cd {folder}"
+            )));
+        }
         ensure!(
             saved.model_provider == config.model_provider_id
                 && saved

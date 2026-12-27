@@ -7,6 +7,10 @@ every connection goes through the proxy to the route's own endpoint, the model
 is offered only Skel's tools, nothing the settings name is started, and the
 home gains only the files Skel uses. A setting that managed policy would make
 mandatory is refused before anything is contacted.
+
+A run that names no profile takes the session's own, the home's
+`default_profile` or the only one there is, says which, and is refused where
+there is a choice.
 """
 
 import argparse
@@ -180,9 +184,10 @@ def prepare(root, server, extra):
     return env, home, cwd, sentinels
 
 
-def run(binary, env, cwd, *args):
+def run(binary, env, cwd, *args, profile="deepseek"):
+    named = ["--profile", profile] if profile else []
     proc = subprocess.run(
-        [binary, "--profile", "deepseek", "--json", *args],
+        [binary, *named, "--json", *args],
         env=env,
         cwd=cwd,
         stdin=subprocess.DEVNULL,
@@ -285,6 +290,83 @@ def check_refused(binary, server, root, case, settings, reason):
     print(f"startup {case} passed", flush=True)
 
 
+def check_unnamed(binary, server, root):
+    """Which profile a run has that names none, and that it says so."""
+    env, home, cwd, _ = prepare(root, server, lambda _: "")
+    # Trust is part of what a session keeps, so the project has it from the start.
+    trust = f'[projects.{json.dumps(str(cwd))}]\ntrust_level = "trusted"\n'
+    (home / "config.toml").write_text(trust)
+
+    def unnamed(*args, code=0, cwd=cwd):
+        posts = len(server.requests)
+        proc = run(binary, env, cwd, *args, profile=None)
+        require(proc.returncode == code, args, (proc.stdout + proc.stderr)[-900:])
+        if code:
+            require(
+                not proc.stdout and len(server.requests) == posts,
+                args,
+                "a refused start sent something",
+            )
+            return proc.stderr
+        started = json.loads(proc.stdout.splitlines()[0])["data"]
+        return proc.stderr, started["profile"], started["thread_id"]
+
+    # The only profile is taken.
+    said, profile, thread = unnamed("exec", "Write started.txt.")
+    require(
+        f"Profile deepseek: the only one in {home}\n" in said and profile == "deepseek",
+        "only profile",
+        said[-600:],
+    )
+    began = f"Profile deepseek: session {thread} began with it\n"
+    said, profile, again = unnamed("resume", thread, "Confirm.")
+    require(began in said and (profile, again) == ("deepseek", thread), "resume", said)
+
+    # With two there is a choice, which nothing but the person makes.
+    own = (home / "deepseek.config.toml").read_text()
+    (home / "second.config.toml").write_text(own)
+    choice = (
+        "--profile NAME is required. There are: deepseek, second. To go without "
+        f"the option, set default_profile under [skel] in {home / 'config.toml'}"
+    )
+    require(choice in unnamed("exec", "Unused.", code=1), "two profiles", choice)
+    project = cwd / ".codex"
+    project.mkdir()
+    (project / "config.toml").write_text('[skel]\ndefault_profile = "second"\n')
+    said = unnamed("exec", "Unused.", code=1)
+    require(choice in said, "a project named the default", said[-600:])
+    (project / "config.toml").unlink()
+    project.rmdir()
+    # A saved session has made it already, and the folder it belongs to is named.
+    said, profile, _ = unnamed("resume", thread, "Again.")
+    require(began in said and profile == "deepseek", "resume of two", said[-600:])
+    elsewhere = root / "elsewhere"
+    elsewhere.mkdir()
+    said = unnamed("resume", thread, "Unused.", code=1, cwd=elsewhere)
+    belongs = f"session {thread} belongs to {cwd}: resume it from there, or add --cd"
+    require(belongs in said, "another folder", said[-600:])
+
+    # The home's own file names the default, and --profile still comes first.
+    (home / "config.toml").write_text('[skel]\ndefault_profile = "second"\n' + trust)
+    said, profile, _ = unnamed("exec", "Unused.")
+    told = f"Profile second: default_profile in {home / 'config.toml'}\n"
+    require(told in said and profile == "second", "default profile", said[-600:])
+    proc = run(binary, env, cwd, "exec", "Unused.")
+    started = json.loads(proc.stdout.splitlines()[0])["data"]
+    require(
+        proc.returncode == 0
+        and started["profile"] == "deepseek"
+        and "Profile " not in proc.stderr,
+        "named profile",
+        proc.stderr[-600:],
+    )
+    (home / "config.toml").write_text('[skel]\ndefault_profile = "gone"\n' + trust)
+    said = unnamed("exec", "Unused.", code=1)
+    gone = "names gone, which has no file. There are: deepseek, second"
+    require(gone in said, "a default that is not there", said[-600:])
+    print("startup unnamed profile passed", flush=True)
+
+
 REFUSED = [
     (
         "required-mcp",
@@ -321,6 +403,8 @@ if __name__ == "__main__":
         server.ca = Path(certs) / "ca.pem"
         with tempfile.TemporaryDirectory() as temp:
             check_inherited(binary, server, Path(temp).resolve())
+        with tempfile.TemporaryDirectory() as temp:
+            check_unnamed(binary, server, Path(temp).resolve())
         for case, settings, reason in REFUSED:
             with tempfile.TemporaryDirectory() as temp:
                 check_refused(

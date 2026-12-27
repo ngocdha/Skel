@@ -63,6 +63,22 @@ printf '%s\n' "Explain the failing test" | "$agent" exec --profile device-respon
 "$agent" resume --profile device-responses THREAD_ID
 ```
 
+`--profile` is needed only where there is a choice. Without it Skel takes,
+in this order, the profile of the session that `resume` goes on with, then
+`default_profile`, then the only profile in the home. It prints which one it
+took and why. With several profiles and no default it stops and lists them.
+
+```toml
+[skel]
+default_profile = "device-responses"
+```
+
+The default counts only in `$SKEL_HOME/config.toml`, never in a profile's or a
+project's file. The `claude` and `chatgpt` profiles still need their
+`--verified-…` option on every run, however the profile was chosen.
+[Over SSH](#work-on-another-machine) the other machine chooses by the same
+rules. The desktop window always names the profile shown in its form.
+
 In a terminal this opens the [terminal interface](#use-the-terminal-interface).
 `--plain` selects the line prompt instead, which the rest of this section
 describes.
@@ -91,7 +107,8 @@ Continue with `skel resume`.
 
 `exec`, `--json` and piped stdin select one unattended turn. Batch stdout
 carries JSONL objects with `version` equal to 1, a `type` and a `data` object.
-Read the ID from `thread.started.data.thread_id`. The final record is
+Read the ID from `thread.started.data.thread_id` and the profile of the run
+from `profile` beside it. The final record is
 `turn.completed`, `turn.failed`, `turn.denied` or `turn.cancelled`. A
 `request.retrying` record says that a request broke and is being sent again.
 At the prompt, a failed request prints its error and asks for the next line. Startup
@@ -473,6 +490,9 @@ runs twice and no prompt is sent twice.
 
 - **Come back later** with `skel --ssh HOST --profile NAME resume [ID]`. With
   an ID the folder is known. Without one, name it with `--cd`.
+- **Without `--profile`** the Skel on `HOST` takes one as it would for someone
+  at that machine, and shows which. An older Skel there asks for the option
+  and lists its profiles.
 - **What is not tried again:** a login that fails before the session was first
   reached, a missing Skel there, and any end of the session itself.
 - **Logins, host keys and connection settings** are `ssh`'s. Skel adds only what
@@ -618,12 +638,14 @@ cannot answer, so there each request counts as a denial.
 
 ## Resume safely
 
-Run `skel resume --profile NAME THREAD_ID` from the original working directory.
-From another directory, pass the original location explicitly. Skel prints the
+Run `skel resume THREAD_ID` from the original working directory. The session
+keeps the profile it began with, so `--profile NAME` is only needed for another
+one, or when that profile's file is gone. From another directory Skel stops and
+names the folder the session belongs to. Pass it explicitly. Skel prints the
 whole command as you leave.
 
 ```sh
-skel resume --profile NAME --cd /path/to/original/directory THREAD_ID
+skel resume --cd /path/to/original/directory THREAD_ID
 ```
 
 `skel sessions` lists the saved sessions of this folder, the last used first,
@@ -635,10 +657,11 @@ those of another machine, with commands for this one. For the `chatgpt` and
 your name that you checked the account.
 
 Without `THREAD_ID`, Skel resumes the session that last started a turn with this
-folder, provider and model. Unattended runs count too. If that one fails a check
-below or is open elsewhere, Skel says which it was and stops: it never takes an
-older one instead. This needs the terminal interface, and a prompt on the command
-line still needs an ID.
+folder, provider and model. Without `--profile` too, it first takes the profile
+of the session that was last used in this folder. Unattended runs count too. If
+that one fails a check below or is open elsewhere, Skel says which it was and
+stops: it never takes an older one instead. This needs the terminal interface,
+and a prompt on the command line still needs an ID.
 
 A resumed session shows its last 12 messages. Change the number with
 `earlier_messages` under `[skel]` in your own `config.toml`.

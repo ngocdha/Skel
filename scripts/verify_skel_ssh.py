@@ -317,7 +317,7 @@ def latest(far):
     thread = re.findall(rf"resume ({UUID})", s.text)[-1]
     s = far.go(["Unused."], "resume", thread, "--cd", "/", cd=False, ready=False)
     s.exit(1)
-    require("original project directory" in s.text, f"{s.text!r}")
+    require(f"belongs to {far.work}: resume it from there" in s.text, f"{s.text!r}")
     s = far.go(["Unused."], "resume", thread, cd=False)
     s.until("╱ first", READY)
     s.leave()
@@ -695,6 +695,27 @@ def takes_once(far):
     gone(far.session)
 
 
+@over_ssh
+def unnamed(far):
+    """Without a profile the other machine takes its own, each time the same."""
+    s = far.go(["One.", "Two."], profile=None)
+    require("Profile freehand: the only one in " in s.text, f"{s.text[:300]!r}")
+    s.say("first")
+    s.until("One.", OVER)
+    s.forget()
+    far.drop()
+    s.until(LOST)
+    s.until("╱ first", READY)
+    require("Profile freehand" not in s.text, "said again to a connection made again")
+    s.say("second")
+    s.until("Two.", OVER)
+    s.leave()
+    same_session(far, 2)
+    named = [call for call in far.calls() if "--profile" in call]
+    require(not named, f"this machine named a profile: {named}")
+    gone(far.session)
+
+
 CASES = {
     case.__name__: case
     for case in (
@@ -715,6 +736,7 @@ CASES = {
         opening,
         changes_mind,
         takes_once,
+        unnamed,
     )
 }
 
