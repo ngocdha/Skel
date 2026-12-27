@@ -230,6 +230,9 @@
   call on Chat: use its Responses API. When token counts disagree the larger total counts, so
   compaction starts earlier. Every check on what may run is as strict as before, and an error now
   says which field or finish reason was wrong. Core edit: a comment in `client/chat.rs`.
+- **Unused files from stock Codex are gone:** four scripts, the file-size list, the update notices
+  and
+  the archived issue forms. Nothing in Skel used them, and the history keeps them.
 - **Claude: a missing usage page no longer stops a message.** Claude Code often has none, and
   Skel took that for credits that might be on. It still sends nothing when the page shows credits,
   and ends the turn when an answer was paid with them. After that, or another billing failure, it
