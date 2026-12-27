@@ -10,6 +10,7 @@
 use super::*;
 use crate::checkpoint::append_meter;
 use crate::checkpoint::step_did_nothing;
+use crate::checkpoint::strip_meter;
 use codex_history::ToolJournalEntry;
 use codex_history::ToolJournalScan;
 use pretty_assertions::assert_eq;
@@ -239,14 +240,21 @@ fn compact_once(
     let audio = FileAudioDurations::default();
     let context = || vec![developer(&lines("project rule", /*tokens*/ 400))];
     let mut view = match scheme {
-        Scheme::Summary => assemble_compaction_history(
-            compact_items(items, &format!("{SUMMARY_PREFIX}\n{summary}")),
-            Vec::new(),
-            context(),
-        ),
+        Scheme::Summary => {
+            let mut view = assemble_compaction_history(
+                compact_items(items, &format!("{SUMMARY_PREFIX}\n{summary}")),
+                Vec::new(),
+                context(),
+            );
+            for envelope in &mut view {
+                strip_meter(&mut envelope.item);
+            }
+            view
+        }
         Scheme::Masked => {
             let mut view = items.clone();
             mask_older_results(&mut view, limits.mark, &no_instructions(), &audio);
+            strip_meters_after_masking(&mut view, items);
             view
         }
         Scheme::Checkpoint => {
@@ -558,7 +566,9 @@ fn an_idle_last_step() {
 }
 
 /// The meter is part of the recorded result. How does the result of the last
-/// step before a pass end in the view, which is far smaller than it says?
+/// step before a pass end in the view, which is far smaller than it says? The
+/// fallback drops the line. After a checkpoint the call's own result, which
+/// comes later, holds the reading of the new view.
 #[tokio::test]
 async fn the_meter_on_the_last_step() {
     let trigger = 16_000;

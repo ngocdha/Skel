@@ -17,6 +17,7 @@ use codex_protocol::models::ResponseItem;
 use codex_utils_output_truncation::approx_token_count;
 use codex_utils_output_truncation::recut_lines_head_tail;
 
+use crate::checkpoint::strip_meter;
 use crate::context::BaseInstructionsFragment;
 use crate::context_manager::estimate_item_token_count_with_audio;
 use crate::session::FileAudioDurations;
@@ -242,6 +243,25 @@ pub(crate) fn mask_older_results(
         masked += 1;
     }
     masked
+}
+
+/// Drop the meter's line from every result a masked view keeps, from the first
+/// result that differs from `before` on. The provider has cached the request up
+/// to there, so a stale line ahead of it stays. A view with nothing masked is
+/// about to have its newest group cut, so it starts at that group.
+pub(crate) fn strip_meters_after_masking(
+    view: &mut [ResponseItemEnvelope],
+    before: &[ResponseItemEnvelope],
+) {
+    let start = view
+        .iter()
+        .zip(before)
+        .position(|(after, before)| after.item != before.item)
+        .or_else(|| newest_group_results(view).first().copied())
+        .unwrap_or(view.len());
+    for envelope in &mut view[start..] {
+        strip_meter(&mut envelope.item);
+    }
 }
 
 /// Cut the results of the newest group, head and tail, as Skel cuts shell

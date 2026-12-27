@@ -128,6 +128,8 @@ impl Thread {
             .await
             .expect("capture step");
         assert_eq!(checkpoint::trigger(&step), Some(TRIGGER));
+        // A numbered line names a step, so a fallback leaves it.
+        assert_eq!(checkpoint::drops_old_meters(&step), !from_step);
         Self {
             sess,
             step,

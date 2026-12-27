@@ -411,10 +411,48 @@ pub(crate) fn step_did_nothing(items: &[ResponseItemEnvelope], group: &[usize]) 
 /// A result without the meter's line, which the last one of a step ends with.
 fn without_meter(text: &str) -> &str {
     match text.rsplit_once('\n') {
-        Some((result, line)) if line.starts_with("context: ") && line.contains(" tokens (") => {
-            result
-        }
+        Some((result, line)) if is_meter_line(line) => result,
         _ => text,
+    }
+}
+
+fn is_meter_line(line: &str) -> bool {
+    line.starts_with("context: ") && line.contains(" tokens (")
+}
+
+/// Whether the readings a view keeps are only stale once a compaction has
+/// shrunk the request. A thread without a meter has none, and under
+/// `skel_from_step` the line carries the number a later call can name.
+pub(crate) fn drops_old_meters(step: &StepContext) -> bool {
+    trigger(step).is_some() && !numbers_steps(step)
+}
+
+/// Take back the line that [`with_trailing_line`] added to a tool result, if
+/// it is the meter's. Its reading, and its cue to call `checkpoint`, are false
+/// in a view that a fallback has just shrunk.
+pub(crate) fn strip_meter(item: &mut ResponseItem) {
+    let (ResponseItem::FunctionCallOutput { output, .. }
+    | ResponseItem::CustomToolCallOutput { output, .. }) = item
+    else {
+        return;
+    };
+    match &mut output.body {
+        FunctionCallOutputBody::Text(text) => {
+            // On an empty result the line is the whole text.
+            let kept = if is_meter_line(text) && !text.contains('\n') {
+                0
+            } else {
+                without_meter(text).len()
+            };
+            text.truncate(kept);
+        }
+        FunctionCallOutputBody::ContentItems(parts) => {
+            if matches!(parts.last(), Some(FunctionCallOutputContentItem::InputText { text })
+                if is_meter_line(text) && !text.contains('\n'))
+            {
+                parts.pop();
+            }
+        }
     }
 }
 

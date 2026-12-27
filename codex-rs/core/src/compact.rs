@@ -18,6 +18,7 @@ use crate::compact_shrink::context_full_error;
 use crate::compact_shrink::cut_newest_group;
 use crate::compact_shrink::estimate_view;
 use crate::compact_shrink::mask_older_results;
+use crate::compact_shrink::strip_meters_after_masking;
 use crate::compact_shrink::summary_failure_masks;
 use crate::context::BaseInstructionsFragment;
 use crate::context::CompactionSummary;
@@ -292,6 +293,7 @@ async fn run_compact_task_inner_impl(
     compaction_metadata: CompactionTurnMetadata,
 ) -> CodexResult<String> {
     let turn_context = Arc::clone(&step_context.turn);
+    let drop_meters = crate::checkpoint::drops_old_meters(&step_context);
     // Skel's automatic fallback on stateless routes always shrinks the request.
     let shrink_trigger = (turn_context.provider.info().is_stateless()
         && matches!(compaction_metadata.trigger(), CompactionTrigger::Auto))
@@ -512,6 +514,7 @@ async fn run_compact_task_inner_impl(
             &replacement_step_context,
             limits,
             /*must_free*/ !after_overflow,
+            drop_meters,
             input_goal_ids,
             compaction_metadata.phase(),
             defer_start,
@@ -580,6 +583,11 @@ async fn run_compact_task_inner_impl(
     let (prefix, context) = split_prefix_updates(updates);
     let mut new_history =
         assemble_compaction_history(new_history, prefix, merge_world_state_updates(context));
+    if drop_meters {
+        for envelope in &mut new_history {
+            crate::checkpoint::strip_meter(&mut envelope.item);
+        }
+    }
     let mut compaction_item = compaction_item;
     if let Some(limits) = shrink.zip(shrink_trigger).map(|(limits, trigger)| {
         // The summary already replaced the history. What the server counts
@@ -687,6 +695,7 @@ async fn install_masked_view(
     replacement_step_context: &Arc<StepContext>,
     limits: ShrinkLimits,
     must_free: bool,
+    drop_meters: bool,
     input_goal_ids: HashSet<ResponseItemId>,
     phase: CompactionPhase,
     defer_start: bool,
@@ -701,6 +710,9 @@ async fn install_masked_view(
         &base_instructions,
         &snapshot.file_audio_durations,
     );
+    if drop_meters {
+        strip_meters_after_masking(&mut view, snapshot.annotated_items());
+    }
     let cut = shrink_view_or_stop(sess, turn_context, &snapshot, &mut view, limits).await?;
     if must_free && masked == 0 && !cut {
         // The same request would go out again, over the trigger, and the next

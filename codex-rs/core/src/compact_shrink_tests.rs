@@ -180,6 +180,41 @@ fn masking_skips_the_newest_group_small_and_retained_results() {
 }
 
 #[test]
+fn a_masked_view_drops_stale_meters_after_the_unchanged_prefix() {
+    let line = "context: 9,000 of 10,000 tokens (90%). Past 85%: call checkpoint.";
+    let big = "line of output\n".repeat(400);
+    let metered = format!("{big}{line}");
+    let small = format!("ok\n{line}");
+    let mut original = vec![user("Fix the counter.")];
+    // Too small to mask, and ahead of the first masked result.
+    original.extend(step("1", "a", &small));
+    original.extend(step("2", "b", &metered));
+    original.extend(step("3", "c", &metered));
+    original.extend(step("4", "d", &small));
+    original.extend(step("5", "e", line));
+    let mut view = original.clone();
+    let mark = estimate(&view) - 1000;
+    assert_eq!(
+        mask_older_results(&mut view, mark, &base(), &FileAudioDurations::default()),
+        1
+    );
+    strip_meters_after_masking(&mut view, &original);
+
+    assert_eq!(view[..4], original[..4]);
+    assert_eq!(result_text(&view[4]), masked_note(metered.len()));
+    assert_eq!(result_text(&view[6]), big.trim_end());
+    assert_eq!(result_text(&view[8]), "ok");
+    assert_eq!(result_text(&view[10]), "");
+    assert_eq!(ToolJournalScan::check_replacement(&original, &view), Ok(()));
+
+    // With nothing masked, only the group that the cut is about to change.
+    let mut view = original.clone();
+    strip_meters_after_masking(&mut view, &original);
+    assert_eq!(view[..10], original[..10]);
+    assert_eq!(result_text(&view[10]), "");
+}
+
+#[test]
 fn unjournaled_history_protects_its_trailing_results() {
     let big = "y".repeat(8000);
     let mut items = vec![
