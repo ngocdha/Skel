@@ -10,6 +10,7 @@ use skel_events::Event;
 use skel_events::Finish;
 use skel_events::Piece;
 use skel_events::Request;
+use skel_events::Said;
 use skel_events::Session;
 use skel_events::Tool;
 use skel_events::Usage;
@@ -52,6 +53,8 @@ pub struct Talk {
     pub stopping: Vec<String>,
     /// Warnings of the start that are not in the transcript yet.
     pub notes: Vec<String>,
+    /// The last answer that is whole.
+    pub answer: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -85,7 +88,17 @@ impl Talk {
             unseen: None,
             stopping: vec![],
             notes: vec![],
+            answer: None,
         };
+        talk.answer = talk
+            .session
+            .earlier
+            .iter()
+            .rev()
+            .find_map(|said| match said {
+                Said::Model(text) => Some(text.clone()),
+                Said::Person(_) => None,
+            });
         talk.notes.clone_from(&talk.session.notes);
         // The page of a new session has room for them. In a resumed one they follow what was said.
         if !talk.feed.is_empty() {
@@ -188,6 +201,9 @@ impl Talk {
                 }
             }
             Event::Answer(_) | Event::Started { .. } | Event::Retrying(_) => {
+                if let Event::Answer(text) = &event {
+                    self.answer = Some(text.clone());
+                }
                 acts = self.release();
             }
             Event::Finished { id, finish } => {
