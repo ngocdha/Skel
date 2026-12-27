@@ -38,6 +38,7 @@ CRATES = [
     "codex-extension-api",
     "codex-features",
     "codex-history",
+    "codex-home",
     "codex-mcp",
     "codex-model-provider",
     "codex-model-provider-info",
