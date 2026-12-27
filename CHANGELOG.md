@@ -6,6 +6,26 @@
   the system cleaned up its last process, Skel could see the command as ended and then as running
   again. This also made a Core test fail at times.
 
+- **A hosted service is known by its address, and a model can run on another machine of your
+  network.**
+  - **Hosted services.** A provider of any name at an HTTPS address on a public host name is hosted,
+    on
+    Responses or Chat. Its `env_key` names a variable of its own, such as `DEEPSEEK_API_KEY`. Until
+      now
+    all services on a wire shared one variable, so one company's key could be sent to another.
+    `hosted_responses` and `hosted_chat` still work with their old variables, and their sessions
+      resume.
+  - **Keys.** No command, alert command or `ssh` sees a variable that any profile in the Skel home
+    names
+    as `env_key`, whichever profile runs. Name none that your commands need.
+  - **Your own network.** A server at a private IP address with a port, such as
+    `http://192.168.1.20:8080/v1`, has a route of its own. Skel reaches it past proxies and says
+      that
+    it is another machine. Over plain HTTP that network can read the conversation, and Skel says so
+    at each start. Host names over plain HTTP and public addresses are still refused.
+  - A start-up warning is said once and no longer twice.
+  - Core edits: `client.rs`, `client/chat.rs` and `client/http_transport.rs` treat such a server as
+    they do one on the device. Outside Core, `model-provider-info` has the new kind of route.
 - **Early limits are gone** that had lost their reason or never had one.
   - **Context windows.** ChatGPT sessions use the model's own window, not 65,536 tokens. Listed
     models, DeepSeek among them, use the window that is published for them, not at most 272,000. For
