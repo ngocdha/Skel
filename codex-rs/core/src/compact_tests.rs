@@ -278,7 +278,7 @@ fn compact_items(items: &[ResponseItemEnvelope], summary: &str) -> Vec<ResponseI
         items,
         summary,
         COMPACT_USER_MESSAGE_MAX_TOKENS,
-        /*keep_work*/ true,
+        /*extras*/ true,
         &FileAudioDurations::default(),
     )
     .unwrap()
@@ -594,7 +594,7 @@ fn build_token_limited_compacted_history_truncates_overlong_user_messages(
         std::slice::from_ref(&original),
         "SUMMARY",
         max_tokens,
-        /*keep_work*/ true,
+        /*extras*/ true,
         &FileAudioDurations::default(),
     )
     .unwrap();
@@ -697,7 +697,7 @@ fn journal_pins_task_and_group_or_stops_compaction() {
             items,
             "summary",
             /*max_tokens*/ 1,
-            /*keep_work*/ true,
+            /*extras*/ true,
             &FileAudioDurations::default(),
         )
     };
@@ -731,7 +731,7 @@ fn local_compaction_keeps_an_ordinary_user_beside_a_pinned_user() {
         &items,
         "summary",
         /*max_tokens*/ 1,
-        /*keep_work*/ true,
+        /*extras*/ true,
         &FileAudioDurations::default(),
     )
     .unwrap();
@@ -1088,7 +1088,7 @@ fn checkpoint_keeps_the_step_before_the_call_and_adds_no_summary() {
         &items,
         "summary",
         /*max_tokens*/ 1,
-        /*keep_work*/ true,
+        /*extras*/ true,
         &FileAudioDurations::default(),
     )
     .unwrap();
@@ -1240,7 +1240,7 @@ fn a_kept_step_keeps_the_reasoning_sent_with_it() {
         &items,
         "summary",
         /*max_tokens*/ 1,
-        /*keep_work*/ true,
+        /*extras*/ true,
         &FileAudioDurations::default(),
     )
     .unwrap();

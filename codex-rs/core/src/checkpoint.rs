@@ -100,7 +100,7 @@ pub(crate) fn trigger(step: &StepContext) -> Option<i64> {
 }
 
 /// Whether steps are numbered and `checkpoint` takes `from_step`.
-fn numbers_steps(step: &StepContext) -> bool {
+pub(crate) fn numbers_steps(step: &StepContext) -> bool {
     let features = &step.turn.config.features;
     features.enabled(Feature::SkelCheckpoint) && features.enabled(Feature::SkelFromStep)
 }
@@ -438,41 +438,90 @@ fn without_meter(text: &str) -> &str {
     }
 }
 
+/// Whether `line` looks like a meter's, whatever its trigger. A resumed step is
+/// told by this: the trigger its line was written against may have changed.
 fn is_meter_line(line: &str) -> bool {
     line.starts_with("context: ") && line.contains(" tokens (")
 }
 
-/// Whether the readings a view keeps are only stale once a compaction has
-/// shrunk the request. A thread without a meter has none, and under
-/// `skel_from_step` the line carries the number a later call can name.
-pub(crate) fn drops_old_meters(step: &StepContext) -> bool {
-    trigger(step).is_some() && !numbers_steps(step)
+/// Whether `line` is exactly what the meter writes against `trigger`. Output
+/// that only looks like a reading is not Skel's to remove.
+fn is_meter_line_of(line: &str, trigger: i64) -> bool {
+    let reading = || {
+        let (used, rest) = line.strip_prefix("context: ")?.split_once(" of ")?;
+        let used = used.replace(',', "").parse().ok()?;
+        let step = rest.split_once("%), step ").and_then(|(_, step)| {
+            let digits = step.find(|c: char| !c.is_ascii_digit());
+            step[..digits.unwrap_or(step.len())].parse().ok()
+        });
+        Some((used, step))
+    };
+    reading().is_some_and(|(used, step)| {
+        line == meter_line(used, trigger, step) || line == meter_line_with_cue(used, trigger, step)
+    })
+}
+
+/// The trigger in the readings a view keeps, if they are only stale once a
+/// compaction has shrunk the request. A thread without a meter has none, and
+/// under `skel_from_step` the line carries the number a later call can name.
+pub(crate) fn stale_meter_trigger(step: &StepContext) -> Option<i64> {
+    trigger(step).filter(|_| !numbers_steps(step))
+}
+
+/// Take back the meter's line from the steps of `view` that a fallback keeps.
+/// Its reading, and its cue to call `checkpoint`, are false in a view that has
+/// just shrunk. Only results from position `start` on are changed, and of each
+/// step only the last, the one [`append_meter`] writes on.
+pub(crate) fn strip_stale_meters(view: &mut [ResponseItemEnvelope], start: usize, trigger: i64) {
+    let last: Vec<usize> = ToolJournalEntry::groups_newest_first(view)
+        .filter_map(|group| {
+            group
+                .into_iter()
+                .rfind(|&pos| is_tool_result(&view[pos].item))
+        })
+        .take_while(|&pos| pos >= start)
+        .collect();
+    for pos in last {
+        strip_meter(&mut view[pos].item, trigger);
+    }
 }
 
 /// Take back the line that [`with_trailing_line`] added to a tool result, if
-/// it is the meter's. Its reading, and its cue to call `checkpoint`, are false
-/// in a view that a fallback has just shrunk.
-pub(crate) fn strip_meter(item: &mut ResponseItem) {
+/// it is the meter's against `trigger`.
+///
+/// A command can print such a line itself. Once the meter's own is gone the
+/// printed one is last, and the next pass must not take it for the meter's, so
+/// it is then left with a line end after it.
+fn strip_meter(item: &mut ResponseItem, trigger: i64) {
     let (ResponseItem::FunctionCallOutput { output, .. }
     | ResponseItem::CustomToolCallOutput { output, .. }) = item
     else {
         return;
     };
+    let protect = |text: &mut String| {
+        if is_meter_line(text.rsplit('\n').next().unwrap_or_default()) {
+            text.push('\n');
+        }
+    };
     match &mut output.body {
         FunctionCallOutputBody::Text(text) => {
             // On an empty result the line is the whole text.
-            let kept = if is_meter_line(text) && !text.contains('\n') {
-                0
-            } else {
-                without_meter(text).len()
-            };
-            text.truncate(kept);
+            let (kept, line) = text.rsplit_once('\n').unwrap_or(("", text));
+            if is_meter_line_of(line, trigger) {
+                text.truncate(kept.len());
+                protect(text);
+            }
         }
         FunctionCallOutputBody::ContentItems(parts) => {
             if matches!(parts.last(), Some(FunctionCallOutputContentItem::InputText { text })
-                if is_meter_line(text) && !text.contains('\n'))
+                if is_meter_line_of(text, trigger))
             {
                 parts.pop();
+                if let Some(FunctionCallOutputContentItem::InputText { text }) = parts.last_mut()
+                    && !text.contains('\n')
+                {
+                    protect(text);
+                }
             }
         }
     }

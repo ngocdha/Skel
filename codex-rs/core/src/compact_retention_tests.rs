@@ -230,14 +230,14 @@ fn due(scheme: Scheme, trigger: i64) -> i64 {
 fn summary_view(
     items: &[ResponseItemEnvelope],
     summary: &str,
-    keep_work: bool,
+    extras: bool,
 ) -> Vec<ResponseItemEnvelope> {
     build_compacted_history_with_limit(
         &Default::default(),
         items,
         &format!("{SUMMARY_PREFIX}\n{summary}"),
         COMPACT_USER_MESSAGE_MAX_TOKENS,
-        keep_work,
+        extras,
         &FileAudioDurations::default(),
     )
     .unwrap()
@@ -257,26 +257,31 @@ fn compact_once(
     let audio = FileAudioDurations::default();
     let context = || vec![developer(&lines("project rule", /*tokens*/ 400))];
     let view = match scheme {
-        Scheme::Summary => [true, false]
-            .into_iter()
-            .find_map(|keep_work| {
-                let kept = summary_view(items, summary, keep_work);
-                finish_summary_view(
-                    assemble_compaction_history(kept, Vec::new(), context()),
-                    Some(limits),
-                    /*drop_meters*/ true,
-                    &no_instructions(),
-                    &audio,
-                )
-            })
-            .map(|(view, _cut)| view)
-            .expect("the pass would end the turn"),
+        Scheme::Summary => {
+            let build = |extras| {
+                let kept = summary_view(items, summary, extras);
+                Ok(assemble_compaction_history(kept, Vec::new(), context()))
+            };
+            fit_summary_view(
+                items,
+                build,
+                /*extras*/ true,
+                Some(limits),
+                Some(trigger),
+                &no_instructions(),
+                &audio,
+            )
+            .unwrap()
+            .expect("the pass would end the turn")
+            .0
+        }
         Scheme::Masked => {
             masked_view(
                 items,
                 limits,
                 /*must_free*/ true,
-                /*drop_meters*/ true,
+                Some(trigger),
+                /*extras*/ true,
                 &no_instructions(),
                 &audio,
             )
@@ -588,84 +593,86 @@ fn rejected_checkpoint() -> [ResponseItemEnvelope; 2] {
     )
 }
 
-/// A checkpoint is often rejected because the step before it is too large to
-/// stay whole. That step is then the work to keep, and the one to cut.
-#[test]
-fn a_large_step_before_a_rejected_checkpoint_is_kept_and_cut() {
-    let trigger = 16_000;
+/// The view of a pass over `items` with and without extras.
+fn with_and_without_extras(
+    items: &[ResponseItemEnvelope],
+    scheme: Scheme,
+    trigger: i64,
+) -> [Option<(Vec<ResponseItemEnvelope>, bool)>; 2] {
     let limits = ShrinkLimits::new(trigger).unwrap();
-    for scheme in [Scheme::Summary, Scheme::Masked] {
-        let work = Transcript::HugeResult.newest(/*generation*/ 1);
-        let whole = estimate(&work);
-        assert!(whole > limits.mark);
-        let mut items = annotated(vec![user_message("Fix the exporter.")]);
-        let last = [work, rejected_checkpoint()].concat();
-        fill(&mut items, trigger, trigger, "fill", &last);
-
-        let view = compact_once(&mut items, scheme, NO_FACTS, trigger, "unused").unwrap();
-        ToolJournalScan::check_replacement(&items, &view).unwrap();
-        assert!(estimate(&view) <= limits.mark, "{scheme:?}");
-        let work = result_of(&view, "newest-1").unwrap();
-        let recorded = result_of(&items, "newest-1").unwrap();
-        assert!(work.starts_with(&newest_marker(1)), "{scheme:?}: {work}");
-        assert!(work.contains("omitted"), "{scheme:?}: {work}");
-        assert_eq!(work.lines().last(), recorded.lines().last(), "{scheme:?}");
-        // The rejection is short, so the cut leaves it whole.
-        assert_eq!(
-            result_of(&view, "idle"),
-            result_of(&items, "idle"),
-            "{scheme:?}"
-        );
-    }
+    [true, false].map(|extras| match scheme {
+        Scheme::Masked => masked_view(
+            items,
+            limits,
+            /*must_free*/ true,
+            Some(trigger),
+            extras,
+            &no_instructions(),
+            &FileAudioDurations::default(),
+        )
+        .map(|view| (view.items, view.cut)),
+        _ => fit_summary_view(
+            items,
+            |extras| Ok(summary_view(items, NO_FACTS, extras)),
+            extras,
+            Some(limits),
+            Some(trigger),
+            &no_instructions(),
+            &FileAudioDurations::default(),
+        )
+        .unwrap(),
+    })
 }
 
-/// Only results can be cut. When what cannot be cut leaves no room for the
-/// step before one that did nothing, the pass does without it and goes on.
+/// The work before a step that did nothing stays only in a view that is under
+/// the mark with it. A larger step, or one whose size is in what cannot be cut,
+/// leaves the pass exactly as it would be without extras.
 #[test]
-fn a_view_that_cannot_hold_the_work_is_built_without_it() {
+fn an_extra_never_takes_a_view_over_the_mark() {
     let trigger = 16_000;
     let limits = ShrinkLimits::new(trigger).unwrap();
-    let audio = FileAudioDurations::default();
-    let task = || annotated(vec![user_message("Fix the exporter.")]);
-
-    // A patch of 15,000 tokens in the call's arguments.
-    let patch = json!({"input": lines("+added", /*tokens*/ 15_000)});
-    let mut items = task();
-    items.extend(journaled_step("work", "apply_patch", patch, "patched"));
-    items.extend(rejected_checkpoint());
-    let with_work = summary_view(&items, NO_FACTS, /*keep_work*/ true);
-    assert!(estimate(&with_work) > limits.stop);
-    let view = compact_once(&mut items, Scheme::Summary, NO_FACTS, trigger, "unused").unwrap();
-    ToolJournalScan::check_replacement(&items, &view).unwrap();
-    assert_eq!(result_of(&view, "work"), None);
-    assert!(result_of(&view, "idle").is_some());
-
-    // Media in a result is masked whole and never cut.
-    let mut items = task();
-    items.extend(journaled_step("work", "view_image", json!({}), "image"));
-    let ResponseItem::FunctionCallOutput { output, .. } = &mut items[2].item else {
+    let output = |tokens| {
+        let output = lines("test output", tokens);
+        journaled_step("work", "exec_command", json!({"cmd": "test"}), &output)
+    };
+    let patch = |tokens| {
+        let patch = json!({"input": lines("+added", tokens)});
+        journaled_step("work", "apply_patch", patch, "patched")
+    };
+    let mut media = output(1);
+    let ResponseItem::FunctionCallOutput { output: result, .. } = &mut media[1].item else {
         panic!("expected a result");
     };
-    output.body = FunctionCallOutputBody::ContentItems(vec![
+    result.body = FunctionCallOutputBody::ContentItems(vec![
         FunctionCallOutputContentItem::EncryptedContent {
             encrypted_content: "x".repeat(200_000),
         },
     ]);
-    items.extend(rejected_checkpoint());
-    assert!(estimate(&items) > limits.stop);
-    let view = masked_view(
-        &items,
-        limits,
-        /*must_free*/ true,
-        /*drop_meters*/ true,
-        &no_instructions(),
-        &audio,
-    )
-    .unwrap();
-    assert_eq!((view.masked, view.cut), (1, false));
-    assert!(estimate(&view.items) <= limits.stop);
-    ToolJournalScan::check_replacement(&items, &view.items).unwrap();
-    assert_eq!(result_of(&view.items, "idle"), result_of(&items, "idle"));
+    for (label, work, fits) in [
+        ("small", output(3_000), true),
+        ("result over the mark", output(9_000), false),
+        ("patch between the mark and the stop", patch(9_000), false),
+        ("patch over the stop", patch(15_000), false),
+        ("media", media, false),
+    ] {
+        for scheme in [Scheme::Summary, Scheme::Masked] {
+            let at = format!("{label}, {scheme:?}");
+            let mut items = annotated(vec![user_message("Fix the exporter.")]);
+            let last = [work.clone(), rejected_checkpoint()].concat();
+            fill(&mut items, trigger, trigger, "fill", &last);
+            let [with, without] = with_and_without_extras(&items, scheme, trigger);
+            if !fits {
+                assert_eq!(with, without, "{at}");
+                continue;
+            }
+            let (view, cut) = with.unwrap();
+            assert!(estimate(&view) <= limits.mark, "{at}");
+            assert!(!cut, "{at}");
+            ToolJournalScan::check_replacement(&items, &view).unwrap();
+            assert_eq!(result_of(&view, "work"), result_of(&items, "work"), "{at}");
+            assert_eq!(result_of(&view, "idle"), result_of(&items, "idle"), "{at}");
+        }
+    }
 }
 
 /// The meter is part of the recorded result. How does the result of the last

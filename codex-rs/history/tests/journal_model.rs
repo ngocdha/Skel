@@ -28,8 +28,8 @@
 //!   answered as aborted, and a turn that ends before the install leaves what a
 //!   crash and a resume leave.
 //! - A fallback here always keeps the work before a step that did nothing. The
-//!   code leaves that work out when the view would then be too large, and the
-//!   model has no sizes. Core's compaction tests cover that.
+//!   code keeps it only if the view is then still under half of the trigger, and
+//!   the model has no sizes. Core's compaction tests cover that.
 //! - Damaged and retried lines are left to the thread store's own tests, and
 //!   masked results to Core's compaction tests.
 //!

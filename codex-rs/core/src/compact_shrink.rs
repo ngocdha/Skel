@@ -6,9 +6,9 @@
 //! results of its newest group cut, head and tail. A view still over 90% of
 //! the trigger is not installed and the turn ends.
 //!
-//! When the newest step ran nothing, such as a rejected `checkpoint` call, the
-//! step before it in which something ran is the newest work, and is kept too.
-//! A view that does not fit with that step is built again without it.
+//! A view may first be tried with extras, which never change that outcome: it
+//! is used only if it is under the mark with all of them and nothing cut.
+//! Otherwise the pass goes on as if there were none.
 
 use codex_history::ResponseItemEnvelope;
 use codex_history::ToolJournalEntry;
@@ -23,7 +23,7 @@ use codex_utils_output_truncation::recut_lines_head_tail;
 use tracing::warn;
 
 use crate::checkpoint::is_accepted_checkpoint;
-use crate::checkpoint::strip_meter;
+use crate::checkpoint::strip_stale_meters;
 use crate::compact::idle_step_work;
 use crate::context::BaseInstructionsFragment;
 use crate::context_manager::estimate_item_token_count_with_audio;
@@ -134,14 +134,12 @@ pub(crate) fn estimate_view(
 }
 
 /// Positions of the tool results in the newest group. Use the journal's
-/// latest group when there is one, after the newest step in which something
-/// ran if the latest did nothing. An unjournaled history counts the results in
+/// latest group when there is one. An unjournaled history counts the results in
 /// its trailing run of calls and results.
 fn newest_group_results(items: &[ResponseItemEnvelope]) -> Vec<usize> {
-    let latest = ToolJournalEntry::latest_group(items).unwrap_or_default();
-    if !latest.is_empty() {
-        let mut journaled = idle_step_work(items).unwrap_or_default();
-        journaled.extend(latest);
+    if let Ok(journaled) = ToolJournalEntry::latest_group(items)
+        && !journaled.is_empty()
+    {
         return journaled
             .into_iter()
             .filter(|&pos| is_tool_result(&items[pos].item))
@@ -228,21 +226,17 @@ fn body_bytes(body: &FunctionCallOutputBody) -> usize {
 /// group and results retained across windows are left alone. So are notes from
 /// an earlier pass, which state the size of the original, and the result of an
 /// accepted `checkpoint` call, which says that its summary replaced the
-/// conversation and by which the call is known to have done something. Without
-/// `keep_work` the newest group is the latest step alone, even if it did
-/// nothing. Returns the number of results masked.
+/// conversation and by which the call is known to have done something, and
+/// the results at the positions `also_kept`. Returns the number of results
+/// masked.
 pub(crate) fn mask_older_results(
     items: &mut [ResponseItemEnvelope],
     mark: i64,
-    keep_work: bool,
+    also_kept: &[usize],
     base_instructions: &BaseInstructions,
     audio_durations: &FileAudioDurations,
 ) -> usize {
-    let mut newest = newest_group_results(items);
-    if !keep_work {
-        let latest = ToolJournalEntry::latest_group(items).unwrap_or_default();
-        newest.retain(|pos| latest.is_empty() || latest.contains(pos));
-    }
+    let newest = newest_group_results(items);
     let candidates: Vec<usize> = items
         .iter()
         .enumerate()
@@ -250,6 +244,7 @@ pub(crate) fn mask_older_results(
             is_tool_result(&envelope.item)
                 && !envelope.is_always_retained()
                 && !newest.contains(pos)
+                && !also_kept.contains(pos)
                 && !is_masked_note(&envelope.item)
                 && !is_accepted_checkpoint(items, *pos)
         })
@@ -282,13 +277,14 @@ pub(crate) fn mask_older_results(
     masked
 }
 
-/// Drop the meter's line from every result a masked view keeps, from the first
+/// Drop the meter's line from the steps a masked view keeps, from the first
 /// result that differs from `before` on. The provider has cached the request up
 /// to there, so a stale line ahead of it stays. A view with nothing masked is
 /// about to have its newest group cut, so it starts at that group.
 pub(crate) fn strip_meters_after_masking(
     view: &mut [ResponseItemEnvelope],
     before: &[ResponseItemEnvelope],
+    trigger: i64,
 ) {
     let start = view
         .iter()
@@ -296,9 +292,7 @@ pub(crate) fn strip_meters_after_masking(
         .position(|(after, before)| after.item != before.item)
         .or_else(|| newest_group_results(view).first().copied())
         .unwrap_or(view.len());
-    for envelope in &mut view[start..] {
-        strip_meter(&mut envelope.item);
-    }
+    strip_stale_meters(view, start, trigger);
 }
 
 /// Cut the results of the newest group, head and tail, as Skel cuts shell
@@ -422,32 +416,56 @@ pub(crate) struct MaskedView {
 /// if the view is over 90% of the trigger, or if `must_free` is set and there
 /// was nothing to mask or cut: the same request would go out again, over the
 /// trigger, and the next step would pay for another summary.
+///
+/// With `extras`, the work before a latest step that did nothing stays whole
+/// if the rest can be masked to under the mark. `stale_meter` is the trigger in
+/// the readings to drop.
 pub(crate) fn masked_view(
     items: &[ResponseItemEnvelope],
     limits: ShrinkLimits,
     must_free: bool,
-    drop_meters: bool,
+    stale_meter: Option<i64>,
+    extras: bool,
     base_instructions: &BaseInstructions,
     audio_durations: &FileAudioDurations,
 ) -> Option<MaskedView> {
-    [true, false].into_iter().find_map(|keep_work| {
+    let mask = |also_kept: &[usize]| {
         let mut view = items.to_vec();
         let masked = mask_older_results(
             &mut view,
             limits.mark,
-            keep_work,
+            also_kept,
             base_instructions,
             audio_durations,
         );
-        if drop_meters {
-            strip_meters_after_masking(&mut view, items);
+        if let Some(trigger) = stale_meter {
+            strip_meters_after_masking(&mut view, items, trigger);
         }
-        let cut = cut_to_fit(&mut view, limits, base_instructions, audio_durations)?;
-        (!must_free || masked > 0 || cut).then_some(MaskedView {
-            items: view,
-            masked,
-            cut,
-        })
+        (view, masked)
+    };
+    if extras
+        && let Ok(work) = idle_step_work(items)
+        && !work.is_empty()
+    {
+        let (view, masked) = mask(&work);
+        if masked > 0 && estimate_view(&view, base_instructions, audio_durations) <= limits.mark {
+            return Some(MaskedView {
+                items: view,
+                masked,
+                cut: false,
+            });
+        }
+    }
+    let (mut view, masked) = mask(&[]);
+    let cut = cut_to_fit(&mut view, limits, base_instructions, audio_durations)?;
+    if must_free && masked == 0 && !cut {
+        warn!("Fallback pass found nothing to mask or cut");
+        return None;
+    }
+    Some(MaskedView {
+        items: view,
+        masked,
+        cut,
     })
 }
 

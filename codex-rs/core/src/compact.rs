@@ -293,7 +293,7 @@ async fn run_compact_task_inner_impl(
     compaction_metadata: CompactionTurnMetadata,
 ) -> CodexResult<String> {
     let turn_context = Arc::clone(&step_context.turn);
-    let drop_meters = crate::checkpoint::drops_old_meters(&step_context);
+    let stale_meter = crate::checkpoint::stale_meter_trigger(&step_context);
     // Skel's automatic fallback on stateless routes always shrinks the request.
     let shrink_trigger = (turn_context.provider.info().is_stateless()
         && matches!(compaction_metadata.trigger(), CompactionTrigger::Auto))
@@ -364,6 +364,11 @@ async fn run_compact_task_inner_impl(
         .extension_data
         .get::<OverflowRecovery>()
         .is_some();
+    // Only an ordinary automatic pass may keep more than the rules ask for. A
+    // pass after an overflow has no sure size to hold it to, and under
+    // `skel_from_step` the model chooses what stays.
+    let extras =
+        shrink.is_some() && !after_overflow && !crate::checkpoint::numbers_steps(&step_context);
     let fallback_tools = if shrink.is_some() && !after_overflow {
         let incremental = sess
             .current_window_uses_incremental_tools(&step_context)
@@ -514,7 +519,8 @@ async fn run_compact_task_inner_impl(
             &replacement_step_context,
             limits,
             /*must_free*/ !after_overflow,
-            drop_meters,
+            stale_meter,
+            extras,
             input_goal_ids,
             compaction_metadata.phase(),
             defer_start,
@@ -540,8 +546,11 @@ async fn run_compact_task_inner_impl(
     // Use the final compactor input, so an overflow retry cannot restore discarded input.
     let pending_sequence =
         crate::compact_pending_input::pending_mail_sequence(history.annotated_items());
-    let build = |keep_work: bool| -> CodexResult<Vec<ResponseItemEnvelope>> {
-        let mut new_history = build_summary_view(&history_snapshot, &summary_text, keep_work)?;
+    // Pending mail shares one budget with the messages the view keeps, so an
+    // extra could push one of those out.
+    let extras = extras && pending_sequence.is_none();
+    let build = |extras: bool| -> CodexResult<Vec<ResponseItemEnvelope>> {
+        let mut new_history = build_summary_view(&history_snapshot, &summary_text, extras)?;
         if let Some(summary_item) = new_history.last_mut() {
             // This replacement history skips `record_conversation_items`; only the appended summary
             // belongs to this compaction turn.
@@ -581,7 +590,6 @@ async fn run_compact_task_inner_impl(
             pending_sequence,
         ))
     };
-    let new_history = build(/*keep_work*/ true)?;
     let rendered = world_state.render_full_with_host_roster().await;
     let (window_number, window_ids) = sess.advance_auto_compact_window().await;
     let (updates, world_state_baseline) = sess
@@ -596,21 +604,21 @@ async fn run_compact_task_inner_impl(
         limits.with_stop_of(trigger)
     });
     let base_instructions = sess.get_base_instructions().await;
-    let finish = |view: Vec<ResponseItemEnvelope>| {
-        finish_summary_view(
-            assemble_compaction_history(view, prefix.clone(), context.clone()),
-            limits,
-            drop_meters,
-            &base_instructions,
-            &history_snapshot.file_audio_durations,
-        )
-    };
-    let finished = match finish(new_history) {
-        // Calls are never cut, so a large patch in the step kept beside one
-        // that did nothing can leave the view too big. Do without that step.
-        None => finish(build(/*keep_work*/ false)?),
-        finished => finished,
-    };
+    let finished = fit_summary_view(
+        history_snapshot.annotated_items(),
+        |extras| {
+            Ok(assemble_compaction_history(
+                build(extras)?,
+                prefix.clone(),
+                context.clone(),
+            ))
+        },
+        extras,
+        limits,
+        stale_meter,
+        &base_instructions,
+        &history_snapshot.file_audio_durations,
+    )?;
     let Some((new_history, cut)) = finished else {
         return Err(stop_context_full(&sess, &turn_context).await);
     };
@@ -649,26 +657,43 @@ async fn run_compact_task_inner_impl(
     Ok(summary_suffix)
 }
 
-/// The last steps of a summary view: drop the stale meters and, with `limits`,
-/// cut the newest results. Returns the view and whether anything was cut, or
-/// `None` for a view that is still too big to install.
-fn finish_summary_view(
-    mut view: Vec<ResponseItemEnvelope>,
+/// The view a summary pass installs in place of `current`, and whether its
+/// newest results were cut. `None` if it is too big to install.
+///
+/// With `extras`, a view that holds them all is used if it is under the mark
+/// as it is and could be resumed. Otherwise the pass goes on without any, so an
+/// extra can neither end a pass, nor cut a result, nor bring the next pass
+/// closer. `stale_meter` is the trigger in the readings to drop.
+fn fit_summary_view(
+    current: &[ResponseItemEnvelope],
+    build: impl Fn(bool) -> CodexResult<Vec<ResponseItemEnvelope>>,
+    extras: bool,
     limits: Option<ShrinkLimits>,
-    drop_meters: bool,
+    stale_meter: Option<i64>,
     base_instructions: &BaseInstructions,
     audio_durations: &FileAudioDurations,
-) -> Option<(Vec<ResponseItemEnvelope>, bool)> {
-    if drop_meters {
-        for envelope in &mut view {
-            crate::checkpoint::strip_meter(&mut envelope.item);
+) -> CodexResult<Option<(Vec<ResponseItemEnvelope>, bool)>> {
+    let build = |extras: bool| -> CodexResult<Vec<ResponseItemEnvelope>> {
+        let mut view = build(extras)?;
+        if let Some(trigger) = stale_meter {
+            crate::checkpoint::strip_stale_meters(&mut view, /*start*/ 0, trigger);
         }
-    }
-    let cut = match limits {
-        Some(limits) => cut_to_fit(&mut view, limits, base_instructions, audio_durations)?,
-        None => false,
+        Ok(view)
     };
-    Some((view, cut))
+    if extras
+        && let Some(limits) = limits
+        && let Ok(view) = build(/*extras*/ true)
+        && estimate_view(&view, base_instructions, audio_durations) <= limits.mark
+        && codex_history::ToolJournalScan::check_replacement(current, &view).is_ok()
+    {
+        return Ok(Some((view, false)));
+    }
+    let mut view = build(/*extras*/ false)?;
+    let cut = match limits {
+        Some(limits) => cut_to_fit(&mut view, limits, base_instructions, audio_durations),
+        None => Some(false),
+    };
+    Ok(cut.map(|cut| (view, cut)))
 }
 
 /// End a pass that has no view to install.
@@ -710,7 +735,8 @@ async fn install_masked_view(
     replacement_step_context: &Arc<StepContext>,
     limits: ShrinkLimits,
     must_free: bool,
-    drop_meters: bool,
+    stale_meter: Option<i64>,
+    extras: bool,
     input_goal_ids: HashSet<ResponseItemId>,
     phase: CompactionPhase,
     defer_start: bool,
@@ -726,7 +752,8 @@ async fn install_masked_view(
         snapshot.annotated_items(),
         limits,
         must_free,
-        drop_meters,
+        stale_meter,
+        extras,
         &base_instructions,
         &snapshot.file_audio_durations,
     )
@@ -1025,23 +1052,23 @@ pub(crate) fn build_compacted_history(
     history: &ContextManager,
     summary_text: &str,
 ) -> CodexResult<Vec<ResponseItemEnvelope>> {
-    build_summary_view(history, summary_text, /*keep_work*/ false)
+    build_summary_view(history, summary_text, /*extras*/ false)
 }
 
 /// The view a summary goes into, before the instructions are rendered again.
-/// `keep_work` also keeps the newest step in which something ran when the
-/// latest did nothing.
+/// `extras` also keeps the newest step in which something ran when the latest
+/// did nothing.
 fn build_summary_view(
     history: &ContextManager,
     summary_text: &str,
-    keep_work: bool,
+    extras: bool,
 ) -> CodexResult<Vec<ResponseItemEnvelope>> {
     build_compacted_history_with_limit(
         &ActiveInputContext::from_history(history),
         history.annotated_items(),
         summary_text,
         COMPACT_USER_MESSAGE_MAX_TOKENS,
-        keep_work,
+        extras,
         &history.file_audio_durations,
     )
 }
@@ -1082,8 +1109,8 @@ fn retain_latest_step(
 
 /// Keep the journaled step before the latest one. When a `checkpoint` call is
 /// the latest step, this is the patch or failing test its summary describes,
-/// and the call must not displace it. The fallback does the same for a latest
-/// step that did nothing.
+/// and the call must not displace it. With extras the fallback does the same for
+/// a latest step that did nothing.
 fn retain_tool_group_before_latest(
     items: &[ResponseItemEnvelope],
     selected: &mut BTreeMap<usize, ResponseItemEnvelope>,
@@ -1137,8 +1164,8 @@ pub(crate) fn checkpoint_step_before_latest(
 }
 
 /// The newest step in which something ran, if the latest step did nothing.
-/// The fallback keeps it too: a rejected `checkpoint` call or a refused group
-/// must not displace the patch or failing test before it. Empty if the latest
+/// The fallback keeps it too if it can: a rejected `checkpoint` call or a refused
+/// group should not displace the patch or failing test before it. Empty if the latest
 /// step did something or nothing did.
 pub(crate) fn idle_step_work(items: &[ResponseItemEnvelope]) -> CodexResult<Vec<usize>> {
     let latest = codex_history::ToolJournalEntry::latest_group(items).map_err(|reason| {
@@ -1183,7 +1210,7 @@ fn build_compacted_history_with_limit(
     items: &[ResponseItemEnvelope],
     summary_text: &str,
     max_tokens: usize,
-    keep_work: bool,
+    extras: bool,
     audio_durations: &FileAudioDurations,
 ) -> CodexResult<Vec<ResponseItemEnvelope>> {
     // An injected user message can qualify under both budgets. Its position
@@ -1195,7 +1222,7 @@ fn build_compacted_history_with_limit(
         /*window_features*/ None,
     );
     retain_latest_step(items, &mut selected, /*with_reasoning*/ true)?;
-    if keep_work && !idle_step_work(items)?.is_empty() {
+    if extras && !idle_step_work(items)?.is_empty() {
         retain_tool_group_before_latest(items, &mut selected)?;
     }
     let mut history = select_user_messages_and_active(active, items, selected, max_tokens);
