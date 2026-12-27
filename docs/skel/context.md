@@ -154,11 +154,11 @@ There are no extras on a manual `/compact`, on a pass that recovers from an
 overflow, under `skel_from_step`, or when a saved session without a stored
 view is rebuilt.
 
-In live runs of four to five compactions, a changed file was still in the
-request at the end in 5 of 5 checkpoint runs, against 3 of 5 before. A decision
-with its reason was there in 2 of 5 checkpoint runs and 4 of 5 fallback runs,
-against none before. The [plan](../../skel-plan.md#stage-b-model-managed-context)
-has the other figures.
+In live runs of four to five compactions on a 12,000-token trigger, the stale
+cue went from every fallback view to none, and a changed file was still in the
+request at the end in 4 of 5 checkpoint runs, against 3 of 5 before. What the
+model's own summary carries still varies from run to run. The
+[plan](../../skel-plan.md#stage-b-model-managed-context) has the other figures.
 
 ## Model-chosen checkpoints
 

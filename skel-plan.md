@@ -1812,22 +1812,28 @@ trigger, four to five compactions per run and five runs per arm.
   [half of the trigger](docs/skel/context.md#what-a-view-keeps-when-there-is-room).
   The summary prompt has sections, and the checkpoint's outline names decisions
   and failed attempts.
-- **Measured at the end of a run.** On the checkpoint path a changed file and a
-  failed attempt were each in the request in 3 of 5 runs before and 5 of 5 after,
-  and a decision with its reason in 0 and 2 of 5. On the fallback the decision
-  went from 0 to 4 of 5. The stale cue went from 20 of 20 views to none, and
-  needless calls from 2 of 20 next steps to 0 of 20. Kimi's summary was refused
-  and replaced by masking in 8 of 22 compactions with the stock prompt and 0 of
-  20 with the sections. All 25 cues were still answered with a call.
+- **Measured at the end of a run.** The stale cue went from 20 of 20 fallback
+  views to none, needless calls from 2 of 20 next steps to 0 of 20, and views
+  with an old value standing alone from 3 to 0. On the checkpoint path a changed
+  file and a failed attempt were each in the request in 3 of 5 runs before and
+  4 of 5 after; a decision with its reason in 0 and 1 of 5 on either path. With
+  the model taking every step, facts from old tool results reached its final
+  answer in 2 and 3 of 5 runs, against 0 and 1. A first build that admitted
+  extras more freely kept more (5 of 5 for the file and the attempt) at 19% more
+  compactions, which is why a checkpoint's extras are now held to the server's
+  count. Kimi's summary was refused and replaced by masking in 8 of 22
+  compactions with the stock prompt and 0 of 20 with the sections. All 25 cues
+  were still answered with a call. Five runs per arm show only large effects.
 - **Left alone.** The trigger: recall was 84 of 84 at 900,000 tokens, and outside
   evidence says that each compaction costs. `from_step`: named in 0 of 21 calls,
   with more compactions offline. The estimates: the declarations are about 950
   tokens, not 2,600. A pointer to the full record: sandboxed commands cannot
   read the rollout, by design.
 - **For Phase 9.** A second pass that checks each fallback summary kept decisions
-  in 5 of 5 runs against 0 of 5, at about 50% more cost per compaction. It was not
+  in 5 of 5 runs against 0 of 5, at about 60% more cost per run. It was not
   built, as it adds a request to every fallback pass. Also a recent tail of
-  steps, and real tasks with edits.
+  steps, which raised compactions from 5 to 6 in two of twelve offline arms and
+  kept no further fact, real tasks with edits, and runs at the real trigger.
 
 Out of the plan: removal or masking of single results chosen by the model, a kept
 tail the model sizes, pinning, the session note and cross-session memory.
