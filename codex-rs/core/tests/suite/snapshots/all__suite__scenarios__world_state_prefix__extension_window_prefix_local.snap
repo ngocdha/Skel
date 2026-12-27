@@ -80,13 +80,26 @@ Settings:
 12:message/user:
     You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.
 
-    Include:
-    - Current progress and key decisions made
-    - Important context, constraints, or user preferences
-    - What remains to be done (clear next steps)
-    - Any critical data, examples, or references needed to continue
+    The conversation above will be removed. The next model sees your summary, the project instructions, the ...ext. Do not call a tool and do not continue the task. [hash=c3c0495a058dbfe0]
 
-    Be concise, structured, and focused on helping the next LLM seamlessly continue the work.
+    If the conversation already holds an earlier summary or an accepted `checkpoint` call, that may be remov...op the older one. Reduce finished work to its result. [hash=880b28038e6cf276]
+
+    Use these headings, and leave out one that would be empty:
+
+    ## Task
+    What the user wants. Which of their requests are already answered, and with what. What a short reply such as "yes, the second" agreed to.
+    ## User rules
+    Every rule, limit and preference the user stated that still applies, in the user's own words. For a corr... from an AGENTS.md in a deeper folder, with its path. [hash=f16f22b46215427c]
+    ## Decisions
+    What was chosen and why. What was rejected or failed and why, with the exact error.
+    ## Files
+    Each file changed, and how. Then files read that the remaining work needs, with the names or lines that matter.
+    ## State
+    Done: only what a result above or an earlier summary shows, naming the check. Open: everything unfinishe... commands still running, with session ID and purpose. [hash=0543c6dc39d375a4]
+    ## Next step
+    The next action, if the user's request is unfinished.
+
+    Copy paths, names, commands, numbers and errors exactly. Do not guess, and do not report an open matter ...n before facts. Most summaries need 200 to 800 words. [hash=66ccb894f2e4c5d4]
 
 
 ## Window 2 (after request 4: input diverged at item 02)
