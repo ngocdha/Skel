@@ -297,17 +297,29 @@ async fn malformed_or_unfinished_input_never_releases_a_batch() {
 
 #[test]
 fn context_error_only_allows_recovery_before_output() {
-    let error = r#"{"error":{"code":"context_length_exceeded"}}"#;
-    let mut answer = Answer::default();
+    for error in [
+        r#"{"error":{"code":"context_length_exceeded"}}"#,
+        // The same said in the message, as DeepSeek and OpenRouter do.
+        r#"{"error":{"code":"invalid_request_error","message":"This model's maximum context length is 131072 tokens. However, you requested 131329 tokens."}}"#,
+        r#"{"error":{"code":400,"message":"Provider returned error","metadata":{"error_type":"context_length_exceeded"}}}"#,
+    ] {
+        let mut answer = Answer::default();
+        assert!(matches!(
+            answer.push(error),
+            Err(ApiError::ContextWindowExceeded)
+        ));
+        answer
+            .push(r#"{"choices":[{"index":0,"delta":{"content":"partial"}}]}"#)
+            .unwrap();
+        assert!(matches!(
+            answer.push(error),
+            Err(ApiError::ResponseIncomplete(_))
+        ));
+    }
+    // Another error in a stream is no reason to summarize.
+    let other = r#"{"error":{"code":"invalid_request_error","message":"Unknown parameter: 'context_length'."}}"#;
     assert!(matches!(
-        answer.push(error),
-        Err(ApiError::ContextWindowExceeded)
-    ));
-    answer
-        .push(r#"{"choices":[{"index":0,"delta":{"content":"partial"}}]}"#)
-        .unwrap();
-    assert!(matches!(
-        answer.push(error),
+        Answer::default().push(other),
         Err(ApiError::ResponseIncomplete(_))
     ));
 }

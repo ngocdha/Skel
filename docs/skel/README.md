@@ -751,9 +751,31 @@ IDs or argument digests differ. This does not authenticate a modified rollout.
 
 On device Responses, custom hosted Responses and both Chat routes, Skel can
 compact and retry a model step once if the provider reports context overflow
-before accepted output and there is previous model work. It recognizes the
-`context_length_exceeded` code and llama.cpp's `exceed_context_size_error`.
-DeepSeek's overflow error has not been observed. Built-in OpenAI
+before accepted output and there is previous model work. It recognizes
+OpenAI's `context_length_exceeded` code, llama.cpp's
+`exceed_context_size_error` type and OpenRouter's `context_length_exceeded`
+error type. Since 27 December 2026 it also reads the message, when the status
+is 400, 413 or 422 or the error opens a stream:
+
+| Text in the message | Sent by |
+| --- | --- |
+| `maximum context length` | DeepSeek's Chat API, vLLM, OpenRouter, Mistral, LiteLLM and OpenAI's older models |
+| `exceeds the context window` | OpenAI's message, copied without the code |
+| `exceeds the available context size` | llama.cpp behind a proxy that drops the type |
+| `longer than the model's context length` | Together |
+| `greater than the context length`, `context length of only` | LM Studio |
+| `exceeded max context length` | Ollama, by report. It usually cuts the prompt and says nothing |
+| `prompt is too long` with a count of tokens | Anthropic behind a compatible proxy |
+| `maximum prompt length` | xAI |
+| `exceeds the maximum number of tokens allowed` | Gemini |
+
+Capitals do not matter. Any other 400 is an invalid request as before and
+ends the turn with the server's text. So does Groq's 413 for tokens per
+minute, which is a rate limit. A match that is wrong costs one summary
+request and one retry, because the passes below are bounded. No live server
+has been tried: only a [fixture](../../scripts/verify_skel_recovery.py) has
+sent these messages. What DeepSeek's Responses API sends has not been
+observed. Its Chat API sends the first. Built-in OpenAI
 Responses can compact at the usage
 threshold, but a context error ends the turn. If the remote compaction request
 is too large, Skel leaves the journaled results intact and stops the turn.
@@ -2492,6 +2514,11 @@ The suite checks the following behaviors.
 - A context error allows one retry on the four stateless routes. Built-in OpenAI
   Responses stops on the first overflow. An oversized compaction request
   and a tool call in place of a summary stop the turn on all five routes.
+- `overflow-message` reports the overflow in the message alone, under a
+  generic code, in DeepSeek's words on the hosted routes and vLLM's on the
+  device routes. It recovers as `overflow` does. In `full-message` the server
+  answers every later request that way, the summary request included. Each
+  turn then ends after one summary request and at most two steps.
 - Ctrl-C after one write stops a shell and its child, cancels a queued
   write and preserves all three outcomes for the next process.
 - Terminal approval permits an independently verified repair. Denial,
@@ -2523,7 +2550,7 @@ real server.
 | Bad IDs or arguments, unknown tool, early end, refusal, length limit | `damaged-groups`, `refused-groups`, `disconnect-results` and the Chat verifier | Passed. |
 | Patch, denied write, symlink, stale file, cancelled approval | The approval and `sandbox-*` cases | Passed on all five routes. |
 | Timeout, disconnect, crash, interrupt | The journal cases and `interrupt` | Passed. The built-in OpenAI timeout is fixed, so only Core tests cover it. |
-| Small context, compaction, resume with late instructions | `threshold`, `overflow`, `repeated` and the summary cases | Passed. Device routes now use llama.cpp's real overflow error. DeepSeek's is unknown. Only device Chat has a long loop that compacts repeatedly. |
+| Small context, compaction, resume with late instructions | `threshold`, `overflow`, `repeated` and the summary cases | Passed. Device routes now use llama.cpp's real overflow error. DeepSeek's Responses error is unknown, and `overflow-message` and `full-message` send its Chat wording. Only device Chat has a long loop that compacts repeatedly. |
 | Phase 5 checkpoints | None | Not applicable until Phase 5. |
 | Project override, server down, redirect, missing key, changed profile | `poll-resume`, the route verifier and the two hosted Responses verifiers | Passed. On Linux a direct connection that ignores the proxy would go unseen. The [macOS network check](../../scripts/verify_skel_device_network.py) covers that. |
 | Clean install without old binaries | The suite runs the recovery cases with `--standalone` | Passed on native x86-64 Linux and macOS arm64, with development and [release builds](#phase-4-control). |

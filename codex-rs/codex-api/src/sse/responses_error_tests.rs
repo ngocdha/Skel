@@ -244,6 +244,36 @@ fn statusless_model_errors_have_no_http_status() {
     }
 }
 
+/// A stream can say that the context is full in its message alone.
+#[test]
+fn statusless_full_context_is_recognized_by_its_wording() {
+    let overflow = "This model's maximum context length is 1048576 tokens. However, you \
+                    requested 1050000 tokens (1050000 in the messages, 0 in the completion).";
+    for (error, expected) in [
+        (
+            json!({"code": "invalid_request_error", "message": overflow}),
+            CodexErrorInfo::ContextWindowExceeded,
+        ),
+        (
+            json!({"code": "invalid_prompt", "message": overflow}),
+            CodexErrorInfo::ContextWindowExceeded,
+        ),
+        (
+            json!({"code": 400, "message": overflow}),
+            CodexErrorInfo::ContextWindowExceeded,
+        ),
+        (
+            json!({"code": "invalid_prompt", "message": "Unknown parameter: 'context_length'."}),
+            CodexErrorInfo::InvalidPrompt,
+        ),
+    ] {
+        let event = json!({"type": "response.failed", "response": {"error": error}});
+        let event = serde_json::from_value(event).unwrap();
+        let error = map_api_error(process_responses_event(event).unwrap_err().into_api_error());
+        assert_eq!(error.to_codex_protocol_error(), expected, "{error:?}");
+    }
+}
+
 /// Error headers beat rate-limit message advice; invalid ones fall back.
 #[tokio::test(start_paused = true)]
 async fn rate_limit_plaintext_loses_to_valid_error_header() {
