@@ -319,8 +319,8 @@ fn compact_once(
             };
             // What `build_and_check` does with the sizes it measures.
             let with_extras = build(Some(Extras::new(trigger)));
-            let size = estimate(&with_extras);
-            let view = match size <= limits.mark && size < estimate(&called) {
+            let (size, before) = (estimate(&with_extras), estimate(&called));
+            let view = match size <= limits.mark && (size < before || before <= limits.mark) {
                 true => with_extras,
                 false => build(None),
             };

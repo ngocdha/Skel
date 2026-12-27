@@ -852,7 +852,9 @@ async fn build_and_check(
     }
     let with_extras = with_extras
         .map(|(measured, _)| measured)
-        .filter(|measured| measured.used < before);
+        // In a history that is itself under the mark the call can free less than
+        // the marks on the older records add. That is no reason to drop them.
+        .filter(|measured| measured.used < before || before <= limits.mark);
     let MeasuredView {
         view,
         result_index,

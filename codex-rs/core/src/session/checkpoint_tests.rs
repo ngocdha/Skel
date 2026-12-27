@@ -618,6 +618,28 @@ async fn repeated_calls_do_not_drop_the_summaries_kept_as_extras() {
     }
 }
 
+/// With little to replace, the view can come out larger than the history: the
+/// instructions are rendered again and the older records are marked. Far under
+/// the mark that must not cost the records.
+#[tokio::test]
+async fn a_small_history_keeps_its_earlier_summaries() {
+    let thread = Thread::new("an early result the summary replaces").await;
+    {
+        let mut state = thread.sess.state.lock().await;
+        let mut items = state.history.annotated_items().to_vec();
+        items.insert(1, earlier_summary("what the first steps did"));
+        state.history.replace_annotated(items);
+    }
+    let before = thread.sess.get_total_token_usage().await;
+    let text = thread.prepare("the summary").await;
+    assert!(text.starts_with("checkpoint accepted"), "{text}");
+    assert!(reading_of(&text) > before, "{text}");
+    thread.record_result(&text).await;
+    assert!(thread.install().await);
+    assert!(thread.holds("what the first steps did").await);
+    assert!(!thread.holds("an early result the summary replaces").await);
+}
+
 #[tokio::test]
 async fn a_second_attempt_after_the_only_work_has_nothing_older() {
     let thread = Thread::new("unused").await;
