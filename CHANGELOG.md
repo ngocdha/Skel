@@ -16,6 +16,12 @@
   the profile's permissions**, so give the profile the strictest ones that the run needs. A project
   can also no longer turn off the question before input to a command outside the sandbox. `exec` and
   `--plain` no longer print a start warning twice, and they show control characters in it as text.
+- **A project can no longer have Skel send a file of yours to the model's server.** Skel leaves out
+  a
+  project's `model_instructions_file`, `experimental_compact_prompt_file` and `log_dir`, with a
+  warning, and opens no agent file of a project. Skel itself runs outside the sandbox, so the first
+  two could name any file you can read. Put project instructions in `AGENTS.md`. A resumed session
+  uses the instructions that your settings name now, not custom ones that it recorded.
 - **Early limits are gone** that had lost their reason or never had one.
   - **Context windows.** ChatGPT sessions use the model's own window, not 65,536 tokens. Listed
     models, DeepSeek among them, use the window that is published for them, not at most 272,000. For
