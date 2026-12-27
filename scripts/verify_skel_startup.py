@@ -10,7 +10,7 @@ mandatory is refused before anything is contacted.
 
 A run that names no profile takes the session's own, the home's
 `default_profile` or the only one there is, says which, and is refused where
-there is a choice.
+there is a choice. A hosted service is never taken for being the only one.
 """
 
 import argparse
@@ -311,13 +311,46 @@ def check_unnamed(binary, server, root):
         started = json.loads(proc.stdout.splitlines()[0])["data"]
         return proc.stderr, started["profile"], started["thread_id"]
 
-    # The only profile is taken.
-    said, profile, thread = unnamed("exec", "Write started.txt.")
+    # The only profile is a hosted service, which has to be named.
+    hosted = (
+        f"--profile deepseek is required. The only profile in {home} is for a hosted "
+        "service, which has to be named. To go without the option, set default_profile "
+        f'= "deepseek" under [skel] in {home / "config.toml"}'
+    )
+
+    def only_hosted(case):
+        said = unnamed("exec", "Unused.", code=1)
+        require(hosted in said, case, said[-600:])
+        require(not server.attempts, case, "a refused start contacted something")
+
+    only_hosted("only a hosted profile")
+    # One on this device is taken when it is alone, and leaves the other no less hosted.
+    device, paid = home / "local.config.toml", home / "deepseek.config.toml"
+    device.write_text(
+        'model = "fixture-model"\nmodel_provider = "fixture"\n'
+        'sandbox_mode = "workspace-write"\napproval_policy = "never"\n'
+        'check_for_update_on_startup = false\n[model_providers.fixture]\nname = "fixture"\n'
+        f'base_url = "http://127.0.0.1:{server.server_port}/v1"\nwire_api = "responses"\n'
+    )
+    said = unnamed("exec", "Unused.", code=1)
+    require("There are: deepseek, local." in said, "one of each", said[-600:])
+    aside = device.rename(home / "local.config.toml.bak")
+    only_hosted("a device profile set aside")
+    aside.rename(device)
+    aside = paid.rename(home / "deepseek.config.toml.bak")
+    said, profile, _ = unnamed("exec", "Write started.txt.")
     require(
-        f"Profile deepseek: the only one in {home}\n" in said and profile == "deepseek",
-        "only profile",
+        f"Profile local: the only one in {home}\n" in said and profile == "local",
+        "only a device profile",
         said[-600:],
     )
+    aside.rename(paid)
+    device.unlink()
+
+    # A session of a hosted profile was begun by name, and goes on without it.
+    proc = run(binary, env, cwd, "exec", "Begin.")
+    require(proc.returncode == 0, "begin", (proc.stdout + proc.stderr)[-900:])
+    thread = json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
     began = f"Profile deepseek: session {thread} began with it\n"
     said, profile, again = unnamed("resume", thread, "Confirm.")
     require(began in said and (profile, again) == ("deepseek", thread), "resume", said)
