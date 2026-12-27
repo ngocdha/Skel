@@ -13,6 +13,8 @@ questions about the facts after each compaction. The scripted model still takes
 every other step. Live calls incur API usage. --compact-prompt-file and
 --frame-file compare other wordings on an unmodified binary, and
 --probe-next-step asks what the real model would do right after a compaction.
+--from-step turns on `skel_from_step`, under which a checkpoint can name the first
+step it replaces.
 """
 
 import argparse
@@ -53,6 +55,17 @@ SUMMARIZERS = ("perfect", "lossy", "useless", "empty", "wrong")
 SHOWN = ("1", "2", "3", "end")
 CUE = re.compile(r"Past \d+%: call checkpoint\.")
 ACCEPTED = "checkpoint accepted:"
+# The reading that ends a step's last result, with its number under --from-step.
+METER = re.compile(r"context: [\d,]+ of [\d,]+ tokens \(\d+%\), step (\d+)")
+# Which step the scripted model names, as an index into the steps it can see.
+POLICIES = {
+    "none": None,
+    "early": lambda steps: len(steps) // 4,
+    "middle": lambda steps: len(steps) // 2,
+    "late": lambda steps: max(len(steps) - 3, 0),
+}
+# How often the real model sees a cue for one compaction, if Skel rejects its calls.
+FORWARDS = 3
 TEMPLATES = SELF.parent.parent / "codex-rs/prompts/templates/compact"
 # A summary follows this text and a newline.
 SUMMARY_PREFIX = (TEMPLATES / "summary_prefix.md").read_text() + "\n"
@@ -629,6 +642,48 @@ def installed_summary(request, kind):
     return None
 
 
+def steps_in(request):
+    """The step numbers that a request shows, oldest first."""
+    ends = [result_text(item)[-200:] for item in request["input"]]
+    return sorted({int(n) for end in ends for n in METER.findall(end)})
+
+
+def checkpoint_result(request):
+    """What Skel answered to the newest checkpoint call in a request."""
+    result = ""
+    for item in reversed(request["input"]):
+        if item.get("name") == "checkpoint":
+            return result
+        result = result_text(item) or result
+    return ""
+
+
+def checkpoint_call(request, arguments):
+    """The record of one checkpoint call. What became of it is filled in later."""
+    try:
+        named = json.loads(arguments).get("from_step")
+    except (AttributeError, TypeError, ValueError):
+        named = None
+    steps, fraction, rank = steps_in(request), None, None
+    if named in steps and len(steps) > 1:
+        fraction = round((named - steps[0]) / (steps[-1] - steps[0]), 3)
+        rank = round(steps.index(named) / (len(steps) - 1), 3)
+    return {
+        "named": named is not None,
+        "from_step": named,
+        "lowest": steps[0] if steps else None,
+        "highest": steps[-1] if steps else None,
+        "steps_visible": len(steps),
+        # Both are None for a step that is not in the request. The first goes by
+        # number. The second goes by order, since earlier views leave gaps.
+        "fraction": fraction,
+        "rank_fraction": rank,
+        "accepted": None,
+        "rejection": None,
+        "next_request_tokens": None,
+    }
+
+
 def next_report(transcript, done):
     """The number of the report that follows after `done` steps, or None."""
     for step in transcript.steps[done:]:
@@ -929,8 +984,18 @@ def event_stream(number, text, call, tokens, cached):
 class Session:
     """The scripted model of one run, and what it saw in each request."""
 
-    def __init__(self, transcript, mode, summarizer, upstream=None, prompt=None):
+    def __init__(
+        self,
+        transcript,
+        mode,
+        summarizer,
+        upstream=None,
+        prompt=None,
+        from_step=False,
+        policy="none",
+    ):
         self.transcript, self.mode = transcript, mode
+        self.from_step, self.policy = from_step, policy
         # The text that replaces Skel's own summary prompt, if any.
         self.prompt = prompt
         self.summarizer, self.upstream = summarizer, upstream
@@ -947,8 +1012,10 @@ class Session:
         self.seen = set()
         self.pending = None  # a compaction whose first request is still to come
         self.asked_at = None  # the step at which `checkpoint` was last called
-        self.live_asked = False  # whether the real model saw this generation's cue
-        self.no_checkpoint_call = self.checkpoint_calls = 0
+        self.forwards = 0  # cues of this generation that the real model saw
+        self.refused = False  # whether Skel rejected the latest checkpoint call
+        self.no_checkpoint_call = 0
+        self.checkpoints = []  # a record of every checkpoint call
         self.last = None  # the latest request that is not for a summary
         self.stopped = None
 
@@ -987,6 +1054,8 @@ class Session:
         self.log.append(entry)
         there = facts_in(text, self.keys)
         self.seen |= {name for name, found in there.items() if found}
+        if self.checkpoints and self.checkpoints[-1]["accepted"] is None:
+            self.settle(self.checkpoints[-1], request, entry)
         if summary:
             asked = message_text(request["input"][-1:])
             if self.prompt and asked.strip() != self.prompt.strip():
@@ -1000,9 +1069,18 @@ class Session:
             self.pending = "checkpoint"
         if self.pending:
             self.generations.append(self.view(request, text, entry))
-            self.pending, self.live_asked = None, False
+            self.pending, self.forwards, self.refused = None, 0, False
             self.saved.append((f"{len(self.generations)}-after", request))
         return entry
+
+    def settle(self, call, request, entry):
+        """Fill in what the request after a checkpoint call says became of it."""
+        result = checkpoint_result(request)
+        call["accepted"] = result.startswith(ACCEPTED)
+        call["next_request_tokens"] = entry["tokens"]
+        self.refused = not call["accepted"]
+        if self.refused:
+            call["rejection"] = result[:160]
 
     def view(self, request, text, entry):
         """Which facts a request holds. A fact that was never stated is left out."""
@@ -1028,8 +1106,12 @@ class Session:
             return self.summary(request), None
         if self.cued(request) and not self.upstream and self.asked_at != self.done:
             self.asked_at = self.done
-            self.checkpoint_calls += 1
-            return "", ("checkpoint", {"summary": self.summary(request) or " "})
+            arguments = {"summary": self.summary(request) or " "}
+            steps, pick = steps_in(request), POLICIES[self.policy]
+            if pick and steps:
+                arguments["from_step"] = steps[pick(steps)]
+            self.checkpoints.append(checkpoint_call(request, json.dumps(arguments)))
+            return "", ("checkpoint", arguments)
         if self.turn_over or self.done == len(self.transcript.steps):
             self.turn_over = False
             report = f"Read so far: {self.newest} was the last batch."
@@ -1054,9 +1136,11 @@ class Session:
             call["reply"] = message_text(items)
             self.calls.append(call)
             return status, raw
-        if self.live_asked or not self.cued(request):
+        # A second cue goes out only after a rejection, so a retry is the model's own.
+        again = self.refused and self.forwards < FORWARDS
+        if not self.cued(request) or (self.forwards and not again):
             return None
-        self.live_asked = True
+        self.forwards, self.refused = self.forwards + 1, False
         call, _, raw, items = self.upstream.forward("checkpoint", request)
         self.calls.append(call)
         tools = [i for i in items if str(i.get("type", "")).endswith("_call")]
@@ -1065,8 +1149,8 @@ class Session:
             self.no_checkpoint_call += 1
             call["reply"] = message_text(items)
             return None
-        self.checkpoint_calls += 1
         call["reply"] = tools[0].get("arguments")
+        self.checkpoints.append(checkpoint_call(request, call["reply"]))
         return 200, raw
 
 
@@ -1155,6 +1239,8 @@ def drive(binary, session, effort=None):
         (home / "config.toml").write_text(config)
         declared = str(session.mode != "fallback").lower()
         profile = f"[features]\nskel_checkpoint = {declared}\n"
+        if session.from_step:
+            profile += "skel_from_step = true\n"
         if session.prompt:
             profile = f"compact_prompt = {toml_string(session.prompt)}\n{profile}"
         (home / "freehand.config.toml").write_text(profile)
@@ -1233,7 +1319,10 @@ def run_one(binary, mode, summarizer, setting, seed, upstream=None, **options):
     """One session from start to end. Returns its record, ready for a JSON line."""
     transcript = build_transcript(seed, setting)
     prompt, frame = options.get("compact_prompt"), options.get("frame")
-    session = Session(transcript, mode, summarizer, upstream, prompt and prompt[1])
+    from_step = bool(options.get("from_step"))
+    policy = options.get("policy") or "none"
+    text = prompt and prompt[1]
+    session = Session(transcript, mode, summarizer, upstream, text, from_step, policy)
     start = time.monotonic()
     installs, error = drive(binary, session, options.get("effort"))
     log, generations = session.log, session.generations
@@ -1263,6 +1352,8 @@ def run_one(binary, mode, summarizer, setting, seed, upstream=None, **options):
         "summarizer": summarizer,
         "prompt": prompt[0] if prompt else "stock",
         "frame": frame[0] if frame else None,
+        "from_step": from_step,
+        "from_step_policy": policy if from_step and not upstream else None,
         "setting": setting.name,
         "trigger": setting.trigger,
         "seed": seed,
@@ -1274,7 +1365,9 @@ def run_one(binary, mode, summarizer, setting, seed, upstream=None, **options):
         "installs": {kind: installs.count(kind) for kind in sorted(set(installs))},
         # Both counts are of the same event, seen from the record and from the wire.
         "installs_seen": len(session.generations),
-        "checkpoint_calls": session.checkpoint_calls,
+        "checkpoint_calls": len(session.checkpoints),
+        "checkpoints": count_checkpoints(session.checkpoints),
+        "checkpoint_log": session.checkpoints,
         "input_tokens": sum(entry["tokens"] for entry in log),
         "cached_pct": percent(
             sum(entry["cached"] for entry in log), sum(entry["tokens"] for entry in log)
@@ -1311,12 +1404,25 @@ def run_one(binary, mode, summarizer, setting, seed, upstream=None, **options):
     return record
 
 
+def count_checkpoints(calls):
+    """The checkpoint calls of a run in numbers."""
+    accepted = [call for call in calls if call["accepted"]]
+    return {
+        "with_from_step": sum(call["named"] for call in calls),
+        "without_from_step": sum(not call["named"] for call in calls),
+        "accepted": len(accepted),
+        "rejected": sum(call["accepted"] is False for call in calls),
+        "first_request_tokens": [call["next_request_tokens"] for call in accepted],
+    }
+
+
 def save_requests(folder, record, session):
     """Write the recorded requests and the text of each installed summary."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     names = ("mode", "summarizer", "prompt", "frame", "setting", "seed")
-    prefix = "-".join(str(record[name]) for name in names if record[name] is not None)
+    parts = [str(record[name]) for name in names if record[name] is not None]
+    prefix = "-".join([*parts, *from_step_tag(record)])
     clean = session.upstream.clean if session.upstream else str
     for number, (kind, request) in enumerate(session.saved, 1):
         path = folder / f"{prefix}-{number:02}-{kind}.json"
@@ -1384,10 +1490,56 @@ def print_facts(mode, arms, show):
     print_table(rows)
 
 
+def from_step_tag(record):
+    """How --from-step shows in names: a list of one word, or of none."""
+    policy = record["from_step_policy"]
+    return ["from_step" + (f"-{policy}" if policy else "")] * record["from_step"]
+
+
 def arm_name(record):
-    """The mode, then the summarizer, the prompt and the frame as one word."""
+    """The mode, then the summarizer, the prompt and the options as one word."""
     name = f"{record['mode']} {record['summarizer']}/{record['prompt']}"
-    return name + (f"+{record['frame']}" if record["frame"] else "")
+    frame = [record["frame"]] if record["frame"] else []
+    return "+".join([name, *frame, *from_step_tag(record)])
+
+
+def print_checkpoints(arms):
+    """What the checkpoint calls named, what Skel said, and how much was left."""
+    rows = [
+        "arm|calls|name a step|mean place by number (0 oldest, 1 newest)|by order"
+        "|not in the request"
+        "|accepted|rejected|first request after accepted: all|naming a step|naming none"
+        "|compactions per run".split("|")
+    ]
+    for arm, runs in arms.items():
+        calls = [call for run in runs for call in run["checkpoint_log"]]
+        if not calls:
+            continue
+        named = [call for call in calls if call["named"]]
+        places = [c["fraction"] for c in named if c["fraction"] is not None]
+        ranks = [c["rank_fraction"] for c in named if c["fraction"] is not None]
+        good = [call for call in calls if call["accepted"]]
+        sizes = [
+            mean([c["next_request_tokens"] for c in good if c["named"] in kinds])
+            for kinds in ((True, False), (True,), (False,))
+        ]
+        installs = sum(sum(run["installs"].values()) for run in runs)
+        rows.append(
+            [
+                arm,
+                len(calls),
+                f"{of(len(named), len(calls))} ({percent(len(named), len(calls))}%)",
+                *(f"{sum(x) / len(x):.2f}" if x else "-" for x in (places, ranks)),
+                len(named) - len(places),
+                len(good),
+                sum(call["accepted"] is False for call in calls),
+                *sizes,
+                f"{installs / len(runs):g}",
+            ]
+        )
+    if len(rows) > 1:
+        print("\n  Checkpoint calls")
+        print_table(rows)
 
 
 def print_sizes(arms):
@@ -1453,6 +1605,7 @@ def print_summary(records):
                 f"  {mode}: tool declarations {tools:,} bytes (~{tools // 4} tokens),"
                 f" instructions {prompt:,} bytes (~{prompt // 4} tokens)"
             )
+        print_checkpoints(arms)
         print_sizes(arms)
         views = [g for runs in arms.values() for r in runs for g in r["generations"]]
         for title, show in SHOWS.items():
@@ -1607,7 +1760,13 @@ class StandIn(Fixture):
                 answers |= {c.asked: facts[c.old] for c in CHANGES.values()}
             reply = f"```json\n{json.dumps(answers)}\n```"
         elif CUE.search(last[-200:]) and server.calls_checkpoint:
-            reply, call = "", ("checkpoint", {"summary": reply})
+            arguments, steps = {"summary": reply}, steps_in(request)
+            told = "no step 9999 is" in checkpoint_result(request)
+            if server.names_step == "early":
+                arguments["from_step"] = steps[len(steps) // 4]
+            elif server.names_step == "stubborn" or server.names_step and not told:
+                arguments["from_step"] = 9999
+            reply, call = "", ("checkpoint", arguments)
         elif CUE.search(last[-200:]):
             reply = "I would rather go on."
         elif server.next_step == "checkpoint":
@@ -1738,6 +1897,7 @@ def rehearse(binary, folder, name, *extra, key, cap="1", **behaviour):
         server.keys, server.served, server.lookups = set(), set(), {}
         server.host = behaviour.get("host", "Stand-In")
         server.calls_checkpoint = behaviour.get("calls_checkpoint", True)
+        server.names_step = behaviour.get("names_step")
         server.with_cost = behaviour.get("with_cost", True)
         server.refuses = behaviour.get("refuses", False)
         server.stale = behaviour.get("stale", False)
@@ -1840,6 +2000,72 @@ def check_arms(folder, go):
     require(not records and not forwarded, "unmarked", "a run was started")
 
 
+def check_from_step_offline(binary):
+    """The scripted model names steps, and the meter lines with numbers are read."""
+    line = "context: 208,100 of 244,800 tokens (85%), step 31"
+    cue = f"{line}. Past 85%: call checkpoint."
+    require(METER.findall(cue) == ["31"] and CUE.search(cue), "meter", cue)
+    require(not CUE.search(line), "meter", line)
+
+    def play(policy):
+        options = {"from_step": True, "policy": policy}
+        setting = SETTINGS["default"]
+        return run_one(binary, "checkpoint", "perfect", setting, 1, **options)
+
+    with ThreadPoolExecutor(4) as pool:
+        records = list(pool.map(play, POLICIES))
+    for policy, record in zip(POLICIES, records):
+        calls, counts = record["checkpoint_log"], record["checkpoints"]
+        name = f"from_step {policy}"
+        print(f"{name}: {status_line(record)}", flush=True)
+        require(record["finished"] and calls, name, record["error"])
+        require(record["project_line_copies"] == [1], name, "the project's rules")
+        require(all(c["named"] == (policy != "none") for c in calls), name, calls)
+        require(all(c["steps_visible"] > 3 for c in calls), name, calls)
+        require(counts["accepted"] + counts["rejected"] == len(calls), name, counts)
+        installs = record["installs"].get("checkpoint", 0)
+        require(counts["accepted"] == installs, name, record["installs"])
+        for call in calls:
+            require(call["accepted"] or call["rejection"], name, call)
+            require(policy == "none" or 0 <= call["fraction"] < 1, name, call)
+    require(records[1]["checkpoints"]["accepted"], "from_step early", "none accepted")
+    print_summary(records)
+
+
+def check_from_step_live(go):
+    """A real model that names a step, one that corrects itself, one that does not."""
+    arm = ("--mode", "checkpoint", "--from-step")
+    for behaviour in ("early", "corrects itself", "stubborn"):
+        name = f"from-step {behaviour}"
+        code, records, forwarded, _, printed = go(name, *arm, names_step=behaviour)
+        require(code == 0 and "live/stock+from_step" in printed, name, printed[-1500:])
+        (record,) = records
+        calls = record["checkpoint_log"]
+        require(record["from_step"] and record["finished"] and calls, name, calls)
+        kinds = [call["kind"] for call in record["upstream"]]
+        require(kinds.count("checkpoint") == len(calls), name, kinds)
+        for request in forwarded:
+            require('"from_step"' in json.dumps(request["tools"]), name, "the tool")
+        # From one compaction to the next: the calls up to the accepted one, if any.
+        accepted = [call["accepted"] for call in calls]
+        named = [call["named"] for call in calls]
+        if behaviour == "early":
+            require(all(named) and any(accepted), name, calls)
+            continue
+        wrong = [call for call in calls if call["named"]]
+        require(all("no step 9999" in c["rejection"] for c in wrong), name, wrong)
+        require(all(c["fraction"] is None for c in wrong), name, wrong)
+        if behaviour == "stubborn":
+            require(set(record["installs"]) == {"summary"}, name, record["installs"])
+            most = FORWARDS * (record["installs_seen"] + 1)
+            require(record["installs_seen"] < len(calls) <= most, name, calls)
+        else:
+            require(set(record["installs"]) == {"checkpoint"}, name, record["installs"])
+            pairs = [False, True] * record["installs_seen"]
+            require(accepted[: len(pairs)] == pairs, name, calls)
+            require(all(n != a for n, a in zip(named, accepted)), name, calls)
+
+
 def check_live(binary, folder):
     """Rehearse the live path. The upstream endpoint is a second loopback server."""
     # Made up here, so that finding it anywhere is a leak.
@@ -1875,6 +2101,7 @@ def check_live(binary, folder):
     require(any("1-after" in n for n in saved), "both", "no first request saved")
 
     check_arms(folder, go)
+    check_from_step_live(go)
 
     options = {"calls_checkpoint": False, "with_cost": False, "host": "Elsewhere"}
     code, records, _, booked, printed = go("no-call", "--mode", "checkpoint", **options)
@@ -1924,6 +2151,7 @@ def self_check(binary):
             check_offline(record)
             records.append(record)
     print_summary(records)
+    check_from_step_offline(binary)
     with tempfile.TemporaryDirectory() as tmp:
         check_live(binary, Path(tmp))
     print("\nself-check passed")
@@ -1994,6 +2222,17 @@ def arguments():
         metavar="FILE",
         help="replaces the prompt of the fallback's summary request",
     )
+    parser.add_argument(
+        "--from-step",
+        action="store_true",
+        help="with --mode checkpoint: a call can name the first step it replaces",
+    )
+    parser.add_argument(
+        "--from-step-policy",
+        choices=list(POLICIES),
+        help="the step the scripted model names: none, a quarter of the way in, half"
+        " way, or the third newest (default: none; unused with --live)",
+    )
     live = parser.add_argument_group("live", "a real model writes the summaries")
     live.add_argument(
         "--live", action="store_true", help="call --base-url, which costs"
@@ -2027,6 +2266,10 @@ def arguments():
     needed = ("base_url", "model", "max_usd", "ledger")
     if args.live and any(getattr(args, name) is None for name in needed):
         parser.error("--live needs --base-url, --model, --max-usd and --ledger")
+    if args.from_step and args.mode != ["checkpoint"]:
+        parser.error("--from-step needs --mode checkpoint")
+    if args.from_step_policy and (args.live or not args.from_step):
+        parser.error("--from-step-policy needs --from-step and no --live")
     if args.probe and not args.live:
         parser.error("--probe needs --live")
     if args.probe_next_step and not args.live:
@@ -2083,6 +2326,8 @@ def main():
         "compact_prompt": args.compact_prompt,
         "frame": args.frame,
         "effort": args.reasoning_effort,
+        "from_step": args.from_step,
+        "policy": args.from_step_policy,
         "transcript_out": args.transcript_out,
     }
     records, stopped = [], None
