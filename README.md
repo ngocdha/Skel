@@ -133,4 +133,5 @@ license](LICENSE) and [notices](NOTICE) are preserved. Skel's own
 workflows are in [.github/workflows](.github/workflows). The
 upstream ones, with Bazel, the npm workspace and the SDKs, were removed. They
 are in the history at [`bdd6510c89`](https://github.com/ngocdha/Skel/tree/bdd6510c89).
-Upstream issue forms and ownership rules are archived in [.github/upstream](.github/upstream).
+The upstream issue forms and ownership rules were removed later. They are in the history at
+[`85a2f29688`](https://github.com/ngocdha/Skel/tree/85a2f29688/.github/upstream).
