@@ -336,8 +336,9 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
                 });
                 messages.extend(replies);
             }
-            // A thought that Claude Code showed. It is the person's to read, and
-            // goes to no model. The text before it still belongs to its calls.
+            // A thought that Claude Code or a Chat server showed. It is the person's
+            // to read, and goes to no model. The text before it still belongs to its
+            // calls.
             ResponseItem::Reasoning {
                 encrypted_content: None,
                 ..

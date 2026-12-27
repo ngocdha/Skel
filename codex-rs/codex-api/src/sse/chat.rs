@@ -1,5 +1,10 @@
 //! Chat has no actionable partial items. A finish reason is provisional until
 //! the optional usage chunk and [DONE] have been consumed.
+//!
+//! Servers add fields of their own. Skel acts only on text and tool calls, so
+//! a field it does not know is ignored. What a call needs before it may run
+//! is checked as strictly as before. Thinking is shown and saved as an item
+//! of its own. Core's Chat history sends it to no model.
 use crate::ApiError;
 use crate::ChatCall;
 use crate::ResponseEvent;
@@ -11,6 +16,7 @@ use codex_http_client::CodexHeaderMap;
 use codex_protocol::ResponseItemId;
 use codex_protocol::error::ResponseIncompleteError;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::ReasoningItemReasoningSummary;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::TokenUsage;
 use futures::StreamExt;
@@ -29,6 +35,9 @@ const MAX_EVENT: usize = 1024 * 1024;
 const MAX_STREAM: usize = 64 * MAX_EVENT;
 const MAX_ARGUMENTS: usize = 2 * MAX_EVENT;
 const MAX_CALLS: usize = 64;
+// The most of a server's own words that a reason may carry.
+const MAX_REASON: usize = 160;
+const MAX_FINISH: usize = 32;
 
 type Events = mpsc::Sender<Result<ResponseEvent, ApiError>>;
 
@@ -41,93 +50,138 @@ fn incomplete(reason: &str) -> ApiError {
     }))
 }
 
+/// A server's own words in a reason: printable ASCII only, and not many.
+fn bounded(text: &str, limit: usize) -> String {
+    text.chars()
+        .take(limit)
+        .map(|c| {
+            if c == ' ' || c.is_ascii_graphic() {
+                c
+            } else {
+                '?'
+            }
+        })
+        .collect()
+}
+
+// Each function puts its field's name before an error from inside the field,
+// so the reason says where a chunk could not be read.
+mod field {
+    use serde::Deserialize;
+    use serde::Deserializer;
+    use serde::de::Error;
+
+    macro_rules! named {
+        ($($function:ident $name:literal),*) => {$(
+            pub(super) fn $function<'de, D, T>(from: D) -> Result<T, D::Error>
+            where
+                D: Deserializer<'de>,
+                T: Deserialize<'de>,
+            {
+                T::deserialize(from)
+                    .map_err(|error| D::Error::custom(format_args!(concat!($name, ": {}"), error)))
+            }
+        )*};
+    }
+    named!(
+        id "id", choices "choices", index "index", delta "delta",
+        finish_reason "finish_reason", role "role", content "content",
+        tool_calls "tool_calls", kind "type", function "function", name "name",
+        arguments "arguments"
+    );
+}
+
+// Only the fields Skel acts on are typed. A known field of the wrong type and
+// a known field given twice still fail the chunk.
 #[derive(Deserialize)]
 struct Chunk {
+    #[serde(default, deserialize_with = "field::id")]
     id: Option<String>,
     error: Option<Value>,
+    #[serde(default, deserialize_with = "field::choices")]
     choices: Option<Vec<Choice>>,
-    usage: Option<Usage>,
+    usage: Option<Value>,
 }
 
 #[derive(Deserialize)]
 struct Choice {
+    #[serde(deserialize_with = "field::index")]
     index: usize,
     message: Option<Value>,
     error: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "field::delta")]
     delta: Delta,
+    #[serde(default, deserialize_with = "field::finish_reason")]
     finish_reason: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Delta {
+    #[serde(default, deserialize_with = "field::role")]
     role: Option<String>,
+    #[serde(default, deserialize_with = "field::content")]
     content: Option<String>,
+    #[serde(default, deserialize_with = "field::tool_calls")]
     tool_calls: Option<Vec<CallDelta>>,
-    refusal: Option<String>,
+    refusal: Option<Value>,
     function_call: Option<Value>,
+    // Thinking: llama.cpp, DeepSeek and older vLLM use the first name, and
+    // Ollama, LM Studio, vLLM and OpenRouter the second.
+    reasoning_content: Option<Value>,
+    reasoning: Option<Value>,
+}
+
+impl Delta {
+    /// Thinking is text under either name. Null and other values are no thought.
+    fn thought(&self) -> Option<&str> {
+        [&self.reasoning_content, &self.reasoning]
+            .into_iter()
+            .find_map(|value| value.as_ref()?.as_str().filter(|text| !text.is_empty()))
+    }
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct CallDelta {
+    #[serde(deserialize_with = "field::index")]
     index: usize,
+    #[serde(default, deserialize_with = "field::id")]
     id: Option<String>,
-    r#type: Option<String>,
-    #[serde(default)]
+    #[serde(default, rename = "type", deserialize_with = "field::kind")]
+    kind: Option<String>,
+    #[serde(default, deserialize_with = "field::function")]
     function: FunctionDelta,
 }
 
 #[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct FunctionDelta {
+    #[serde(default, deserialize_with = "field::name")]
     name: Option<String>,
+    #[serde(default, deserialize_with = "field::arguments")]
     arguments: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Usage {
-    prompt_tokens: i64,
-    completion_tokens: i64,
-    total_tokens: i64,
-    prompt_tokens_details: Option<PromptDetails>,
-    completion_tokens_details: Option<CompletionDetails>,
-}
-
-#[derive(Deserialize)]
-struct PromptDetails {
-    #[serde(default)]
-    cached_tokens: i64,
-}
-
-#[derive(Deserialize)]
-struct CompletionDetails {
-    #[serde(default)]
-    reasoning_tokens: i64,
-}
-
-impl Usage {
-    fn checked(self) -> Result<TokenUsage, ApiError> {
-        let cached = self.prompt_tokens_details.map_or(0, |d| d.cached_tokens);
-        let reasoning = self
-            .completion_tokens_details
-            .map_or(0, |d| d.reasoning_tokens);
-        if !(0..=self.prompt_tokens).contains(&cached)
-            || !(0..=self.completion_tokens).contains(&reasoning)
-            || self.prompt_tokens.checked_add(self.completion_tokens) != Some(self.total_tokens)
-        {
-            return Err(incomplete("invalid usage"));
-        }
-        Ok(TokenUsage {
-            input_tokens: self.prompt_tokens,
-            output_tokens: self.completion_tokens,
-            total_tokens: self.total_tokens,
-            cached_input_tokens: cached,
-            reasoning_output_tokens: reasoning,
-            ..Default::default()
-        })
-    }
+/// Read a usage report as far as it goes. Servers count thinking and cached
+/// tokens in different places, so the counts may not add up. The larger total
+/// stands: compaction may then start earlier, never later. Without both the
+/// prompt and the completion count the report is of no use.
+fn usage(report: &Value) -> Option<TokenUsage> {
+    let count = |from: &Value, key: &str| from.get(key)?.as_i64().filter(|n| *n >= 0);
+    let detail = |object: &str, key: &str| count(report.get(object)?, key);
+    let input = count(report, "prompt_tokens")?;
+    let output = count(report, "completion_tokens")?;
+    Some(TokenUsage {
+        input_tokens: input,
+        output_tokens: output,
+        total_tokens: count(report, "total_tokens")
+            .unwrap_or(0)
+            .max(input.saturating_add(output)),
+        cached_input_tokens: detail("prompt_tokens_details", "cached_tokens")
+            .unwrap_or(0)
+            .min(input),
+        reasoning_output_tokens: detail("completion_tokens_details", "reasoning_tokens")
+            .unwrap_or(0),
+        ..Default::default()
+    })
 }
 
 #[derive(Default)]
@@ -155,13 +209,26 @@ enum CutOff {
     ContentFilter,
 }
 
+/// What one chunk gives the person to read.
+#[derive(Default)]
+struct Step {
+    thought: Option<String>,
+    text: Option<String>,
+}
+
 #[derive(Default)]
 struct Answer {
     id: Option<String>,
     text: String,
     calls: BTreeMap<usize, Pending>,
     argument_bytes: usize,
-    finished: bool,
+    /// Whether the model thought at all.
+    thought: bool,
+    /// The thought being shown. It is whole when the text starts, or before
+    /// the calls of an answer without text.
+    thinks: Option<String>,
+    /// The finish reason as the server gave it, once there is one.
+    finish: Option<String>,
     cut_off: Option<CutOff>,
     usage: Option<TokenUsage>,
 }
@@ -191,12 +258,15 @@ impl Answer {
         self.id.clone().unwrap_or_else(|| format!("chat_{group}"))
     }
 
-    fn push(&mut self, data: &str) -> Result<Option<String>, ApiError> {
-        let chunk: Chunk =
-            serde_json::from_str(data).map_err(|_| incomplete("malformed or unsupported chunk"))?;
+    fn push(&mut self, data: &str) -> Result<Step, ApiError> {
+        let chunk: Chunk = serde_json::from_str(data).map_err(|error| {
+            let error = bounded(&error.to_string(), MAX_REASON);
+            incomplete(&format!("unreadable chunk: {error}"))
+        })?;
         if let Some(error) = chunk.error {
             // Never turn a late error into a compaction retry after output.
-            if !self.finished
+            if self.finish.is_none()
+                && !self.thought
                 && self.text.is_empty()
                 && self.calls.is_empty()
                 && chunk.choices.as_ref().is_none_or(Vec::is_empty)
@@ -208,20 +278,23 @@ impl Answer {
         }
         retain(&mut self.id, chunk.id)?;
         let choices = chunk.choices.ok_or_else(|| incomplete("missing choices"))?;
-        if choices.is_empty()
-            && self.finished
-            && self.usage.is_none()
-            && let Some(usage) = chunk.usage
-        {
-            self.usage = Some(usage.checked()?);
-            return Ok(None);
+        // A report may come on any chunk, before or after the finish. The
+        // latest one that can be read counts. It never ends the answer.
+        if let Some(report) = &chunk.usage {
+            match usage(report) {
+                Some(usage) => self.usage = Some(usage),
+                None => tracing::debug!("ignored a Chat usage report without both counts"),
+            }
+        }
+        if choices.is_empty() {
+            // The usage chunk, or the chunk Azure opens with.
+            return Ok(Step::default());
         }
         let [choice]: [Choice; 1] = choices
             .try_into()
             .map_err(|_| incomplete("expected one choice"))?;
-        if self.finished || choice.index != 0 || choice.message.is_some() || choice.error.is_some()
-        {
-            return Err(incomplete("unexpected choice or data after finish"));
+        if choice.index != 0 || choice.message.is_some() || choice.error.is_some() {
+            return Err(incomplete("unexpected choice index, message or error"));
         }
         let delta = choice.delta;
         if delta
@@ -235,12 +308,26 @@ impl Answer {
                 "unexpected role, refusal or legacy function call",
             ));
         }
+        let thought = delta.thought().map(str::to_owned);
+        if let Some(finish) = &self.finish {
+            // OpenRouter ends with a usage chunk whose choice repeats the
+            // finish reason. Anything more would be a second answer.
+            let empty = delta.content.as_deref().is_none_or(str::is_empty)
+                && delta.tool_calls.as_deref().is_none_or(<[_]>::is_empty)
+                && thought.is_none();
+            return if empty && choice.finish_reason.as_ref().is_none_or(|r| r == finish) {
+                Ok(Step::default())
+            } else {
+                Err(incomplete("text, thinking or a call after the finish"))
+            };
+        }
+        self.thought |= thought.is_some();
+        // A thought after the text began is neither shown nor kept: the text
+        // is Core's open item by then.
+        let thought = thought.filter(|_| self.text.is_empty());
         for part in delta.tool_calls.unwrap_or_default() {
             if part.index >= MAX_CALLS
-                || part
-                    .r#type
-                    .as_deref()
-                    .is_some_and(|kind| kind != "function")
+                || part.kind.as_deref().is_some_and(|kind| kind != "function")
             {
                 return Err(incomplete("invalid call index or type"));
             }
@@ -259,34 +346,37 @@ impl Answer {
         if let Some(value) = &text {
             self.text.push_str(value);
         }
-        match choice.finish_reason.as_deref() {
-            None => {}
-            Some("stop") if self.calls.is_empty() && !self.text.trim().is_empty() => {
-                self.finished = true
+        let step = Step { thought, text };
+        let Some(finish) = choice.finish_reason else {
+            return Ok(step);
+        };
+        let called = !self.calls.is_empty();
+        match finish.as_str() {
+            "stop" if called => {
+                return Err(incomplete("finish reason stop with a tool call pending"));
             }
-            Some("tool_calls") if !self.calls.is_empty() => self.finished = true,
+            "stop" if !self.text.trim().is_empty() => {}
+            "stop" if self.thought => return Err(incomplete("the answer was only thinking")),
+            "stop" => return Err(incomplete("empty answer")),
+            "tool_calls" if called => {}
+            "tool_calls" => {
+                return Err(incomplete("finish reason tool_calls without a tool call"));
+            }
             // Keep reading so the usage chunk that follows is not lost.
-            Some("length") => {
-                self.finished = true;
-                self.cut_off = Some(CutOff::Length);
+            // Mistral says `model_length` when the model's own window is full.
+            "length" | "model_length" => self.cut_off = Some(CutOff::Length),
+            "content_filter" => self.cut_off = Some(CutOff::ContentFilter),
+            other => {
+                let other = bounded(other, MAX_FINISH);
+                return Err(incomplete(&format!("unsupported finish reason `{other}`")));
             }
-            Some("content_filter") => {
-                self.finished = true;
-                self.cut_off = Some(CutOff::ContentFilter);
-            }
-            Some(_) => return Err(incomplete("unsupported or mismatched finish reason")),
         }
-        if let Some(usage) = chunk.usage {
-            if !self.finished {
-                return Err(incomplete("usage before finish"));
-            }
-            self.usage = Some(usage.checked()?);
-        }
-        Ok(text)
+        self.finish = Some(finish);
+        Ok(step)
     }
 
     fn take_calls(&mut self) -> Result<Vec<ChatCall>, ApiError> {
-        if !self.finished {
+        if self.finish.is_none() {
             return Err(incomplete("missing finish reason"));
         }
         if self.cut_off.is_some() {
@@ -330,9 +420,11 @@ impl Frames {
             self.line.push(byte);
         } else if self.line.is_empty() {
             self.size = 0;
-            if !self.data.is_empty() {
-                self.data.pop();
-                return Ok(Some(std::mem::take(&mut self.data)));
+            let mut data = std::mem::take(&mut self.data);
+            data.pop();
+            // An event without data, as some gateways send, is a keepalive.
+            if !data.trim().is_empty() {
+                return Ok(Some(data));
             }
         } else {
             let line = std::str::from_utf8(&self.line).map_err(|_| incomplete("invalid UTF-8"))?;
@@ -364,6 +456,18 @@ fn message(group: &str, text: String) -> ResponseItem {
         encrypted_content: None,
         status: None,
         phase: None,
+        internal_chat_message_metadata_passthrough: None,
+    }
+}
+
+/// What the model thought before it wrote. It is the person's to read: nothing
+/// in it is sealed, and Core's Chat history sends such an item to no model.
+fn thought(group: &str, text: String) -> ResponseItem {
+    ResponseItem::Reasoning {
+        id: Some(ResponseItemId::with_suffix("rs_chat", group)),
+        summary: vec![ReasoningItemReasoningSummary::SummaryText { text }],
+        content: None,
+        encrypted_content: None,
         internal_chat_message_metadata_passthrough: None,
     }
 }
@@ -405,7 +509,7 @@ async fn read_answer(
                 return Ok(());
             }
             let first_text = answer.text.is_empty();
-            let text = answer.push(&data)?;
+            let step = answer.push(&data)?;
             if !started {
                 send(
                     tx,
@@ -416,8 +520,30 @@ async fn read_answer(
                 .await?;
                 started = true;
             }
-            if let Some(text) = text {
+            if let Some(part) = step.thought {
+                if answer.thinks.is_none() {
+                    send(
+                        tx,
+                        ResponseEvent::OutputItemAdded(thought(group, String::new())),
+                    )
+                    .await?;
+                }
+                answer.thinks.get_or_insert_default().push_str(&part);
+                send(
+                    tx,
+                    ResponseEvent::ReasoningSummaryDelta {
+                        delta: part,
+                        summary_index: 0,
+                    },
+                )
+                .await?;
+            }
+            if let Some(text) = step.text {
                 if first_text {
+                    // Core has one open item. The thought ends where the text starts.
+                    if let Some(whole) = answer.thinks.take() {
+                        send(tx, ResponseEvent::OutputItemDone(thought(group, whole))).await?;
+                    }
                     send(
                         tx,
                         ResponseEvent::OutputItemAdded(message(group, String::new())),
@@ -456,6 +582,10 @@ pub(crate) fn spawn_stream(
                 .and_then(|()| answer.take_calls())
                 .and_then(|calls| validate_batch(calls, &group))
                 .map_err(|error| answer.fail(error, &group))?;
+            // No text followed this thought. It ends here, before the calls.
+            if let Some(whole) = answer.thinks.take() {
+                send(&tx, ResponseEvent::OutputItemDone(thought(&group, whole))).await?;
+            }
             if !answer.text.is_empty() {
                 let text = std::mem::take(&mut answer.text);
                 send(&tx, ResponseEvent::OutputItemDone(message(&group, text))).await?;

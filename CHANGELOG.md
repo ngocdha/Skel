@@ -149,6 +149,13 @@
 - With someone at the screen, the model is told to request approval for a command that the sandbox
   blocks, such as one that needs the network, and not to say that it cannot be done.
 
+- **Chat works with what common servers send.** A turn no longer fails when a server adds thinking,
+  fields that Skel does not know, or token usage in another place, as llama.cpp, Ollama, LM Studio,
+  vLLM, OpenRouter and DeepSeek do. Thinking shows as it is written and is saved with the session,
+  and Skel sends it to no model. So DeepSeek in thinking mode still refuses the step after a tool
+  call on Chat: use its Responses API. When token counts disagree the larger total counts, so
+  compaction starts earlier. Every check on what may run is as strict as before, and an error now
+  says which field or finish reason was wrong. Core edit: a comment in `client/chat.rs`.
 - **Claude: a missing usage page no longer stops a message.** Claude Code often has none, and
   Skel took that for credits that might be on. It still sends nothing when the page shows credits,
   and ends the turn when an answer was paid with them. After that, or another billing failure, it

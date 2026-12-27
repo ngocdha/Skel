@@ -1228,11 +1228,34 @@ called `patch`. Unsupported tools and non-text history fail before dispatch.
 Skel accepts batches of up to 64 calls with at most 2 MiB of arguments
 in total. It runs them in index order. A call outside the catalog or its
 schema stops the turn before the batch starts. Both APIs then apply the
-[group check](#check-a-response-before-acting-on-it) below. Skel omits `parallel_tool_calls` and rejects
-`delta.reasoning_content`, even when its value is `null`. DeepSeek V4.1
-Flash 1214 thinking mode is unsupported on Chat. Use
-[its Responses API](#use-deepseek) instead. With thinking disabled, the
-server must omit that field entirely.
+[group check](#check-a-response-before-acting-on-it) below. Skel omits `parallel_tool_calls`.
+
+Servers add fields of their own to a stream, and Skel ignores those it does not
+act on. Thinking sent as `delta.reasoning_content` or `delta.reasoning` shows as
+it is written and is saved with the session, as one thought before the answer's
+text or calls. A thought that comes after the text has begun is not shown.
+Thinking is never sent back. A server that wants it returned during tool calls
+refuses the next request: DeepSeek V4.1 Flash 1214 in thinking mode
+[answers HTTP 400](https://api-docs.deepseek.com/guides/thinking_mode) on the
+step after a tool call. Use [its Responses API](#use-deepseek) instead, as Skel
+has no setting to turn thinking off on Chat. Token usage may come on any chunk,
+and the latest report counts. When its counts disagree, Skel keeps the larger
+total, so compaction starts earlier.
+
+A Chat stream still fails the turn, and the error says why, when
+
+- it ends without `[DONE]`, or a chunk is not JSON,
+- a chunk has more than one choice, a choice index other than 0, a `message`,
+  a refusal, a legacy `function_call` or a role other than `assistant`,
+- `stop` comes with a tool call pending or with no text, `tool_calls` comes
+  with no call, or the finish reason is one Skel does not know,
+- a call lacks an `index`, an ID, a name or arguments, or two calls share an ID,
+- text, thinking or a call follows the finish reason,
+- the server reports an error in the stream, or the response ID changes,
+- a field Skel acts on has the wrong type or comes twice, or
+- an event passes 1 MiB, the stream 64 MiB, or the idle time runs out.
+
+`length`, `model_length` and `content_filter` end the turn as a cut-off answer.
 
 Hosted Chat requires its own environment key and rejects redirects. It can
 use a configured HTTPS proxy. A real hosted endpoint may incur API charges.
@@ -1360,6 +1383,10 @@ Reported token usage still counts. Servers may omit statuses, the creation
 event's ID, the announcement of a call and the final output. Skel ignores
 unknown events and other unknown output item types. A stream that closes early is retried as before
 and discards everything from the abandoned attempt.
+
+A Chat answer is checked as a whole in the same way. It may carry thinking and
+fields Skel does not know, and [what fails it](#choose-a-route) is listed with
+the route.
 
 On both APIs, Skel then resolves every call in the group against the offered
 tools and parses it with the handler's own parser. If one is invalid, none

@@ -564,6 +564,28 @@ fn a_thought_goes_to_no_model_and_parts_nothing() {
 }
 
 #[test]
+fn a_thought_saved_from_a_chat_stream_goes_to_no_model() {
+    // The item as the session file holds it after a Chat answer that thought.
+    let thought = || {
+        item(json!({"type":"reasoning","id":"rs_chat_g",
+            "summary":[{"type":"summary_text","text":"THOUGHT"}],
+            "content":null,"encrypted_content":null,
+            "internal_chat_message_metadata_passthrough":{"turn_id":"t"}}))
+    };
+    let user = || message("user", None, "go");
+    let tail = || vec![call("fc_chat_g_0_1", "a"), reply("a", "ok")];
+    // Thinking, then calls with no text between: llama.cpp's shape.
+    let wire = wire_history([vec![user(), thought()], tail()].concat()).unwrap();
+    assert_eq!(wire, wire_history([vec![user()], tail()].concat()).unwrap());
+    assert!(!wire.to_string().contains("THOUGHT"));
+    // Thinking, then an answer of text alone, and a later turn.
+    let said = || message("assistant", Some("msg_chat_g"), "done");
+    let wire = wire_history(vec![user(), thought(), said(), user()]).unwrap();
+    assert_eq!(wire, wire_history(vec![user(), said(), user()]).unwrap());
+    assert!(!wire.to_string().contains("THOUGHT"));
+}
+
+#[test]
 fn group_start_parses_group_and_count() {
     let id_of = |id: &str| call(id, "a");
     for (id, group, count) in [

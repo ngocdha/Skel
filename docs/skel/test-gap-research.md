@@ -395,14 +395,14 @@ These Chat inputs end in `ResponseIncomplete`. They are availability
 problems, not safety bugs, and are worth pinning so a relaxed parser stays
 deliberate:
 
-- Azure's first chunk with `choices: []` and `prompt_filter_results`
-- `annotations` in a delta, because `Delta` denies unknown fields
 - a leading UTF-8 BOM
-- an empty `data:` event
 - a tool name split across deltas
 - `arguments: ""` for a tool with no arguments
 - a lone surrogate escape
-- usage on a chunk whose `choices` is not empty
+
+Since 27 December 2026 the decoder accepts four more that stood here: Azure's
+first chunk with `choices: []`, unknown delta fields such as `annotations`, an
+empty `data:` event and usage on a chunk with a choice.
 
 Responses has no per-event or per-stream byte limit in the `eventsource`
 path, unlike Chat's 1 MiB and 64 MiB limits.
