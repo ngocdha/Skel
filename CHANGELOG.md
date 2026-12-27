@@ -76,6 +76,12 @@
     Claude or ChatGPT profiles, each with its own model. Every one still needs
     `--verified-credits-disabled` or `--verified-chatgpt-account LABEL` at each launch, and gets the
     same checks.
+- **A project can no longer have Skel send a file of yours to the model's server.** Skel leaves out
+  a
+  project's `model_instructions_file`, `experimental_compact_prompt_file` and `log_dir`, with a
+  warning, and opens no agent file of a project. Skel itself runs outside the sandbox, so the first
+  two could name any file you can read. Put project instructions in `AGENTS.md`. A resumed session
+  uses the instructions that your settings name now, not custom ones that it recorded.
 - **Early limits are gone** that had lost their reason or never had one.
   - **Context windows.** ChatGPT sessions use the model's own window, not 65,536 tokens. Listed
     models, DeepSeek among them, use the window that is published for them, not at most 272,000. For

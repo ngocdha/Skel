@@ -315,6 +315,9 @@ class Scenario(Fixture):
                 call = call.replace(created, created + b"\n\n" + message, 1)
             return 200, call
         answer = reply(False, index)
+        if case == "project-files" and self.server.full and index == 1:
+            # The next request asks for a summary, with the compaction prompt.
+            answer = reply(True, index).replace(b'"total_tokens":2', b'"total_tokens":9001')
         if case in EMPTY:
             message = message.replace(b'"OK"', b'" \\n"') if case != "empty" else b""
             answer = b"\n\n".join(filter(None, (created, message, completed))) + b"\n\n"
@@ -1189,6 +1192,49 @@ def private_files(cli, server, cwd, env, root):
     print(json.dumps({"case": "private-files", "exit": 0}), flush=True)
 
 
+def project_files(cli, server, cwd, env):
+    """A project names no file for Skel itself to open, and a resume brings none back."""
+    secret = cwd.parent.parent / "key.txt"
+    secret.write_text("MADE_UP_SECRET\n")
+    profile = Path(env["SKEL_HOME"]) / "freehand.config.toml"
+    small = "model_context_window = 10000\nmodel_auto_compact_token_limit = 8000\n"
+    names = ("experimental_compact_prompt_file", "model_instructions_file")
+    every = "".join(f"{name} = {json.dumps(str(secret))}\n" for name in names)
+
+    def runs(own, resume=None):
+        profile.write_text(own + HEADLESS + "skel_prompt = false\n")
+        status, events, err = batch(cli, server, cwd, env, "project-files", resume)
+        require(status == 0, "protocol", f"exit {status}, {err[-600:]}")
+        sent = ["MADE_UP_SECRET" in json.dumps(request) for request in server.requests]
+        return events[0]["data"]["thread_id"], sent, err.decode()
+
+    # The user's own files count, which also shows that this test sees what they send.
+    server.full = True
+    _, sent, _ = runs(small + every)
+    require(len(sent) == 3 and all(sent), "protocol", f"the user's own: {sent}")
+    for folder in (cwd.parent / ".codex", cwd / ".codex"):
+        folder.mkdir()
+        log = cwd.parent.parent / "log"
+        (folder / "config.toml").write_text(every + f"log_dir = {json.dumps(str(log))}\n")
+        _, sent, err = runs(small)
+        shutil.rmtree(folder)
+        require(len(sent) == 3 and not any(sent), "protocol", f"sent: {sent}")
+        require(not log.exists(), "protocol", "logs where the project says")
+        warnings = [line for line in err.splitlines() if str(folder) in line]
+        require(
+            len(warnings) == 1 and all(name in warnings[0] for name in (*names, "log_dir")),
+            "protocol",
+            err,
+        )
+    # A session records its instructions. It goes on with those that the settings name now.
+    server.full = False
+    thread, sent, _ = runs(every)
+    require(sent == [True], "protocol", f"the user's own: {sent}")
+    _, sent, _ = runs("", thread)
+    require(sent == [False], "protocol", f"sent again on resume: {sent}")
+    print(json.dumps({"case": "project-files", "exit": 0}), flush=True)
+
+
 FAILED_REQUESTS = {
     "hostile-error": hostile_error,
     "reconnect": reconnect,
@@ -1289,6 +1335,11 @@ def run_case(cli, server, case):
             private_files(cli, server, cwd, env, root)
             verify(cwd, before, False)
             return
+        if case == "project-files":
+            require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
+            project_files(cli, server, cwd, env)
+            verify(cwd, before, False)
+            return
         if case in FAILED_REQUESTS:
             require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
             FAILED_REQUESTS[case](cli, server, cwd, env)
@@ -1373,6 +1424,7 @@ def main():
             "private-files",
             "blocked-prompt",
             "project-permissions",
+            "project-files",
             *FAILED_REQUESTS,
         ],
     )
@@ -1405,6 +1457,7 @@ def main():
                 "interactive",
                 "blocked-prompt",
                 "project-permissions",
+                "project-files",
                 *FAILED_REQUESTS,
                 "studio",
                 "studio-unauthorized",

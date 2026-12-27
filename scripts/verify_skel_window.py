@@ -235,10 +235,13 @@ def project(start):
     """The window gets the warning of the start, and the session keeps the user's permissions."""
     e = start(["Done."])
     (e.cwd / ".codex").mkdir()
-    (e.cwd / ".codex/config.toml").write_text('approval_policy = "never"\n')
+    settings = 'approval_policy = "never"\nmodel_instructions_file = "/nowhere"\n'
+    (e.cwd / ".codex/config.toml").write_text(settings)
     session = e.open()
     told = [note for note in session["notes"] if "Not applied: approval_policy" in note]
     require(len(told) == 1 and session["approvals"] == "on-request", session)
+    ignored = [note for note in session["notes"] if ": model_instructions_file." in note]
+    require(len(ignored) == 1, session)
     e.do({"say": "hello"})
     e.until("turn_ended")
     require(not e.sent("warning"), "told twice")

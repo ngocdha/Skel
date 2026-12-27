@@ -238,6 +238,14 @@ const PERMISSIONS: [&str; 8] = [
     "sandbox_workspace_write",
     "shell_environment_policy",
 ];
+/// Settings that have Skel itself, which no sandbox holds, read a file into a request or write logs
+/// where they say. A project's are always left out. A path inside the project would be no safer: a
+/// command can put a link there. What a project has to tell the model goes in its `AGENTS.md`.
+const FILES: &[&str] = &[
+    "experimental_compact_prompt_file",
+    "log_dir",
+    "model_instructions_file",
+];
 const DEVICE_DISABLED: &[Feature] = &[Feature::SystemProxyFallback, Feature::RespectSystemProxy];
 
 /// Codex's prompt and tools in place of Skel's, for `--codex-defaults`. It wins over
@@ -800,6 +808,7 @@ pub async fn load(
     let (claude, chatgpt) = (route == Route::ClaudeCode, route == Route::ChatGpt);
     let loader = LoaderOverrides {
         pinned_model_provider: Some(id.to_owned()),
+        ignored_project_keys: FILES,
         ..loader
     };
     if let Some(provider) = base.model_providers.get(id) {
@@ -869,6 +878,8 @@ pub async fn load(
         // Skel registers no skills extension, so the model never sees a
         // skill. Do not copy the bundled ones into the home either.
         settings.push(("skills.bundled.enabled".into(), TomlValue::Boolean(false)));
+        // Nor any agents. Core then opens no role file, which a project could name or link to.
+        settings.push(("agents.enabled".into(), TomlValue::Boolean(false)));
         ConfigBuilder::default()
             .codex_home(home.to_path_buf())
             .loader_overrides(loader)
@@ -3099,6 +3110,112 @@ base_url = "http://127.0.0.1:9999/v1"
                 work.display()
             )
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_project_names_no_file_that_skel_itself_opens() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let (home, work) = (root.join("home"), root.join("work"));
+        let sub = work.join("sub");
+        for folder in [&home, &work.join(".codex"), &sub.join(".codex")] {
+            std::fs::create_dir_all(folder)?;
+        }
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&work)
+            .status()?;
+        assert!(git.success());
+        std::fs::write(root.join("key"), "made-up secret")?;
+        std::fs::write(home.join("mine.md"), "My own words.")?;
+        std::fs::write(
+            home.join("config.toml"),
+            format!(
+                "[model_providers.fixture]\nname = 'fixture'\nbase_url = 'http://127.0.0.1:9999/v1'\n\
+                 [projects.'{}']\ntrust_level = 'trusted'\n",
+                work.display()
+            ),
+        )?;
+        let load = || {
+            Box::pin(load(
+                home.clone(),
+                "test".parse().unwrap(),
+                Arg0DispatchPaths::default(),
+                true,
+                Some(sub.to_path_buf()),
+            ))
+        };
+        let model =
+            "model = 'fixture'\nmodel_provider = 'fixture'\nsandbox_mode = 'workspace-write'\n";
+        let opened = |config: &codex_core_api::Config| {
+            (
+                config.base_instructions.clone(),
+                config.compact_prompt.clone(),
+                config.log_dir.clone(),
+            )
+        };
+        for key in super::FILES {
+            for own in ["", &format!("{key} = 'mine.md'\n")] {
+                std::fs::write(home.join("test.config.toml"), format!("{own}{model}"))?;
+                let _ = std::fs::remove_file(work.join(".codex/config.toml"));
+                let _ = std::fs::remove_file(sub.join(".codex/config.toml"));
+                let alone = load().await?;
+                assert_eq!(alone.startup_warnings, Vec::<String>::new(), "{key}");
+                // The user's own still counts.
+                let mine = match *key {
+                    "log_dir" => alone.log_dir == home.join("mine.md").to_path_buf(),
+                    "model_instructions_file" => {
+                        alone.base_instructions.as_deref() == Some("My own words.")
+                    }
+                    _ => alone.compact_prompt.as_deref() == Some("My own words."),
+                };
+                assert_eq!(mine, !own.is_empty(), "{key}");
+                for folder in [&work, &sub] {
+                    let file = folder.join(".codex/config.toml");
+                    // One that is not there does not stop the start either.
+                    for path in [root.join("key"), root.join("missing")] {
+                        std::fs::write(&file, format!("{key} = '{}'\n", path.display()))?;
+                        let config = load().await?;
+                        assert_eq!(opened(&config), opened(&alone), "{key}");
+                        let [warning] = config.startup_warnings.as_slice() else {
+                            panic!("{:?}", config.startup_warnings);
+                        };
+                        let named = format!("{}: {key}.", file.display());
+                        assert!(warning.contains(&named), "{warning}");
+                    }
+                    std::fs::remove_file(&file)?;
+                }
+            }
+        }
+        // The rest of the file counts as without them: a stricter sandbox applies, a looser one not.
+        let file = sub.join(".codex/config.toml");
+        for (project, warnings) in [
+            ("sandbox_mode = 'read-only'\n", 1),
+            ("sandbox_mode = 'danger-full-access'\n", 2),
+        ] {
+            std::fs::write(
+                &file,
+                format!("model_instructions_file = '../../../key'\n{project}"),
+            )?;
+            let config = load().await?;
+            // The profile names its own by now.
+            assert_eq!(config.base_instructions.as_deref(), Some("My own words."));
+            assert_eq!(config.startup_warnings.len(), warnings);
+            assert!(config.startup_warnings[0].contains("model_instructions_file"));
+            let policy = config.permissions.file_system_sandbox_policy();
+            assert!(!policy.has_full_disk_write_access());
+            assert_eq!(super::is_read_only(&config), warnings == 1);
+        }
+        // Core would show the line of a role file that it cannot parse, whoever named the file.
+        for more in ["", "[agents]\nenabled = true\n"] {
+            let key = root.join("key");
+            let role = format!("description = 'd'\nconfig_file = '{}'\n", key.display());
+            std::fs::write(&file, format!("{more}[agents.helper]\n{role}"))?;
+            let config = load().await?;
+            assert_eq!(config.startup_warnings, Vec::<String>::new());
+            assert!(config.agent_roles.is_empty());
+        }
         Ok(())
     }
 

@@ -458,7 +458,7 @@ pub async fn load_config_layers_state(
             &project_trust_context,
             codex_home,
             strict_config,
-            overrides.pinned_model_provider.as_deref(),
+            &overrides,
         )
         .await?;
         is_projectless = !project_trust_context.has_project_root_marker
@@ -1879,7 +1879,7 @@ async fn load_project_layers(
     trust_context: &ProjectTrustContext,
     codex_home: &Path,
     strict_config: bool,
-    pinned_model_provider: Option<&str>,
+    overrides: &LoaderOverrides,
 ) -> io::Result<LoadedProjectLayers> {
     let discovered = discover_project_layers(
         fs,
@@ -1888,7 +1888,7 @@ async fn load_project_layers(
         trust_context,
         codex_home,
         strict_config,
-        pinned_model_provider,
+        overrides,
     )
     .await?;
     let mut layers = Vec::with_capacity(discovered.layers.len());
@@ -1927,7 +1927,7 @@ async fn discover_project_layers(
     trust_context: &ProjectTrustContext,
     codex_home: &Path,
     strict_config: bool,
-    pinned_model_provider: Option<&str>,
+    overrides: &LoaderOverrides,
 ) -> io::Result<DiscoveredProjectLayers> {
     let codex_home_abs = AbsolutePathBuf::from_absolute_path(codex_home)?;
     let codex_home_normalized =
@@ -2009,7 +2009,7 @@ async fn discover_project_layers(
                     )?;
                 }
                 if disabled_reason.is_none()
-                    && let Some(id) = pinned_model_provider
+                    && let Some(id) = overrides.pinned_model_provider.as_deref()
                     && (config
                         .get("model_providers")
                         .and_then(|providers| providers.get(id))
@@ -2028,11 +2028,19 @@ async fn discover_project_layers(
                         ),
                     ));
                 }
-                let ignored_project_config_keys = sanitize_project_config(
+                let mut ignored_project_config_keys = sanitize_project_config(
                     &mut config,
                     trust_context.credential_broker,
                     &trust_context.credential_broker_provider_env_keys,
                 );
+                for key in overrides.ignored_project_keys {
+                    if config
+                        .as_table_mut()
+                        .is_some_and(|table| table.remove(*key).is_some())
+                    {
+                        ignored_project_config_keys.push((*key).to_string());
+                    }
+                }
                 if disabled_reason.is_none() && !ignored_project_config_keys.is_empty() {
                     startup_warnings.push(project_ignored_config_keys_warning(
                         &dot_codex_abs,

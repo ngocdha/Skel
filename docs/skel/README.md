@@ -673,6 +673,14 @@ Skel then leaves out all of the project's `.codex` settings but these:
 beside the others is left out too. The project stays trusted and its `AGENTS.md`
 still counts.
 
+A project also names no file for Skel itself to open: its `model_instructions_file`,
+`experimental_compact_prompt_file` and `log_dir` never apply, and a warning names them. Skel runs
+outside the sandbox, so the first two could send any file you can read to the model's server. Skel
+has no agents, so it does not open a project's agent files either. Put project instructions in
+`AGENTS.md`. Skel follows one that is a link, even out of the project, to any file that your profile
+lets commands read, so look at the links of a project before you trust it. Only the
+[keys, logins and sessions](#run-the-host) that Skel keeps from commands are skipped.
+
 A project may tighten the sandbox in ways that are certainly stricter: remove
 all write access with `sandbox_mode = "read-only"`, turn network access off, or
 add a sandbox to a profile that has none. Other changes do not apply, such as
@@ -1207,8 +1215,9 @@ and a limit above 10,000 tokens changed nothing.
 [Skel's own](../../codex-rs/skel/src/prompt.md), about 430 tokens. It names
 only the four tools Skel offers and tells batch runs that no one will
 answer. Your own
-`model_instructions_file` or `instructions` still wins. A thread records its
-prompt, so turning the setting off restores the old one for new threads only.
+`model_instructions_file` or `instructions` still wins. A resumed session
+uses the instructions that your settings name then, not those that it recorded.
+A session resumes only with `skel_prompt` as it was when it began.
 
 Skel declares `apply_patch` as a tool for every model, including models
 whose catalog entry has none, such as DeepSeek and Studio models. Each
