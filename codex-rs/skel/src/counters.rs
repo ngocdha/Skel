@@ -33,6 +33,8 @@ use codex_utils_output_truncation::with_serialization_allowance;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::skills;
+
 const TOOLS: [&str; 6] = [
     "exec_command",
     "write_stdin",
@@ -63,6 +65,7 @@ fn declared(tool: &str) -> Option<&'static [&'static str]> {
         "write_stdin" => &["session_id", "chars", "yield_time_ms", "max_output_tokens"],
         "wait_command" => &["session_id", "wait", "input", "stop"],
         "checkpoint" => &["summary"],
+        skills::TOOL => &["skill", "file", "offset"],
         _ => return None,
     })
 }
@@ -156,9 +159,11 @@ pub struct Counters {
     reconnects: u64,
 }
 
+/// `read_skill` is counted only where it was called: most sessions do not have it.
 fn tool_name(name: &str) -> &'static str {
     TOOLS
         .into_iter()
+        .chain([skills::TOOL])
         .find(|known| *known == name)
         .unwrap_or("other")
 }
@@ -467,8 +472,9 @@ impl Counters {
         if is_argument_error(tool, &text) {
             self.parse_errors += 1;
         }
-        // `read` pages by lines and writes no marker. One in a page is the file's.
-        if (tool != Some("read") && is_cut(&text)) || self.cut_in_history(output) {
+        // These page by lines and write no marker. One in a page is the file's.
+        let pages = matches!(tool, Some("read" | skills::TOOL));
+        if (!pages && is_cut(&text)) || self.cut_in_history(output) {
             self.cut_outputs += 1;
         }
         // A patch reaches verification as its own tool or through the shell.
@@ -700,6 +706,22 @@ mod tests {
                 "stop_reason": "completed",
             })
         );
+    }
+
+    #[test]
+    fn a_skill_is_counted_only_where_one_was_read() {
+        let counters = feed(&[
+            call("c1", "read_skill", json!({"skill":"deploy","path":"a"})),
+            // Text that a skill has says nothing of how the call went.
+            output("c1", "12 bytes omitted\n[End of file]"),
+            call("c2", "deploy", json!({})),
+        ]);
+        let value = counters.to_json("turn.completed");
+        assert_eq!(value["tool_calls"]["read_skill"], 1);
+        assert_eq!(value["tool_calls"]["other"], 1);
+        assert_eq!(value["cut_outputs"], 0);
+        assert_eq!(value["rejected_arguments"]["names"], json!(["path"]));
+        // The test above has the whole record of a session that read none.
     }
 
     #[test]

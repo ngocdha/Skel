@@ -317,7 +317,7 @@ pub(crate) fn page_bytes(policy: TruncationPolicy) -> usize {
 
 /// A `skel_tools` result: a plain-text page, or an image with its file name.
 #[derive(Debug, PartialEq)]
-enum ReadOutput {
+pub(crate) enum ReadOutput {
     Text(String),
     Image { text: String, image_url: String },
 }

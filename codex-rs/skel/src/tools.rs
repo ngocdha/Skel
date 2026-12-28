@@ -19,6 +19,8 @@ pub(crate) fn policy(read_only: Arc<AtomicBool>) -> Arc<HostToolPolicy<Config>> 
             ToolName::plain("exec_command"),
             ToolName::plain(poller),
             ToolName::plain("read"),
+            // Only a session with skills has it.
+            ToolName::plain(crate::skills::TOOL),
         ];
         if !read_only {
             allowed_tools.push(ToolName::plain("apply_patch"));
@@ -140,7 +142,13 @@ mod tests {
         let during = now();
         assert!(writes.iter().all(|tool| !during.allows(tool)));
         assert!(!during.expose_additional_permissions);
-        for tool in ["exec_command", "wait_command", "read", "checkpoint"] {
+        for tool in [
+            "exec_command",
+            "wait_command",
+            "read",
+            "read_skill",
+            "checkpoint",
+        ] {
             assert!(during.allows(&ToolName::plain(tool)), "{tool}");
         }
 

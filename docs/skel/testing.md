@@ -42,6 +42,7 @@ python3 scripts/verify_skel_detach.py --binary "$agent"
 python3 scripts/verify_skel_window.py --binary "$agent"
 python3 scripts/verify_skel_ssh.py --binary "$agent"
 python3 scripts/verify_skel_remote.py --binary "$agent"
+python3 scripts/verify_skel_skills.py --binary "$agent"
 python3 scripts/verify_agent_routes.py --binary "$agent"
 python3 scripts/verify_skel_chat.py --binary "$agent"
 python3 scripts/verify_skel_hosted_responses.py --binary "$agent"
@@ -93,6 +94,19 @@ It checks the exit status, tool results, restored history and child PID.
 It never puts the verifier or reference solution in the test checkout.
 The PTY case answers three scripted, fixture-specific approvals. Only run
 the harness against binaries you trust.
+
+## Do skills help?
+
+Nobody has measured it with Skel yet. It takes your key and money, so nothing here does it. With
+[SkillsBench](https://github.com/benchflow-ai/skillsbench) at `c4fd665ad7`, for each of your models:
+
+1. Choose at least 20 of its 87 `tasks` before the first run. Build an image of each from its
+   `environment`, with Skel, your profile and an `/etc/machine-id`. Put the task's skills into
+   `extensions/skill` of the Skel home in it, and approve them there at a terminal.
+2. Run `skel exec` on the text of `task.md` three times with `skills = true` and three times without,
+   each in a fresh container and with the same `--max-spend`. `verifier/test.sh` says who passed.
+3. Pair the runs by task, as [bench_stats.py](../../scripts/bench_stats.py) does. **Skills are for a model
+   only if** the lower 95% bound of the difference in tasks passed is above zero. Else they stay off.
 
 ## Linux CI
 

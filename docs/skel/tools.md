@@ -15,12 +15,12 @@ warning. For `notify`, see `alert_command` under `[skel]`.
 
 Automatic approval review and required unsupported integrations fail closed.
 
-Skills and MCP servers are to come as [extensions](extensions.md) that you approve, as
-[panels](desktop.md#panels) of the desktop window did. Those of these settings stay off.
+[Skills](skills.md) and [panels](desktop.md#panels) of the desktop window come as
+[extensions](extensions.md) that you approve, and MCP servers are to follow. Those of these settings
+stay off.
 
-Skel offers no skills. No extension in it shows one to the model, so it
-does not copy the bundled skills into its home or scan the skill folders,
-whatever `[skills]` says. The
+Skel shows the model none of Codex's skills. It does not copy the bundled ones into its home or
+scan the skill folders, whatever `[skills]` says. The
 [startup fixture](../../scripts/verify_skel_startup.py) gives a home
 inherited settings for apps, plugins, hooks, an MCP server, a notifier,
 analytics and skills. It checks that every connection goes to the route's
@@ -32,8 +32,8 @@ python3 scripts/verify_skel_startup.py --binary codex-rs/target/debug/skel
 ```
 
 Skel offers at most `exec_command`, `wait_command`, `apply_patch`, `read`,
-`checkpoint` and, in a profile that turns on the feature `request_permissions_tool`,
-`request_permissions`. The [list](../../codex-rs/skel/src/tools.rs) applies to
+`checkpoint`, in a session with [skills](skills.md) `read_skill` and, in a profile that turns on the
+feature `request_permissions_tool`, `request_permissions`. The [list](../../codex-rs/skel/src/tools.rs) applies to
 every request on new and resumed threads. A catalog entry cannot add to it.
 
 Skel has a prompt and tools of its own, and they are the default. The settings
