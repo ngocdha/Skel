@@ -285,6 +285,7 @@ pub fn hold_read_only(
     }
     // By their other names too, and those of a link on the way.
     let real = paths.iter().filter_map(|own| own.canonicalize().ok());
+    #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
     let mut others = other_names(real.chain(paths.iter().flat_map(|own| links(own).0)));
     // WSLg makes a second mount of the whole disk at /mnt/wslg/distro. The Linux sandbox covers it, and
     // takes no rule for a part of it, only when it is a second root, the same folder as /. Elsewhere a
@@ -398,6 +399,7 @@ pub fn changed_by_commands(
 
 /// Whether the system lets this user put something else at `path`, which `above` is around. The rules of
 /// a sandbox can give more than the user has, such as the folders of a package manager.
+#[cfg_attr(not(target_os = "linux"), expect(unused_variables))]
 fn can_replace(above: &Path, path: &Path) -> bool {
     #[cfg(target_os = "linux")]
     return crate::bwrap::current_user_can_replace_child(above, path);

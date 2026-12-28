@@ -16,6 +16,12 @@
 - **An MCP server ends with Skel on macOS too.** What waits beside a server did not notice there that
   Skel was gone. A server that ignores a closed input went on for good, and its folder for temporary
   files stayed.
+- **Another program in the place of `skel` no longer runs outside the sandbox on macOS**, as already on
+  Linux. A command that could write the folder of `skel` could put another program there, and the next
+  command ran that one with your own rights. macOS starts files by their path alone, so Skel now keeps
+  [a copy of its file](docs/skel/README.md) in its home, where no command writes, and starts that one.
+  The first command after an update can take a few seconds, since macOS checks each new program once.
+  Edits to code from Codex: `linux.rs` in `codex-sandboxing` and `codex-arg0`.
 - **Git in commands on a Mac**, under the example profiles for Claude and ChatGPT: they let commands
   read only what the system needs, which leaves out Apple's developer tools, and so Git. Each has a line
   for them now, which you can turn on.

@@ -1767,6 +1767,12 @@ def left_behind(start):
     stopped(two)
 
 
+def name_of(pid):
+    """What a person finds this process under."""
+    command = ["ps", "-o", "ucomm=", "-p", str(pid)]
+    return subprocess.run(command, capture_output=True, text=True, check=False).stdout.strip()
+
+
 def anew(start):
     """/new ends the session in good order and begins an empty one in the same terminal."""
     s = start(["Noted.", "Nothing."])
@@ -1790,8 +1796,6 @@ def anew(start):
     s = start(["Unused."], arguments=("resume", threads[0]))
     s.until("╱ remember 42", READY)
     s.leave()
-    if sys.platform != "linux":
-        return
     # Another program is where Skel was, as after an update. The new session is the Skel that runs.
     own = s.cwd.parent / "own"
     try:
@@ -1811,8 +1815,7 @@ def anew(start):
     s.until("Come back: skel resume --profile freehand ", READY)
     s.say("what was it?")
     s.until("Nothing.", OVER)
-    name = Path(f"/proc/{s.proc.pid}/comm").read_text()
-    require(name == "skel\n", f"the process is called {name!r}")
+    require(name_of(s.proc.pid) == "skel", f"the process is called {name_of(s.proc.pid)!r}")
     s.leave()
 
 

@@ -122,10 +122,15 @@ fn is_skel() -> bool {
     !crate::private::read_only_folders().is_empty()
 }
 
-/// What starts this program again: `exe`, or in Skel on Linux the file that this process runs, whatever
-/// is at its path by now. A command can have put another one there, and so does an update. It is right
-/// for whoever runs this program already, and so is the stage before a command in a sandbox.
+/// What starts this program again: `exe`, or in Skel on Linux and macOS the file that this process runs,
+/// whatever is at its path by now. A command can have put another one there, and so does an update. It is
+/// right for whoever runs this program already, and so is the stage before a command in a sandbox. On
+/// macOS it is a copy of that file, once `pin_itself` made one.
 pub fn itself(exe: &Path) -> &Path {
+    #[cfg(target_os = "macos")]
+    if let Some(copy) = crate::pinned_copy::pinned() {
+        return copy;
+    }
     match cfg!(target_os = "linux") && is_skel() {
         true => Path::new(ITSELF),
         false => exe,

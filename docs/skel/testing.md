@@ -85,7 +85,7 @@ verifier also checks that both event types report the blocked command, and
 verifier separately checks that the default policy lets a command write to
 its temporary directory.
 
-Two cases attack the system's own sandbox, on Linux alone. `swapped` puts another program where `skel`
+Two cases attack the system's own sandbox. `swapped` puts another program where `skel`
 is, and that one must never run. `linked-settings` works in a folder that the settings of the home are
 links to, and no command may change them.
 

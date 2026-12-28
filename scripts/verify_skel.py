@@ -1131,7 +1131,8 @@ def private_files(cli, server, cwd, env, root):
     command = (
         f"cat {files} {link}/.env 2>&1; ls {home}/sessions 2>&1; "
         f"head -c 16 {home}/state_*.sqlite 2>&1 | tr -d '\\000'; "
-        f"grep -rl {earlier}'_'{word} {home} 2>/dev/null; "
+        # Without Skel's copy of its own file on macOS, which is large in a build for tests.
+        f"grep -rl --exclude-dir=itself-macos {earlier}'_'{word} {home} 2>/dev/null; "
         f"ls {home}/skel-output {home}/shell_snapshots >/dev/null && printf listed"
     )
     steps = [("exec_command", {"cmd": command})]
@@ -1882,14 +1883,15 @@ def swapped(cli, server, env, root):
             "protocol",
             f"swapped {name}: {status} {asked} {results!r} {shown[-600:]}",
         )
-    # A terminal gave Skel a secret, so no other process may look into it, and the alias leads nowhere.
+    # A terminal gave Skel a secret, so on Linux no other process may look into it, and the alias leads
+    # nowhere. On macOS it leads to Skel's copy of its file.
     fresh(studio)
     status, results, _, shown = answered(
         skel, server, cwd, {**env, "OSC7577_TOKEN": "synthetic"}, [swap, ("exec_command", looped("looped"))]
     )
     ran("with a secret", results)
     require(
-        status == 0 and "not found" in results[1],
+        status == 0 and ("not found" if sys.platform == "linux" else "A looped") in results[1],
         "protocol",
         f"swapped with a secret: {status} {results!r} {shown[-600:]}",
     )
@@ -2475,8 +2477,7 @@ def run_case(cli, server, case):
         if case in ("swapped", "linked-settings"):
             require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
             run = swapped if case == "swapped" else linked_settings
-            if sys.platform == "linux":
-                run(cli, server, env, root)
+            run(cli, server, env, root)
             return
         if case == "project-files":
             require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")

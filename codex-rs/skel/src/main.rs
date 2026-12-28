@@ -1545,11 +1545,12 @@ async fn start(
         .await?
         .with_default_only();
     let away = prepared.default_environment_is_remote();
-    let paths = ExecServerRuntimeOptions::from_optional_paths(
-        // Its path, which a sandbox can be told to show.
-        std::env::current_exe().ok(),
-        config.codex_linux_sandbox_exe.clone(),
-    )?;
+    // Its path, which a sandbox can be told to show.
+    let exe = std::env::current_exe().ok();
+    #[cfg(target_os = "macos")]
+    let exe = exe.map(|exe| codex_sandboxing::linux::itself(&exe).to_path_buf());
+    let paths =
+        ExecServerRuntimeOptions::from_optional_paths(exe, config.codex_linux_sandbox_exe.clone())?;
     let environments = Arc::new(prepared.build(Some(paths), config.http_client_factory())?);
     let auth = if config.model_provider_id == codex_core_api::OPENAI_PROVIDER_ID {
         AuthManager::shared_from_config(&config, false).await?

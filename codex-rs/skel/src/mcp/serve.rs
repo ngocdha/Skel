@@ -14,7 +14,7 @@ use std::fs::File;
 use std::fs::TryLockError;
 use std::io::PipeReader;
 use std::io::Write as _;
-use std::os::fd::AsRawFd as _;
+use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
 use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt as _;
@@ -549,7 +549,7 @@ fn wait(ended: &PipeReader, input: Option<&OwnedFd>, most: Duration) -> Wake {
         events,
         revents: 0,
     };
-    let input = input.map_or(-1, |own| own.as_raw_fd());
+    let input = input.map_or(-1, AsRawFd::as_raw_fd);
     let mut both = [on(ended.as_raw_fd(), libc::POLLIN), on(input, TELLS)];
     loop {
         let left = until.saturating_duration_since(Instant::now());
