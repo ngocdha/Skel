@@ -135,6 +135,17 @@ impl RmcpClient {
         }
     }
 
+    /// Only retry explicit transient rejections before a session was established.
+    pub fn is_transient_http_initialize_error(error: &anyhow::Error) -> bool {
+        error.downcast_ref::<HandshakeError>().is_some_and(|error| {
+            matches!(error.status, Some(408 | 429 | 500 | 502 | 503 | 504))
+                && matches!(
+                    handshake_http_error(&error.source),
+                    Some(("send initialize request" | "send discover request", _))
+                )
+        })
+    }
+
     fn is_retryable_initialize_error(error: &anyhow::Error) -> bool {
         error.chain().any(|source| {
             source
@@ -247,11 +258,19 @@ pub(super) async fn sleep_with_retry_deadline(delay: Duration, deadline: Option<
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("handshaking with MCP server failed: {source}")]
+#[error("handshaking with MCP server failed: {}", reason(source))]
 pub(crate) struct HandshakeError {
     #[source]
     pub(super) source: ClientInitializeError,
     pub(crate) status: Option<u16>,
+}
+
+/// Of two attempts, why the second one failed. The library says only that both did.
+fn reason(error: &ClientInitializeError) -> &ClientInitializeError {
+    match error {
+        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => fallback,
+        error => error,
+    }
 }
 
 #[cfg(test)]

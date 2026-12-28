@@ -76,7 +76,15 @@ impl ToolInfo {
         self.server_key.name()
     }
 
+    /// Whether it is a function of its own, in no namespace: see `plain_tool.rs`.
+    pub fn is_plain(&self) -> bool {
+        self.callable_namespace.is_empty()
+    }
+
     pub fn canonical_tool_name(&self) -> ToolName {
+        if self.is_plain() {
+            return ToolName::plain(self.callable_name.clone());
+        }
         ToolName::namespaced(self.callable_namespace.clone(), self.callable_name.clone())
     }
 }
@@ -143,6 +151,7 @@ where
 {
     let mut seen_raw_names = HashSet::new();
     let mut candidates = Vec::new();
+    let mut plain = Vec::new();
     for tool in tools {
         // Preserve existing model-name hashes without using their encoding as a runtime key.
         let namespace_server_identity = match exposure.environment_id(tool.server_key()) {
@@ -161,6 +170,11 @@ where
         );
         if !seen_raw_names.insert(raw_tool_identity.clone()) {
             warn!("skipping duplicated tool {}", tool.tool.name);
+            continue;
+        }
+        if tool.is_plain() {
+            // Its name is its own already.
+            plain.push(tool);
             continue;
         }
 
@@ -251,6 +265,8 @@ where
         candidate.tool.callable_name = callable_name;
         model_tools.push(candidate.tool);
     }
+    plain.sort_by(|left, right| left.callable_name.cmp(&right.callable_name));
+    model_tools.extend(plain);
     model_tools
 }
 
@@ -274,7 +290,7 @@ fn callable_namespace_with_prefix(namespace: &str, prefix_mcp_tool_names: bool) 
     }
 }
 
-fn sha1_hex(s: &str) -> String {
+pub(crate) fn sha1_hex(s: &str) -> String {
     let mut hasher = Sha1::new();
     hasher.update(s.as_bytes());
     let sha1 = hasher.finalize();

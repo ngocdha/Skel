@@ -14,6 +14,7 @@ mod extensions;
 mod failure;
 mod hygiene;
 mod init;
+mod mcp;
 #[cfg(unix)]
 mod panels;
 mod preview;
@@ -32,7 +33,6 @@ mod ssh;
 mod terminal;
 mod tools;
 mod tui;
-mod unseen;
 #[cfg(unix)]
 mod window;
 mod worktree;
@@ -298,6 +298,10 @@ enum Command {
     /// Run commands and serve files here for a Skel on another machine, over stdin and stdout.
     /// Name it as a program in that one's environments.toml, for example through ssh.
     ExecServer,
+    /// Start an MCP server for a session, which alone knows what LAUNCH has to say.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    McpServer { launch: String },
 }
 
 fn main() -> ExitCode {
@@ -570,6 +574,11 @@ async fn session(
         )
         .await;
     }
+    #[cfg(unix)]
+    if let Some(Command::McpServer { launch }) = args.command {
+        let helper = paths.codex_linux_sandbox_exe;
+        return mcp::serve::run(&find_codex_home()?, &launch, helper.as_deref());
+    }
     if let Some(Command::ExecServer) = args.command {
         ensure!(
             args.profile.is_none() && args.ssh.is_none() && args.cd.is_none(),
@@ -745,6 +754,8 @@ async fn session(
             | Command::Extensions { .. }
             | Command::ExecServer,
         ) => unreachable!("it was done above"),
+        #[cfg(unix)]
+        Some(Command::McpServer { .. }) => unreachable!("it was done above"),
         Some(Command::Chatgpt(command)) => {
             // One login serves every ChatGPT profile, and needs none to be there: Skel itself says
             // `--profile chatgpt` for it, a session that renews its token included.
@@ -989,6 +1000,8 @@ async fn session(
         profile: profile.clone(),
         cwd: folder.clone(),
     };
+    // The plain prompt asks too, where somebody is there to answer.
+    let attended = interface || !batch && std::io::stderr().is_terminal();
     // Only the interface shows a response before it is whole.
     let (watcher, previews) = preview::channel();
     let starting = start(
@@ -1001,8 +1014,8 @@ async fn session(
         Guards {
             mode: mode.clone(),
             read_only: args.read_only,
-            // The plain prompt asks too, where somebody is there to answer.
-            goes_on: interface || confirm_cut_off || !batch && std::io::stderr().is_terminal(),
+            attended,
+            goes_on: attended || confirm_cut_off,
             budget: budget.clone(),
             skills: Arc::clone(&skills),
         },
@@ -1025,6 +1038,7 @@ async fn session(
         },
         truncation,
         model,
+        mut servers,
     ) = match started.map_err(|err| match (taken(&err), returns) {
         (true, true) => again(),
         (true, false) => {
@@ -1064,6 +1078,12 @@ async fn session(
     if !interface && let Some(warning) = &sandbox {
         eprintln!("warning: {warning}");
     }
+    let notes = std::mem::take(&mut servers.notes);
+    if !interface {
+        for note in &notes {
+            eprintln!("{note}");
+        }
+    }
     let cut_off = match (resumed, thread.rollout_path()) {
         (true, Some(path)) if !confirm_cut_off => cut_off::CutOff::in_file(&path).await,
         _ => Ok(None),
@@ -1073,6 +1093,7 @@ async fn session(
         (Err(err), _) => Err(err.context("read the session's file")),
         (Ok(cut_off), Some(mut described)) => {
             described.notes.extend(sandbox);
+            described.notes.extend(notes);
             if model.assumed {
                 described.notes.push(
                     "the size of this model's context is a guess: set model_context_window in the profile to what the server has"
@@ -1125,7 +1146,7 @@ async fn session(
                 session,
                 previews,
                 (settings, chosen, recall),
-                (mode.clone(), budget.clone(), cut_off, skills),
+                (mode.clone(), budget.clone(), cut_off, skills, servers),
                 &mut signals,
                 place,
             )
@@ -1146,6 +1167,7 @@ async fn session(
                 skel_tools,
                 model.away.is_none().then_some(sandbox.is_none()),
                 mode.is_on(),
+                servers,
                 &mut signals,
             )
             .await
@@ -1476,14 +1498,23 @@ struct Guards {
     mode: read_only::ReadOnly,
     /// The session begins in the mode.
     read_only: bool,
+    /// Somebody is there who can be asked.
+    attended: bool,
     /// A session that a crash cut off may be opened: the person is asked there, or has said so.
     goes_on: bool,
     budget: Option<Arc<budget::Budget>>,
     skills: Arc<skills::Skills>,
 }
 
-/// A thread that runs, how its tool output is cut and what there is to say of its model.
-type Running = (ThreadManager, NewThread, TruncationPolicy, tui::Model);
+/// A thread that runs, how its tool output is cut, and what there is to say of its model and of its
+/// MCP servers.
+type Running = (
+    ThreadManager,
+    NewThread,
+    TruncationPolicy,
+    tui::Model,
+    mcp::Servers,
+);
 
 /// What a start came to.
 enum Started {
@@ -1604,6 +1635,13 @@ async fn start(
     let beside_others = config::is_read_only(&config);
     let files = config.permissions.file_system_sandbox_policy();
     let held = !files.has_full_disk_write_access();
+    let about = mcp::About {
+        attended: guards.attended,
+        read_only: guards.read_only,
+        recorded: !config.ephemeral,
+        away,
+    };
+    let servers = mcp::Servers::load(&mut config, about)?;
     if guards.read_only {
         guards.mode.begin(&mut config)?;
     }
@@ -1750,7 +1788,7 @@ async fn start(
         images,
         beside_others,
     }));
-    let policy = tools::policy(guards.mode.flag());
+    let policy = tools::policy(guards.mode.flag(), Arc::clone(&servers.offered));
     // Also without skills: a session that goes on may have had some.
     let skills = Arc::new(skills::ReadSkill::new(guards.skills, page, held));
     extensions.tool_contributor(Arc::clone(&skills) as _);
@@ -1810,7 +1848,7 @@ async fn start(
         }
     };
     let truncation = info.truncation_policy.into();
-    let started = (manager, thread, truncation, model);
+    let started = (manager, thread, truncation, model, servers);
     Ok(Started::Here(Box::new(started)))
 }
 

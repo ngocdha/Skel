@@ -1,4 +1,5 @@
 use std::fmt;
+use std::fmt::Display;
 use std::io::IsTerminal;
 use std::io::Read;
 use std::io::Write;
@@ -33,6 +34,8 @@ use tokio::time::timeout;
 use crate::budget::Budget;
 use crate::counters::Counters;
 use crate::cut_off::CutOff;
+use crate::mcp;
+use crate::mcp::Servers;
 
 #[derive(Debug)]
 pub enum Outcome {
@@ -318,7 +321,7 @@ impl Terminal {
         &self,
         kind: &str,
         call_id: &str,
-        details: Option<Value>,
+        details: Option<impl Display>,
         denied: &mut bool,
     ) -> anyhow::Result<bool> {
         let allow = match details {
@@ -332,7 +335,7 @@ impl Terminal {
         Ok(allow)
     }
 
-    async fn ask(&self, kind: &str, details: Value) -> anyhow::Result<bool> {
+    async fn ask(&self, kind: &str, details: impl Display) -> anyhow::Result<bool> {
         if self.unattended || !std::io::stderr().is_terminal() {
             eprintln!("Denied unattended {kind} request");
             return Ok(false);
@@ -368,6 +371,7 @@ impl Terminal {
         skel_tools: bool,
         sandbox_available: Option<bool>,
         read_only: bool,
+        mut servers: Servers,
         signals: &mut Signals,
     ) -> anyhow::Result<()> {
         let limits = self.budget.as_ref().and_then(|budget| budget.limits());
@@ -410,7 +414,14 @@ impl Terminal {
                     stop = Some(received);
                     Err(received.into_error())
                 }
-                result = self.turn(thread, prompt, &mut denied, &mut running, &mut counters) => result,
+                result = self.turn(
+                    thread,
+                    prompt,
+                    &mut denied,
+                    &mut running,
+                    &mut counters,
+                    &mut servers,
+                ) => result,
             };
             // Someone at the prompt can try again, as after an empty answer.
             let again = !self.unattended
@@ -464,6 +475,7 @@ impl Terminal {
         denied: &mut bool,
         running: &mut bool,
         counters: &mut Counters,
+        servers: &mut Servers,
     ) -> anyhow::Result<()> {
         let submission = thread
             .start_turn_if_idle(TurnInputRequest::user_input(vec![UserInput::Text {
@@ -480,6 +492,13 @@ impl Terminal {
             counters.observe(&msg);
             if matches!(msg, EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_)) {
                 *running = false;
+            }
+            for event in servers.told(&msg) {
+                match event {
+                    skel_tui::Event::Warning(text) => eprintln!("warning: {text}"),
+                    skel_tui::Event::Note(text) => eprintln!("{text}"),
+                    _ => {}
+                }
             }
             match msg {
                 EventMsg::TurnStarted(e) => {
@@ -567,10 +586,52 @@ impl Terminal {
                         .await?;
                 }
                 EventMsg::Warning(e) => eprintln!("warning: {}", printable(&e.message)),
+                EventMsg::McpToolCallBegin(e) => {
+                    let own = &e.invocation;
+                    if !self.json {
+                        let arguments = own.arguments.as_ref().map(Value::to_string);
+                        let arguments = arguments.unwrap_or_default();
+                        let call = format!("{}/{} {arguments}", own.server, own.tool);
+                        eprintln!("Calling {}", mcp::row(&call));
+                    }
+                    self.emit(
+                        "tool.started",
+                        json!({"call_id":e.call_id,"server":own.server,"tool":own.tool,"arguments":own.arguments}),
+                    )?;
+                }
+                EventMsg::McpToolCallEnd(e) => {
+                    let status = if e.is_success() {
+                        "completed"
+                    } else {
+                        "failed"
+                    };
+                    let own = &e.invocation;
+                    if !self.json && !e.is_success() {
+                        let call = format!("{}/{}", own.server, own.tool);
+                        eprintln!("The call of {} failed", mcp::row(&call));
+                    }
+                    self.emit(
+                        "tool.finished",
+                        json!({"call_id":e.call_id,"server":own.server,"tool":own.tool,"status":status}),
+                    )?;
+                }
+                EventMsg::ElicitationRequest(e) => {
+                    let allow = match servers.question(&e) {
+                        Some(asked) => {
+                            let details = asked.details();
+                            let kind = "MCP tool call";
+                            self.approve(kind, &asked.call_id, Some(details), denied)
+                                .await?
+                        }
+                        // Only a server could ask anything else, and it gets no answer from here.
+                        None => false,
+                    };
+                    let answer = mcp::answer(&e, allow, /*lasting*/ false, /*why*/ None);
+                    thread.submit(answer).await?;
+                }
                 // Skel offers the model none of these. One that asks all the same waits for an
                 // answer that nobody can give, as a denied approval does.
                 EventMsg::RequestUserInput(_) => return Err(unanswered("a question")),
-                EventMsg::ElicitationRequest(_) => return Err(unanswered("an MCP question")),
                 EventMsg::DynamicToolCallRequest(_) => bail!("unsupported dynamic tool"),
                 EventMsg::PermissionReplyError { message } => bail!("{message}"),
                 EventMsg::TurnAborted(_) => return Err(Outcome::Cancelled.into()),

@@ -111,7 +111,7 @@ pub fn view(app: &App, p: &Pal, card: &Card, more: usize, cx: &Cx<App>) -> El {
 fn copy(app: &App, p: &Pal, card: &Card) -> El {
     let whole = match &card.ask.subject {
         // As it would run, with every space.
-        Subject::Command(command) => printable(command),
+        Subject::Command(own) | Subject::Call(own) => printable(own),
         _ => {
             let lines: Vec<String> = card.lines.iter().map(Line::to_string).collect();
             lines.join("\n")
@@ -257,6 +257,7 @@ fn hint(app: &App, p: &Pal, card: &Card, settling: bool) -> El {
         }
         () if !app.card_has_keys => "esc says no · click an answer, or tab to this card",
         () if !app.edit.text.is_empty() && !card.moved => "↑ ↓, then enter answers · esc says no",
+        () if card.ask.takes_enter() => "↑ ↓ or a number, then enter · esc says no",
         () => "↑ ↓ and enter, or a number · esc says no",
     };
     let words = text(words)

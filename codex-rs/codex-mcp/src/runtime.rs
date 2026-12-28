@@ -82,6 +82,8 @@ pub enum McpStartupPolicy {
     DeferCachedStdio,
     /// Allow cached tools to satisfy startup for any eligible transport, including required servers.
     DeferCachedServers,
+    /// Restart only transiently rejected HTTP handshakes on the current runtime.
+    RetryFailedHttp,
 }
 
 /// Startup behavior for a host-requested MCP tool call.
@@ -100,6 +102,7 @@ pub struct McpToolCallResult {
 }
 
 /// Configuration and owning-thread state needed to materialize an MCP runtime.
+#[derive(Clone)]
 pub struct McpRuntimeInput {
     /// Policy source captured with the configuration and connections in this publication.
     pub network_policy_metadata: Option<Arc<dyn crate::NetworkPolicyMetadataProvider>>,
@@ -151,6 +154,7 @@ struct EventStreamCancellation {
 }
 
 struct PublishedMcpRuntime {
+    startup_input: Option<Arc<McpRuntimeInput>>,
     connections: Arc<McpConnectionSet>,
     config: Option<Arc<McpConfig>>,
     auth: Option<CodexAuth>,
@@ -305,6 +309,7 @@ impl McpRuntime {
     pub fn empty(prefix_mcp_tool_names: bool) -> Self {
         Self {
             current: ArcSwap::from_pointee(PublishedMcpRuntime {
+                startup_input: None,
                 connections: Arc::new(McpConnectionSet::empty(prefix_mcp_tool_names)),
                 config: None,
                 auth: None,
@@ -370,6 +375,18 @@ impl McpRuntime {
         }
     }
 
+    /// Called under the host's refresh permit before the first model binding of a turn.
+    pub async fn retry_failed_http_startups(&self) {
+        let current = self.current.load_full();
+        if let Some(input) = &current.startup_input
+            && current.connections.has_due_http_retry()
+        {
+            let mut input = input.as_ref().clone();
+            input.startup_policy = McpStartupPolicy::RetryFailedHttp;
+            self.publish(input, /*reuse_previous*/ true).await;
+        }
+    }
+
     async fn publish(&self, input: McpRuntimeInput, reuse_previous: bool) {
         // Also cover callers which replace the runtime without Core's dirty-state machinery.
         self.invalidate_apps_tool_refresh();
@@ -423,6 +440,11 @@ impl McpRuntime {
         let ready_selected_capability_roots = input.ready_selected_capability_roots.clone();
         let environment_selections = Arc::clone(&input.runtime_context.environment_selections);
         let ready_environments = input.runtime_context.ready_environments.clone();
+        let startup_input = if input.startup_policy == McpStartupPolicy::RetryFailedHttp {
+            current.startup_input.clone()
+        } else {
+            Some(Arc::new(input.clone()))
+        };
         // Keep MCP startup state out of the caller's nested session-initialization future.
         let connections = Arc::new(
             Box::pin(McpConnectionSet::new(
@@ -470,6 +492,7 @@ impl McpRuntime {
                 .revoke_retired_ema(&connections);
         }
         self.current.store(Arc::new(PublishedMcpRuntime {
+            startup_input,
             connections,
             config: Some(config),
             auth,
@@ -1055,6 +1078,11 @@ impl McpRuntime {
         statuses
     }
 
+    /// The servers that were ready and have ended since, each with the last that it printed.
+    pub async fn ended_servers(&self) -> Vec<(McpServerKey, Option<String>)> {
+        self.current.load_full().connections.ended().await
+    }
+
     pub(crate) fn latest_connections(&self) -> Arc<McpConnectionSet> {
         Arc::clone(&self.current.load().connections)
     }
@@ -1436,6 +1464,7 @@ mod tests {
             McpServerPermissions::Thread,
         );
         let published = Arc::new(PublishedMcpRuntime {
+            startup_input: None,
             connections: Arc::clone(&connections),
             config: Some(Arc::new(config)),
             auth: None,
@@ -1529,6 +1558,7 @@ mod tests {
     #[tokio::test]
     async fn cached_bindings_are_scoped_to_the_published_runtime() {
         let published = Arc::new(PublishedMcpRuntime {
+            startup_input: None,
             connections: Arc::new(McpConnectionSet::empty(/*prefix_mcp_tool_names*/ true)),
             config: Some(Arc::new(crate::mcp::tests::test_mcp_config(
                 std::env::temp_dir(),

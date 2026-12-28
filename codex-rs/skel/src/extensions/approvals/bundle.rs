@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs::File as Open;
 use std::io::Read as _;
 use std::path::Path;
@@ -24,11 +25,16 @@ use sha2::Sha256;
 use unicode_normalization::UnicodeNormalization as _;
 
 use super::question;
+use crate::extensions::named;
+use crate::extensions::named::Elsewhere;
+use crate::extensions::named::Files;
 
 /// Begins the row of bytes. What a [`Kind`] and a [`Right`] allow is in Skel and not in the bytes,
 /// so a change to that needs another number here, as a change to the bytes themselves does. Then
-/// every extension asks again. A test holds the words to this number.
+/// every extension of the kind asks again. A test holds the words to these numbers.
 pub(super) const TAG: &[u8] = b"skel-extension-v1\0";
+/// The same for a server, whose sandbox and whose files elsewhere came later.
+pub(super) const TAG_SERVER: &[u8] = b"skel-extension-v2\0";
 /// The file in an extension's folder that says what it is and what it may do.
 pub(super) const ABOUT: &str = "extension.toml";
 /// What a panel runs.
@@ -38,10 +44,12 @@ const MOST_ENTRIES: usize = 2_000;
 const MOST_FILE: u64 = 8 * 1024 * 1024;
 const MOST_BYTES: u64 = 32 * 1024 * 1024;
 const LONGEST_PATH: usize = 1024;
-/// So many rights a person still reads before they answer.
-const MOST_RIGHTS: usize = 20;
+/// So many rights a person still reads before they answer. Most are the tools of a server.
+const MOST_RIGHTS: usize = 40;
 /// The characters of a right's value or of a description.
 const LONGEST: usize = 200;
+/// Those of a tool's name, as MCP has it.
+const LONGEST_TOOL: usize = 128;
 
 /// What an extension is. The word is the name of its folder too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -69,31 +77,39 @@ impl Kind {
 }
 
 /// What an extension may do beyond what its kind does. There is one only where something enforces
-/// it, and [`Right::offered`] says for which kind. A person reads what the `Display` of each says.
+/// it, and [`Right::offered`] says for which kind. What a person reads of each is in `question.rs`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Right {
     /// For a panel: the tokens, requests and money that the session of its window used, and its
     /// ceilings. Nothing that was said in it, no name of a file or a model, and nothing of other
     /// sessions.
     Session,
-    /// For an MCP server: Skel starts this program with these arguments, as the person, without a
-    /// sandbox and through no shell. The program is an absolute path, or `./FILE` for one of the
-    /// extension's own, and it starts in the folder of the approved copy, so that no word of it
-    /// is looked up in `PATH` or in a project. Whoever starts it refuses a program that commands
-    /// of the session could write.
+    /// For an MCP server: Skel starts this program with these arguments, through no shell. The
+    /// program is an absolute path, or `./FILE` for one of the extension's own, and it starts in the
+    /// folder of the approved copy, so that no word of it is looked up in `PATH` or in a project.
+    /// Whoever starts it refuses a program or a script that commands of the session could write.
     ///
-    /// From there on nothing holds it back. So there is no right for the network or for files,
-    /// which would promise what nobody keeps.
+    /// The sandbox holds it as it holds a command of the session, and keeps the network from it.
     Run(Vec<String>),
+    /// For an MCP server: its sandbox has the network, all of it. There is none for a single host,
+    /// which nothing would hold it to.
+    Network,
+    /// For an MCP server: its program has no sandbox. From there on nothing holds it back, so no
+    /// other right says anything about it any more.
+    Unsandboxed,
     /// For an MCP server: its program gets the value of this environment variable. Without it the
     /// program gets the plain ones alone that any program needs, such as `HOME` and `PATH`. That is
     /// no word on what it finds by itself, as in a file.
     Variable(String),
+    /// For an MCP server: the model is offered this tool of it, by the name that the server gives
+    /// it. It has no other for the model, whatever it lists.
+    Tool(String),
 }
 
 /// Programs that only start another one, which most of them look up in `PATH`.
-const STARTERS: [&str; 9] = [
-    "env", "ionice", "nice", "nohup", "setsid", "stdbuf", "time", "timeout", "xargs",
+const STARTERS: [&str; 16] = [
+    "busybox", "chrt", "doas", "env", "ionice", "nice", "nohup", "setsid", "stdbuf", "sudo",
+    "taskset", "time", "timeout", "toybox", "unshare", "xargs",
 ];
 
 impl Right {
@@ -103,7 +119,13 @@ impl Right {
             Kind::Panel => &["session"],
             // What it says to the model is all that it is.
             Kind::Skill => &[],
-            Kind::Mcp => &["run PROGRAM", "variable NAME"],
+            Kind::Mcp => &[
+                "run PROGRAM",
+                "network",
+                "unsandboxed",
+                "variable NAME",
+                "tool NAME",
+            ],
         }
     }
 
@@ -120,7 +142,7 @@ impl Right {
             kind.word(),
             match offered {
                 [] => "It asks for nothing".to_string(),
-                offered => format!("There is {}", offered.join(" and ")),
+                offered => format!("There is {}", offered.join(", ")),
             }
         );
         // One of the extension's own can be called like these.
@@ -143,9 +165,14 @@ impl Right {
                 "{ABOUT}: {text:?} has to be the name of a variable: A-Z, a-z, 0-9 and _. No \
                  extension gets the key of a model"
             ),
+            "tool" => format!(
+                "{ABOUT}: {text:?} has to be the name that the server gives a tool: at most \
+                 {LONGEST_TOOL} of A-Z, a-z, 0-9, _, -, . and /"
+            ),
             _ => format!("{ABOUT}: {text:?} takes nothing after it"),
         })?;
         if let Self::Run(words) = &own {
+            named::script(words).with_context(|| format!("{ABOUT}: {text:?}"))?;
             for own in words.iter().filter_map(|word| word.strip_prefix("./")) {
                 let there = files.keys().any(|path| is_in(path, own));
                 ensure!(there, "{ABOUT}: {text:?}: it has no file {own}");
@@ -165,6 +192,8 @@ impl Right {
     fn of(name: &str, value: &str) -> Option<Self> {
         match name {
             "session" if value.is_empty() => Some(Self::Session),
+            "network" if value.is_empty() => Some(Self::Network),
+            "unsandboxed" if value.is_empty() => Some(Self::Unsandboxed),
             "run" => {
                 let words: Vec<String> = value.split(' ').map(str::to_string).collect();
                 // Quotes would mean nothing, and a person sees the words between two of them.
@@ -193,6 +222,12 @@ impl Right {
                         .any(|key| key.eq_ignore_ascii_case(value));
                 fits.then(|| Self::Variable(value.into()))
             }
+            "tool" => {
+                let plain =
+                    |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/');
+                let fits = (1..=LONGEST_TOOL).contains(&value.len()) && value.chars().all(plain);
+                fits.then(|| Self::Tool(value.into()))
+            }
             _ => None,
         }
     }
@@ -201,7 +236,10 @@ impl Right {
         match self {
             Self::Session => ("session", String::new()),
             Self::Run(words) => ("run", words.join(" ")),
+            Self::Network => ("network", String::new()),
+            Self::Unsandboxed => ("unsandboxed", String::new()),
             Self::Variable(value) => ("variable", value.clone()),
+            Self::Tool(value) => ("tool", value.clone()),
         }
     }
 }
@@ -235,6 +273,8 @@ pub(super) struct Extension {
     rights: BTreeSet<Right>,
     /// By their paths, with `/` between the names.
     files: BTreeMap<String, File>,
+    /// What the command line of a server names that is not among them. See [`Self::look_elsewhere`].
+    elsewhere: Files,
 }
 
 /// What `extension.toml` says.
@@ -375,11 +415,60 @@ impl Extension {
             name: name.to_string(),
             rights: Self::asked(kind, &files)?,
             files,
+            elsewhere: Files::new(),
         };
         if kind == Kind::Panel {
             own.script()?;
         }
         Ok(own)
+    }
+
+    /// The program that it starts, and its arguments.
+    pub(super) fn command(&self) -> Option<&[String]> {
+        self.rights.iter().find_map(|own| match own {
+            Right::Run(words) => Some(words.as_slice()),
+            _ => None,
+        })
+    }
+
+    /// Reads the files that its command line names and that are not in its `folder`. `search` gives the
+    /// `PATH` that it gets, if that is known.
+    pub(super) fn look_elsewhere(
+        &mut self,
+        folder: &Path,
+        search: &dyn Fn() -> Option<OsString>,
+    ) -> anyhow::Result<()> {
+        let Some(words) = self.command() else {
+            return Ok(());
+        };
+        let search = search();
+        if let Some(script) = named::script(words)? {
+            let there = folder.join(script);
+            // All that is in a folder of its own is approved.
+            ensure!(
+                there.is_file() || there.is_dir() && !Path::new(script).is_absolute(),
+                "{ABOUT}: there is no file {script}. Name the script itself, with its ending, so that \
+                 Skel can tell when it changes"
+            );
+        }
+        let place = named::Place {
+            folder,
+            user: dirs::home_dir(),
+            every: search.is_none(),
+            search: search.or_else(crate::detach::path).unwrap_or_default(),
+        };
+        let words: Vec<_> = words.iter().map(OsString::from).collect();
+        self.elsewhere = place.elsewhere(&words)?;
+        Ok(())
+    }
+
+    /// What is different in `now`, if this is what the person said yes to.
+    pub(super) fn news(&self, now: &Self) -> Option<String> {
+        let own = (&self.kind, &self.name, &self.rights, &self.files);
+        match own == (&now.kind, &now.name, &now.rights, &now.files) {
+            true => named::news(&self.elsewhere, &now.elsewhere),
+            false => Some("it changed".to_string()),
+        }
     }
 
     /// The rights that the files of an extension of `kind` ask for.
@@ -409,6 +498,10 @@ impl Extension {
         &self.files
     }
 
+    pub(super) fn elsewhere(&self) -> &Files {
+        &self.elsewhere
+    }
+
     /// What a panel runs. An error says why it is no panel: a file that nothing would use, or a script
     /// that the question would not show.
     pub(super) fn script(&self) -> anyhow::Result<&str> {
@@ -435,7 +528,7 @@ impl Extension {
                 let mut words = words.iter().filter_map(|word| word.strip_prefix("./"));
                 words.any(|own| is_in(path, own))
             }
-            Right::Session | Right::Variable(_) => false,
+            _ => false,
         };
         if self.kind == Kind::Skill && path == "SKILL.md" {
             return Some("what the model reads");
@@ -459,7 +552,8 @@ impl Extension {
         own
     }
 
-    /// Names all of it: the kind, the name, the rights, and each file's path, mode and bytes.
+    /// Names all of it: the kind, the name, the rights, each file's path, mode and bytes, and what a
+    /// command line names elsewhere.
     pub(super) fn digest(&self) -> String {
         digest(&self.encode())
     }
@@ -467,7 +561,8 @@ impl Extension {
     /// All of it in one row. Each field has its length before it, so that nothing can move from one
     /// to the next, and there is one row only for each extension.
     pub(super) fn encode(&self) -> Vec<u8> {
-        let mut out = TAG.to_vec();
+        let server = self.kind == Kind::Mcp;
+        let mut out = if server { TAG_SERVER } else { TAG }.to_vec();
         put(&mut out, self.kind.word().as_bytes());
         put(&mut out, self.name.as_bytes());
         count(&mut out, self.rights.len());
@@ -481,12 +576,27 @@ impl Extension {
             put(&mut out, &file.mode.to_le_bytes());
             put(&mut out, &file.bytes);
         }
+        if server {
+            count(&mut out, self.elsewhere.len());
+        }
+        for (path, own) in &self.elsewhere {
+            put(&mut out, path.as_bytes());
+            put(&mut out, &[u8::from(own.found)]);
+            put(
+                &mut out,
+                own.leads.as_deref().unwrap_or_default().as_bytes(),
+            );
+            put(&mut out, &own.size.to_le_bytes());
+            put(&mut out, &own.digest);
+        }
         out
     }
 
     /// The extension that [`encode`](Self::encode) wrote. `None` for anything it would not have.
     pub(super) fn decode(bytes: &[u8]) -> Option<Self> {
-        let mut rest = bytes.strip_prefix(TAG)?;
+        // What follows compares it with the kind.
+        let rest = bytes.strip_prefix(TAG);
+        let mut rest = rest.or_else(|| bytes.strip_prefix(TAG_SERVER))?;
         let kind = Kind::of(text(&mut rest)?)?;
         let name = text(&mut rest)?.to_string();
         for _ in 0..number(&mut rest)? {
@@ -503,11 +613,25 @@ impl Extension {
             }
             files.insert(path, File { mode, bytes });
         }
+        let mut elsewhere = Files::new();
+        if kind == Kind::Mcp {
+            for _ in 0..number(&mut rest)? {
+                let path = text(&mut rest)?.to_string();
+                let own = Elsewhere {
+                    found: take(&mut rest)? == [1],
+                    leads: Some(text(&mut rest)?.to_string()).filter(|own| !own.is_empty()),
+                    size: u64::from_le_bytes(take(&mut rest)?.try_into().ok()?),
+                    digest: take(&mut rest)?.try_into().ok()?,
+                };
+                elsewhere.insert(path, own);
+            }
+        }
         let own = Self {
             kind,
             name,
             rights: Self::asked(kind, &files).ok()?,
             files,
+            elsewhere,
         };
         // Two of the same, another order, other rights or something after the end.
         (is_name(&own.name) && own.encode() == bytes).then_some(own)

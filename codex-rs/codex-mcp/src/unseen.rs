@@ -1,8 +1,8 @@
 //! Characters that draw nothing. Emoji and some scripts need a few of them: joiners, and what picks how
 //! an emoji is drawn. `skel_events::printable` lets those through wherever they are. In what a person
-//! approves, and what the model then reads, one stays only after a character that uses it. Anywhere
-//! else, as in a row of them, it can hold words that nobody saw. So can all others, and the empty cell
-//! of Braille, which passes for a space.
+//! approves, and in what a skill or a server then says to the model, one stays only after a character
+//! that uses it. Anywhere else, as in a row of them, it can hold words that nobody saw. So can all
+//! others, and the empty cell of Braille, which passes for a space.
 
 use std::borrow::Cow;
 use std::sync::LazyLock;
@@ -40,17 +40,17 @@ fn replaced<'a>(text: &'a str, other: impl Fn(&str) -> String) -> Cow<'a, str> {
 }
 
 /// `text` with the number of each that nothing uses in its place, as `printable` writes it.
-pub(crate) fn written_out(text: &str) -> Cow<'_, str> {
+pub fn written_out(text: &str) -> Cow<'_, str> {
     replaced(text, |unused| unused.escape_unicode().to_string())
 }
 
 /// `text` without them.
-pub(crate) fn left_out(text: &str) -> Cow<'_, str> {
+pub fn left_out(text: &str) -> Cow<'_, str> {
     replaced(text, |_| String::new())
 }
 
 /// The number of the first of them in `text`.
-pub(crate) fn first(text: &str) -> Option<String> {
+pub fn first(text: &str) -> Option<String> {
     let mut all = UNSEEN.captures_iter(text);
     let unused = all.find_map(|own| own.name("unused"))?;
     Some(unused.as_str().escape_unicode().to_string())

@@ -49,6 +49,7 @@ pub struct EffectiveMcpServer {
     credential_policy: McpCredentialPolicy,
     agent_plugin: bool,
     requires_read_only_mcp_tools: bool,
+    tools_only: bool,
 }
 
 impl EffectiveMcpServer {
@@ -69,6 +70,7 @@ impl EffectiveMcpServer {
             parent_socket: None,
             agent_plugin: false,
             requires_read_only_mcp_tools: false,
+            tools_only: false,
         }
     }
 
@@ -107,6 +109,15 @@ impl EffectiveMcpServer {
 
     pub(crate) fn requires_read_only_mcp_tools(&self) -> bool {
         self.requires_read_only_mcp_tools
+    }
+
+    pub(crate) fn with_tools_only(mut self, tools_only: bool) -> Self {
+        self.tools_only = tools_only;
+        self
+    }
+
+    pub(crate) fn tools_only(&self) -> bool {
+        self.tools_only
     }
 
     pub fn config(&self) -> &McpServerConfig {
@@ -417,7 +428,9 @@ impl McpServerConnectionIdentity {
         if self.request_hook.is_some()
             || self.request_auth_provider.is_some()
             || self.runtime_auth.is_some()
-            || self.oauth_store.is_some()
+            || self
+                .oauth_store
+                .is_some_and(|(mode, _)| mode != OAuthCredentialsStoreMode::Disabled)
             || matches!(self.auth, McpServerAuth::EmaAuth)
         {
             return false;

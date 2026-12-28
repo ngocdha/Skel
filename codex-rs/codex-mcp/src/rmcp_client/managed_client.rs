@@ -20,6 +20,7 @@ use codex_rmcp_client::SendElicitation;
 use rmcp::model::ListResourceTemplatesResult;
 use rmcp::model::ListResourcesResult;
 use rmcp::model::PaginatedRequestParams;
+use rmcp::model::ProtocolVersion;
 use rmcp::model::ServerCapabilities;
 use serde_json::Value;
 use tokio_util::task::AbortOnDropHandle;
@@ -31,6 +32,7 @@ pub(crate) struct ManagedClient {
     pub(crate) shared_elicitation: Option<Arc<SendElicitation>>,
     pub(crate) _auth_change_notifications: Option<Arc<AbortOnDropHandle<()>>>,
     pub(crate) client: Arc<RmcpClient>,
+    pub(crate) protocol_version: ProtocolVersion,
     pub(crate) server_info: McpServerInfo,
     pub(crate) tool_catalog: Arc<ClientToolCatalog>,
     pub(crate) tool_timeout: Option<Duration>,

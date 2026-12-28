@@ -93,6 +93,7 @@ async fn test_step(
         shared_elicitation: None,
         _auth_change_notifications: None,
         client: Arc::clone(&client),
+        protocol_version: rmcp::model::ProtocolVersion::V_2025_06_18,
         server_info: McpServerInfo {
             name: label.to_string(),
             title: Some(format!("{label} server")),

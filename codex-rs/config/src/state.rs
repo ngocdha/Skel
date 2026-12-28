@@ -67,6 +67,9 @@ pub struct LoaderOverrides {
     /// More top-level settings to leave out of a project's file, with the same
     /// warning as those that project sanitization always leaves out.
     pub ignored_project_keys: &'static [&'static str],
+    /// Leave out the MCP servers of a project before its file is checked, and say nothing of it. For a
+    /// host that starts none of them.
+    pub ignore_project_mcp_servers: bool,
     pub ignore_user_and_project_exec_policy_rules: bool,
     //TODO(gt): Add a macos_ prefix to this field and remove the target_os check.
     #[cfg(target_os = "macos")]
@@ -94,6 +97,7 @@ impl LoaderOverrides {
             ignore_project_config: false,
             pinned_model_provider: None,
             ignored_project_keys: &[],
+            ignore_project_mcp_servers: false,
             ignore_user_and_project_exec_policy_rules: false,
             #[cfg(target_os = "macos")]
             managed_preferences_base64: Some(String::new()),

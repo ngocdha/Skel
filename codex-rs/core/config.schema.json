@@ -5546,6 +5546,13 @@
           "minimum": 1,
           "type": "integer"
         },
+        "mcp_unattended": {
+          "description": "The tools of approved MCP servers that are called without a question where nobody can be asked, each as `SERVER/TOOL`. No other is offered there.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "price": {
           "allOf": [
             {

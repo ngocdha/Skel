@@ -76,8 +76,9 @@ change breaks a rule here, change the rule first, or not at all.
 7. **A gesture has one meaning.** Arrows mark, Enter takes, Esc leaves the
    innermost thing. A letter is text wherever it is typed: it never approves,
    stops or gets lost. A digit answers only on a card, and means the same on every
-   card, so the yes that lasts is the fourth. Only a bare key answers, and none
-   while a draft waits, until an arrow was pressed. That draft shows on the card.
+   card, so the yes that lasts is the fourth. On one for an extension that may leave the
+   sandbox or use the network it only marks, and Enter takes. Only a bare key answers, and
+   none while a draft waits, until an arrow was pressed. That draft shows on the card.
    A card that takes a guard away opens with "No" marked and says which guard in
    brick, so Enter alone never gives one up: one for a command that leaves the
    sandbox or runs in a wider one, and one that asks for permissions beyond it. A

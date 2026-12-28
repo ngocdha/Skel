@@ -693,6 +693,7 @@ fn lost_result(call: &ResponseItem, after: AfterCrash) -> Result<ResponseItem, &
     let text = match after {
         AfterCrash::NothingDone => NOTHING_DONE.to_owned(),
         AfterCrash::Unknown if is_patch(call) => format!("{UNKNOWN}{READ_FILES}"),
+        AfterCrash::Unknown if is_of_server(call) => format!("{UNKNOWN}{ASK_FIRST}"),
         AfterCrash::Unknown => format!("{UNKNOWN}{LOOK_FIRST}"),
     };
     let output = FunctionCallOutputPayload::from_text(text);
@@ -733,6 +734,7 @@ const UNKNOWN: &str = "outcome unknown: Skel ended while this call ran, and its 
      may have run in whole, in part or not at all, and Skel does not run it again.";
 const READ_FILES: &str = " Read the files it names before you patch them again.";
 const LOOK_FIRST: &str = " Check what it changed before you repeat any of it.";
+const ASK_FIRST: &str = " Find out what it did, there and here, before you call it again.";
 
 /// The ID of the command that a call waits for or writes to.
 fn waited_for(call: &ResponseItem) -> Option<String> {
@@ -773,6 +775,11 @@ impl CutOff {
         self.0.iter().any(is_patch)
     }
 
+    /// Whether it was a tool of an MCP server, and no command.
+    pub fn is_of_server(&self) -> bool {
+        self.0.iter().all(is_of_server)
+    }
+
     /// The whole commands and the files of a patch, as the model wrote them, each on lines of its
     /// own.
     pub fn what(&self) -> String {
@@ -784,6 +791,9 @@ impl CutOff {
                 let command = args.and_then(|own| Some(own.get("cmd")?.as_str()?.to_owned()));
                 command.unwrap_or_else(|| describe_call(call))
             }
+            ResponseItem::FunctionCall {
+                name, arguments, ..
+            } if is_of_server(call) => format!("{name} {arguments}"),
             ResponseItem::CustomToolCall { input, .. } if is_patch(call) => {
                 let files = std::iter::once(PATCH_TOOL).chain(patched_files(input));
                 files.collect::<Vec<_>>().join("\n")
@@ -800,6 +810,11 @@ impl std::fmt::Display for CutOff {
         let calls: Vec<_> = self.0.iter().map(describe_call).collect();
         f.write_str(&listed(&calls, MAX_CALLS))
     }
+}
+
+/// Whether `call` is one of a tool of an MCP server, by the names that they alone have.
+fn is_of_server(call: &ResponseItem) -> bool {
+    matches!(call, ResponseItem::FunctionCall { name, .. } if name.starts_with("mcp__"))
 }
 
 fn is_patch(call: &ResponseItem) -> bool {
@@ -1168,6 +1183,27 @@ mod tests {
         let records = pair("{}", "step");
         let wire = serde_json::to_string(&records[1]).unwrap();
         assert!(!wire.contains("after_crash"), "{wire}");
+    }
+
+    #[test]
+    fn a_cut_off_call_of_a_server_is_named_whole_and_never_harmless() {
+        // Its own name for the tool can be that of one of Skel's which changes nothing.
+        for name in ["mcp__docs__read", "mcp__docs__read_skill"] {
+            let of_server: ResponseItem = serde_json::from_value(json!({
+                "type": "function_call", "call_id": "a", "name": name,
+                "arguments": r#"{"path":"a"}"#,
+            }))
+            .unwrap();
+            let calls = step(&[of_server, call("b", r#"{"cmd":"ls"}"#)]);
+            let cut_off = scan_of(&calls).cut_off().unwrap();
+            assert!(cut_off.is_of_server() && !cut_off.is_patch());
+            assert_eq!(cut_off.what(), format!(r#"{name} {{"path":"a"}}"#));
+            assert_eq!(cut_off.to_string(), name);
+            let (_, said) = recovered(&calls);
+            assert_eq!(said, [format!("{UNKNOWN}{ASK_FIRST}"), NOTHING_DONE.into()]);
+        }
+        let command = step(&[call("b", r#"{"cmd":"ls"}"#)]);
+        assert!(!scan_of(&command).cut_off().unwrap().is_of_server());
     }
 
     #[test]

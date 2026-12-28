@@ -54,6 +54,8 @@ use crate::mcp::CODEX_APPS_MCP_SERVER_NAME;
 use crate::mcp::ToolPluginContext;
 use crate::openai_docs_source_attribution::maybe_with_openai_docs_source_attribution;
 use crate::pagination::collect_paginated_with_limit;
+use crate::plain_tool::plain_tool;
+use crate::plain_tool::written_out;
 use crate::runtime::McpRuntimeContext;
 use crate::runtime::emit_duration;
 use crate::server::EffectiveMcpServer;
@@ -234,7 +236,7 @@ impl CodexAppsStartupReconnect {
                     Err(error) => {
                         state.last_error = Some(error.clone());
                         state.consecutive_failures = state.consecutive_failures.saturating_add(1);
-                        let retry_after = codex_apps_reconnect_backoff(state.consecutive_failures);
+                        let retry_after = reconnect_backoff(state.consecutive_failures);
                         state.retry_not_before = Some(TokioInstant::now() + retry_after);
                         warn!(
                             error = %error,
@@ -258,6 +260,8 @@ impl CodexAppsStartupReconnect {
                                 .scoped_environment_id()
                                 .map(str::to_owned),
                             status: McpStartupStatus::Ready,
+                            protocol_version: None,
+                            tools: Vec::new(),
                             duration_ms: Some(duration_ms),
                         }),
                     })
@@ -306,7 +310,7 @@ impl StartupMeasurement {
     }
 }
 
-fn codex_apps_reconnect_backoff(consecutive_failures: u32) -> Duration {
+pub(crate) fn reconnect_backoff(consecutive_failures: u32) -> Duration {
     let exponent = consecutive_failures.saturating_sub(1).min(5);
     CODEX_APPS_RECONNECT_INITIAL_BACKOFF
         .saturating_mul(1 << exponent)
@@ -411,9 +415,9 @@ impl ManagedClientStartup {
                 )
                 .await
                 {
-                    Ok(result) => {
-                        result?.with_read_only_tools(server.requires_read_only_mcp_tools())
-                    }
+                    Ok(result) => result?
+                        .with_read_only_tools(server.requires_read_only_mcp_tools())
+                        .with_tools_only(server.tools_only()),
                     Err(_) => {
                         return Err(StartupOutcomeError::from(anyhow!(
                             "MCP client startup timed out after {startup_timeout:?}"
@@ -425,9 +429,9 @@ impl ManagedClientStartup {
                 if needs_cleanup {
                     stdio_client = Some(Arc::clone(&client));
                 }
-                start_server_task(
+                let started = start_server_task(
                     server_name.clone(),
-                    client,
+                    Arc::clone(&client),
                     StartServerTaskParams {
                         server_key: server_key.clone(),
                         sharing_declined,
@@ -446,7 +450,13 @@ impl ManagedClientStartup {
                         server_capabilities,
                     },
                 )
-                .await
+                .await;
+                match started {
+                    Err(error) if client.tools_only() => {
+                        Err(error.with_last_words(client.printed().await))
+                    }
+                    started => started,
+                }
             }
             .or_cancel(&cancel_token_for_fut)
             .await
@@ -884,6 +894,9 @@ impl AsyncManagedClient {
     }
 }
 
+/// Stands before the last that a failed server printed.
+pub(crate) const PRINTED: &str = ". It printed: ";
+
 #[derive(Debug, Clone, thiserror::Error)]
 pub(crate) enum StartupOutcomeError {
     #[error("MCP startup cancelled")]
@@ -894,6 +907,7 @@ pub(crate) enum StartupOutcomeError {
     Failed {
         error: String,
         http_status: Option<u16>,
+        retryable_since: Option<TokioInstant>,
         is_authentication_required: bool,
         is_ema_authentication_required: bool,
         shutdown: Option<StartupShutdown>,
@@ -910,6 +924,15 @@ impl StartupOutcomeError {
         {
             warn!("failed to stop MCP server after startup failed: {error}");
         }
+    }
+
+    /// Adds what the server printed, which mostly says best what is wrong.
+    pub(crate) fn with_last_words(mut self, printed: Option<String>) -> Self {
+        if let (Self::Failed { error, .. }, Some(printed)) = (&mut self, printed) {
+            error.push_str(PRINTED);
+            error.push_str(&written_out(&printed));
+        }
+        self
     }
 
     pub(crate) fn is_authentication_required(&self) -> bool {
@@ -930,6 +953,8 @@ impl From<anyhow::Error> for StartupOutcomeError {
         Self::Failed {
             error: format!("{error:#}"),
             http_status: startup_http_status(&error),
+            retryable_since: RmcpClient::is_transient_http_initialize_error(&error)
+                .then(TokioInstant::now),
             is_authentication_required,
             is_ema_authentication_required: is_authentication_required
                 && (error.downcast_ref::<EmaTokenSourceError>().is_some()
@@ -986,12 +1011,13 @@ pub(crate) async fn list_tools_for_client_uncached(
                 let tools = response
                     .tools
                     .into_iter()
-                    .map(|tool| {
-                        regular_mcp_tool_info_from_listed_tool(
+                    .map(|tool| match client.tools_only() {
+                        true => plain_tool(server_name, tool),
+                        false => regular_mcp_tool_info_from_listed_tool(
                             server_name,
                             server_instructions,
                             tool,
-                        )
+                        ),
                     })
                     .collect();
                 (
@@ -1279,8 +1305,11 @@ async fn start_server_task(
     } else {
         (None, send_elicitation)
     };
-    let mut params =
-        mcp_initialize_request_params(client_elicitation_capability, client_mcp_extensions);
+    let mut params = if client.tools_only() {
+        tools_only_request_params()
+    } else {
+        mcp_initialize_request_params(client_elicitation_capability, client_mcp_extensions)
+    };
     if sharing_negotiation.is_some() {
         params
             .capabilities
@@ -1426,6 +1455,7 @@ async fn start_server_task(
         shared_elicitation: None,
         _auth_change_notifications: auth_change_notifications,
         client: Arc::clone(&client),
+        protocol_version: initialize_result.protocol_version,
         server_info,
         tool_catalog: Arc::new(ClientToolCatalog::new(
             client_tools,
@@ -1506,6 +1536,17 @@ pub(crate) fn mcp_initialize_request_params(
         Implementation::new("codex-mcp-client", env!("CARGO_PKG_VERSION")).with_title("Codex"),
     )
     .with_protocol_version(ProtocolVersion::V_2025_06_18)
+}
+
+/// What such a host says of itself: its name, and that it offers a server nothing. The version is
+/// for `initialize`, which the newest protocol does not have.
+fn tools_only_request_params() -> InitializeRequestParams {
+    let name = codex_login::default_client::originator().value;
+    InitializeRequestParams::new(
+        ClientCapabilities::default(),
+        Implementation::new(name, env!("CARGO_PKG_VERSION")),
+    )
+    .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
 }
 
 fn mcp_server_info_from_implementation(
@@ -1850,6 +1891,13 @@ mod tests {
         let error = StartupOutcomeError::from(error);
 
         assert!(error.is_authentication_required());
+    }
+
+    #[test]
+    fn a_host_that_only_calls_tools_offers_a_server_nothing() {
+        let params = serde_json::to_value(tools_only_request_params()).expect("params");
+        assert_eq!(params["capabilities"], serde_json::json!({}));
+        assert_eq!(params["protocolVersion"], "2025-11-25");
     }
 
     #[test]

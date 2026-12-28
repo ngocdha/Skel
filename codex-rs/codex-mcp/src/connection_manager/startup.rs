@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use anyhow::Result;
 use async_channel::Sender;
@@ -15,6 +16,7 @@ use codex_rmcp_client::McpLoginRequirement;
 
 use crate::mcp::CODEX_APPS_MCP_SERVER_NAME;
 use crate::rmcp_client::DEFAULT_STARTUP_TIMEOUT;
+use crate::rmcp_client::PRINTED;
 use crate::rmcp_client::StartupOutcomeError;
 use crate::server::EffectiveMcpServer;
 
@@ -140,5 +142,56 @@ pub(super) fn mcp_init_error_display(
         )
     } else {
         format!("MCP client for `{server_name}` failed to start: {error:#}")
+    }
+}
+
+/// Why a server did not start, for a host whose person has no `config.toml` to put it right in:
+/// what happened, and what the server printed.
+pub(super) fn plain_failure(error: &StartupOutcomeError, most: Duration) -> String {
+    let StartupOutcomeError::Failed { error, .. } = error else {
+        return error.to_string();
+    };
+    let (what, printed) = match error.split_once(PRINTED) {
+        Some((what, printed)) => (what, format!("{PRINTED}{printed}")),
+        None => (error.as_str(), String::new()),
+    };
+    let what = if what.contains("timed out") {
+        format!("it was not ready within {} seconds", most.as_secs())
+    } else if what.contains("connection closed") {
+        "it ended before it was ready".to_string()
+    } else {
+        what.to_string()
+    };
+    what + &printed
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn a_failure_says_what_happened_and_what_was_printed() {
+        let failed = |what: &str, printed: Option<&str>| {
+            let error = StartupOutcomeError::from(anyhow::anyhow!("{what}"));
+            let error = error.with_last_words(printed.map(Into::into));
+            plain_failure(&error, Duration::from_secs(30))
+        };
+        let closed = "handshaking with MCP server failed: connection closed: initialize response";
+        assert_eq!(failed(closed, None), "it ended before it was ready");
+        assert_eq!(
+            failed(closed, Some("no\u{200d} key. timed out")),
+            "it ended before it was ready. It printed: no\\u{200d} key. timed out"
+        );
+        assert_eq!(
+            failed("timed out handshaking with MCP server after 30s", Some("a")),
+            "it was not ready within 30 seconds. It printed: a"
+        );
+        // Anything else is not told apart, so all of it is there.
+        assert_eq!(
+            failed("No such file or directory", None),
+            "No such file or directory"
+        );
     }
 }

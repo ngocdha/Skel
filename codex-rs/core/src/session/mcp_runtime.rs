@@ -395,12 +395,13 @@ impl Session {
             selected_plugins: _,
         } = mcp_projection;
         config.host_cwd = desired.config.cwd.clone();
-        let mcp_servers = Self::bind_mcp_server_environments(
+        let mut mcp_servers = Self::bind_mcp_server_environments(
             &mut config,
             &desired.config,
             &desired.environments,
             auth.as_ref(),
         );
+        mcp_servers.retain(|server, _| !self.mcp_restarts.stays_away(server));
         let mcp_config = Arc::new(config);
         let mut runtime_context =
             self.mcp_runtime_context(&desired.environments, &desired.local_process_cwd);
@@ -425,6 +426,7 @@ impl Session {
                 .config
                 .features
                 .enabled(Feature::McpLazyStdioStartup)
+                && !desired.config.mcp_tools_only
             {
                 McpStartupPolicy::DeferCachedStdio
             } else {

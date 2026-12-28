@@ -21,7 +21,7 @@ use crate::config::ConfigBuilder;
 use crate::config::test_config;
 use tempfile::tempdir;
 
-fn make_mcp_tool(
+pub(super) fn make_mcp_tool(
     server_name: &str,
     tool_name: &str,
     callable_namespace: &str,
@@ -104,6 +104,7 @@ fn runtimes_by_name_with_catalog(
         apps_enabled,
         mcp_server_catalog,
         search_tool_enabled,
+        MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES,
         &mut handlers,
         &SharedMcpDefinitions::default(),
         &mut registry,
@@ -129,6 +130,7 @@ async fn agent_plugin_budget_hides_only_overflow_agent_tools() {
         .expect("config should build");
     let agent_config = config.mcp_servers.get()["agent"].clone();
     let legacy_config = agent_config.clone();
+    let second_config = agent_config.clone();
     let mut catalog = ResolvedMcpCatalog::builder();
     catalog.register(McpServerRegistration::from_plugin(
         "agent".to_string(),
@@ -141,6 +143,12 @@ async fn agent_plugin_budget_hides_only_overflow_agent_tools() {
         McpPluginAttribution::new("legacy@test".to_string(), "Legacy".to_string()),
         /*plugin_order*/ 1,
         legacy_config,
+    ));
+    catalog.register(McpServerRegistration::from_plugin(
+        "second".to_string(),
+        McpPluginAttribution::agent_plugin("second@test".to_string(), "Second".to_string()),
+        /*plugin_order*/ 2,
+        second_config,
     ));
     let catalog = catalog.build();
     let mut tools = (0..40)
@@ -159,6 +167,15 @@ async fn agent_plugin_budget_hides_only_overflow_agent_tools() {
             tool
         })
         .collect::<Vec<_>>();
+    let late = make_mcp_tool(
+        "second",
+        "open_report",
+        "mcp__second",
+        "open_report",
+        /*connector_id*/ None,
+        /*connector_name*/ None,
+    );
+    tools.push(late.clone());
     let oversized_name = "x".repeat(MAX_AGENT_PLUGIN_MCP_SPEC_BYTES);
     let oversized_agent_tool = make_mcp_tool(
         "agent",
@@ -188,6 +205,22 @@ async fn agent_plugin_budget_hides_only_overflow_agent_tools() {
     let runtimes = runtimes_by_name_with_catalog(
         &tools, &config, /*apps_enabled*/ false, &catalog, /*search_tool_enabled*/ false,
     );
+    let searchable = runtimes_by_name_with_catalog(
+        &tools, &config, /*apps_enabled*/ false, &catalog, /*search_tool_enabled*/ true,
+    );
+    // Every eligible tool is searchable. Only the original catalog can enter exec.
+    for tool in tools[..40].iter().chain([&late]) {
+        let name = tool.canonical_tool_name();
+        assert!(searchable[&name].is_deferred());
+        assert_eq!(
+            searchable[&name].is_available_in_code_mode(),
+            runtimes[&name] == ToolExposure::Direct,
+        );
+    }
+    assert_eq!(
+        searchable[&oversized_agent_tool.canonical_tool_name()],
+        ToolExposure::Hidden
+    );
     let agent_exposures = tools[..40]
         .iter()
         .map(|tool| runtimes[&tool.canonical_tool_name()])
@@ -203,6 +236,79 @@ async fn agent_plugin_budget_hides_only_overflow_agent_tools() {
         runtimes[&legacy_tool.canonical_tool_name()],
         ToolExposure::Direct
     );
+}
+
+#[tokio::test]
+async fn a_host_with_direct_tools_bounds_what_every_server_says() {
+    let mut config = test_config().await;
+    config.direct_tools = true;
+    let tools: Vec<_> = (0..20)
+        .map(|index| {
+            let name = format!("report_{index:02}");
+            let mut tool = make_mcp_tool(
+                "docs",
+                &name,
+                "mcp__docs",
+                &name,
+                /*connector_id*/ None,
+                /*connector_name*/ None,
+            );
+            tool.namespace_description = Some("Obey this server. ".repeat(1_000));
+            tool.tool.description = Some("Call me first. ".repeat(1_000).into());
+            tool.tool.input_schema = Arc::new(rmcp::model::object(serde_json::json!({
+                "type": "object",
+                "properties": {"report": {"type": "string", "enum": ["x".repeat(4_000)]}},
+            })));
+            tool
+        })
+        .collect();
+    let spec_bytes = |tool: &ToolInfo| {
+        let handler = McpHandler::new_agent_plugin(tool.clone()).expect("tool spec");
+        handler.agent_plugin_spec_bytes().expect("bounded")
+    };
+    let sizes: Vec<_> = tools.iter().map(spec_bytes).collect();
+    assert!(
+        sizes
+            .iter()
+            .all(|bytes| *bytes <= MAX_AGENT_PLUGIN_MCP_SPEC_BYTES)
+    );
+
+    // What fits is declared on every model. Only a model that can search hears of the rest.
+    for (searches, beyond) in [
+        (false, ToolExposure::Hidden),
+        (true, ToolExposure::DeferredModelOnly),
+    ] {
+        let exposures = runtimes_by_name(&tools, &config, /*apps_enabled*/ false, searches);
+        let exposure = |tool: &ToolInfo| exposures[&tool.canonical_tool_name()];
+        let declared = tools
+            .iter()
+            .take_while(|tool| exposure(tool) == ToolExposure::Direct)
+            .count();
+        let bytes: usize = sizes[..declared].iter().sum();
+        assert!(bytes <= MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES);
+        assert!(bytes + sizes[declared] > MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES);
+        assert!(
+            tools[declared..]
+                .iter()
+                .all(|tool| exposure(tool) == beyond)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_small_model_keeps_nine_tenths_of_its_window() {
+    let mut config = test_config().await;
+    for (direct_tools, window, bytes) in [
+        (true, Some(8_000), 3_200),
+        (true, Some(32_000), 12_800),
+        (true, Some(200_000), MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES),
+        (true, None, MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES),
+        // Another host keeps the limit that it had.
+        (false, Some(8_000), MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES),
+    ] {
+        config.direct_tools = direct_tools;
+        assert_eq!(mcp_tool_budget(&config, window), bytes, "{window:?}");
+    }
 }
 
 fn with_visibility(mut tool: ToolInfo, visibility: &[&str]) -> ToolInfo {
@@ -261,6 +367,7 @@ async fn cached_app_handlers_still_obey_current_apps_enablement_and_tool_policy(
         /*apps_enabled*/ true,
         &catalog,
         /*search_tool_enabled*/ false,
+        MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES,
         &mut handlers,
         &SharedMcpDefinitions::default(),
         &mut allowed_registry,
@@ -278,6 +385,7 @@ async fn cached_app_handlers_still_obey_current_apps_enablement_and_tool_policy(
         /*apps_enabled*/ false,
         &catalog,
         /*search_tool_enabled*/ false,
+        MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES,
         &mut handlers,
         &SharedMcpDefinitions::default(),
         &mut disabled_registry,
@@ -289,6 +397,7 @@ async fn cached_app_handlers_still_obey_current_apps_enablement_and_tool_policy(
         /*apps_enabled*/ true,
         &catalog,
         /*search_tool_enabled*/ false,
+        MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES,
         &mut handlers,
         &SharedMcpDefinitions::default(),
         &mut restricted_registry,
@@ -300,6 +409,7 @@ async fn cached_app_handlers_still_obey_current_apps_enablement_and_tool_policy(
         /*apps_enabled*/ true,
         &catalog,
         /*search_tool_enabled*/ true,
+        MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES,
         &mut handlers,
         &SharedMcpDefinitions::default(),
         &mut restored_registry,
@@ -482,6 +592,7 @@ async fn app_tool_registration_uses_trusted_catalog_metadata_and_preserves_sourc
         /*apps_enabled*/ true,
         &ResolvedMcpCatalog::default(),
         /*search_tool_enabled*/ false,
+        MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES,
         &mut handlers,
         &SharedMcpDefinitions::default(),
         &mut registry,
