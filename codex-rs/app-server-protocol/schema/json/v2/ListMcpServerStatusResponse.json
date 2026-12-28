@@ -84,11 +84,15 @@
           ]
         },
         "httpUrl": {
-          "description": "Full configured HTTP endpoint URL, including any path and query. Null for stdio. Older servers omit this field.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RedactedString"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Full configured HTTP endpoint URL, including any path and query. Null for stdio. Older servers omit this field."
         },
         "name": {
           "type": "string"
@@ -160,6 +164,10 @@
         "tools"
       ],
       "type": "object"
+    },
+    "RedactedString": {
+      "description": "A string whose `Debug` output is redacted.",
+      "type": "string"
     },
     "Resource": {
       "description": "A known resource that the server is capable of reading.",

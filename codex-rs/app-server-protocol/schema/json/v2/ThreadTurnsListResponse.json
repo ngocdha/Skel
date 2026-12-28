@@ -40,7 +40,8 @@
                 1
               ],
               "format": "uint8",
-              "minimum": 0.0,
+              "maximum": 255,
+              "minimum": 0,
               "type": "integer"
             }
           },
@@ -67,7 +68,8 @@
                 1
               ],
               "format": "uint8",
-              "minimum": 0.0,
+              "maximum": 255,
+              "minimum": 0,
               "type": "integer"
             }
           },
@@ -94,7 +96,8 @@
                 1
               ],
               "format": "uint8",
-              "minimum": 0.0,
+              "maximum": 255,
+              "minimum": 0,
               "type": "integer"
             }
           },
@@ -301,7 +304,7 @@
         },
         "id": {
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "title": {
@@ -322,16 +325,79 @@
       ],
       "type": "object"
     },
+    "BrowserUseSurface": {
+      "properties": {
+        "backend": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "browserFamily": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "browserId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extensionInstanceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "history": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BrowserHistory"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "openTabs": {
+          "items": {
+            "$ref": "#/definitions/BrowserTab"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "sessionEnded": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "webMcpCalls": {
+          "items": {
+            "$ref": "#/definitions/WebMcpCall"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ByteRange": {
       "properties": {
         "end": {
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "start": {
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         }
       },
@@ -384,7 +450,8 @@
               "properties": {
                 "httpStatusCode": {
                   "format": "uint16",
-                  "minimum": 0.0,
+                  "maximum": 65535,
+                  "minimum": 0,
                   "type": [
                     "integer",
                     "null"
@@ -408,7 +475,8 @@
               "properties": {
                 "httpStatusCode": {
                   "format": "uint16",
-                  "minimum": 0.0,
+                  "maximum": 65535,
+                  "minimum": 0,
                   "type": [
                     "integer",
                     "null"
@@ -432,7 +500,8 @@
               "properties": {
                 "httpStatusCode": {
                   "format": "uint16",
-                  "minimum": 0.0,
+                  "maximum": 65535,
+                  "minimum": 0,
                   "type": [
                     "integer",
                     "null"
@@ -456,7 +525,8 @@
               "properties": {
                 "httpStatusCode": {
                   "format": "uint16",
-                  "minimum": 0.0,
+                  "maximum": 65535,
+                  "minimum": 0,
                   "type": [
                     "integer",
                     "null"
@@ -1046,6 +1116,102 @@
       ],
       "type": "object"
     },
+    "ImageGenerationItem": {
+      "anyOf": [
+        {
+          "properties": {
+            "fileId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "fileId"
+          ],
+          "title": "FileIdImageGenerationItem",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "result": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "title": "ResultImageGenerationItem",
+          "type": "object"
+        }
+      ],
+      "description": "Either inline generated-image data or its durable attachment-store identity.\n\n`File` must remain first so rollouts written during the migration, which contain both an empty `result` and a `fileId`, retain the file reference when deserialized.",
+      "properties": {
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ImageGenerationFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "generationId": {
+          "default": null,
+          "description": "Image generation identifier for the generated image, when provided by the image backend.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "imageMetadata": {
+          "additionalProperties": true,
+          "description": "Per-image metadata selected by the backend for the receiving surface.",
+          "type": "object"
+        },
+        "inputImages": {
+          "description": "Observed file inputs for a completed generation, absent on older items.",
+          "items": {
+            "$ref": "#/definitions/ImageGenerationInputImage"
+          },
+          "type": "array"
+        },
+        "revisedPrompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "savedPath": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AbsolutePathBuf"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "transparentBackground": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "status"
+      ],
+      "type": "object"
+    },
     "LegacyAppPathString": {
       "type": "string"
     },
@@ -1165,12 +1331,12 @@
       "properties": {
         "lineEnd": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "lineStart": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "note": {
@@ -1615,14 +1781,7 @@
         "schedule_suggestion": {
           "anyOf": [
             {
-              "anyOf": [
-                {
-                  "$ref": "#/definitions/SiteScheduleSuggestion"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/definitions/SiteScheduleSuggestion"
             },
             {
               "type": "null"
@@ -1689,6 +1848,24 @@
       },
       "required": [
         "title"
+      ],
+      "type": "object"
+    },
+    "SleepItem": {
+      "description": "Display item emitted by the interruptible `clock.sleep` tool.",
+      "properties": {
+        "durationMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "durationMs",
+        "id"
       ],
       "type": "object"
     },
@@ -2393,32 +2570,12 @@
           "type": "object"
         },
         {
+          "allOf": [
+            {
+              "$ref": "#/definitions/WebSearchItem"
+            }
+          ],
           "properties": {
-            "action": {
-              "anyOf": [
-                {
-                  "$ref": "#/definitions/WebSearchAction"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "id": {
-              "type": "string"
-            },
-            "query": {
-              "type": "string"
-            },
-            "results": {
-              "default": null,
-              "description": "Structured search results returned out-of-band by standalone web search.\n\nThese stay as opaque JSON at the extension/app-server boundary so new result fields and result types can pass through without a Codex release.",
-              "items": true,
-              "type": [
-                "array",
-                "null"
-              ]
-            },
             "type": {
               "enum": [
                 "webSearch"
@@ -2428,8 +2585,6 @@
             }
           },
           "required": [
-            "id",
-            "query",
             "type"
           ],
           "title": "WebSearchThreadItem",
@@ -2460,16 +2615,12 @@
           "type": "object"
         },
         {
-          "description": "Display item emitted by the interruptible `clock.sleep` tool.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SleepItem"
+            }
+          ],
           "properties": {
-            "durationMs": {
-              "format": "uint64",
-              "minimum": 0.0,
-              "type": "integer"
-            },
-            "id": {
-              "type": "string"
-            },
             "type": {
               "enum": [
                 "sleep"
@@ -2479,102 +2630,18 @@
             }
           },
           "required": [
-            "durationMs",
-            "id",
             "type"
           ],
           "title": "SleepThreadItem",
           "type": "object"
         },
         {
-          "anyOf": [
+          "allOf": [
             {
-              "properties": {
-                "fileId": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "fileId"
-              ],
-              "title": "FileIdThreadItem",
-              "type": "object"
-            },
-            {
-              "properties": {
-                "result": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "result"
-              ],
-              "title": "ResultThreadItem",
-              "type": "object"
+              "$ref": "#/definitions/ImageGenerationItem"
             }
           ],
-          "description": "Either inline generated-image data or its durable attachment-store identity.\n\n`File` must remain first so rollouts written during the migration, which contain both an empty `result` and a `fileId`, retain the file reference when deserialized.",
           "properties": {
-            "failure": {
-              "anyOf": [
-                {
-                  "$ref": "#/definitions/ImageGenerationFailure"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "generationId": {
-              "default": null,
-              "description": "Image generation identifier for the generated image, when provided by the image backend.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "id": {
-              "type": "string"
-            },
-            "imageMetadata": {
-              "additionalProperties": true,
-              "description": "Per-image metadata selected by the backend for the receiving surface.",
-              "type": "object"
-            },
-            "inputImages": {
-              "description": "Observed file inputs for a completed generation, absent on older items.",
-              "items": {
-                "$ref": "#/definitions/ImageGenerationInputImage"
-              },
-              "type": "array"
-            },
-            "revisedPrompt": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "savedPath": {
-              "anyOf": [
-                {
-                  "$ref": "#/definitions/AbsolutePathBuf"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "status": {
-              "type": "string"
-            },
-            "transparentBackground": {
-              "default": null,
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
             "type": {
               "enum": [
                 "imageGeneration"
@@ -2584,8 +2651,6 @@
             }
           },
           "required": [
-            "id",
-            "status",
             "type"
           ],
           "title": "ImageGenerationThreadItem",
@@ -2796,7 +2861,7 @@
           "properties": {
             "receiverIndex": {
               "format": "uint32",
-              "minimum": 0.0,
+              "minimum": 0,
               "type": [
                 "integer",
                 "null"
@@ -2831,6 +2896,28 @@
           "type": "object"
         }
       ]
+    },
+    "ThreadTurnMetadataAgent": {
+      "properties": {
+        "activity": {
+          "$ref": "#/definitions/ThreadTurnAgentActivity"
+        }
+      },
+      "required": [
+        "activity"
+      ],
+      "type": "object"
+    },
+    "ThreadTurnMetadataAttachment": {
+      "properties": {
+        "path": {
+          "$ref": "#/definitions/LegacyAppPathString"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
     },
     "ThreadTurnMetadataExternalResource": {
       "properties": {
@@ -2872,7 +2959,7 @@
       "properties": {
         "added": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -2883,7 +2970,7 @@
         },
         "removed": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -2902,6 +2989,130 @@
       },
       "required": [
         "path"
+      ],
+      "type": "object"
+    },
+    "ThreadTurnMetadataGeneratedImage": {
+      "properties": {
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ImageGenerationFailure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fileId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hasPanoramaPrompt": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "savedPath": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/LegacyAppPathString"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "transparentBackground": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "ThreadTurnMetadataMcpToolCall": {
+      "properties": {
+        "appContext": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/McpToolCallAppContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "card": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ThreadTurnToolCard"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hasExplicitResourceActivities": {
+          "description": "Use only declared resources when true, even if the declaration is empty.",
+          "type": "boolean"
+        },
+        "pluginId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "providers": {
+          "description": "Null uses the tool's default attribution. An empty list explicitly suppresses it.",
+          "items": {
+            "$ref": "#/definitions/ThreadTurnProviderCredit"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "requiresFullItem": {
+          "description": "Widgets and errors need the original item for display. Sources remain available.",
+          "type": "boolean"
+        },
+        "resourceUri": {
+          "description": "When absent, use the URI from appContext.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resources": {
+          "description": "Occurrences in source order, including repeated references to the same resource.",
+          "items": {
+            "$ref": "#/definitions/ThreadTurnMetadataExternalResource"
+          },
+          "type": "array"
+        },
+        "server": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "hasExplicitResourceActivities",
+        "resources",
+        "server",
+        "tool"
       ],
       "type": "object"
     },
@@ -2984,71 +3195,12 @@
           "type": "object"
         },
         {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ThreadTurnMetadataMcpToolCall"
+            }
+          ],
           "properties": {
-            "appContext": {
-              "anyOf": [
-                {
-                  "$ref": "#/definitions/McpToolCallAppContext"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "card": {
-              "anyOf": [
-                {
-                  "$ref": "#/definitions/ThreadTurnToolCard"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "hasExplicitResourceActivities": {
-              "description": "Use only declared resources when true, even if the declaration is empty.",
-              "type": "boolean"
-            },
-            "pluginId": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "providers": {
-              "description": "Null uses the tool's default attribution. An empty list explicitly suppresses it.",
-              "items": {
-                "$ref": "#/definitions/ThreadTurnProviderCredit"
-              },
-              "type": [
-                "array",
-                "null"
-              ]
-            },
-            "requiresFullItem": {
-              "description": "Widgets and errors need the original item for display. Sources remain available.",
-              "type": "boolean"
-            },
-            "resourceUri": {
-              "description": "When absent, use the URI from appContext.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "resources": {
-              "description": "Occurrences in source order, including repeated references to the same resource.",
-              "items": {
-                "$ref": "#/definitions/ThreadTurnMetadataExternalResource"
-              },
-              "type": "array"
-            },
-            "server": {
-              "type": "string"
-            },
-            "tool": {
-              "type": "string"
-            },
             "type": {
               "enum": [
                 "mcpToolCall"
@@ -3058,20 +3210,18 @@
             }
           },
           "required": [
-            "hasExplicitResourceActivities",
-            "resources",
-            "server",
-            "tool",
             "type"
           ],
           "title": "McpToolCallThreadTurnMetadataRecord",
           "type": "object"
         },
         {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ThreadTurnMetadataAgent"
+            }
+          ],
           "properties": {
-            "activity": {
-              "$ref": "#/definitions/ThreadTurnAgentActivity"
-            },
             "type": {
               "enum": [
                 "agent"
@@ -3081,7 +3231,6 @@
             }
           },
           "required": [
-            "activity",
             "type"
           ],
           "title": "AgentThreadTurnMetadataRecord",
@@ -3136,22 +3285,12 @@
           "type": "object"
         },
         {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ThreadTurnMetadataSteer"
+            }
+          ],
           "properties": {
-            "clientId": {
-              "description": "Original message ID supplied by the client, only at content index zero.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "contentIndex": {
-              "format": "uint32",
-              "minimum": 0.0,
-              "type": "integer"
-            },
-            "input": {
-              "$ref": "#/definitions/UserInput"
-            },
             "type": {
               "enum": [
                 "steer"
@@ -3161,8 +3300,6 @@
             }
           },
           "required": [
-            "contentIndex",
-            "input",
             "type"
           ],
           "title": "SteerThreadTurnMetadataRecord",
@@ -3180,7 +3317,7 @@
             },
             "contentIndex": {
               "format": "uint32",
-              "minimum": 0.0,
+              "minimum": 0,
               "type": "integer"
             },
             "type": {
@@ -3199,10 +3336,12 @@
           "type": "object"
         },
         {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ThreadTurnMetadataAttachment"
+            }
+          ],
           "properties": {
-            "path": {
-              "$ref": "#/definitions/LegacyAppPathString"
-            },
             "type": {
               "enum": [
                 "attachment"
@@ -3212,55 +3351,18 @@
             }
           },
           "required": [
-            "path",
             "type"
           ],
           "title": "AttachmentThreadTurnMetadataRecord",
           "type": "object"
         },
         {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ThreadTurnMetadataGeneratedImage"
+            }
+          ],
           "properties": {
-            "failure": {
-              "anyOf": [
-                {
-                  "$ref": "#/definitions/ImageGenerationFailure"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "fileId": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "hasPanoramaPrompt": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "savedPath": {
-              "anyOf": [
-                {
-                  "$ref": "#/definitions/LegacyAppPathString"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "status": {
-              "type": "string"
-            },
-            "transparentBackground": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
             "type": {
               "enum": [
                 "generatedImage"
@@ -3270,51 +3372,27 @@
             }
           },
           "required": [
-            "status",
             "type"
           ],
           "title": "GeneratedImageThreadTurnMetadataRecord",
           "type": "object"
         },
         {
-          "description": "Search occurrences and result links can span multiple entries for the same item.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ThreadTurnMetadataWebSearch"
+            }
+          ],
           "properties": {
-            "links": {
-              "items": {
-                "$ref": "#/definitions/ThreadTurnSearchLink"
-              },
-              "type": "array"
-            },
-            "queries": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "query": {
-              "description": "The search action's singular query, carried only on the item's first record.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
             "type": {
               "enum": [
                 "webSearch"
               ],
               "title": "WebSearchThreadTurnMetadataRecordType",
               "type": "string"
-            },
-            "viewedUrl": {
-              "type": [
-                "string",
-                "null"
-              ]
             }
           },
           "required": [
-            "links",
-            "queries",
             "type"
           ],
           "title": "WebSearchThreadTurnMetadataRecord",
@@ -3330,6 +3408,65 @@
       ],
       "type": "string"
     },
+    "ThreadTurnMetadataSteer": {
+      "properties": {
+        "clientId": {
+          "description": "Original message ID supplied by the client, only at content index zero.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contentIndex": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "input": {
+          "$ref": "#/definitions/UserInput"
+        }
+      },
+      "required": [
+        "contentIndex",
+        "input"
+      ],
+      "type": "object"
+    },
+    "ThreadTurnMetadataWebSearch": {
+      "description": "Search occurrences and result links can span multiple entries for the same item.",
+      "properties": {
+        "links": {
+          "items": {
+            "$ref": "#/definitions/ThreadTurnSearchLink"
+          },
+          "type": "array"
+        },
+        "queries": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "query": {
+          "description": "The search action's singular query, carried only on the item's first record.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "viewedUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "links",
+        "queries"
+      ],
+      "type": "object"
+    },
     "ThreadTurnProviderCredit": {
       "properties": {
         "accessMode": {
@@ -3340,7 +3477,7 @@
         },
         "delayMinutes": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -3822,70 +3959,17 @@
     "ToolSurface": {
       "oneOf": [
         {
+          "allOf": [
+            {
+              "$ref": "#/definitions/BrowserUseSurface"
+            }
+          ],
           "properties": {
-            "backend": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "browserFamily": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "browserId": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "extensionInstanceId": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "history": {
-              "anyOf": [
-                {
-                  "$ref": "#/definitions/BrowserHistory"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
             "kind": {
               "enum": [
                 "browserUse"
               ],
               "type": "string"
-            },
-            "openTabs": {
-              "items": {
-                "$ref": "#/definitions/BrowserTab"
-              },
-              "type": [
-                "array",
-                "null"
-              ]
-            },
-            "sessionEnded": {
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
-            "webMcpCalls": {
-              "items": {
-                "$ref": "#/definitions/WebMcpCall"
-              },
-              "type": [
-                "array",
-                "null"
-              ]
             }
           },
           "required": [
@@ -4365,6 +4449,40 @@
           "type": "object"
         }
       ]
+    },
+    "WebSearchItem": {
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebSearchAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "results": {
+          "default": null,
+          "description": "Structured search results returned out-of-band by standalone web search.\n\nThese stay as opaque JSON at the extension/app-server boundary so new result fields and result types can pass through without a Codex release.",
+          "items": true,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "query"
+      ],
+      "type": "object"
     }
   },
   "properties": {

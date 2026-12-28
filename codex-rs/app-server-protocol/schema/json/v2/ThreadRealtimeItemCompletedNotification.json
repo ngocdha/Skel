@@ -40,7 +40,7 @@
           "properties": {
             "index": {
               "format": "uint32",
-              "minimum": 0.0,
+              "minimum": 0,
               "type": "integer"
             },
             "type": {
@@ -144,13 +144,13 @@
         },
         {
           "properties": {
-            "item_id": {
+            "itemId": {
               "type": "string"
             },
             "presentation": {
               "$ref": "#/definitions/ThreadRealtimeBemItemPresentation"
             },
-            "turn_id": {
+            "turnId": {
               "type": "string"
             },
             "type": {
@@ -162,9 +162,9 @@
             }
           },
           "required": [
-            "item_id",
+            "itemId",
             "presentation",
-            "turn_id",
+            "turnId",
             "type"
           ],
           "title": "BemItemPromotedThreadRealtimeItem",
@@ -192,25 +192,25 @@
         },
         {
           "properties": {
-            "handoff_id": {
+            "handoffId": {
               "type": "string"
             },
             "input": {
               "type": "string"
             },
-            "input_item_id": {
+            "inputItemId": {
               "type": "string"
             },
             "mode": {
               "$ref": "#/definitions/ThreadRealtimeHandoffMode"
             },
-            "source_event_ids": {
+            "sourceEventIds": {
               "items": {
                 "type": "string"
               },
               "type": "array"
             },
-            "turn_id": {
+            "turnId": {
               "type": "string"
             },
             "type": {
@@ -222,12 +222,12 @@
             }
           },
           "required": [
-            "handoff_id",
+            "handoffId",
             "input",
-            "input_item_id",
+            "inputItemId",
             "mode",
-            "source_event_ids",
-            "turn_id",
+            "sourceEventIds",
+            "turnId",
             "type"
           ],
           "title": "TurnInputAcceptedThreadRealtimeItem",
@@ -238,13 +238,13 @@
             "input": {
               "type": "string"
             },
-            "input_item_id": {
+            "inputItemId": {
               "type": "string"
             },
             "reason": {
               "$ref": "#/definitions/ThreadRealtimeSessionInputReason"
             },
-            "source_event_ids": {
+            "sourceEventIds": {
               "items": {
                 "type": "string"
               },
@@ -260,9 +260,9 @@
           },
           "required": [
             "input",
-            "input_item_id",
+            "inputItemId",
             "reason",
-            "source_event_ids",
+            "sourceEventIds",
             "type"
           ],
           "title": "SessionInputSavedThreadRealtimeItem",

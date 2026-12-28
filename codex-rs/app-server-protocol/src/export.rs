@@ -24,7 +24,6 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use codex_history::RolloutLine;
-use schemars::schema_for;
 use serde_json::Map;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -1376,7 +1375,9 @@ where
     let (raw_namespace, logical_name) = split_namespace(file_stem);
     let include_in_json_codegen =
         raw_namespace != Some("v1") || JSON_V1_ALLOWLIST.contains(&logical_name);
-    let schema = schema_for!(T);
+    let schema = codex_protocol::json_schema::draft07()
+        .into_generator()
+        .into_root_schema_for::<T>();
     let mut schema_value = serde_json::to_value(schema)?;
     if include_in_json_codegen {
         if file_stem == "ClientRequest" {

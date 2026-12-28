@@ -139,7 +139,7 @@
         "limit": {
           "description": "Optional page size; defaults to a reasonable server-side value.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -242,12 +242,12 @@
       "properties": {
         "end": {
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "start": {
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         }
       },
@@ -385,7 +385,7 @@
         "outputBytesCap": {
           "description": "Optional per-stream stdout/stderr capture cap in bytes.\n\nWhen omitted, the server default applies. Cannot be combined with `disableOutputCap`.",
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -474,13 +474,15 @@
         "cols": {
           "description": "Terminal width in character cells.",
           "format": "uint16",
-          "minimum": 0.0,
+          "maximum": 65535,
+          "minimum": 0,
           "type": "integer"
         },
         "rows": {
           "description": "Terminal height in character cells.",
           "format": "uint16",
-          "minimum": 0.0,
+          "maximum": 65535,
+          "minimum": 0,
           "type": "integer"
         }
       },
@@ -832,23 +834,60 @@
       ],
       "type": "string"
     },
+    "DynamicToolFunctionSpec": {
+      "properties": {
+        "deferLoading": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string"
+        },
+        "inputSchema": true,
+        "name": {
+          "type": "string"
+        },
+        "outputSchema": {
+          "description": "JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode."
+        }
+      },
+      "required": [
+        "description",
+        "inputSchema",
+        "name"
+      ],
+      "type": "object"
+    },
+    "DynamicToolNamespaceSpec": {
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/definitions/DynamicToolNamespaceTool"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "description",
+        "name",
+        "tools"
+      ],
+      "type": "object"
+    },
     "DynamicToolNamespaceTool": {
       "oneOf": [
         {
+          "allOf": [
+            {
+              "$ref": "#/definitions/DynamicToolFunctionSpec"
+            }
+          ],
           "properties": {
-            "deferLoading": {
-              "type": "boolean"
-            },
-            "description": {
-              "type": "string"
-            },
-            "inputSchema": true,
-            "name": {
-              "type": "string"
-            },
-            "outputSchema": {
-              "description": "JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode."
-            },
             "type": {
               "enum": [
                 "function"
@@ -858,9 +897,6 @@
             }
           },
           "required": [
-            "description",
-            "inputSchema",
-            "name",
             "type"
           ],
           "title": "FunctionDynamicToolNamespaceTool",
@@ -871,20 +907,12 @@
     "DynamicToolSpec": {
       "oneOf": [
         {
+          "allOf": [
+            {
+              "$ref": "#/definitions/DynamicToolFunctionSpec"
+            }
+          ],
           "properties": {
-            "deferLoading": {
-              "type": "boolean"
-            },
-            "description": {
-              "type": "string"
-            },
-            "inputSchema": true,
-            "name": {
-              "type": "string"
-            },
-            "outputSchema": {
-              "description": "JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode."
-            },
             "type": {
               "enum": [
                 "function"
@@ -894,28 +922,18 @@
             }
           },
           "required": [
-            "description",
-            "inputSchema",
-            "name",
             "type"
           ],
           "title": "FunctionDynamicToolSpec",
           "type": "object"
         },
         {
+          "allOf": [
+            {
+              "$ref": "#/definitions/DynamicToolNamespaceSpec"
+            }
+          ],
           "properties": {
-            "description": {
-              "type": "string"
-            },
-            "name": {
-              "type": "string"
-            },
-            "tools": {
-              "items": {
-                "$ref": "#/definitions/DynamicToolNamespaceTool"
-              },
-              "type": "array"
-            },
             "type": {
               "enum": [
                 "namespace"
@@ -925,9 +943,6 @@
             }
           },
           "required": [
-            "description",
-            "name",
-            "tools",
             "type"
           ],
           "title": "NamespaceDynamicToolSpec",
@@ -977,7 +992,7 @@
         "limit": {
           "description": "Optional page size; defaults to a reasonable server-side value.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -1012,7 +1027,7 @@
         "maxSessionAgeDays": {
           "description": "Maximum age in days for detected sessions. Missing values use the default limit.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -1021,7 +1036,7 @@
         "maxSessions": {
           "description": "Maximum number of sessions to detect. Missing values use the default limit.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -1985,7 +2000,7 @@
         "limit": {
           "description": "Optional page size; defaults to a server-defined value.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -2010,58 +2025,70 @@
     "LocalShellAction": {
       "oneOf": [
         {
+          "allOf": [
+            {
+              "$ref": "#/definitions/LocalShellExecAction"
+            }
+          ],
           "properties": {
-            "command": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "env": {
-              "additionalProperties": {
-                "type": "string"
-              },
-              "type": [
-                "object",
-                "null"
-              ]
-            },
-            "timeout_ms": {
-              "format": "uint64",
-              "minimum": 0.0,
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
             "type": {
               "enum": [
                 "exec"
               ],
               "title": "ExecLocalShellActionType",
               "type": "string"
-            },
-            "user": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "working_directory": {
-              "type": [
-                "string",
-                "null"
-              ]
             }
           },
           "required": [
-            "command",
             "type"
           ],
           "title": "ExecLocalShellAction",
           "type": "object"
         }
       ]
+    },
+    "LocalShellExecAction": {
+      "properties": {
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "timeout_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "user": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "working_directory": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
     },
     "LocalShellStatus": {
       "enum": [
@@ -2619,7 +2646,7 @@
         "limit": {
           "description": "Optional page size; defaults to a reasonable server-side value.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -2697,6 +2724,13 @@
       ],
       "type": "string"
     },
+    "OptionalWireItemId": {
+      "description": "Responses and raw item events exchange optional string IDs.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "PermissionProfileListParams": {
       "properties": {
         "cursor": {
@@ -2716,7 +2750,7 @@
         "limit": {
           "description": "Optional page size; defaults to the full result set.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -3066,13 +3100,15 @@
         "cols": {
           "description": "Terminal width in character cells.",
           "format": "uint16",
-          "minimum": 0.0,
+          "maximum": 65535,
+          "minimum": 0,
           "type": "integer"
         },
         "rows": {
           "description": "Terminal height in character cells.",
           "format": "uint16",
-          "minimum": 0.0,
+          "maximum": 65535,
+          "minimum": 0,
           "type": "integer"
         }
       },
@@ -3326,6 +3362,10 @@
         }
       ]
     },
+    "RedactedString": {
+      "description": "A string whose `Debug` output is redacted.",
+      "type": "string"
+    },
     "RemoteControlDisableParams": {
       "properties": {
         "ephemeral": {
@@ -3358,10 +3398,7 @@
         {
           "properties": {
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "role": {
               "type": "string"
@@ -3401,10 +3438,7 @@
               ]
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -3463,10 +3497,7 @@
               "type": "array"
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -3517,10 +3548,7 @@
               ]
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -3572,11 +3600,12 @@
               ]
             },
             "id": {
-              "description": "Legacy id field retained for compatibility with older payloads.",
-              "type": [
-                "string",
-                "null"
-              ]
+              "allOf": [
+                {
+                  "$ref": "#/definitions/OptionalWireItemId"
+                }
+              ],
+              "description": "Legacy id field retained for compatibility with older payloads."
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -3631,10 +3660,7 @@
               ]
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -3697,10 +3723,7 @@
               "type": "string"
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -3743,10 +3766,7 @@
               ]
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -3800,10 +3820,7 @@
               ]
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "input": {
               "type": "string"
@@ -3856,10 +3873,7 @@
               "type": "string"
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -3908,10 +3922,7 @@
               "type": "string"
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -3966,10 +3977,7 @@
               ]
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -4010,10 +4018,7 @@
               ]
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -4059,10 +4064,7 @@
               "type": "string"
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -4135,10 +4137,7 @@
               ]
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -4766,7 +4765,7 @@
         },
         "limit": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -4805,7 +4804,7 @@
         },
         "limit": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -5160,7 +5159,7 @@
         "limit": {
           "description": "Optional item page size.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -5260,7 +5259,7 @@
         "limit": {
           "description": "Optional page size; defaults to a reasonable server-side value.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -5351,7 +5350,7 @@
         "limit": {
           "description": "Optional page size; defaults to no limit.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -5480,17 +5479,18 @@
         },
         "numChannels": {
           "format": "uint16",
-          "minimum": 0.0,
+          "maximum": 65535,
+          "minimum": 0,
           "type": "integer"
         },
         "sampleRate": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "samplesPerChannel": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -5617,7 +5617,7 @@
         "limit": {
           "description": "Optional turn page size.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -5832,7 +5832,7 @@
         "limit": {
           "description": "Maximum number of sections to return.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -6117,7 +6117,7 @@
         "limit": {
           "description": "Optional turn page size.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"

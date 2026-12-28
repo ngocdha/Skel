@@ -68,7 +68,7 @@
         "max_concurrent_threads_per_session": {
           "description": "Maximum number of spawned agent threads that can be open concurrently per session. When unset, the selected multi-agent backend uses its default.",
           "format": "uint",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         },
         "max_depth": {
@@ -87,7 +87,7 @@
       "type": "string"
     },
     "AltScreenMode": {
-      "description": "Controls whether the TUI uses the terminal's alternate screen buffer.\n\n- `auto` (default): Use the alternate screen unless the SSH terminal needs native scrollback for text selection and copying. - `always`: Always use alternate screen mode. - `never`: Never use alternate screen mode. Runs in inline mode, preserving scrollback.\n\nThe CLI flag `--no-alt-screen` can override this setting at runtime.",
+      "description": "Controls whether the TUI uses the terminal's alternate screen buffer.\n\n- `auto` (default): Use the alternate screen unless the SSH terminal needs   native scrollback for text selection and copying. - `always`: Always use alternate screen mode. - `never`: Never use alternate screen mode. Runs in inline mode, preserving scrollback.\n\nThe CLI flag `--no-alt-screen` can override this setting at runtime.",
       "oneOf": [
         {
           "description": "Use the alternate screen unless the SSH terminal needs native scrollback for text selection and copying.",
@@ -371,8 +371,8 @@
         "model_async_compact_threshold_percent": {
           "description": "Percentage of the model's full context window that starts background compaction. Defaults to 65; valid values are 1–100, including when disabled.",
           "format": "uint8",
-          "maximum": 100.0,
-          "minimum": 1.0,
+          "maximum": 100,
+          "minimum": 1,
           "type": "integer"
         }
       },
@@ -443,7 +443,7 @@
         "conversation_history_max_output_tokens": {
           "description": "Maximum estimated tokens per Guardian history-tool response, before the standard serialization allowance. Defaults to 4,000; stricter parent tool limits still apply.",
           "format": "uint",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         },
         "experimental_conversation_history_prompt": {
@@ -457,7 +457,7 @@
         "timeout_ms": {
           "description": "Overall Guardian review budget in milliseconds, including setup and retries. Defaults to 90,000. Set to 0 to wait without a review deadline; cancellation and independent transport timeouts still apply.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         }
       },
@@ -471,7 +471,7 @@
           "default": [],
           "description": "Arguments passed to the refresh command.",
           "items": {
-            "type": "string"
+            "$ref": "#/definitions/RedactedString"
           },
           "type": "array"
         },
@@ -483,7 +483,7 @@
           "default": 300000,
           "description": "Maximum time to wait for the refresh command to complete.",
           "format": "uint64",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         }
       },
@@ -502,7 +502,7 @@
         "max_body_bytes": {
           "default": 8388608,
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "placeholder_access_key_id": {
@@ -512,7 +512,8 @@
         "port": {
           "default": 443,
           "format": "uint16",
-          "minimum": 0.0,
+          "maximum": 65535,
+          "minimum": 0,
           "type": "integer"
         },
         "region": {
@@ -560,13 +561,14 @@
         "max_body_bytes": {
           "default": 8388608,
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "port": {
           "default": 443,
           "format": "uint16",
-          "minimum": 0.0,
+          "maximum": 65535,
+          "minimum": 0,
           "type": "integer"
         },
         "replacements": {
@@ -672,7 +674,7 @@
         "default_exec_yield_time_ms": {
           "description": "Default yield timeout for code-mode exec calls, in milliseconds.",
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "direct_only_tool_namespaces": {
@@ -699,7 +701,7 @@
         "tool_input_schema_max_bytes": {
           "description": "Maximum UTF-8 bytes per rendered tool input type, with a 16,000-byte minimum and default. For ordinary MCP tools, this is also at least their server's explicitly configured input limit.",
           "format": "uint",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         }
       },
@@ -724,7 +726,7 @@
         "heartbeat_interval_s": {
           "description": "Idle seconds between gRPC stream heartbeats. Zero (the default) disables them.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         }
       },
@@ -1793,7 +1795,7 @@
           "default": [],
           "description": "Arguments passed to the credential export command.",
           "items": {
-            "type": "string"
+            "$ref": "#/definitions/RedactedString"
           },
           "type": "array"
         },
@@ -1805,7 +1807,7 @@
           "default": 30000,
           "description": "Maximum time to wait for the credential export command to complete.",
           "format": "uint64",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         }
       },
@@ -1879,7 +1881,7 @@
         },
         "reminder_interval_seconds": {
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "sleep_tool": {
@@ -2161,11 +2163,14 @@
       ]
     },
     "FilesystemPermissionsToml": {
+      "additionalProperties": {
+        "$ref": "#/definitions/FilesystemPermissionToml"
+      },
       "properties": {
         "glob_scan_max_depth": {
           "description": "Optional maximum depth for expanding unreadable glob patterns on platforms that snapshot glob matches before sandbox startup.",
           "format": "uint",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         }
       },
@@ -2326,7 +2331,8 @@
         },
         "redirect_port": {
           "format": "uint16",
-          "minimum": 0.0,
+          "maximum": 65535,
+          "minimum": 0,
           "type": "integer"
         },
         "resource": {
@@ -2376,7 +2382,7 @@
         "max_goal_token_budget": {
           "description": "Maximum token budget allowed for a goal and default budget for new goals.",
           "format": "uint64",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         }
       },
@@ -2419,18 +2425,18 @@
       "properties": {
         "max_section_entry_tokens": {
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "max_total_section_tokens": {
           "description": "Upper bound for the section's allocation. Omit to use the global request budget as the upper bound.",
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "min_total_section_tokens": {
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "nested_tool_names": {
@@ -2454,7 +2460,7 @@
         "async_classifier_conversation_token_limit": {
           "description": "Soft reset limit for retained async history. Defaults to 100,000 tokens. If a fresh review reaches this limit, projected input may grow up to 20,000 tokens beyond that review's reported usage. Even a limit of 1 can allow reuse. The model's input limit still applies.",
           "format": "uint",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         },
         "async_classifier_mode": {
@@ -2488,25 +2494,25 @@
         },
         "max_action_tokens": {
           "format": "uint",
-          "maximum": 100000.0,
-          "minimum": 100.0,
+          "maximum": 100000,
+          "minimum": 100,
           "type": "integer"
         },
         "max_classifier_instruction_tokens": {
           "format": "uint",
-          "maximum": 100000.0,
-          "minimum": 100.0,
+          "maximum": 100000,
+          "minimum": 100,
           "type": "integer"
         },
         "max_parent_compaction_tokens": {
           "format": "uint",
-          "maximum": 100000.0,
-          "minimum": 100.0,
+          "maximum": 100000,
+          "minimum": 100,
           "type": "integer"
         },
         "max_tool_call_lag": {
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "persist_scores": {
@@ -2582,31 +2588,31 @@
         },
         "max_message_entry_tokens": {
           "format": "uint",
-          "maximum": 100000.0,
-          "minimum": 100.0,
+          "maximum": 100000,
+          "minimum": 100,
           "type": "integer"
         },
         "max_message_transcript_tokens": {
           "format": "uint",
-          "maximum": 100000.0,
-          "minimum": 100.0,
+          "maximum": 100000,
+          "minimum": 100,
           "type": "integer"
         },
         "max_recent_non_user_entries": {
           "format": "uint",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         },
         "max_tool_entry_tokens": {
           "format": "uint",
-          "maximum": 100000.0,
-          "minimum": 100.0,
+          "maximum": 100000,
+          "minimum": 100,
           "type": "integer"
         },
         "max_tool_transcript_tokens": {
           "format": "uint",
-          "maximum": 100000.0,
-          "minimum": 100.0,
+          "maximum": 100000,
+          "minimum": 100,
           "type": "integer"
         },
         "sources": {
@@ -2640,7 +2646,7 @@
         "max_instruction_tokens": {
           "description": "Maximum estimated tokens per custom routing or retrieval prompt. Unset means uncapped. Ignored in project config.",
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "message_board_in_memory": {
@@ -2653,7 +2659,7 @@
         "shadow_board_limit_mib": {
           "description": "Maximum evidence per root shadow board in MiB. Defaults to 32. Ignored in project config.",
           "format": "uint32",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         },
         "shadow_enabled": {
@@ -2671,7 +2677,7 @@
           "properties": {
             "limit": {
               "format": "uint32",
-              "minimum": 1.0,
+              "minimum": 1,
               "type": "integer"
             },
             "mode": {
@@ -2693,7 +2699,7 @@
           "properties": {
             "limit": {
               "format": "uint32",
-              "minimum": 1.0,
+              "minimum": 1,
               "type": "integer"
             },
             "mode": {
@@ -2725,7 +2731,7 @@
         "batch_timeout_ms": {
           "description": "Time budget for routing one batch, in milliseconds. Defaults to 90,000.",
           "format": "uint32",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         },
         "routing_instructions": {
@@ -2753,7 +2759,7 @@
           "default": null,
           "description": "If set, the maximum size of the history file in bytes. The oldest entries are dropped once the file exceeds this limit.",
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "persistence": {
@@ -2800,7 +2806,7 @@
             "additionalContextLimit": {
               "description": "Approximate token threshold for spilling this hook's `additionalContext` to disk. Unset uses 2,500 tokens; `0` disables spilling for this hook. The threshold is evaluated against the original context; a spilled preview also includes recovery metadata.",
               "format": "uint",
-              "minimum": 0.0,
+              "minimum": 0,
               "type": "integer"
             },
             "async": {
@@ -2833,7 +2839,7 @@
             "timeout": {
               "default": null,
               "format": "uint64",
-              "minimum": 0.0,
+              "minimum": 0,
               "type": "integer"
             },
             "type": {
@@ -2854,8 +2860,8 @@
             "additionalContextLimit": {
               "description": "Approximate token threshold for spilling plaintext `additionalContext` to disk. Defaults to 2,500. For MCP hooks, `0` and values above 10,000 trigger a warning and use 10,000. Command hooks can disable spilling with `0` or set a higher threshold. The MCP ceiling mirrors the current default tool-output budget and may change in the future. Encrypted hook output has a separate byte limit.",
               "format": "uint",
-              "maximum": 10000.0,
-              "minimum": 1.0,
+              "maximum": 10000,
+              "minimum": 1,
               "type": "integer"
             },
             "includeWorkspaceRoots": {
@@ -2885,7 +2891,7 @@
             "timeout": {
               "default": null,
               "format": "uint64",
-              "minimum": 0.0,
+              "minimum": 0,
               "type": "integer"
             },
             "tool": {
@@ -3059,14 +3065,18 @@
       },
       "type": "object"
     },
+    "KeybindingSpec": {
+      "description": "Normalized representation of one key event or a two-stroke key chord.\n\nThe parser accepts a small alias set (for example `escape` -> `esc`, `pageup` -> `page-up`) and stores each stroke in its canonical form. Chord strokes are separated by one space, for example `ctrl-x ctrl-s`. Arrays of bindings remain alternatives; their entries do not form a chord together.",
+      "type": "string"
+    },
     "KeybindingsSpec": {
       "anyOf": [
         {
-          "type": "string"
+          "$ref": "#/definitions/KeybindingSpec"
         },
         {
           "items": {
-            "type": "string"
+            "$ref": "#/definitions/KeybindingSpec"
           },
           "type": "array"
         }
@@ -3228,8 +3238,12 @@
           "type": "string"
         },
         "client_secret": {
-          "description": "Provisioned client secret for confidential IdP login and token exchange. Omitted for a public client.",
-          "type": "string"
+          "allOf": [
+            {
+              "$ref": "#/definitions/RedactedString"
+            }
+          ],
+          "description": "Provisioned client secret for confidential IdP login and token exchange. Omitted for a public client."
         },
         "issuer": {
           "description": "Issuer used for enterprise OAuth discovery and identity validation.",
@@ -3261,7 +3275,8 @@
         "callback_port": {
           "description": "Fixed callback port that takes precedence over Codex's global OAuth callback port.",
           "format": "uint16",
-          "minimum": 0.0,
+          "maximum": 65535,
+          "minimum": 0,
           "type": "integer"
         },
         "callback_url": {
@@ -3273,8 +3288,12 @@
           "type": "string"
         },
         "client_secret": {
-          "description": "OAuth client secret used for token exchange with a pre-registered client.",
-          "type": "string"
+          "allOf": [
+            {
+              "$ref": "#/definitions/RedactedString"
+            }
+          ],
+          "description": "OAuth client secret used for token exchange with a pre-registered client."
         },
         "token_endpoint_auth_method": {
           "allOf": [
@@ -3302,7 +3321,7 @@
         "output_token_limit": {
           "description": "Token budget for this tool's output, before the standard 20% serialization allowance.",
           "format": "uint",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         }
       },
@@ -3362,8 +3381,8 @@
         "max_raw_memories_for_consolidation": {
           "description": "Maximum number of recent raw memories retained for global consolidation.",
           "format": "uint",
-          "maximum": 4096.0,
-          "minimum": 1.0,
+          "maximum": 4096,
+          "minimum": 1,
           "type": "integer"
         },
         "max_rollout_age_days": {
@@ -3374,8 +3393,8 @@
         "max_rollouts_per_startup": {
           "description": "Maximum number of rollout candidates processed per pass.",
           "format": "uint",
-          "maximum": 128.0,
-          "minimum": 1.0,
+          "maximum": 128,
+          "minimum": 1,
           "type": "integer"
         },
         "max_unused_days": {
@@ -3386,8 +3405,8 @@
         "min_rate_limit_remaining_percent": {
           "description": "Minimum remaining percentage required in Codex rate-limit windows before memory startup runs.",
           "format": "int64",
-          "maximum": 100.0,
-          "minimum": 0.0,
+          "maximum": 100,
+          "minimum": 0,
           "type": "integer"
         },
         "min_rollout_idle_hours": {
@@ -3421,13 +3440,15 @@
       "anyOf": [
         {
           "format": "uint16",
-          "minimum": 1.0,
+          "maximum": 65535,
+          "minimum": 1,
           "type": "integer"
         },
         {
           "items": {
             "format": "uint16",
-            "minimum": 1.0,
+            "maximum": 65535,
+            "minimum": 1,
             "type": "integer"
           },
           "type": "array"
@@ -3438,7 +3459,7 @@
     "ModelAvailabilityNuxConfig": {
       "additionalProperties": {
         "format": "uint32",
-        "minimum": 0.0,
+        "minimum": 0,
         "type": "integer"
       },
       "type": "object"
@@ -3451,7 +3472,7 @@
           "default": [],
           "description": "Command arguments.",
           "items": {
-            "type": "string"
+            "$ref": "#/definitions/RedactedString"
           },
           "type": "array"
         },
@@ -3471,14 +3492,14 @@
           "default": 300000,
           "description": "Maximum age for the cached token before rerunning the command. Set to `0` to disable proactive refresh and only rerun after a 401 retry path.",
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "timeout_ms": {
           "default": 5000,
           "description": "Maximum time to wait for the token command to exit successfully.",
           "format": "uint64",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         }
       },
@@ -3597,8 +3618,12 @@
           "type": "string"
         },
         "experimental_bearer_token": {
-          "description": "Value to use with `Authorization: Bearer <token>` header. Use of this config is discouraged in favor of `env_key` for security reasons, but this may be necessary when using this programmatically.",
-          "type": "string"
+          "allOf": [
+            {
+              "$ref": "#/definitions/RedactedString"
+            }
+          ],
+          "description": "Value to use with `Authorization: Bearer <token>` header. Use of this config is discouraged in favor of `env_key` for security reasons, but this may be necessary when using this programmatically."
         },
         "gateway_oauth": {
           "allOf": [
@@ -3610,7 +3635,7 @@
         },
         "http_headers": {
           "additionalProperties": {
-            "type": "string"
+            "$ref": "#/definitions/RedactedString"
           },
           "description": "Additional HTTP headers to include in requests to this provider where the (key, value) pairs are the header name and value.",
           "type": "object"
@@ -3620,8 +3645,12 @@
           "type": "string"
         },
         "model_catalog_url": {
-          "description": "Optional full URL for a Codex-native model catalog. When unset, OpenAI discovery uses the Codex backend unless `base_url` overrides the inference endpoint. The endpoint must serve the Codex catalog format, not the public `/v1/models` API.\n\nFor built-in OpenAI, set this under `[model_providers.openai]`; other non-default provider overrides are rejected. The URL must use HTTPS and an allowed ChatGPT host. Other hosts require a custom provider. Inference still uses `openai_base_url`.\n\nCatalog requests use the provider's credentials, including an API key or ChatGPT access token. Only configure an endpoint you trust with those credentials. Setting this URL does not grant catalog access or guarantee that the endpoint accepts a regional API key. Existing discovery gates and entitlement checks apply.",
-          "type": "string"
+          "allOf": [
+            {
+              "$ref": "#/definitions/RedactedString"
+            }
+          ],
+          "description": "Optional full URL for a Codex-native model catalog. When unset, OpenAI discovery uses the Codex backend unless `base_url` overrides the inference endpoint. The endpoint must serve the Codex catalog format, not the public `/v1/models` API.\n\nFor built-in OpenAI, set this under `[model_providers.openai]`; other non-default provider overrides are rejected. The URL must use HTTPS and an allowed ChatGPT host. Other hosts require a custom provider. Inference still uses `openai_base_url`.\n\nCatalog requests use the provider's credentials, including an API key or ChatGPT access token. Only configure an endpoint you trust with those credentials. Setting this URL does not grant catalog access or guarantee that the endpoint accepts a regional API key. Existing discovery gates and entitlement checks apply."
         },
         "name": {
           "default": "",
@@ -3634,7 +3663,7 @@
         },
         "query_params": {
           "additionalProperties": {
-            "type": "string"
+            "$ref": "#/definitions/RedactedString"
           },
           "description": "Optional query parameters to append to the base URL.",
           "type": "object"
@@ -3642,7 +3671,7 @@
         "request_max_retries": {
           "description": "Maximum number of times to retry a failed HTTP request to this provider.",
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "requires_openai_auth": {
@@ -3653,13 +3682,13 @@
         "stream_idle_timeout_ms": {
           "description": "Idle timeout (in milliseconds) to wait for activity on a streaming response before treating the connection as lost.",
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "stream_max_retries": {
           "description": "Number of times to retry reconnecting a dropped streaming response before failing.",
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "supports_standalone_web_search": {
@@ -3673,13 +3702,17 @@
           "type": "boolean"
         },
         "usage_url": {
-          "description": "Full URL of the provider's current-user spend endpoint (typically /v1/usage/me). Only configure a trusted endpoint. Reads use the provider's credentials. When omitted, account/rateLimits/read keeps its existing account backend.",
-          "type": "string"
+          "allOf": [
+            {
+              "$ref": "#/definitions/RedactedString"
+            }
+          ],
+          "description": "Full URL of the provider's current-user spend endpoint (typically /v1/usage/me). Only configure a trusted endpoint. Reads use the provider's credentials. When omitted, account/rateLimits/read keeps its existing account backend."
         },
         "websocket_connect_timeout_ms": {
           "description": "Maximum time (in milliseconds) to wait for a websocket connection attempt before treating it as failed.",
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "wire_api": {
@@ -3699,8 +3732,8 @@
       "properties": {
         "default_wait_timeout_ms": {
           "format": "int64",
-          "maximum": 3600000.0,
-          "minimum": 0.0,
+          "maximum": 3600000,
+          "minimum": 0,
           "type": "integer"
         },
         "disable_direct_message": {
@@ -3735,13 +3768,13 @@
         },
         "max_concurrent_threads_per_session": {
           "format": "uint",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         },
         "max_wait_timeout_ms": {
           "format": "int64",
-          "maximum": 3600000.0,
-          "minimum": 0.0,
+          "maximum": 3600000,
+          "minimum": 0,
           "type": "integer"
         },
         "message_board_in_memory": {
@@ -3758,8 +3791,8 @@
         },
         "min_wait_timeout_ms": {
           "format": "int64",
-          "maximum": 3600000.0,
-          "minimum": 0.0,
+          "maximum": 3600000,
+          "minimum": 0,
           "type": "integer"
         },
         "multi_agent_mode_hint_text": {
@@ -3810,6 +3843,9 @@
       "type": "string"
     },
     "NetworkDomainPermissionsToml": {
+      "additionalProperties": {
+        "$ref": "#/definitions/NetworkDomainPermissionToml"
+      },
       "type": "object"
     },
     "NetworkMitmActionToml": {
@@ -3887,7 +3923,8 @@
           "default": [],
           "items": {
             "format": "uint16",
-            "minimum": 0.0,
+            "maximum": 65535,
+            "minimum": 0,
             "type": "integer"
           },
           "type": "array"
@@ -3962,8 +3999,8 @@
         "version": {
           "description": "Set to 2 when using origin-scoped hooks or credential substitution.",
           "format": "uint8",
-          "maximum": 2.0,
-          "minimum": 2.0,
+          "maximum": 2,
+          "minimum": 2,
           "type": "integer"
         }
       },
@@ -4117,6 +4154,9 @@
       "type": "string"
     },
     "NetworkUnixSocketPermissionsToml": {
+      "additionalProperties": {
+        "$ref": "#/definitions/NetworkUnixSocketPermissionToml"
+      },
       "type": "object"
     },
     "NonPrefixedMcpToolNamesConfigToml": {
@@ -4347,7 +4387,7 @@
         "headers_helper_refresh_interval_ms": {
           "description": "Interval between helper executions in milliseconds. Defaults to 29 minutes.",
           "format": "uint64",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         },
         "log_agent_responses": {
@@ -4563,6 +4603,9 @@
       "type": "object"
     },
     "PermissionsToml": {
+      "additionalProperties": {
+        "$ref": "#/definitions/PermissionProfileToml"
+      },
       "type": "object"
     },
     "Personality": {
@@ -4898,7 +4941,7 @@
         "startup_timeout_ms": {
           "default": null,
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "startup_timeout_sec": {
@@ -4914,7 +4957,7 @@
           "default": null,
           "description": "UTF-8 byte threshold for compacting each ordinary MCP tool input schema. Defaults to 5,000 bytes. Code Mode also uses an explicitly configured limit when rendering each tool's input type. Larger limits preserve more parameter descriptions.",
           "format": "uint",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         },
         "tool_timeout_sec": {
@@ -5017,6 +5060,10 @@
         }
       ]
     },
+    "RedactedString": {
+      "description": "A string whose `Debug` output is redacted.",
+      "type": "string"
+    },
     "RemoteCompactionSupport": {
       "description": "Remote context-compaction protocols supported by a model provider.",
       "oneOf": [
@@ -5041,8 +5088,12 @@
       "description": "Connection settings for a remote message board.",
       "properties": {
         "bearer_token": {
-          "description": "Board credential supplied directly by a runtime config override.",
-          "type": "string"
+          "allOf": [
+            {
+              "$ref": "#/definitions/RedactedString"
+            }
+          ],
+          "description": "Board credential supplied directly by a runtime config override."
         },
         "bearer_token_env_var": {
           "description": "Read the credential from this environment variable instead of bearer_token.",
@@ -5089,8 +5140,8 @@
         "temperature": {
           "description": "Sampling temperature for Responses. Omit to use the server default.",
           "format": "double",
-          "maximum": 2.0,
-          "minimum": 0.0,
+          "maximum": 2,
+          "minimum": 0,
           "type": "number"
         }
       },
@@ -5160,7 +5211,7 @@
         "limit_tokens": {
           "description": "Positive whole-token allowance. Set either limit_tokens or limit_budget.",
           "format": "int64",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         },
         "prefill_token_weight": {
@@ -5195,13 +5246,13 @@
         "max_bytes": {
           "description": "Maximum bytes for the manifest, event log, and compressed payload shards. Defaults to 256 MiB.",
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "max_payload_bytes": {
           "description": "Maximum uncompressed bytes retained per new body or separated value. Defaults to 64 MiB.",
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         }
       },
@@ -5398,19 +5449,19 @@
         "cached_input": {
           "description": "Input tokens that the server had cached. Defaults to the price of input.",
           "format": "double",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "number"
         },
         "input": {
           "description": "Input tokens.",
           "format": "double",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "number"
         },
         "output": {
           "description": "Output tokens, the model's reasoning included.",
           "format": "double",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "number"
         }
       },
@@ -5474,25 +5525,25 @@
         "earlier_messages": {
           "description": "Messages of a resumed session that are shown again. Defaults to 12.",
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "max_requests": {
           "description": "The most requests a run may send to the model. `--max-requests` takes its place.",
           "format": "uint64",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         },
         "max_spend": {
           "description": "The most a session may spend in US dollars at `price`, earlier runs of it included. `--max-spend` takes its place.",
           "format": "double",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "number"
         },
         "max_tokens": {
           "description": "The most tokens a session may use, input and output together, earlier runs of it included. `--max-tokens` takes its place.",
           "format": "uint64",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         },
         "price": {
@@ -5574,7 +5625,7 @@
         "max_context_tokens": {
           "description": "Maximum tokens used by the available-skills catalog. Defaults to 2% of the model context window and is capped at 10,000 tokens when set.",
           "format": "uint",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         }
       },
@@ -5663,7 +5714,7 @@
         "auto_compact_fallback_buffer_tokens": {
           "description": "Additional tokens available after the compaction threshold for fallback note-taking.",
           "format": "int64",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         },
         "auto_compact_fallback_prompt": {
@@ -5692,7 +5743,7 @@
         "reminder_threshold_tokens": {
           "description": "Number of tokens remaining before auto-compaction when the wrap-up reminder is emitted.",
           "format": "int64",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": "integer"
         },
         "use_history_notes_extension": {
@@ -5749,7 +5800,7 @@
           "default": 2048,
           "description": "Maximum UTF-8 bytes before the truncation notice. Defaults to 2048.",
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         }
       },
@@ -5881,7 +5932,7 @@
             }
           ],
           "default": "auto",
-          "description": "Controls whether the TUI uses the terminal's alternate screen buffer.\n\n- `auto` (default): Use the alternate screen unless the SSH terminal needs native scrollback for text selection and copying. - `always`: Always use alternate screen. - `never`: Never use alternate screen (inline mode only, preserves scrollback)."
+          "description": "Controls whether the TUI uses the terminal's alternate screen buffer.\n\n- `auto` (default): Use the alternate screen unless the SSH terminal needs   native scrollback for text selection and copying. - `always`: Always use alternate screen. - `never`: Never use alternate screen (inline mode only, preserves scrollback)."
         },
         "animations": {
           "default": true,
@@ -6184,8 +6235,8 @@
           "default": null,
           "description": "Maximum width of the conversation and prompt box, in terminal columns. Unset uses the available width. Raw inline scrollback keeps native terminal wrapping.",
           "format": "uint16",
-          "maximum": 65535.0,
-          "minimum": 20.0,
+          "maximum": 65535,
+          "minimum": 20,
           "type": "integer"
         },
         "model_availability_nux": {
@@ -6322,8 +6373,8 @@
           "default": null,
           "description": "Preferred docked sidebar width as a percentage of the terminal. Defaults to one third.",
           "format": "uint8",
-          "maximum": 99.0,
-          "minimum": 1.0,
+          "maximum": 99,
+          "minimum": 1,
           "type": "integer"
         },
         "status_line": {
@@ -6351,7 +6402,7 @@
           "default": null,
           "description": "Trim terminal resize-reflow replay to the most recent rendered terminal rows when the transcript exceeds this cap. Omit to use Codex's terminal-specific default. Set to `0` to keep all rendered rows.",
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "terminal_title": {
@@ -8472,6 +8523,9 @@
       ]
     },
     "WorkspaceRootsToml": {
+      "additionalProperties": {
+        "type": "boolean"
+      },
       "type": "object"
     }
   },
@@ -8551,7 +8605,7 @@
     "background_terminal_max_timeout": {
       "description": "Maximum poll window for background terminal output (`write_stdin`), in milliseconds. Default: `300000` (5 minutes).",
       "format": "uint64",
-      "minimum": 0.0,
+      "minimum": 0,
       "type": "integer"
     },
     "browser_use": {
@@ -9611,7 +9665,8 @@
     "mcp_oauth_callback_port": {
       "description": "Optional fixed port for the local HTTP callback server used during MCP OAuth login. When unset, Codex will bind to an ephemeral port chosen by the OS.",
       "format": "uint16",
-      "minimum": 0.0,
+      "maximum": 65535,
+      "minimum": 0,
       "type": "integer"
     },
     "mcp_oauth_callback_url": {
@@ -9625,12 +9680,12 @@
         }
       ],
       "default": null,
-      "description": "Local MCP OAuth credential storage policy. keyring: Use an OS-specific keyring service. https://github.com/openai/codex/blob/main/codex-rs/rmcp-client/src/oauth.rs#L2 file: Use a file in the Codex home directory. auto (default): Use the OS-specific keyring service if available, otherwise use a file. disabled: Skip local credential reads, writes, deletes, and OAuth login."
+      "description": "Local MCP OAuth credential storage policy. keyring: Use an OS-specific keyring service.          https://github.com/openai/codex/blob/main/codex-rs/rmcp-client/src/oauth.rs#L2 file: Use a file in the Codex home directory. auto (default): Use the OS-specific keyring service if available, otherwise use a file. disabled: Skip local credential reads, writes, deletes, and OAuth login."
     },
     "mcp_optional_startup_grace_ms": {
       "description": "Milliseconds to wait for optional MCP servers while building the initial tool catalog.\n\nDefaults to 1000. Set to 0 to disable the shared grace and wait for each server's configured `startup_timeout_sec` instead.",
       "format": "uint64",
-      "minimum": 0.0,
+      "minimum": 0,
       "type": "integer"
     },
     "mcp_servers": {
@@ -9690,8 +9745,8 @@
     "model_post_turn_compact_threshold_percent": {
       "description": "Percentage of the usable context window that triggers compaction after a final response. Existing auto-compaction limits still apply. Omitted or zero disables turn-end compaction; valid values are 0–100.",
       "format": "uint8",
-      "maximum": 100.0,
-      "minimum": 0.0,
+      "maximum": 100,
+      "minimum": 0,
       "type": "integer"
     },
     "model_provider": {
@@ -9813,7 +9868,7 @@
       "default": 32768,
       "description": "Maximum total bytes of project instruction content across all selected environments.",
       "format": "uint",
-      "minimum": 0.0,
+      "minimum": 0,
       "type": "integer"
     },
     "project_root_markers": {
@@ -9937,13 +9992,13 @@
     "thread_unload_delay_secs": {
       "description": "Seconds app-server waits to unload an idle thread after its last subscriber leaves. Automatic progress subscriptions alone do not keep a reloadable child loaded once its owner leaves. The delay restarts when the last observer leaves. Unloading releases the thread's MCP connections. State held only by an MCP server can be lost when its last connection closes. Defaults to 60 seconds. Zero unloads immediately. Resolved per thread at load time.",
       "format": "uint64",
-      "minimum": 0.0,
+      "minimum": 0,
       "type": "integer"
     },
     "tool_output_token_limit": {
       "description": "Token budget applied when storing tool/function outputs in the context manager.",
       "format": "uint",
-      "minimum": 0.0,
+      "minimum": 0,
       "type": "integer"
     },
     "tool_suggest": {
