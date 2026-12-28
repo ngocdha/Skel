@@ -224,14 +224,32 @@ Earlier unmarked calls and `--ephemeral` sessions lack this protection.
 
 On resume, Skel checks the original rollout under the writer lock, including
 records before the latest compaction. This adds a full scan on restart.
-Completed call/result pairs replay through normal history. If a result is
-missing, Skel stops before inference, even for a read-only call. The message
-names the first calls that have no result and, for a patch, its files. Inspect
-the working tree, running processes and any external effects of the command.
-Resolve uncertain changes before starting a fresh thread. There is no
-in-place reconciliation command yet. A shell command can have effects
-outside the checkout, and a recorded result cannot prevent a later model
-step from independently requesting the same action.
+Completed call/result pairs replay through normal history.
+
+**After a crash the session goes on, and Skel runs nothing twice.** If a result is
+missing, the resume records one in its place:
+
+- **Outcome unknown**, for a command or a patch that may have run in whole, in part or
+  not at all. The model is told so, and to look before it repeats anything.
+- **Not finished**, for a call that never began or could change nothing, as a `read`.
+  The model may send it again.
+
+**You are asked first if a command or a patch was cut off**, in the terminal, in the
+window and at the plain prompt. The question names it. Look at the working tree, at what
+still runs and at anything the command changes elsewhere, then say yes. Until then the
+model gets no request, and what you type waits. Words in place of a yes go to the model
+first. After a no the session stays as it is and asks again the next time.
+
+An unattended resume has nobody to ask, so it ends with exit code 2 and changes nothing.
+Once you looked, add the option:
+
+```sh
+skel resume --profile NAME --confirm-cut-off THREAD_ID "Go on."
+```
+
+A shell command can have effects outside the checkout, and a recorded result cannot
+keep a later model step from asking for the same action. A damaged record, which a crash
+does not leave, still ends the resume.
 
 On Linux `apply_patch` replaces a file as a whole. It writes the new text to a
 temporary file beside the file, syncs it, gives it the file's name and syncs the

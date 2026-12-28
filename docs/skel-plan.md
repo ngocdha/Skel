@@ -130,6 +130,21 @@ interface does not show, and built the same day.
 - **`skel sessions` gets built.** It was left for later in
   [Phase 7.5](#stage-a-six-small-features).
 
+### Go on after a crash
+
+**Decided on 28 December 2026.** A session whose last call lost its result was refused
+for good, and its work with it. Now the resume records the missing result, as Pi's durable
+harness does, and the session goes on.
+
+- **Nothing runs twice.** Of the calls that can change something only the first without a
+  result can have run, because each result is on disk before the next one begins. It is
+  recorded as unknown, and the others as not finished. The
+  [model of the journal](#stage-b-model-managed-context) checks this at every crash point.
+- **The person is asked first** if a command or a patch was cut off, by the question that
+  approvals use. A script needs an option for it.
+- **Not taken from Pi:** it runs a call again whose tool is marked as safe. Skel leaves
+  that to the model, which may ask for it again.
+
 ### Desktop window
 
 **Approved on 26 December 2026**, for Linux first. Two programs: `skel-desktop` draws
