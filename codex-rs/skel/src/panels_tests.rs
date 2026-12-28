@@ -112,7 +112,7 @@ fn a_panel_is_loaded_only_after_a_yes_and_from_then_on() {
     assert!(ask.of_extension() && notes.is_empty());
     assert_eq!(
         ask.facts[0].1,
-        "draw a panel in the desktop window\nsee what the session used, and its limits"
+        "see what the session used, and its limits\ndraw a panel in the desktop window"
     );
     // What the session uses meanwhile is nothing for a panel that is not there.
     assert_eq!(lock(&panels).used(usage(20)), []);

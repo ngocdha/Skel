@@ -71,7 +71,7 @@ impl Kind {
 }
 
 /// What an extension may do beyond what its kind does. There is one only where something enforces
-/// it, and [`Right::offered`] says for which kind. A person reads what the `Display` of each says.
+/// it, and [`Right::offered`] says for which kind. What a person reads of each is in `question.rs`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Right {
     /// For a panel: the tokens, requests and money that the session of its window used, and its

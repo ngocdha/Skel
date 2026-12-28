@@ -123,7 +123,7 @@ pub(crate) fn body(ask: &Ask, cwd: &Path, width: usize) -> Vec<Line> {
 
 /// All of `ask` in rows without colour, for a person at a terminal without the interface. What comes
 /// first elsewhere comes last here, right above the question, where it is not scrolled away: the
-/// facts after the changes, and the first of each at the end.
+/// facts after the changes, and the first of each and the first line of each fact at the end.
 pub fn plainly(ask: &Ask) -> String {
     // Some terminals say that they have no columns.
     let size = crossterm::terminal::size().ok().filter(|size| size.0 > 0);
@@ -133,6 +133,10 @@ pub fn plainly(ask: &Ask) -> String {
 fn plainly_at(ask: &Ask, width: usize) -> String {
     let mut ask = ask.clone();
     ask.facts.reverse();
+    for (_, value) in &mut ask.facts {
+        let lines: Vec<_> = value.lines().rev().collect();
+        *value = lines.join("\n");
+    }
     if let Subject::Changes(changes) | Subject::Extension { changes, .. } = &mut ask.subject {
         changes.reverse();
     }
@@ -581,7 +585,10 @@ mod tests {
             title: "Load the skill a?".into(),
             subject: Subject::Facts,
             facts: vec![
-                ("allows".into(), format!("run x{}pay", " ".repeat(40))),
+                (
+                    "allows".into(),
+                    format!("run x{}pay\nshow a tool", " ".repeat(40)),
+                ),
                 ("folder".into(), "/h\u{1b}[2J".into()),
             ],
             lasting: None,
@@ -589,7 +596,9 @@ mod tests {
         let text = plainly_at(&ask, 30);
         let rows: Vec<&str> = text.lines().collect();
         assert_eq!(rows[0], "  folder  /h\\u{1b}[2J");
-        assert_eq!(rows[1].trim_end(), "  allows  run x", "{text}");
+        // The first line of a fact is the last too: it matters most.
+        assert_eq!(rows[1], "  allows  show a tool", "{text}");
+        assert_eq!(rows[2].trim_end(), "          run x", "{text}");
         // What wraps cannot begin where Skel's own rows do.
         let pay = rows.iter().find(|row| row.contains("pay"));
         assert!(

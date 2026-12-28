@@ -384,7 +384,7 @@ def panels(start):
     e.open()
     ask = e.until("ask")
     require(ask["title"] == "Load the panel usage?", ask)
-    require(["allows", "draw a panel in the desktop window\nsee what the session used, and its limits"]
+    require(["allows", "see what the session used, and its limits\ndraw a panel in the desktop window"]
             in ask["facts"], ask["facts"])
     shown = {own["path"]: own["edit"] for own in ask["subject"]["extension"]["changes"]}
     require(shown["panel.js"] == {"added": script} and len(shown) == 2, shown)

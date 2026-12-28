@@ -8,6 +8,7 @@
 //! has a line of its own.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -70,34 +71,91 @@ impl Kind {
     }
 }
 
-/// What a person reads before they allow it. Its meaning is at each [`Right`].
-impl std::fmt::Display for Right {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Session => f.write_str("see what the session used, and its limits"),
-            Self::Run(words) => write!(
-                f,
-                "start \"{}\" in the sandbox, where it can read and write what a command of the \
-                 session can, without the network",
-                words.join(" ")
+/// What `own` allow, as a person reads it before they say yes: what can do the most harm first, and all
+/// tools together, as there can be many. `all` are the rights that the extension has then. The meaning
+/// is at each [`Right`].
+fn allowed<'a>(
+    own: impl IntoIterator<Item = &'a Right>,
+    all: &BTreeSet<Right>,
+) -> Vec<(Harm, String)> {
+    let unsandboxed = all.contains(&Right::Unsandboxed);
+    let (mut rows, mut variables, mut tools) = (vec![], vec![], vec![]);
+    for right in own {
+        rows.push(match right {
+            Right::Unsandboxed => (
+                Harm::Most,
+                "start as you and outside the sandbox. From then on it can do whatever you can: read \
+                 and change your files and keys, approve extensions, use the network"
+                    .to_string(),
             ),
-            Self::Network => f.write_str(
-                "use the network from there, so it can send anything that it reads to any host",
+            Right::Network if unsandboxed => (Harm::Much, "use the network".to_string()),
+            Right::Network => (
+                Harm::Much,
+                "use the network, so it can send anything that it reads to any host".to_string(),
             ),
-            Self::Unsandboxed => f.write_str(
-                "start as you and outside the sandbox instead. From then on it can do whatever you \
-                 can: read and change your files and keys, approve extensions, use the network",
-            ),
-            Self::Variable(name) => {
-                write!(f, "get the value of the environment variable {name}")
+            Right::Run(words) => {
+                let place = match (unsandboxed, all.contains(&Right::Network)) {
+                    (true, _) => "",
+                    (_, true) => {
+                        " in the sandbox, where it can read and write what a command of the session can"
+                    }
+                    _ => {
+                        " in the sandbox, where it can read and write what a command of the session \
+                         can, without the network"
+                    }
+                };
+                (
+                    Harm::Some,
+                    format!("start \"{}\"{place}", words.join(" ")),
+                )
             }
-            Self::Tool(name) => write!(
-                f,
-                "offer the model its tool {name}, and ask you before each call that you did not \
-                 allow already"
-            ),
-        }
+            Right::Session => {
+                let sees = "see what the session used, and its limits";
+                (Harm::Some, sees.to_string())
+            }
+            Right::Variable(name) => {
+                variables.push(name.as_str());
+                continue;
+            }
+            Right::Tool(name) => {
+                tools.push(name.as_str());
+                continue;
+            }
+        });
     }
+    let some = |names: &[&str]| if names.len() == 1 { "" } else { "s" };
+    if !variables.is_empty() {
+        let (s, names) = (some(&variables), variables.join(", "));
+        let text = format!("get the value{s} of the environment variable{s} {names}");
+        rows.push((Harm::Some, text));
+    }
+    if !tools.is_empty() {
+        let (s, names) = (some(&tools), tools.join(", "));
+        let text = format!(
+            "offer the model its tool{s} {names}, and ask you before each call that you did not \
+             allow already"
+        );
+        rows.push((Harm::Least, text));
+    }
+    rows
+}
+
+/// What can happen after a yes, the worst first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Harm {
+    Most,
+    Much,
+    /// What the person has not seen.
+    Unseen,
+    Some,
+    Least,
+}
+
+/// The rows of a fact, the worst first.
+fn in_order(mut rows: Vec<(Harm, String)>) -> String {
+    rows.sort_by_key(|(harm, _)| *harm);
+    let rows: Vec<_> = rows.into_iter().map(|(_, text)| text).collect();
+    rows.join("\n")
 }
 
 /// The digest that an [`Ask`] of [`Extensions::ask`](super::Extensions::ask) shows. A yes goes back
@@ -693,7 +751,6 @@ impl Proposal {
     /// What it may do, the new first. An interface sets off a fact called `allows` or `also
     /// allows`, and does not have Enter say yes to it. To load what was not shown is among it.
     fn allowed(&self, unshown: usize) -> Vec<(String, String)> {
-        let lines = |rights: Vec<String>| rights.join("\n");
         let now = self.extension.rights();
         let unseen = match unshown {
             0 => None,
@@ -702,30 +759,28 @@ impl Proposal {
                 "be loaded with {more} files that you have not seen"
             )),
         };
+        let unseen = unseen.map(|text| (Harm::Unseen, text));
         let Some(before) = &self.before else {
-            let own = self.extension.kind().does().to_string();
-            let rights = now.iter().map(Right::to_string);
-            let all = std::iter::once(own).chain(rights).chain(unseen).collect();
-            return vec![("allows".into(), lines(all))];
+            let mut rows = allowed(now, now);
+            rows.extend(unseen);
+            rows.push((Harm::Least, self.extension.kind().does().to_string()));
+            return vec![("allows".into(), in_order(rows))];
         };
         let before = before.rights();
-        let listed = |rights: Vec<&Right>| lines(rights.iter().map(ToString::to_string).collect());
-        let lost: Vec<_> = before.difference(now).collect();
-        let kept: Vec<_> = now.intersection(before).collect();
-        let gained = now.difference(before).map(Right::to_string);
-        let gained: Vec<_> = gained.chain(unseen).collect();
-        let mut facts = vec![(
-            "also allows".to_string(),
-            match gained.is_empty() {
-                true => "nothing that it could not do before".to_string(),
-                false => lines(gained),
-            },
-        )];
-        if !lost.is_empty() {
-            facts.push(("no longer".into(), listed(lost)));
+        let mut gained = allowed(now.difference(before), now);
+        gained.extend(unseen);
+        if gained.is_empty() {
+            let nothing = "nothing that it could not do before";
+            gained.push((Harm::Least, nothing.to_string()));
         }
-        if !kept.is_empty() {
-            facts.push(("still allows".into(), listed(kept)));
+        let mut facts = vec![("also allows".to_string(), in_order(gained))];
+        for (name, rows) in [
+            ("no longer", allowed(before.difference(now), before)),
+            ("still allows", allowed(now.intersection(before), now)),
+        ] {
+            if !rows.is_empty() {
+                facts.push((name.into(), in_order(rows)));
+            }
         }
         facts
     }

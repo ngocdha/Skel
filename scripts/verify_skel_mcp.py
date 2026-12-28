@@ -140,6 +140,11 @@ def wraps(words):
     return re.compile(r"\s+".join(map(re.escape, words.split())))
 
 
+def flat(shown):
+    """The words on a terminal without the interface, without the ends of its rows."""
+    return " ".join(shown.replace("↪", " ").split())
+
+
 def settle(session, words, timeout=20):
     """Waits for a question with `words`, until its answer counts."""
     session.until(words, timeout=timeout)
@@ -229,8 +234,9 @@ def answers(start):
     """Every call asks, with all that is sent. A yes is for once, or for that tool alone."""
     fake = Server(start, tools=("echo", "write", "gone"))
     shown = fake.approve()
-    require(wraps("offer the model its tool write, and ask you before each call").search(shown), shown)
-    require("in the sandbox" in shown and "without the network" in shown, shown[-900:])
+    text = flat(shown)
+    require("offer the model its tools echo, gone, write, and ask you before each call" in text, text)
+    require("in the sandbox" in text and "without the network" in text, text[-900:])
     target = fake.work / "wrote.txt"
     write = {"path": str(target), "text": "mine"}
     session = start(
@@ -468,7 +474,9 @@ def killed(start):
     wait = {"path": str(began), "seconds": 60}
     fake = Server(start, words=("stay",), tools=("wait",))
     bare = Server(start, "bare", words=("stay",), tools=("wait",), may=("unsandboxed",))
-    require("outside the sandbox instead" in bare.approve(), "it did not say that it leaves")
+    shown = bare.approve().split("Type yes")[0]
+    # What matters most is right above the answer.
+    require(any("outside the sandbox" in row for row in shown.splitlines()[-8:]), shown[-900:])
     fake.approve()
     for server in (fake, bare):
         began.unlink(missing_ok=True)
