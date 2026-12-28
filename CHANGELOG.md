@@ -10,6 +10,12 @@
   goes on. The window protocol is now 4, so `skel` and `skel-desktop` have to be of the same build.
   A question about an extension offers "Yes, until it changes" and "No, not now", in the terminal
   interface too. It can wait: a turn goes on beside it, and what the turn asks comes first.
+- **On macOS the `read` tool could show your keys.** Sandboxed commands and `read` are kept from `.env`,
+  logins and earlier sessions in the Skel home. macOS has further names for every file, such as
+  `/System/Volumes/Data` before the usual one or its number under `/.vol`, and `read` took those. **What
+  it read went to the model's provider.** Now Skel looks at where the file is that it opened, as it
+  did on Linux, so a link that changes at that moment is no way either. Commands were never let
+  through. Edits to code from Codex: `exec-server`'s `local_file_system.rs`.
 - **The desktop window starts no other program in the place of its own.** It starts `skel` for each
   session, outside the sandbox, and a command that could write the folder of `skel` could put another
   file there. One that changed since the window began is now refused, so **restart the window after an
