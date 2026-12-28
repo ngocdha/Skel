@@ -644,6 +644,13 @@ fn read_own(path: &Path, most: u64, mode: u32) -> anyhow::Result<Vec<u8>> {
     let file = bundle::open(path)?;
     let own = file.metadata()?;
     ensure!(own.is_file(), "not a file");
+    // By another name, a hard link, a command could rewrite the record or the copy to approve something
+    // else. The extension's own files are checked the same way in `bundle`.
+    #[cfg(unix)]
+    ensure!(
+        std::os::unix::fs::MetadataExt::nlink(&own) == 1,
+        "a hard link: it has another name elsewhere. Give it a name of its own"
+    );
     only_ours(&own, Some(mode))?;
     let mut bytes = vec![];
     file.take(most + 1).read_to_end(&mut bytes)?;
