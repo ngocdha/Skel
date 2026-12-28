@@ -135,6 +135,10 @@ pub struct LinuxSandboxCommand {
     #[arg(long, hide = true)]
     allow_unix_sockets: bool,
 
+    /// Skel only: refuse a writable root that a command could have led elsewhere with a link.
+    #[arg(long, hide = true)]
+    steady_roots: bool,
+
     /// Internal: apply seccomp and `no_new_privs` in the already-sandboxed
     /// process, then exec the user command.
     ///
@@ -264,6 +268,7 @@ pub fn run_main() -> ! {
         expected_helper_mounts,
         use_legacy_landlock,
         allow_unix_sockets,
+        steady_roots,
         apply_seccomp_then_exec,
         launcher_statm_fds,
         command_status_fd,
@@ -589,6 +594,7 @@ pub fn run_main() -> ! {
             register_targets: true,
             expected_helper_mounts: expected_helper_mounts.as_deref(),
             require_command_cwd: expected_cwd_identity.is_some(),
+            steady_roots,
             implicit_tmpdir_root: implicit_tmpdir_root.as_deref(),
             mount_proc: !no_proc && !inherit_pid_namespace,
             inherit_pid_namespace,
