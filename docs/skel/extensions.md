@@ -2,9 +2,9 @@
 
 Part of [Skel's guide](README.md).
 
-An extension is something you add to Skel: a panel for the window, a skill or an MCP server.
-**This version only has the approval. Nothing loads an extension yet**; each kind follows with a
-page of its own.
+An extension is something you add to Skel: a panel for the window, a [skill](skills.md) or an MCP
+server. **So far only skills are loaded.** For the other two there is the approval, and nothing that
+uses it yet.
 
 Skel loads an extension only if you approved it, byte for byte. Any change asks again.
 
@@ -32,7 +32,8 @@ may = ["run ./server --stdio", "variable TRACKER_TOKEN"]
 | An MCP server | `run PROGRAM ARGUMENTS` | Start this program as you, outside the sandbox. **It can then do whatever you can.** Name it by its whole path, or as `./FILE` in the extension. Skel looks it up nowhere else and starts it in the folder of the approved copy. No shell reads the line, so there are no quotes |
 | An MCP server | `variable NAME` | Get the value of this environment variable. Without it the program gets the usual ones alone, such as `HOME` and `PATH`. The keys of your models are refused |
 
-A skill can ask for nothing. Skel refuses an extension that asks for anything else. There is no right
+A skill can ask for nothing. A script in it runs only as a command that the model writes, in your
+sandbox and with your approvals. Skel refuses an extension that asks for anything else. There is no right
 for a network host or a folder, since nothing holds a program to it that runs outside the sandbox.
 
 ## Approve it
@@ -60,6 +61,9 @@ you are not shown. If you approved an earlier version, you see what is different
   ends, a very long line, text behind many empty lines, and letters of another alphabet in a word or
   a name.
 
+The terminal interface and the desktop window ask the same about a skill that waits, once the session is
+there. A yes there counts as one at a terminal does.
+
 ## What a yes covers
 
 - **Everything.** The kind, the name, the rights, and each file's path, permission bits and bytes.
@@ -68,11 +72,12 @@ you are not shown. If you approved an earlier version, you see what is different
   `~/.skel/extension-approvals`. It loads this copy, checked against its SHA-256, and never the folder.
 - **Until something changes.** A changed extension is not loaded, in its old version either, until you
   approve the new one. One whose folder is gone is not loaded. A damaged approval is none. A session
-  looks at the folder once, as it starts.
+  looks at the folder once, as it starts, so a change counts from the next one on. What you revoke
+  goes sooner: a skill with the next request to the model.
 - **You, on this machine.** A home that you clone, or copy to another machine, brings no approvals
   along. Approve them again there.
 
-Skel refuses an extension with a link, a hard link, a socket or another special file, a set-user or
+Skel refuses a skill [without a proper `SKILL.md`](skills.md#add-one), and any extension with a link, a hard link, a socket or another special file, a set-user or
 set-group bit, a file that others can write to, or a name that is not UTF-8, has invisible characters
 or differs from another only in case or accents. It also refuses more than 2,000 files and folders, a
 file over 8 MB or 32 MB in all. Approvals do not count if others on the machine can write to the Skel

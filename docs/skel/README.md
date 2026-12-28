@@ -16,7 +16,8 @@ This page has what you need to use it. In its examples `$agent` is the Skel you 
 | [ChatGPT](chatgpt.md), [Claude Code](claude-code.md), [Unsloth Studio](studio.md) | Setting up each one |
 | [Context](context.md) | What happens when the context fills, and checkpoints |
 | [Tools](tools.md) | Features, tools, Skel's prompt and Codex's, output limits |
-| [Extensions](extensions.md) | Approving panels, skills and MCP servers. Nothing loads one yet |
+| [Skills](skills.md) | Instructions for one kind of task, which the model reads when it needs them |
+| [Extensions](extensions.md) | Approving panels, skills and MCP servers. So far only skills are loaded |
 | [Desktop window](desktop.md) | The same sessions in a window, on Linux |
 | [Build and install](release.md), [testing](testing.md), [benchmark runner](benchmark.md), [upstream Codex](upstream.md) | For work on Skel itself, with [how the interface is built](terminal-interface-design.md#how-the-interface-is-built) |
 | [DeepSeek](deepseek-verification.md), [Phase 4](phase-4.md), [Phase 6](phase-6.md), [Qwen](device-qwen.md), [Nanbeige](device-nanbeige.md) | Records of what was checked, when and how |

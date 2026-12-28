@@ -177,7 +177,8 @@ commands or file contents.
 - `tool_calls`: calls by tool, as `exec_command`, `write_stdin`,
   `wait_command`, `read`, `apply_patch`, `checkpoint` and `other`. A patch
   typed as a shell command counts under `exec_command`. A `checkpoint` call
-  counts whether it was accepted or not.
+  counts whether it was accepted or not. `read_skill`, for [skills](skills.md), is there only
+  where it was called.
 - `reads`: `read_tool` counts `read` calls and `shell` counts files read by
   shell commands, as Core parses them. `reads_after_patch` counts the first
   read of a file after a patch changed it.
