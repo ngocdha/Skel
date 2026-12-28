@@ -17,6 +17,7 @@ use codex_config::ProfileV2Name;
 use codex_config::TomlValue;
 use codex_config::config_toml::ConfigToml;
 use codex_config::config_toml::ResponseProcessMode;
+use codex_config::config_toml::SkelPrice;
 use codex_config::config_toml::SkelTheme;
 use codex_config::config_toml::SkelToml;
 use codex_core::config::ConfigBuilder;
@@ -113,7 +114,7 @@ impl Confirmed {
 }
 
 // The credential name emitted by Unsloth Studio for Codex.
-const STUDIO_TOKEN: &str = "UNSLOTH_STUDIO_AUTH_TOKEN";
+pub(crate) const STUDIO_TOKEN: &str = "UNSLOTH_STUDIO_AUTH_TOKEN";
 const HOSTED_CHAT_TOKEN: &str = "HOSTED_CHAT_API_KEY";
 const HOSTED_RESPONSES_TOKEN: &str = "HOSTED_RESPONSES_API_KEY";
 
@@ -346,7 +347,14 @@ fn create_home(home: &Path, stock: &Path) -> anyhow::Result<PathBuf> {
     };
     let home = resolve_missing(home)?;
     check(&home)?;
-    std::fs::create_dir_all(&home)?;
+    if let Some(parent) = home.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    // Keys, logins and what sessions said go into it. One that is there stays as it is.
+    let mut own = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut own, 0o700);
+    own.recursive(true).create(&home)?;
     // The path can change between the check and the creation.
     let home = home.canonicalize()?;
     check(&home)?;
@@ -452,6 +460,18 @@ fn private_server(url: &str) -> bool {
         && parsed.fragment().is_none()
         && !names_a_request(&parsed)
         && parsed.as_str().trim_end_matches('/') == url.trim_end_matches('/')
+}
+
+/// Whether `url` names a server on this device or on the user's own network, as a profile takes it.
+pub(crate) fn self_hosted(url: &str) -> bool {
+    loopback(url) || private_server(url)
+}
+
+/// Whether `model` is a name under which a server on this device passes the work on to a hosted
+/// service.
+pub(crate) fn cloud_alias(model: &str) -> bool {
+    let model = model.trim().to_ascii_lowercase();
+    model.ends_with(":cloud") || model.ends_with("-cloud") || model.starts_with("cloud/")
 }
 
 /// Whether `key` is no other service's: a variable that the provider has to itself.
@@ -611,16 +631,9 @@ impl Route {
                 WireApi::Responses => Self::CustomResponses,
             });
         };
-        let model = base
-            .model
-            .as_deref()
-            .context("model required")?
-            .trim()
-            .to_ascii_lowercase();
+        let model = base.model.as_deref().context("model required")?;
         ensure!(
-            !model.ends_with(":cloud")
-                && !model.ends_with("-cloud")
-                && !model.starts_with("cloud/"),
+            !cloud_alias(model),
             "cloud model aliases are forbidden on device and network routes"
         );
         // Another service's key has no business with a server of the user's own. What goes over
@@ -1619,6 +1632,42 @@ pub async fn on_device(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyho
     Ok(matches!(route, Route::Device(_) | Route::Network(_)))
 }
 
+/// A profile that a start would take, as far as its files alone say.
+pub struct Checked {
+    pub settings: ConfigToml,
+    /// Whether its server is on this device or the user's own network.
+    pub self_hosted: bool,
+    /// What a start would warn of: its key also goes to another host.
+    pub shared_key: Option<String>,
+}
+
+/// Checks the settings of `profile` as a start does, and starts nothing. It looks at no project and
+/// no login.
+pub async fn check(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Result<Checked> {
+    has_profile(home, profile)?;
+    let settings = peek(home, profile).await?;
+    let id = settings.model_provider.as_deref();
+    let id = id.context("select model_provider explicitly")?;
+    ensure!(
+        settings
+            .model
+            .as_ref()
+            .is_some_and(|model| !model.trim().is_empty()),
+        "set model and model_provider in the Skel home"
+    );
+    let route = Route::select(id, &settings)?;
+    route.validate_settings(&settings)?;
+    let shared_key = match settings.model_providers.get(id) {
+        Some(provider) => check_key_owner(home, id, provider, route)?,
+        None => None,
+    };
+    Ok(Checked {
+        self_hosted: matches!(route, Route::Device(_) | Route::Network(_)),
+        shared_key,
+        settings,
+    })
+}
+
 /// The provider of `profile`, before anything is started for it.
 pub async fn provider(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Result<String> {
     has_profile(home, profile)?;
@@ -1646,8 +1695,9 @@ pub fn listed(names: &[ProfileV2Name], home: &Path) -> String {
     let names: Vec<String> = names.iter().map(ToString::to_string).collect();
     match names.is_empty() {
         true => format!(
-            ". A profile names the model and its server: put one in {}/NAME.config.toml. docs/skel \
-             in Skel's source has examples to copy",
+            ". A profile names the model and its server. skel init writes one for a server that runs \
+             on this device. For any other, put one in {}/NAME.config.toml: docs/skel in Skel's \
+             source has examples to copy",
             home.display()
         ),
         false => format!(". There are: {}", names.join(", ")),
@@ -1706,6 +1756,20 @@ fn skel_table(user: Option<&codex_config::TomlValue>) -> anyhow::Result<SkelToml
         Some(own) => own.clone().try_into().context("read [skel]"),
         None => Ok(SkelToml::default()),
     }
+}
+
+/// The ceilings that the user's own files give a session, and what its model costs. A project
+/// names neither: it could lift a ceiling, or count money at a price of nothing.
+pub(crate) fn ceilings(
+    config: &Config,
+) -> anyhow::Result<(crate::budget::Asked, Option<SkelPrice>)> {
+    let own = own_settings(config)?;
+    let asked = crate::budget::Asked {
+        requests: own.max_requests,
+        tokens: own.max_tokens,
+        spend: own.max_spend,
+    };
+    Ok((asked, own.price))
 }
 
 /// See [`Settings::unix_sockets`].
@@ -2071,6 +2135,14 @@ mod tests {
             let home = create_home(&root.join("user/new/home"), &stock)?;
             assert_eq!(home, root.canonicalize()?.join("new/home"));
             assert!(home.is_dir());
+            // It is for the user alone, and one that was there keeps its mode.
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |home: &std::path::Path| home.metadata().map(|own| own.permissions().mode());
+            assert_eq!(mode(&home)? & 0o777, 0o700);
+            std::fs::set_permissions(&home, PermissionsExt::from_mode(0o750))?;
+            assert_eq!(create_home(&home, &stock)?, home);
+            assert_eq!(mode(&home)? & 0o777, 0o750);
+            std::fs::remove_dir(&home)?;
         }
         assert_eq!(std::fs::read_dir(&stock)?.count(), 0);
         Ok(())

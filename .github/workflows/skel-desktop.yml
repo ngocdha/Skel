@@ -70,5 +70,4 @@ jobs:
         working-directory: codex-rs
         run: |
           rustup toolchain install
-          tree=$(cargo tree --locked -p skel -e normal,build --prefix none)
-          ! grep -iE '^(rune|opencode|session-view)' <<<"$tree"
+          python3 ../scripts/check_skel_graph.py

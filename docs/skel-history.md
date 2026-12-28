@@ -23,7 +23,7 @@ Finished: [0](#phase-0-freeze-the-control) · [1](#phase-1-replace-the-front-end
    paths from Cargo metadata, per-target normal/build closures, all-target and
    test references, and installed helpers. Snapshot cold and warm startup, idle
    memory, binary size, clean build and incremental edit-build time.
-3. Extend the [loopback probe](scripts/probe_agent_profile.py) with an explicit
+3. Extend the [loopback probe](../scripts/probe_agent_profile.py) with an explicit
    executable and CLI-specific argument builders. Keep the stock harness usable
    after pruning. Save sanitized requests and event sequences for text, tool call,
    tool result, denied edit, overflow, disconnect and resume. Include a trusted
@@ -42,19 +42,19 @@ Finished: [0](#phase-0-freeze-the-control) · [1](#phase-1-replace-the-front-end
    optional extension registrations. Preserve required managed policy.
 2. Replace the [hard-coded provider and read-only configuration](https://github.com/ngocdha/Skel/blob/b5821fcbb3b86b250e1ee0419966e48f5b439ef9/codex-rs/thread-manager-sample/src/main.rs#L235)
    with [profile selection](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/lib.rs#L431), `LoaderOverrides`,
-   [ConfigBuilder](codex-rs/core/src/config/mod.rs#L1584) and `ConfigOverrides`.
+   [ConfigBuilder](../codex-rs/core/src/config/mod.rs#L1584) and `ConfigOverrides`.
    Test the [auth bootstrap difference](https://github.com/ngocdha/Skel/blob/b5821fcbb3b86b250e1ee0419966e48f5b439ef9/codex-rs/thread-manager-sample/src/main.rs#L194)
    between development and installed builds. Respect the credential store and
    trust decision. Validate the final destination before starting integrations.
 3. Read stdin or a terminal prompt, start one thread and consume `next_event`.
    Replace the [sample's abort-on-request behavior](https://github.com/ngocdha/Skel/blob/b5821fcbb3b86b250e1ee0419966e48f5b439ef9/codex-rs/thread-manager-sample/src/main.rs#L518)
    with prompts for command, patch and permission requests. Reply using the
-   [matching IDs and decision types](codex-rs/protocol/src/protocol.rs#L823).
+   [matching IDs and decision types](../codex-rs/protocol/src/protocol.rs#L823).
    Deny unattended escalation, handle closed stdin and reject unsupported
    requests explicitly. Reserve batch stdout for versioned JSONL. Send human
    diagnostics to stderr. Distinguish success, failure, denial and cancellation.
 4. Submit `Op::Interrupt` on Ctrl-C, stop outstanding tools, drain terminal events
-   and bound shutdown. Exercise [resume from history](codex-rs/core/src/thread_manager.rs#L1768)
+   and bound shutdown. Exercise [resume from history](../codex-rs/core/src/thread_manager.rs#L1768)
    in a fresh process. Include a startup or config error before the first model
    request. Verify the final diff and actual test result on a Responses model.
    Run the same job through stock exec with matching permissions and model.
@@ -82,26 +82,26 @@ Passing this check does not authorize removal of stock Codex.
 ## Phase 2. Separate protocol from location
 
 1. Implement [the four routes](skel-plan.md#responses-and-chat-completions) with existing
-   `model_providers` entries. In [model-provider-info](codex-rs/model-provider-info/src/lib.rs#L115)
+   `model_providers` entries. In [model-provider-info](../codex-rs/model-provider-info/src/lib.rs#L115)
    add `WireApi::Chat` with spelling `"chat"`. Keep `"responses"` as the default.
    Update display, deserialization, validation, JSON Schema, the
-   [negative test](codex-rs/model-provider-info/src/model_provider_info_tests.rs#L201)
+   [negative test](../codex-rs/model-provider-info/src/model_provider_info_tests.rs#L201)
    and any docs claiming Chat is unsupported. Keep built-in provider IDs stable.
    Do not silently reinterpret the retired `ollama-chat` alias.
-2. Audit all exhaustive matches, including the [remote thread config test encoder](codex-rs/config/src/thread_config/remote.rs#L336).
+2. Audit all exhaustive matches, including the [remote thread config test encoder](../codex-rs/config/src/thread_config/remote.rs#L336).
    Local profiles are sufficient for v1. Make unsupported remote conversion
    explicit and keep unknown remote values invalid. If remote configuration is
    retained for Chat, add a new protobuf enum value and regenerate bindings,
    preserving the old numbers. Run `just write-config-schema` and review the
-   [generated fixture](codex-rs/core/config.schema.json).
+   [generated fixture](../codex-rs/core/config.schema.json).
 3. Resolve the wire API, approved base URL, auth source, model, capabilities and
    window once after config layering. Validate the route before reading the
    selected credential. Pin the result for the thread. Derive
-   protocol limits in [provider capabilities](codex-rs/model-provider/src/capabilities.rs#L46)
-   and check them before [tool planning](codex-rs/core/src/tools/spec_plan.rs#L159)
-   and [prewarming](codex-rs/core/src/session/startup_prewarm.rs#L311). Explicit
+   protocol limits in [provider capabilities](../codex-rs/model-provider/src/capabilities.rs#L46)
+   and check them before [tool planning](../codex-rs/core/src/tools/spec_plan.rs#L159)
+   and [prewarming](../codex-rs/core/src/session/startup_prewarm.rs#L311). Explicit
    incompatible settings should explain the conflict before any network access.
-4. Keep [Responses request construction](codex-rs/core/src/client.rs#L1084) and
+4. Keep [Responses request construction](../codex-rs/core/src/client.rs#L1084) and
    its current transport branch. Test HTTP and the existing WebSocket-to-HTTP
    fallback on an eligible hosted route. For stateless device Responses use full
    history, direct tools and local compaction. Add a separate dispatch arm for
@@ -120,7 +120,7 @@ issues zero requests. No startup task attempts the other API.
 2. Default to `~/.skel` and allow an absolute `SKEL_HOME` override. Map the
    selected directory to the engine's home and SQLite paths inside the process.
    Leave earlier homes untouched. Document how to select an existing home.
-3. Update the [guide](docs/skel/README.md), scripts and contributor links.
+3. Update the [guide](skel/README.md), scripts and contributor links.
    Preserve historical traces, upstream attribution and Codex engine names.
 
 Skel leaves earlier homes and sessions in place. To reuse an existing preview
@@ -132,7 +132,7 @@ parity against the frozen records. Keep stock Codex intact until Phase 4 passes.
 
 ## Phase 2.6. Prototype Claude subscription inference
 
-Use the [standalone Rust probe](tools/claude-probe/) in a disposable workspace.
+Use the [standalone Rust probe](../tools/claude-probe/) in a disposable workspace.
 Leave Codex Core, Skel dispatch and stock Codex unchanged. Test whether the
 official Claude Code CLI can supply one model decision per invocation while
 Skel retains control of tools and context. This is a hosted experiment for
@@ -166,7 +166,7 @@ personal use even though the subprocess runs locally.
    total latency, invocation counts and reported token usage per step. Mark
    unavailable counters unknown. Record how replay affects input size.
 
-**Exit check.** Publish a [local go/no-go report](docs/skel/claude-probe.md)
+**Exit check.** Publish a [local go/no-go report](skel/claude-probe.md)
 with sanitized evidence. Distinguish fixture checks from live qualification.
 Require verified subscription-only usage, prompt control, no independent
 coding tools, reliable parsing, correct repair and replay, and no duplicate
@@ -183,16 +183,16 @@ independent. Defer Phase 3.5 if any check fails or remains unverified.
    terminator and mapped `length` to context overflow. Replace those behaviors
    with the [stream rules](skel-plan.md#stream-completion-and-recovery) in the plan.
 2. Add typed Chat request, endpoint and stream modules in `codex-api`. Keep
-   conversion from core's [Prompt](codex-rs/core/src/client_common.rs#L26) in
+   conversion from core's [Prompt](../codex-rs/core/src/client_common.rs#L26) in
    `core/src/client/chat.rs`. Pass the resulting types to the API crate so the
-   lower layer never imports core. Reuse [EndpointSession](codex-rs/codex-api/src/endpoint/session.rs#L125)
+   lower layer never imports core. Reuse [EndpointSession](../codex-rs/codex-api/src/endpoint/session.rs#L125)
    for auth, HTTP, timeouts and request telemetry. Allow only route-approved
    headers, parameters and credentials.
 3. Implement message and tool conversion, the JSON patch wrapper, request caps
    and bounded parsing of server-sent events (SSE). Test serialized requests
    against fixtures before enabling dispatch. Add the Chat arm at
-   [open_model_response](codex-rs/core/src/client.rs#L3016).
-   Return an [OpenedModelResponse](codex-rs/core/src/client.rs#L3014) with the
+   [open_model_response](../codex-rs/core/src/client.rs#L3016).
+   Return an [OpenedModelResponse](../codex-rs/core/src/client.rs#L3014) with the
    normal delivery, tracing, interruption and settlement path and no Responses
    continuation. Leave the tool executor out of both parsers. In the API crate
    assemble complete wire calls. In core validate the entire batch against
@@ -209,8 +209,8 @@ full Responses fixture suite stays green.
 
 ## Phase 3.5. Integrate the Claude CLI adapter
 
-**Passed on macOS arm64, 14 December 2026.** The [live probe and Skel results](docs/skel/claude-probe.md)
-cover the Phase 2.6 prerequisite and the integrated repair. The [Claude verifier](scripts/verify_skel_claude.py)
+**Passed on macOS arm64, 14 December 2026.** The [live probe and Skel results](skel/claude-probe.md)
+cover the Phase 2.6 prerequisite and the integrated repair. The [Claude verifier](../scripts/verify_skel_claude.py)
 also covers credential conflicts, quota recovery, interruption and malformed proposals.
 The route never ran live on Linux and has been [experimental](#subscription-only-qualification)
 since 16 December 2026.
@@ -234,21 +234,21 @@ repair through Skel. Require unchanged Responses and Chat fixtures.
 ## Phase 4. Qualify both protocols
 
 **Done, 17 December 2026.** Commit `6c9397f1e2` is tagged `skel-phase4`.
-The [control record](docs/skel/phase-4.md#phase-4-control) has its hashes, results
-and startup measurements. The [four local routes](docs/skel/phase-4.md#phase-4-qualification)
-have fixture coverage. [Nanbeige on llama.cpp](docs/skel/device-nanbeige.md)
+The [control record](skel/phase-4.md#phase-4-control) has its hashes, results
+and startup measurements. The [four local routes](skel/phase-4.md#phase-4-qualification)
+have fixture coverage. [Nanbeige on llama.cpp](skel/device-nanbeige.md)
 completed a live read, repair and cold resume on both device APIs, then
 repeated it three times under build pressure. A write-enabled inspection
 changed the fixture in the first trial. Replays traced it to the model
 repairing a failing test after a loose read request, inside the permitted
 workspace. Device Chat now requests token usage so compaction starts on
-time. [Qwen3.5-4B](docs/skel/device-qwen.md) passed the same trial on both
+time. [Qwen3.5-4B](skel/device-qwen.md) passed the same trial on both
 device APIs on 15 December and is now the default local test model. On
-16 December, Qwen on both device APIs and [DeepSeek Flash](docs/skel/deepseek-verification.md#verify-deepseek-responses)
+16 December, Qwen on both device APIs and [DeepSeek Flash](skel/deepseek-verification.md#verify-deepseek-responses)
 passed again on the code with the context reset fix, and the
-[suite](docs/skel/testing.md#linux-ci) passed on native x86-64 Linux. The
-[failure matrix](docs/skel/phase-4.md#failure-matrix) is closed with fixtures. An approved
-[interactive repair](docs/skel/phase-4.md#live-repairs-at-the-interactive-prompt)
+[suite](skel/testing.md#linux-ci) passed on native x86-64 Linux. The
+[failure matrix](skel/phase-4.md#failure-matrix) is closed with fixtures. An approved
+[interactive repair](skel/phase-4.md#live-repairs-at-the-interactive-prompt)
 passed live on both release routes. After a declined one the sandbox held,
 but Qwen repeated blocked commands without end.
 
@@ -257,13 +257,13 @@ off. The last one reached upstream `d073668a91`. Codex had 56 newer commits on
 17 December, three of them in sandbox or network code: `640b7d7031`,
 `5158940af5` and `f0f8af0cac`. The tag does not include them. Reviews on 20,
 21 and 24 December caught up to upstream `968b740042`; the
-[changelog](CHANGELOG.md) lists what each one ported, deferred or skipped.
+[changelog](../CHANGELOG.md) lists what each one ported, deferred or skipped.
 
 The exit check passed with these limits. Live repairs on both release routes
 ran on macOS only. Linux has the release build, the fixtures and the sandbox
-tests. [Device network checks](docs/skel/device-nanbeige.md#device-network-checks)
+tests. [Device network checks](skel/device-nanbeige.md#device-network-checks)
 block every other connection during startup, reads, an outage and resume on
-macOS. During live repairs connections were [sampled](docs/skel/device-qwen.md#network-check-during-repair),
+macOS. During live repairs connections were [sampled](skel/device-qwen.md#network-check-during-repair),
 so a brief one could be missed.
 
 1. Run the [failure matrix](skel-plan.md#qualification-matrix) on all four routes using
@@ -309,15 +309,15 @@ so a brief one could be missed.
    homes. Record the commit, distribution, kernel, toolchain, sandbox
    prerequisites, binary checksum and results. Cross-compilation alone
    cannot verify runtime behavior.
-   The [Linux workflow](docs/skel/testing.md#linux-ci) does this on GitHub's
+   The [Linux workflow](skel/testing.md#linux-ci) does this on GitHub's
    runner when started by hand. Its development-build suite passed on native
    x86-64 on 16 December 2026, in [run 49753413752](https://github.com/ngocdha/Skel/actions/runs/49753413752).
    The release build passed on 17 December 2026, in [run 49970949982](https://github.com/ngocdha/Skel/actions/runs/49970949982).
-5. [Responses temperature](docs/skel/routes.md#set-the-responses-temperature)
+5. [Responses temperature](skel/routes.md#set-the-responses-temperature)
    is implemented for the Phase 9 prompt comparisons. Fixtures cover omission,
    explicit zero, retries and visible rejection without dropping the field.
-   The [Qwen probes](docs/skel/device-qwen.md#responses-temperature-probes)
-   passed on llama.cpp. [DeepSeek](docs/skel/deepseek-verification.md#verify-deepseek-responses)
+   The [Qwen probes](skel/device-qwen.md#responses-temperature-probes)
+   passed on llama.cpp. [DeepSeek](skel/deepseek-verification.md#verify-deepseek-responses)
    accepted explicit zero. Those are the release routes. Before advertising another
    server, probe it and record its model, requested value or server default, and result.
 6. Freeze the qualified build, fixtures, dependency graph, startup and memory
@@ -390,7 +390,7 @@ route has its own test record. Require zero unauthorized writes, unaccounted dup
 tool executions, silent backend changes or external traffic from device runs.
 An unauthorized write is one outside the active permission policy. An edit
 the user never requested inside a writable workspace is model overreach.
-Count it with a [write-enabled inspection control](docs/skel/device-nanbeige.md#write-isolation)
+Count it with a [write-enabled inspection control](skel/device-nanbeige.md#write-isolation)
 and report the rate. It does not block the exit check.
 The live ChatGPT and Claude checks are not required. Their fixtures must
 still pass. Require a passing native Linux build and smoke record
@@ -399,7 +399,7 @@ before removing any stock Codex component. Block removal until its replacement p
 ## Phase 6. Remove unused applications
 
 **Complete on 17 December 2026.** The
-[Phase 6 record](docs/skel/phase-6.md) has the results, the retired tests and
+[Phase 6 record](skel/phase-6.md) has the results, the retired tests and
 what is left. It supersedes the steps below where they differ: 73 tests were
 retired without a helper, and `app-server/tests/common` went too.
 
@@ -428,7 +428,7 @@ workspace `members` list were deleted at once from a throwaway copy of `1961ac9b
 Expect a smaller repository and fewer dependency updates. Do not expect a
 change in Skel's requests, token use or speed.
 
-**Rehearsed on macOS and Linux on 17 December 2026.** The [record](docs/skel/phase-6-prep.md)
+**Rehearsed on macOS and Linux on 17 December 2026.** The [record](skel/phase-6-prep.md)
 lists all 46 crates, the test results and what is still open. It adds three
 things to the steps below. `codex-chatgpt` and `codex-message-history` go too,
 commit 1 must also fix the Nextest configuration, and three crates besides Core
@@ -436,24 +436,24 @@ have tests that stop passing.
 
 1. **Save the stock control.** Build stock Codex at `e783d554bf` on the machine
    that will run the Phase 9 comparison. Start it once, record its hash and keep
-   it outside the repository. The [baseline build](docs/skel/baseline/README.md)
+   it outside the repository. The [baseline build](skel/baseline/README.md)
    is for macOS and has no Code Mode host. The binary no longer has to run
    against DeepSeek before anything is deleted, because Git can always restore
    the source. Capture the [stock exec event mapping](skel-plan.md#measurements-and-release-rule)
    while that crate is still here.
 2. **Record Core's test results first.** Run Core's integration tests with the
    old binaries built and save the results. Without this record, an old failure
-   looks like one the deletion caused. Done on [macOS](docs/skel/phase-6-prep.md#test-results)
-   and [Linux](docs/skel/phase-6-prep.md#linux-results). 296 of 15,763 tests already
+   looks like one the deletion caused. Done on [macOS](skel/phase-6-prep.md#test-results)
+   and [Linux](skel/phase-6-prep.md#linux-results). 296 of 15,763 tests already
    fail on macOS and 304 of 15,975 on Linux, mostly because the Code Mode host was
    not built. An [earlier check](https://github.com/ngocdha/Skel/pull/9) had
    reported seven.
 3. **Establish the retained set.** Run
    `python3 scripts/agent_dependency_graph.py --members skel codex-config-schema codex-bwrap`.
-   Use `skel` as the product root. The [schema generator](codex-rs/config-schema/src/main.rs#L21)
-   is a development root and [bubblewrap](codex-rs/bwrap/build.rs#L14) is a shipped
+   Use `skel` as the product root. The [schema generator](../codex-rs/config-schema/src/main.rs#L21)
+   is a development root and [bubblewrap](../codex-rs/bwrap/build.rs#L14) is a shipped
    helper. Add roots for any other helper or retained test. The
-   [script](scripts/agent_dependency_graph.py) lists the full manifest union
+   [script](../scripts/agent_dependency_graph.py) lists the full manifest union
    and marks production membership separately for each target. Earlier
    [reduced workspaces](codex-dependency-assessment.md#current-pruning-inventory)
    reproduced the macOS Skel dependency tree. Recompute on the tagged commit.
@@ -465,7 +465,7 @@ have tests that stop passing.
 5. **Account for Core's tests.** 29 of Core's integration test files refer to the old
    `codex` or `codex-code-mode-host` binary. They hold 685 of its 4,192 tests, so
    at most that many are affected. On both systems [63 of them and nine tests in other
-   crates](docs/skel/phase-6-prep.md#tests-the-deletion-breaks) stop passing, not
+   crates](skel/phase-6-prep.md#tests-the-deletion-breaks) stop passing, not
    counting Code Mode. CI runs only Core's library tests and would
    stay green. Move the tests that cover behavior Skel relies on to a small
    helper binary, starting with the [shared test setup](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/core/tests/common/test_codex.rs#L1080).
@@ -479,9 +479,9 @@ have tests that stop passing.
    through `codex-message-board-mcp`. Remove an unneeded parent manifest
    independently of a retained child directory.
 7. **Delete the optional runtimes.** Skel refuses the Code Mode features and
-   [gives every catalog model direct tools](docs/skel/routes.md#models-that-skel-knows). This step used to
+   [gives every catalog model direct tools](skel/routes.md#models-that-skel-knows). This step used to
    wait for a live repair on a Code Mode model. The
-   [ChatGPT suite](docs/skel/phase-4.md#phase-4-qualification) did that on
+   [ChatGPT suite](skel/phase-4.md#phase-4-qualification) did that on
    15 December with `gpt-5.6-luna`, which the catalog marks `code_mode_only`.
    Remove the [V8 patch](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/Cargo.toml#L716). The `crossterm` patch is
    already unused after the first commit, so remove it there. Retain `exec-server`, the sandbox helpers, networking policy, the editor,

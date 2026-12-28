@@ -239,7 +239,7 @@ def check_identity(cli):
         ]:
             result = help_with(SKEL_HOME=str(invalid))
             require(
-                result.returncode == 1
+                result.returncode == 2
                 and "outside ~/.codex" in result.stderr
                 and not invalid.parent.exists(),
                 "startup",
@@ -267,6 +267,8 @@ def check_chatgpt(cli, proxy):
             marker.write_text("secret-sentinel")
 
         def run(args, message, success=False, **overrides):
+            # A login that fails is the command's own failure. A run is refused before it begins.
+            refused = 1 if args[0] in ("login", "logout") else 2
             result = subprocess.run(
                 [cli.binary, "--profile", "chatgpt", *args],
                 cwd=root / "work",
@@ -278,7 +280,7 @@ def check_chatgpt(cli, proxy):
                 check=False,
             )
             require(
-                result.returncode == (0 if success else 1)
+                result.returncode == (0 if success else refused)
                 and message in result.stderr
                 and "secret" not in result.stderr
                 and not result.stdout
@@ -405,7 +407,7 @@ def check_resume(cli, server, other):
             require(not other.attempts, "unexpected destination", str(other.attempts))
             if error:
                 require(
-                    proc.returncode == 1
+                    proc.returncode == 2
                     and error in proc.stderr
                     and not server.attempts
                     and not proc.stdout,
@@ -949,7 +951,7 @@ def check_routes(cli, server, proxy):
         ]:
             result = run(config, profile, override)
             require(
-                result.returncode == 1
+                result.returncode == 2
                 and not server.attempts
                 and not result.stdout
                 and error in result.stderr,
@@ -1150,7 +1152,7 @@ def check_network(cli):
         ):
             result = run(config, resume=thread)
             require(
-                result.returncode == 1
+                result.returncode == 2
                 and changed in result.stderr
                 and not server.attempts
                 and not device.attempts,
@@ -1181,7 +1183,7 @@ def check_network(cli):
         for config in (here, there):
             result = run(config + 'env_key = "DEEPSEEK_API_KEY"\n')
             require(
-                result.returncode == 1
+                result.returncode == 2
                 and "deepseek.config.toml names for api.deepseek.com" in result.stderr
                 and "synthetic" not in result.stderr
                 and not server.attempts

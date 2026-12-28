@@ -42,6 +42,10 @@ pub struct Session {
     pub writable: Option<Vec<PathBuf>>,
     /// What a policy of its own kind lets the person be asked for.
     pub asked_for: Vec<String>,
+    /// The session is read-only now: `sandbox`, `approvals` and `network` say what that leaves,
+    /// and the profile allows more once the person turns it off.
+    #[serde(default)]
+    pub read_only: bool,
     /// The features that are on and that not every session has.
     pub features: Vec<String>,
     /// The files whose instructions the model has.
@@ -121,7 +125,29 @@ pub struct Session {
     pub keep: usize,
 }
 
+/// What the session may do from the next turn on, as [`Session`] says it of the first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Permissions {
+    pub read_only: bool,
+    pub sandbox: String,
+    pub approvals: String,
+    pub network: bool,
+    #[serde(serialize_with = "lossy::some_paths")]
+    pub writable: Option<Vec<PathBuf>>,
+    pub asked_for: Vec<String>,
+}
+
 impl Session {
+    /// Takes what the session may do now.
+    pub fn may(&mut self, now: Permissions) {
+        self.read_only = now.read_only;
+        self.sandbox = now.sandbox;
+        self.approvals = now.approvals;
+        self.network = now.network;
+        self.writable = now.writable;
+        self.asked_for = now.asked_for;
+    }
+
     /// What the command line has to say again.
     fn options(&self) -> String {
         let confirms = self.confirms.as_ref().map(|own| format!(" {own}"));
@@ -325,6 +351,8 @@ pub enum Event {
     Note(String),
     /// The model thinks this hard from the next turn on.
     Effort(String),
+    /// What the session may do from the next turn on: read-only was turned on or off.
+    Permissions(Permissions),
     /// Something the person should know of, though nothing failed.
     Warning(String),
     Error {
@@ -380,6 +408,8 @@ pub enum Cause {
     Broke,
     /// Nothing more could be taken out of the context.
     Full,
+    /// The session is at a ceiling the person set, so the request was not sent.
+    Ceiling,
     /// Its own words say all there is.
     #[default]
     Other,
@@ -583,6 +613,8 @@ pub enum Request {
     Stop(String),
     /// The model thinks this hard from the next turn on.
     Effort(String),
+    /// From the next turn on the session is read-only, or as its profile says again.
+    ReadOnly(bool),
     Answer {
         id: u64,
         allow: bool,
@@ -864,6 +896,14 @@ mod tests {
             Event::Withdrawn { id: 1 },
             Event::Note("n".into()),
             Event::Effort("high".into()),
+            Event::Permissions(Permissions {
+                read_only: true,
+                sandbox: "read-only".into(),
+                approvals: "never".into(),
+                network: false,
+                writable: Some(vec!["/w".into()]),
+                asked_for: vec!["permissions".into()],
+            }),
             Event::Warning("w".into()),
             Event::Quit,
         ];
@@ -885,6 +925,7 @@ mod tests {
                 Cause::Busy,
                 Cause::Broke,
                 Cause::Full,
+                Cause::Ceiling,
                 Cause::Other,
             ]
             .map(|cause| Event::Error {
@@ -918,6 +959,7 @@ mod tests {
             Request::Compact,
             Request::Stop("call 1".into()),
             Request::Effort("low".into()),
+            Request::ReadOnly(true),
             Request::Answer {
                 id: 3,
                 allow: false,

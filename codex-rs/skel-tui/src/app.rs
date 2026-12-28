@@ -759,6 +759,22 @@ impl App {
                 self.asked_efforts.pop_front();
                 self.effort = Some(effort).filter(|effort| !effort.is_empty());
             }
+            // The rule over the composer says what the session may do. What changed is said once.
+            Event::Permissions(now) => {
+                let (was, on) = (self.session.read_only, now.read_only);
+                Arc::make_mut(&mut self.session).may(now);
+                match (was, on) {
+                    (false, true) => self.note(
+                        "Read-only from here on: commands change no file and reach no network, \
+                         and nothing is asked. shift+tab turns it off."
+                            .into(),
+                    ),
+                    (true, false) => self.note(
+                        "Read-only is off: the session may do what its profile says again.".into(),
+                    ),
+                    _ => {}
+                }
+            }
             Event::Error { text, cause } => {
                 self.cut_off();
                 self.words_over();

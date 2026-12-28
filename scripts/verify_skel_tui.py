@@ -1120,7 +1120,7 @@ def latest(start):
     """`resume` alone takes the last session of this folder and model, or says why not."""
     none = "no saved session for this folder, provider and model"
     s = start(["Unused."], arguments=("resume",))
-    s.exit(1)
+    s.exit(2)
     require(none in s.text, "no word of a missing session")
     s = start(["One.", "Two."])
     s.until(READY)
@@ -1128,10 +1128,10 @@ def latest(start):
     s.until("One.", OVER)
     s.leave()
     batch(s, "exec", "then unattended")
-    refused = batch(s, "resume", code=1).stderr
+    refused = batch(s, "resume", code=2).stderr
     require("needs the session's ID" in refused, f"unattended: {refused}")
     s = start(["Unused."], arguments=("resume", "--plain"))
-    s.exit(1)
+    s.exit(2)
     require("needs the session's ID" in s.text, f"at the plain prompt: {s.text}")
 
     s = start(["It was two."], arguments=("resume",))
@@ -1139,7 +1139,7 @@ def latest(start):
     require("first in the interface" not in s.text, "an older session came back")
     # Another terminal finds it open, and gets no older one in its place.
     other = start(["Unused."], arguments=("resume",))
-    other.exit(1)
+    other.exit(2)
     require("resume the latest session, " in other.text, f"{other.text[-400:]!r}")
     require(
         "open elsewhere; leave it there first" in other.text, f"{other.text[-400:]!r}"
@@ -1150,14 +1150,14 @@ def latest(start):
     profile = (home / "freehand.config.toml").read_text()
     (home / "other.config.toml").write_text('model = "other-model"\n' + profile)
     s = start(["Unused."], arguments=("resume",), profile="other")
-    s.exit(1)
+    s.exit(2)
     require(none in s.text, f"another model's session: {s.text[-400:]!r}")
     # The same model with another profile is chosen. A looser sandbox is then refused by name.
     (home / "loose.config.toml").write_text(
         'sandbox_mode = "danger-full-access"\n' + profile
     )
     s = start(["Unused."], arguments=("resume",), profile="loose")
-    s.exit(1)
+    s.exit(2)
     require("resume the latest session, " in s.text, f"{s.text[-400:]!r}")
     require("Changed: sandbox" in s.text, f"{s.text[-400:]!r}")
     # A stricter one goes on.
@@ -1180,7 +1180,7 @@ def unnamed(start):
     other = home / "other.config.toml"
     other.write_text('model = "other-model"\n' + own)
     s = start(["Unused."], profile=None)
-    s.exit(1)
+    s.exit(2)
     choice = "--profile NAME is required. There are: freehand, other. "
     require(choice in s.text and "default_profile" in s.text, f"{s.text[-400:]!r}")
     s = start(["Two."], arguments=("resume",), profile=None)
@@ -1196,7 +1196,7 @@ def unnamed(start):
     other.write_text(own)
     for options in ((), ("--detachable",)):
         s = start(["Unused."], arguments=(*options, "resume"), profile=None)
-        s.exit(1)
+        s.exit(2)
         require("resume the latest session, " in s.text, f"{s.text[-400:]!r}")
         model = "Changed: model (was other-model, now fixture-model)"
         require(model in s.text, f"{s.text[-400:]!r}")
@@ -1272,10 +1272,10 @@ def worktree(start):
         check=True,
     )
     s = start(["Unused."], arguments=("--worktree", "two"))
-    s.exit(1)
+    s.exit(2)
     require("worktree add --no-track -b two" in s.text, f"{s.text[-600:]!r}")
     s = start(["Unused."], arguments=("--worktree", "three"), profile="missing")
-    s.exit(1)
+    s.exit(2)
     branches = subprocess.check_output(
         ["git", "branch"], cwd=s.cwd, env=s.env, text=True
     )
@@ -1832,7 +1832,7 @@ def sessions(start):
     require("no saved session in this folder says" in listed("--find", "ledger", cwd=home), "")
     require(f"--cd {s.cwd} " in listed("--all", "--find", "ledger", cwd=home), "everywhere")
     require("no saved session" in listed("--find", "ledger", "--profile", "other"), "")
-    refused = batch(s, "sessions", "--find", " ", code=1)
+    refused = batch(s, "sessions", "--find", " ", code=2)
     require("--find takes the words to look for" in refused.stderr, refused.stderr)
     # A session that is only a file, as one copied from another machine, is found as well.
     (file,) = (file for file in s.saved() if "ledger" in file.read_text())
@@ -1929,6 +1929,54 @@ def project(start):
     s.leave()
 
 
+def read_only(start):
+    """Shift+Tab stops every change from the next turn on, and takes that back."""
+
+    def offered(request):
+        return {tool.get("name") for tool in request["tools"]}
+
+    writes = {"apply_patch", "request_permissions"}
+    s = start(
+        [
+            run("echo one > one.txt"),
+            "Wrote.",
+            run("echo two > two.txt", "call_2"),
+            "Could not.",
+            run("echo three > three.txt", "call_3"),
+            "Wrote again.",
+        ]
+    )
+    s.until(READY, "edits this folder")
+    s.say("write")
+    s.until("Wrote.", OVER)
+    require((s.cwd / "one.txt").exists(), "the profile lets it write")
+    require("apply_patch" in offered(s.server.requests[-1]), "no patch tool")
+    s.key("\x1b[Z")
+    s.until("Read-only from here on", "read-only · changes nothing")
+    s.forget()
+    s.say("write more")
+    s.until("Could not.", OVER)
+    require(not (s.cwd / "two.txt").exists(), "a read-only turn wrote a file")
+    last = s.server.requests[-1]
+    require(not writes & offered(last), f"read-only offers {offered(last)}")
+    require("Read-only file system" in json.dumps(last["input"]), "the command was not stopped")
+    s.say("/status")
+    s.until("shift+tab turns it off", "commands change no file")
+    # Typed, it does the same as the key.
+    s.say("/read-only")
+    s.until("Read-only is off", "edits this folder")
+    s.forget()
+    s.say("once more")
+    s.until("Wrote again.", OVER)
+    require((s.cwd / "three.txt").exists(), "writing did not come back")
+    require("apply_patch" in offered(s.server.requests[-1]), "the patch tool did not come back")
+    s.leave()
+    # A session that begins so says it, in as many words as the row has room for.
+    s = start(["Unused."], arguments=("--read-only",))
+    s.until(READY, "read-only · ", "shift+tab turns it off")
+    s.leave()
+
+
 CASES = {
     case.__name__: case
     for case in (
@@ -1977,6 +2025,7 @@ CASES = {
         drafted,
         edits,
         effort,
+        read_only,
         processes,
         left_behind,
         anew,

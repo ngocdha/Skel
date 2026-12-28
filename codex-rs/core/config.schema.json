@@ -5391,6 +5391,35 @@
       },
       "type": "object"
     },
+    "SkelPrice": {
+      "additionalProperties": false,
+      "description": "What a model costs, in US dollars for a million tokens. Skel knows no prices of its own, so a ceiling on spending counts with these.",
+      "properties": {
+        "cached_input": {
+          "description": "Input tokens that the server had cached. Defaults to the price of input.",
+          "format": "double",
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "input": {
+          "description": "Input tokens.",
+          "format": "double",
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "output": {
+          "description": "Output tokens, the model's reasoning included.",
+          "format": "double",
+          "minimum": 0.0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "type": "object"
+    },
     "SkelTheme": {
       "description": "Colours of Skel's terminal interface.",
       "oneOf": [
@@ -5447,6 +5476,32 @@
           "format": "uint",
           "minimum": 0.0,
           "type": "integer"
+        },
+        "max_requests": {
+          "description": "The most requests a run may send to the model. `--max-requests` takes its place.",
+          "format": "uint64",
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        "max_spend": {
+          "description": "The most a session may spend in US dollars at `price`, earlier runs of it included. `--max-spend` takes its place.",
+          "format": "double",
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "max_tokens": {
+          "description": "The most tokens a session may use, input and output together, earlier runs of it included. `--max-tokens` takes its place.",
+          "format": "uint64",
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        "price": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/SkelPrice"
+            }
+          ],
+          "description": "What the profile's model costs. A ceiling on spending needs it."
         },
         "theme": {
           "allOf": [

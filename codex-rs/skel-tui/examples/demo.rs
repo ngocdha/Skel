@@ -128,6 +128,12 @@ impl Live {
             Request::Answer { allow, .. } => self.allowed = Some(allow),
             Request::Compact => self.show(Event::Note("the demo compacts between turns".into())),
             Request::Effort(effort) => self.show(Event::Effort(effort)),
+            Request::ReadOnly(on) => self.show(Event::Permissions(skel_tui::Permissions {
+                read_only: on,
+                sandbox: if on { "read-only" } else { "workspace-write" }.into(),
+                approvals: if on { "never" } else { "on-request" }.into(),
+                ..Default::default()
+            })),
             Request::Stop(id) => {
                 let finish = Finish::Ran {
                     code: 143,

@@ -101,12 +101,23 @@ x86-64 Ubuntu 24.04 runners. Every pull request and push to `main` runs the
 suite above, unless only `.md` files at the root or in `docs`, or only the desktop
 window, changed. Its parts run at the same time, each on a machine of its own:
 
+- **What Skel is built from**, by [check_skel_graph.py](../../scripts/check_skel_graph.py), which
+  fails if the desktop window, WezTerm or anything else from outside `codex-rs` becomes part of
+  Skel's build. It builds nothing.
 - **Fixtures**, then the [build report](release.md#build-report).
-- **Changed crates**.
+- **Changed crates**: every crate that differs from stock Codex, whatever the pull request
+  changes. The three Stateright models are among their tests: the
+  [tool journal](../../codex-rs/history/tests/journal_model.rs), the
+  [terminal interface](../../codex-rs/skel/src/tui/model.rs) and the
+  [conversation with Claude Code](../../codex-rs/claude-code/src/flow_model.rs).
 - **Linux sandbox**, by [check_linux_sandbox.py](../../scripts/check_linux_sandbox.py),
   which fails if a sandbox test skipped itself unexpectedly.
 - **Core library**, then the [schemas](release.md#schemas), which fail if
   regenerating them changes a checked-in file.
+
+**A missing test is a failure.** The suite names the tests of the three models and fails if one is
+gone or ignored. A fixture script fails if it is missing or says nothing of what it checked, and on
+Linux also if it says that it skipped itself.
 
 **Links in the documents** are checked on every pull request, also one that changes only
 prose.
@@ -131,16 +142,16 @@ The build report is in each run's summary: the packages Skel reaches against
 the recorded list, and the startup time and memory of the suite's build. A
 difference in the list is a warning, not a failure.
 
-The [release workflow](../../.github/workflows/release-linux.yml) is started by hand.
-It builds the release binary, records its SHA-256, [packs it](release.md#package) as the run's `skel-linux-x86_64`
-artifact, runs the fixtures against it and runs Skel's release tests. That is
-the build Phase 4 qualifies. Its report adds the cold build time, a rebuild
-after touching one file, and the sizes of the binary and the archive. The run
-summary lists the commit, distribution, kernel, toolchain and bubblewrap
-version.
+The [release workflow](../../.github/workflows/release.yml) runs for a pushed version tag, or by
+hand as a [rehearsal](release.md#publish-a-release) that publishes nothing. On Linux x86-64 and
+macOS arm64 it builds the release binary, records its SHA-256, [packs it](release.md#package) as the
+run's `skel-TARGET` artifact and runs the fixtures against it. On Linux it also runs Skel's release
+tests. Its report adds the cold build time and the sizes of the binary and the archive, and on Linux
+a rebuild after touching one file. The macOS half is new and has not run yet. The whole suite has
+passed on an M4 Mac, not on GitHub's smaller runner.
 
 ```sh
-gh workflow run release-linux.yml --repo ngocdha/Skel
+gh workflow run release.yml --repo ngocdha/Skel
 ```
 
 To run all tests on any branch, without a pull request:

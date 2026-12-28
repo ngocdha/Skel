@@ -6,6 +6,7 @@ mod bridge;
 mod model;
 
 use std::io::IsTerminal;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,6 +42,7 @@ use futures::FutureExt;
 use skel_tui::Alerts;
 use skel_tui::Event;
 use skel_tui::Last;
+use skel_tui::Permissions;
 use skel_tui::Request;
 use skel_tui::Said;
 use skel_tui::Session;
@@ -54,11 +56,13 @@ use tokio::time::MissedTickBehavior;
 use self::bridge::Bridge;
 use self::bridge::Step;
 use self::bridge::tokens;
+use crate::budget::Budget;
 use crate::config::Settings;
 use crate::counters::Counters;
 use crate::detach::Host;
 use crate::effort::Chosen;
 use crate::preview::Previews;
+use crate::read_only::ReadOnly;
 use crate::recall::Recall;
 use crate::terminal::Signals;
 use crate::terminal::Stop;
@@ -226,6 +230,40 @@ fn rules(config: &Config) -> usize {
     rules.count()
 }
 
+/// What a policy of its own kind lets the person be asked for.
+fn asked_for(policy: AskForApproval) -> Vec<String> {
+    match policy {
+        AskForApproval::Granular(own) => [
+            (own.sandbox_approval, "leaving the sandbox"),
+            (own.rules, "what your rules say"),
+            (own.request_permissions, "permissions"),
+        ]
+        .into_iter()
+        .filter(|(asks, _)| *asks)
+        .map(|(_, what)| what.to_string())
+        .collect(),
+        _ => vec![],
+    }
+}
+
+/// What the session may do from its next turn on, as its thread has it now.
+async fn permissions(thread: &CodexThread, mode: &ReadOnly, cwd: &Path) -> Permissions {
+    let settings = thread.config_snapshot().await;
+    let profile = &settings.permission_profile;
+    let files = profile.file_system_sandbox_policy();
+    Permissions {
+        read_only: mode.is_on(),
+        sandbox: settings.sandbox_policy().to_string(),
+        approvals: settings.approval_policy.to_string(),
+        network: profile.network_sandbox_policy().is_enabled(),
+        writable: (!files.has_full_disk_write_access()).then(|| {
+            let roots = files.get_writable_roots_with_cwd(cwd).into_iter();
+            roots.map(|root| root.root.into_path_buf()).collect()
+        }),
+        asked_for: asked_for(settings.approval_policy),
+    }
+}
+
 /// What the interface shows of `config`, before the thread takes it.
 pub(crate) fn describe(config: &Config, profile: &str, recall: &Recall) -> Session {
     let provider = &config.model_provider;
@@ -259,18 +297,7 @@ pub(crate) fn describe(config: &Config, profile: &str, recall: &Recall) -> Sessi
     if config.active_project.trust_level.is_none() {
         notes.extend(unread.clone());
     }
-    let asked_for = match config.permissions.approval_policy.get() {
-        AskForApproval::Granular(own) => [
-            (own.sandbox_approval, "leaving the sandbox"),
-            (own.rules, "what your rules say"),
-            (own.request_permissions, "permissions"),
-        ]
-        .into_iter()
-        .filter(|(asks, _)| *asks)
-        .map(|(_, what)| what.to_string())
-        .collect(),
-        _ => vec![],
-    };
+    let asked_for = asked_for(*config.permissions.approval_policy.get());
     let features = crate::config::OPTIONAL.iter();
     let features = features.filter(|feature| config.features.enabled(**feature));
     Session {
@@ -416,16 +443,18 @@ pub async fn session(
     mut session: Session,
     previews: Previews,
     (own, chosen, recall): (Settings, Chosen, Recall),
+    guards: (ReadOnly, Option<Arc<Budget>>),
     signals: &mut Signals,
     place: Place<'_>,
 ) -> (anyhow::Result<Over>, Option<Last>) {
-    match prepared(thread, &mut session, &own).await {
+    match prepared(thread, &mut session, &own, &guards).await {
         Ok(()) => {
             run(
                 thread,
                 session,
                 previews,
                 (own, chosen, recall),
+                guards,
                 signals,
                 place,
             )
@@ -440,6 +469,7 @@ async fn prepared(
     thread: &Arc<CodexThread>,
     session: &mut Session,
     own: &Settings,
+    (mode, budget): &(ReadOnly, Option<Arc<Budget>>),
 ) -> anyhow::Result<()> {
     session.theme = match own.theme {
         SkelTheme::Auto => Theme::Auto,
@@ -447,16 +477,18 @@ async fn prepared(
         SkelTheme::Light => Theme::Light,
         SkelTheme::Terminal => Theme::Terminal,
     };
-    let settings = thread.config_snapshot().await;
-    session.sandbox = settings.sandbox_policy().to_string();
-    let permissions = &settings.permission_profile;
-    session.network = permissions.network_sandbox_policy().is_enabled();
+    // As the thread has it: a session that began read-only shows that, and not its profile.
+    let may = permissions(thread, mode, &session.cwd).await;
+    session.may(may);
     session.sockets = own.unix_sockets;
-    let files = permissions.file_system_sandbox_policy();
-    session.writable = (!files.has_full_disk_write_access()).then(|| {
-        let roots = files.get_writable_roots_with_cwd(&session.cwd).into_iter();
-        roots.map(|root| root.root.into_path_buf()).collect()
-    });
+    session.notes.extend(
+        budget
+            .as_ref()
+            .and_then(|budget| budget.told())
+            .map(|told| {
+                format!("this session {told}: nothing more is sent to the model after that")
+            }),
+    );
     let sources = thread.instruction_sources().await.into_iter();
     session.instructions = sources
         .map(|source| match source.to_abs_path() {
@@ -497,6 +529,7 @@ async fn run(
     session: Session,
     mut previews: Previews,
     (own, chosen, recall): (Settings, Chosen, Recall),
+    (mode, budget): (ReadOnly, Option<Arc<Budget>>),
     signals: &mut Signals,
     place: Place<'_>,
 ) -> (anyhow::Result<Over>, Option<Last>) {
@@ -540,6 +573,7 @@ async fn run(
     let files = settings.permission_profile.file_system_sandbox_policy();
     bridge.denies_reads = files.has_denied_read_restrictions();
     bridge.cwd = folder.to_string_lossy().into_owned();
+    bridge.budget = budget;
     // Nothing on the screen waits, and there is no screen.
     let mut resting = false;
     let mut looks = tokio::time::interval(DONE);
@@ -619,7 +653,7 @@ async fn run(
             bridge.still_run(&still_run(thread).await);
         }
         // What came before an error is still shown.
-        let done = perform(&mut bridge, thread, &ui, &chosen).await;
+        let done = perform(&mut bridge, thread, &ui, &chosen, (&mode, &folder)).await;
         if let Err(err) = step.and(done) {
             break Err(err);
         }
@@ -674,6 +708,7 @@ async fn perform(
     thread: &Arc<CodexThread>,
     ui: &Shown,
     chosen: &Chosen,
+    (mode, folder): (&ReadOnly, &Path),
 ) -> anyhow::Result<()> {
     while let Some(step) = bridge.steps.pop_front() {
         match step {
@@ -745,6 +780,20 @@ async fn perform(
                     Event::Effort(now.map(|now| now.to_string()).unwrap_or_default())
                 }
             }),
+            Step::ReadOnly(on) => {
+                // A turn keeps the permissions it began with, so one that runs would go on
+                // writing under a sign that says it cannot.
+                let changed = match bridge.running() {
+                    true => Err(anyhow::anyhow!("a turn runs; stop it first")),
+                    false => mode.set(thread, on).await,
+                };
+                if let Err(err) = changed {
+                    let stays = if mode.is_on() { "on" } else { "off" };
+                    ui.send(Event::Warning(format!("read-only stays {stays}: {err:#}")));
+                }
+                // The interface shows what it asked for until it is told.
+                ui.send(Event::Permissions(permissions(thread, mode, folder).await));
+            }
         }
     }
     Ok(())

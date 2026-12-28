@@ -56,7 +56,8 @@ This starts the session in the Git worktree that has `BRANCH` checked out, in
 the same subfolder you are in. If there is none, Skel makes one under
 `~/.skel-worktrees`, or beside `SKEL_HOME` if you moved that. A branch that
 does not exist is made too: from the one remote that has it, else from the
-current commit. Skel never deletes a worktree or a branch.
+current commit. A worktree and its branch stay until you delete them, or until
+you [prune](#list-prune-and-export-sessions) and nothing needs them.
 
 - **Programs.** The repository's hooks do not run. If its own configuration
   names a filter program that a checkout would run, as `git lfs install
@@ -159,6 +160,52 @@ The plain form works too: `ssh -t HOST skel --profile NAME --detachable`. After
 a drop, run it again with `resume`. SSH passes on `TERM` but not the other
 variables that name the terminal, so only Ghostty, kitty and a WezTerm that
 sets its own `TERM` get notifications. The others get the bell.
+
+## List, prune and export sessions
+
+```sh
+skel sessions [list] [--all] [--most N] [--find TEXT]
+skel sessions prune [--older-than DAYS] [--all] [--branches] [--apply]
+skel sessions export ID (--patch [--recorded] | --trace) [--out FILE]
+```
+
+**`list`** shows the sessions of this folder, or of every folder with `--all`.
+
+**`prune`** only says what it would remove, until you add `--apply`. That cannot
+be undone, so read the list first. It removes:
+
+- **Sessions** that were last used more than 30 days ago, or `DAYS`, with their
+  logs and other files. Without `--all` only those of this folder. One that runs
+  stays, and so does one that a fork still needs. Their prompts stay in
+  `prompts.jsonl`, which all sessions share and Ctrl+R searches.
+- **What ended sessions left behind**, whatever their folder: logs, saved output
+  and sockets.
+- **Worktrees** that Skel made, whatever their folder, if no remaining session
+  has its folder there, all files are committed and a branch has the commit. What
+  Git ignores there, such as build output or an `.env`, goes too, and the list
+  says so. No other worktree is touched. While a session runs that has said
+  nothing yet, all of them stay, since it could be in any.
+- **Branches** of those worktrees with `--branches`, if Git calls them merged,
+  and never the main one. The command that makes one again is printed.
+
+The exit status is not 0 if something could not be removed.
+
+**`export --patch`** writes a patch for `git apply`:
+
+- **From Git**, where the session began at a commit and its folder is still there:
+  all that differs in the folder since then, new files included. In a worktree of
+  its own that is the session's work. In a checkout you share with it, your own
+  later changes are in it too.
+- **From the session's record** otherwise, and always with `--recorded`: what its
+  own patches come to. What commands changed, such as `sed -i` or a formatter, is
+  not in it. If one of them moved lines that a later patch changed, a hunk can
+  land in the wrong place: `git apply --check -v` names those with an offset. A
+  "new" file that replaced one of yours is refused where yours is still there.
+
+**`export --trace`** writes the session's record as JSON lines for a bug report.
+Keys that Skel recognizes, your home, the session's folder, your user name and the
+machine's name are taken out. The conversation stays, with prompts, code and
+command output, so read the file before you send it.
 
 ## After an interrupted command
 

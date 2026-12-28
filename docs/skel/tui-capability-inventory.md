@@ -46,7 +46,7 @@ checked entry by entry against the code afterwards.
 ## Decisions by the owner
 
 Made on 25 December 2026 and recorded in the
-[plan](../../skel-plan.md#approvals-effort-and-finding-sessions). All three are
+[plan](../skel-plan.md#approvals-effort-and-finding-sessions). All three are
 built.
 
 - **An approval may last for the session.** It covers a command, files or a network

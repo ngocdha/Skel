@@ -1,0 +1,373 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::os::unix::fs::DirBuilderExt;
+use std::time::Duration;
+use std::time::SystemTime;
+
+use super::*;
+use crate::worktree::tests::Repository;
+
+fn options(apply: bool) -> Options {
+    Options {
+        older_than: 30,
+        all: false,
+        branches: false,
+        apply,
+    }
+}
+
+/// Saves a session of `folder` that was last used `days` ago.
+fn save(home: &Path, folder: &Path, days: u64, asked: &str) -> ThreadId {
+    let (id, path) = sessions::tests::save(home, folder, 0, "p", asked, "Done.");
+    let used = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60 + 60);
+    let file = std::fs::File::options().append(true).open(path).unwrap();
+    file.set_modified(used).unwrap();
+    id
+}
+
+/// Everything a session can have beside its record, as it would be after a crash.
+fn leave(home: &Path, thread: ThreadId) -> Vec<PathBuf> {
+    let output = home.join("skel-output");
+    let mut private = std::fs::DirBuilder::new();
+    private.recursive(true).mode(0o700);
+    private.create(output.join(thread.to_string())).unwrap();
+    let files = [
+        format!("detached/{thread}.log"),
+        format!("efforts/{thread}"),
+        format!("shell_snapshots/{thread}.17.sh"),
+        format!("skel-output/{thread}/call.txt"),
+        format!("skel-output/{thread}.lock"),
+    ];
+    let files = files.map(|name| home.join(name));
+    for file in &files {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "left").unwrap();
+    }
+    files.to_vec()
+}
+
+fn listed(folder: &Path, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        found.push(path.clone());
+        if is_folder(&path) {
+            listed(&path, found);
+        }
+    }
+}
+
+/// All there is in and beside the home, but for the databases.
+fn all(own: &Repository) -> Vec<PathBuf> {
+    let mut found = vec![];
+    listed(&own.path(), &mut found);
+    found.retain(|path| !path.to_string_lossy().contains(".sqlite"));
+    found.sort();
+    found
+}
+
+async fn prune(own: &Repository, options: &Options) -> Report {
+    let home = AbsolutePathBuf::from_absolute_path(own.home()).unwrap();
+    super::prune(&home, &own.work(), options).await.unwrap()
+}
+
+fn says(rows: &[String], thread: ThreadId, why: &str) -> bool {
+    let thread = thread.to_string();
+    rows.iter()
+        .any(|row| row.contains(&thread) && row.contains(why))
+}
+
+#[tokio::test]
+async fn an_old_session_goes_with_all_that_is_beside_it() {
+    let own = Repository::new();
+    let (home, work) = (own.home(), own.work());
+    let old = save(&home, &work, 31, "the old one");
+    let recent = save(&home, &work, 29, "the recent one");
+    let running = save(&home, &work, 90, "the running one");
+    let elsewhere = save(&home, &own.path(), 90, "the one elsewhere");
+    let of_old = leave(&home, old);
+    let of_recent = leave(&home, recent);
+    let of_running = leave(&home, running);
+    let _lock = acquire_skel_output_lock(&home, &running).unwrap();
+    // What a session with no record left.
+    let nobody = leave(&home, ThreadId::new());
+
+    let before = all(&own);
+    let report = prune(&own, &options(false)).await;
+    assert_eq!(all(&own), before, "it changed something");
+    let text = report.text(false);
+    assert!(
+        text.contains("the old one") && text.contains("add --apply"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("the recent one") && !text.contains("elsewhere"),
+        "{text}"
+    );
+    assert!(says(&report.left, running, "it runs now"), "{text}");
+    assert_eq!(report.failed, [""; 0]);
+
+    let applied = prune(&own, &options(true)).await;
+    assert_eq!(applied.failed, [""; 0]);
+    assert_eq!(applied.gone, report.gone, "it did not do what it said");
+    assert!(
+        applied.text(true).contains("\nRemoved 6"),
+        "{}",
+        applied.text(true)
+    );
+    let there = |thread: ThreadId| {
+        let thread = thread.to_string();
+        all(&own)
+            .into_iter()
+            .filter(move |path| path.to_string_lossy().contains(&thread))
+    };
+    assert_eq!(
+        there(old).count(),
+        0,
+        "{:?}",
+        there(old).collect::<Vec<_>>()
+    );
+    assert!(of_old.iter().chain(&nobody).all(|file| !file.exists()));
+    assert!(of_running.iter().all(|file| file.exists()));
+    // The next start would remove this session's output too.
+    let kept: Vec<bool> = of_recent.iter().map(|file| file.exists()).collect();
+    assert_eq!(kept, [true, true, true, false, false]);
+    for thread in [recent, running, elsewhere] {
+        assert!(there(thread).any(|path| path.extension().is_some_and(|end| end == "jsonl")));
+    }
+
+    let everywhere = Options {
+        all: true,
+        ..options(true)
+    };
+    let report = prune(&own, &everywhere).await;
+    assert_eq!(report.gone.len(), 1, "{report:?}");
+    assert_eq!(there(elsewhere).count(), 0);
+    let again = prune(&own, &everywhere).await;
+    assert_eq!(again.text(true).lines().last(), Some("Nothing was removed"));
+}
+
+#[tokio::test]
+async fn a_session_that_a_fork_needs_goes_with_the_fork_and_not_before() {
+    let own = Repository::new();
+    let (home, work) = (own.home(), own.work());
+    // The fork is the older one, so it comes up for deletion last.
+    let source = save(&home, &work, 40, "the source");
+    let fork = save(&home, &work, 50, "the fork");
+    let mut files = vec![];
+    records(&home.join("sessions"), 0, &mut files).unwrap();
+    let file = |thread: ThreadId| {
+        let thread = thread.to_string();
+        let mut files = files.iter();
+        files
+            .find(|file| file.to_string_lossy().contains(&thread))
+            .unwrap()
+    };
+    let text = std::fs::read_to_string(file(fork)).unwrap();
+    let base = serde_json::json!({
+        "thread_id": source,
+        "end_ordinal_exclusive": 1,
+        "end_byte_offset": file(source).metadata().unwrap().len(),
+    });
+    let text = text.replacen(
+        "\"payload\":{",
+        &format!("\"payload\":{{\"history_base\":{base},"),
+        1,
+    );
+    std::fs::write(file(fork), text).unwrap();
+    let used = |days: u64| {
+        let used = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60 + 60);
+        let own = std::fs::File::options()
+            .append(true)
+            .open(file(fork))
+            .unwrap();
+        own.set_modified(used).unwrap();
+    };
+
+    used(1);
+    for apply in [false, true] {
+        let report = prune(&own, &options(apply)).await;
+        assert!(
+            report.left.iter().any(|row| row.contains("forked history")),
+            "{report:?}"
+        );
+        assert_eq!(report.failed, [""; 0]);
+    }
+    assert!(file(source).exists() && file(fork).exists());
+    // The database has when they were used by now.
+    let report = prune(
+        &own,
+        &Options {
+            older_than: 0,
+            ..options(true)
+        },
+    )
+    .await;
+    assert_eq!((report.gone.len(), report.left.len()), (2, 0), "{report:?}");
+    assert!(!file(source).exists() && !file(fork).exists());
+}
+
+#[tokio::test]
+async fn no_link_leads_out_of_the_home() {
+    let own = Repository::new();
+    let (home, outside) = (own.home(), own.path().join("outside"));
+    let thread = ThreadId::new();
+    leave(&outside, thread);
+    save(&outside, &own.work(), 90, "outside");
+    for name in [
+        "sessions",
+        "detached",
+        "efforts",
+        "shell_snapshots",
+        "skel-output",
+    ] {
+        std::os::unix::fs::symlink(outside.join(name), home.join(name)).unwrap();
+    }
+    let before = all(&own);
+    for apply in [false, true] {
+        let report = prune(&own, &options(apply)).await;
+        assert_eq!(report.gone, [], "{report:?}");
+    }
+    // The session itself could be deleted only through the link.
+    std::fs::remove_file(home.join("skel-output")).unwrap();
+    let report = prune(&own, &options(true)).await;
+    assert!(
+        report.left[0].contains("sessions in the Skel home is a link"),
+        "{report:?}"
+    );
+    let mut after = all(&own);
+    after.push(home.join("skel-output"));
+    after.sort();
+    after.dedup();
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn a_worktree_goes_only_when_no_session_needs_it() {
+    let own = Repository::new();
+    let home = own.home();
+    let [spare, used, dirty, soon] = ["spare", "used", "dirty", "soon"].map(|branch| {
+        let folder = own.open(branch).unwrap();
+        (folder.clone(), folder)
+    });
+    std::fs::write(dirty.0.join("mine"), "").unwrap();
+    let recent = save(&home, &used.0.join("sub"), 1, "in a worktree");
+    // An old one of another folder is not looked at without --all, and keeps its worktree.
+    save(&home, &soon.0, 90, "in another one");
+    let other = own.path().join("other");
+    own.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "other",
+        other.to_str().unwrap(),
+    ]);
+
+    let report = prune(&own, &options(false)).await;
+    let gone: Vec<&String> = report.gone.iter().map(|(what, _)| what).collect();
+    assert_eq!(gone, [&format!("worktree {}", spare.0.display())]);
+    assert!(report.hints[0].contains("branch spare of"), "{report:?}");
+    assert!(spare.0.exists());
+
+    // A session that has said nothing yet can be in any of them.
+    let draft = acquire_skel_output_lock(&home, &ThreadId::new()).unwrap();
+    let report = prune(&own, &options(true)).await;
+    assert_eq!(report.gone, [], "{report:?}");
+    assert!(
+        report
+            .left
+            .iter()
+            .any(|row| row.contains("nothing says yet")),
+        "{report:?}"
+    );
+    drop(draft);
+
+    let report = prune(&own, &options(true)).await;
+    assert_eq!(report.failed, [""; 0]);
+    assert!(!spare.0.exists());
+    assert!(at_branch(&own, "spare"));
+    assert!(
+        [&used.0, &dirty.0, &soon.0, &other]
+            .iter()
+            .all(|folder| folder.exists())
+    );
+    let left = report.left.join("\n");
+    assert!(
+        left.contains("used: a session has its folder there"),
+        "{left}"
+    );
+    assert!(
+        left.contains("dirty: it has changes or files that are not committed"),
+        "{left}"
+    );
+    assert!(
+        !left.contains(&recent.to_string()) && !left.contains("/other"),
+        "{left}"
+    );
+
+    // With its last session a worktree goes, and with --branches its branch.
+    let report = prune(
+        &own,
+        &Options {
+            all: true,
+            branches: true,
+            ..options(true)
+        },
+    )
+    .await;
+    let text = report.text(true);
+    assert!(!soon.0.exists() && used.0.exists(), "{text}");
+    assert!(
+        !at_branch(&own, "soon") && at_branch(&own, "used"),
+        "{text}"
+    );
+    assert!(
+        text.contains("This makes it again: git branch soon "),
+        "{text}"
+    );
+}
+
+fn at_branch(own: &Repository, branch: &str) -> bool {
+    own.work().join(".git/refs/heads").join(branch).exists()
+}
+
+#[tokio::test]
+async fn a_session_file_that_cannot_be_read_keeps_every_worktree() {
+    let own = Repository::new();
+    let folder = own.open("fix").unwrap();
+    let id = save(&own.home(), &folder, 1, "unreadable");
+    let mut files = vec![];
+    records(&own.home().join("sessions"), 0, &mut files).unwrap();
+    std::fs::write(&files[0], "{not json}\n").unwrap();
+    let report = prune(&own, &options(true)).await;
+    assert!(
+        says(&report.left, id, "does not say which folder"),
+        "{report:?}"
+    );
+    assert!(folder.exists());
+}
+
+#[tokio::test]
+async fn without_the_locks_nobody_knows_which_worktree_is_in_use() {
+    let own = Repository::new();
+    let folder = own.open("fix").unwrap();
+    std::os::unix::fs::symlink(own.path().join("gone"), own.home().join("skel-output")).unwrap();
+    let report = prune(&own, &options(true)).await;
+    assert!(
+        report.left[0].contains("nothing says what runs"),
+        "{report:?}"
+    );
+    assert!(folder.exists());
+}
+
+#[test]
+fn a_size_is_said_in_its_largest_unit() {
+    for (size, said) in [
+        (0, "0 B"),
+        (999, "999 B"),
+        (1_250, "1.2 KB"),
+        (3_000_000_000, "3.0 GB"),
+    ] {
+        assert_eq!(bytes(size), said);
+    }
+}

@@ -1,18 +1,26 @@
 mod alert;
+mod budget;
 mod chatgpt;
 mod claude;
 mod config;
 mod counters;
 #[cfg_attr(not(unix), path = "detach_other.rs")]
 mod detach;
+mod doctor;
 mod effort;
+mod export;
 mod failure;
+mod hygiene;
+mod init;
 mod preview;
 mod profile;
 mod prompt;
+mod prune;
 mod read;
+mod read_only;
 mod recall;
 mod route;
+mod servers;
 mod sessions;
 #[cfg(unix)]
 mod ssh;
@@ -28,6 +36,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -96,7 +106,8 @@ struct Args {
     #[arg(short = 'C', long, global = true, value_name = "DIR")]
     cd: Option<PathBuf>,
     /// Work in the Git worktree that has BRANCH checked out. Without one, make it
-    /// beside SKEL_HOME, with the branch if it is new. Skel never deletes it.
+    /// beside SKEL_HOME, with the branch if it is new. It stays until you delete it
+    /// or `skel sessions prune --apply` finds that nothing needs it.
     #[arg(long, global = true, value_name = "BRANCH")]
     worktree: Option<String>,
     /// Say for this run that you checked that usage credits and paid overage are off for your
@@ -110,7 +121,21 @@ struct Args {
     /// began with, so to come back to it takes the same option.
     #[arg(long, global = true)]
     codex_defaults: bool,
-    /// Write versioned JSON lines. Disables interactive approvals.
+    /// Change nothing: commands have nowhere to write and no network, nothing is asked, and the
+    /// model gets no tool that edits files. It holds for this run, whatever the profile allows.
+    #[arg(long, global = true)]
+    read_only: bool,
+    /// Send the model at most COUNT requests in this run, then stop.
+    #[arg(long, global = true, value_name = "COUNT")]
+    max_requests: Option<u64>,
+    /// Stop once the session has used this many tokens, input and output together.
+    #[arg(long, global = true, value_name = "TOKENS")]
+    max_tokens: Option<u64>,
+    /// Stop once the session has spent this many US dollars, at the profile's `[skel.price]`.
+    #[arg(long, global = true, value_name = "USD")]
+    max_spend: Option<f64>,
+    /// Write versioned JSON lines to stdout in place of the answer. The run is unattended, as
+    /// with `exec`.
     #[arg(long, global = true)]
     json: bool,
     /// Use the plain line prompt instead of the terminal interface. It is also
@@ -199,7 +224,8 @@ fn background_lifetime(background: Background, batch: bool) -> anyhow::Result<Ba
 enum Command {
     #[command(flatten)]
     Chatgpt(chatgpt::Command),
-    /// Run one unattended turn and emit JSONL. Reads stdin if PROMPT is omitted.
+    /// Run one turn without asking anything, and print the answer: stdout has the answer alone,
+    /// or JSON lines with --json. Reads stdin if PROMPT is omitted.
     Exec {
         #[arg(long)]
         ephemeral: bool,
@@ -211,17 +237,30 @@ enum Command {
         #[arg(value_parser = ThreadId::from_string)]
         thread_id: Option<ThreadId>,
     },
-    /// List the saved sessions of this folder, the last used first, and which of them run.
-    Sessions {
-        /// Those of every folder.
+    /// Write a profile, `local` unless --profile names it, for a model server that runs on this
+    /// device. Asks no model anything and contacts no hosted service.
+    Init {
+        /// The server, on this device or your own network, instead of looking for one here.
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
+        /// The model, by the ID its server has for it.
+        #[arg(long, value_name = "ID")]
+        model: Option<String>,
+        /// Replace the profile if it is there. The old one is kept beside it.
         #[arg(long)]
-        all: bool,
-        /// At most this many.
-        #[arg(long, value_name = "COUNT", default_value_t = 20)]
-        most: usize,
-        /// Only those in which you or the model said TEXT, in any case, each with the place.
-        #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
-        find: Option<String>,
+        force: bool,
+    },
+    /// Check the settings, the sandbox, the model servers and where keys are kept. Asks no model
+    /// anything and contacts no hosted service. Exits with 1 if a check failed.
+    Doctor,
+    /// List the saved sessions of this folder, the last used first, and which of them run.
+    /// Or remove old ones, or export one.
+    #[command(args_conflicts_with_subcommands = true)]
+    Sessions {
+        #[command(flatten)]
+        which: sessions::Which,
+        #[command(subcommand)]
+        command: Option<sessions::Command>,
     },
     /// Continue a saved session in its original working directory, or come back
     /// to one that runs in the background.
@@ -277,6 +316,26 @@ fn main() -> ExitCode {
     }
 }
 
+/// Set once this process does what it was asked: its session's thread runs, or a command that
+/// starts none has its arguments. What fails before that sent nothing to a model.
+static BEGAN: AtomicBool = AtomicBool::new(false);
+
+fn began() {
+    BEGAN.store(true, Ordering::Relaxed);
+}
+
+/// The run failed: the model, a request or Skel itself, once it had begun.
+const FAILED: u8 = 1;
+/// The run did not begin: the arguments, the settings or a policy refused it. Clap ends with the
+/// same status for arguments it cannot read.
+const REFUSED: u8 = 2;
+/// An approval or an answer was needed that nobody gave.
+const BLOCKED: u8 = 3;
+/// A ceiling on requests, tokens or spending stopped the run.
+const LIMITED: u8 = 4;
+/// Stopped from outside, as a shell says it of Ctrl-C.
+const CANCELLED: u8 = 130;
+
 /// How a run that did not go well ends: its status, and what is said of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Exit {
@@ -286,6 +345,11 @@ struct Exit {
 
 impl Exit {
     fn of(err: &anyhow::Error) -> Self {
+        Self::after(err, BEGAN.load(Ordering::Relaxed))
+    }
+
+    /// `began` says whether the run had begun when it failed.
+    fn after(err: &anyhow::Error, began: bool) -> Self {
         // The session's own process said so already.
         if let Some(exit) = err.downcast_ref::<Self>() {
             return exit.clone();
@@ -293,13 +357,20 @@ impl Exit {
         let outcome = err.downcast_ref::<Outcome>();
         // A bare outcome was already reported. A denial can carry a failure.
         let told = outcome.is_none() || err.source().is_some();
+        let error = match outcome {
+            // Why it stopped is the whole of it.
+            Some(Outcome::Limited) => err.to_string(),
+            _ => format!("{err:#}"),
+        };
         Self {
             code: match outcome {
-                Some(Outcome::Denied) => 3,
-                Some(Outcome::Cancelled) => 130,
-                None => 1,
+                Some(Outcome::Denied) => BLOCKED,
+                Some(Outcome::Cancelled) => CANCELLED,
+                Some(Outcome::Limited) => LIMITED,
+                None if began => FAILED,
+                None => REFUSED,
             },
-            error: told.then(|| format!("{err:#}")),
+            error: told.then_some(error),
         }
     }
 }
@@ -381,6 +452,7 @@ async fn session(
             args.worktree.is_none(),
             "skel stop takes a session's ID, or --cd for the folder it runs in"
         );
+        began();
         #[cfg(unix)]
         if let Some(host) = args.ssh {
             return ssh::stop(&host, thread_id, args.cd).await;
@@ -388,12 +460,64 @@ async fn session(
         let folder = args.cd.unwrap_or_else(|| ".".into());
         return detach::stop(&find_codex_home()?, thread_id, &folder).await;
     }
-    if let Some(Command::Sessions { all, most, find }) = args.command {
+    if let Some(Command::Init { url, model, force }) = args.command {
+        ensure!(
+            args.ssh.is_none() && args.cd.is_none() && args.worktree.is_none() && !args.json,
+            "skel init takes --profile, --url, --model and --force"
+        );
+        began();
+        let wanted = init::Wanted {
+            profile: args.profile,
+            url,
+            model,
+            force,
+        };
+        return init::run(&find_codex_home()?, wanted).await;
+    }
+    if let Some(Command::Doctor) = args.command {
+        ensure!(
+            args.ssh.is_none() && args.cd.is_none() && args.worktree.is_none() && !args.json,
+            "skel doctor takes only --profile. For another machine, run it there"
+        );
+        began();
+        return match doctor::run(&find_codex_home()?, args.profile).await? {
+            true => Ok(()),
+            // Each failure was said already.
+            false => Err(Exit {
+                code: FAILED,
+                error: None,
+            }
+            .into()),
+        };
+    }
+    if let Some(Command::Sessions { which, command }) = args.command {
+        let sessions::Which { all, most, find } = match command {
+            None => which,
+            Some(sessions::Command::List(which)) => which,
+            Some(sessions::Command::Here(command)) => {
+                ensure!(
+                    args.ssh.is_none(),
+                    "skel sessions prune and export work on the sessions of this machine: run them \
+                     on the other one, with ssh HOST skel sessions …"
+                );
+                ensure!(
+                    args.worktree.is_none()
+                        && args.profile.is_none()
+                        && !args.json
+                        && !args.detachable,
+                    "skel sessions prune and export take their own options and --cd"
+                );
+                began();
+                let folder = args.cd.unwrap_or_else(|| ".".into());
+                return command.run(&find_codex_home()?, &folder).await;
+            }
+        };
         ensure!(
             args.worktree.is_none() && !args.json && !args.detachable,
             "skel sessions takes --all, --most, --find, --profile and --cd"
         );
         sessions::wanted(find.as_deref())?;
+        began();
         let profile = args.profile.map(|profile| profile.to_string());
         #[cfg(unix)]
         if let Some(host) = args.ssh {
@@ -421,10 +545,16 @@ async fn session(
             paths.codex_linux_sandbox_exe,
         )?;
         let http = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault);
+        began();
         return codex_exec_server::run_main("stdio", options, http)
             .await
             .map_err(|err| anyhow::anyhow!("{err}"));
     }
+    let asked = budget::Asked {
+        requests: args.max_requests,
+        tokens: args.max_tokens,
+        spend: args.max_spend,
+    };
     #[cfg(unix)]
     if let Some(host) = args.ssh {
         let (resume, confirm_legacy_route, take_over) = match args.command {
@@ -457,6 +587,8 @@ async fn session(
             cd: args.cd,
             worktree: args.worktree,
             codex_defaults: args.codex_defaults,
+            read_only: args.read_only,
+            ceilings: asked,
             team_credits_disabled: args.verified_credits_disabled,
             chatgpt_account: args.verified_chatgpt_account,
             resume,
@@ -522,7 +654,8 @@ async fn session(
     }
     let profile = took.profile;
     let _ = set_default_originator("skel".to_string());
-    // The session's own process has no terminal. The one that started it has.
+    // The session's own process has no terminal. The one that started it has. A run that nobody
+    // attends is one turn, and `--json` alone says what its stdout carries.
     let batch = !host
         && window.is_none()
         && (args.json
@@ -553,9 +686,13 @@ async fn session(
             (Some(resume), prompt, false, confirm_legacy_route)
         }
         None => (None, None, false, false),
-        Some(Command::Stop { .. } | Command::Sessions { .. } | Command::ExecServer) => {
-            unreachable!("it was done above")
-        }
+        Some(
+            Command::Stop { .. }
+            | Command::Init { .. }
+            | Command::Doctor
+            | Command::Sessions { .. }
+            | Command::ExecServer,
+        ) => unreachable!("it was done above"),
         Some(Command::Chatgpt(command)) => {
             // One login serves every ChatGPT profile, and needs none to be there: Skel itself says
             // `--profile chatgpt` for it, a session that renews its token included.
@@ -572,6 +709,7 @@ async fn session(
                     && args.worktree.is_none(),
                 "use skel --profile chatgpt login [status|verify] or logout"
             );
+            began();
             return chatgpt::run(command).await;
         }
     };
@@ -712,6 +850,10 @@ async fn session(
     }
     let folder = config.cwd.to_path_buf();
     let settings = config::settings(&config)?;
+    // The profile says what the session may do at the most. The mode narrows this run alone.
+    let mode = read_only::ReadOnly::of(&config);
+    let (ceilings, price) = config::ceilings(&config)?;
+    let budget = budget::Budget::new(asked.or(ceilings), price)?;
     // Before the thread starts, and with it the first command.
     if settings.unix_sockets {
         codex_sandboxing::allow_unix_sockets();
@@ -736,7 +878,9 @@ async fn session(
     let temperature = config.responses_temperature;
     let nearby = config::nearby(&config.model_provider);
     let ui = Terminal {
-        batch,
+        unattended: batch,
+        json: args.json,
+        budget: budget.clone(),
         keep_background: background == BackgroundLifetime::Detached,
     };
     // Closing the terminal or stopping Skel must still shut the thread down,
@@ -770,7 +914,10 @@ async fn session(
     }
     // It starts a process, so it goes beside the start.
     let sandbox = tokio::task::spawn_blocking({
-        let permissions = config.permissions.effective_permission_profile();
+        let permissions = match args.read_only {
+            true => mode.permissions()?,
+            false => config.permissions.effective_permission_profile(),
+        };
         let cwd = config.cwd.to_path_buf();
         move || codex_sandboxing::system_bwrap_warning(&permissions, &cwd)
     });
@@ -787,9 +934,13 @@ async fn session(
         &profile,
         resume,
         interface.then_some(watcher),
-        confirm_legacy_route,
         subscription,
-        (wanted, args.visitor, take_over),
+        (wanted, args.visitor, take_over, confirm_legacy_route),
+        Guards {
+            mode: mode.clone(),
+            read_only: args.read_only,
+            budget: budget.clone(),
+        },
     );
     let started = match &mut window {
         None => starting.await,
@@ -830,6 +981,13 @@ async fn session(
             return Ok(());
         }
     };
+    began();
+    // Tokens and money count for the whole session, so for what it used before this run too.
+    if let (true, Some(budget)) = (resumed, &budget)
+        && let Some(usage) = thread.token_usage_info().await
+    {
+        budget.began_with(&usage.total_token_usage);
+    }
     let _saved_output_guard = SavedOutputGuard::new(codex_home.clone(), thread_id);
     let mut host = match host {
         true => Some(detach::Host::new(&codex_home, &thread_id, provider)?),
@@ -894,6 +1052,7 @@ async fn session(
                 session,
                 previews,
                 (settings, chosen, recall),
+                (mode.clone(), budget.clone()),
                 &mut signals,
                 place,
             )
@@ -912,6 +1071,7 @@ async fn session(
                 truncation,
                 skel_tools,
                 model.away.is_none().then_some(sandbox.is_none()),
+                mode.is_on(),
                 &mut signals,
             )
             .await
@@ -948,6 +1108,11 @@ async fn session(
         if args.codex_defaults {
             words.push("--codex-defaults".into());
         }
+        // The new session is as this one is now, and has the ceilings this one was given.
+        if mode.is_on() {
+            words.push("--read-only".into());
+        }
+        words.extend(asked.options().into_iter().map(Into::into));
         let exe = exe.context("cannot tell where this Skel is")?;
         return Err(Anew { exe, words }.into());
     }
@@ -1232,6 +1397,14 @@ fn other_version(began: &str) -> String {
     format!("this session began under Claude Code {began} and goes on under {now}")
 }
 
+/// What keeps a session within what the person asked for.
+struct Guards {
+    mode: read_only::ReadOnly,
+    /// The session begins in the mode.
+    read_only: bool,
+    budget: Option<Arc<budget::Budget>>,
+}
+
 /// A thread that runs, how its tool output is cut and what there is to say of its model.
 type Running = (ThreadManager, NewThread, TruncationPolicy, tui::Model);
 
@@ -1247,9 +1420,14 @@ async fn start(
     profile: &ProfileV2Name,
     resume: Option<Resume>,
     watcher: Option<preview::Watcher>,
-    confirm_legacy_route: bool,
     subscription: Option<String>,
-    (wanted, visitor, take_over): (Option<ThreadId>, Option<Uuid>, bool),
+    (wanted, visitor, take_over, confirm_legacy_route): (
+        Option<ThreadId>,
+        Option<Uuid>,
+        bool,
+        bool,
+    ),
+    guards: Guards,
 ) -> anyhow::Result<Started> {
     let interface = watcher.is_some();
     let home = config.codex_home.to_path_buf();
@@ -1337,9 +1515,18 @@ async fn start(
     if let Some(watcher) = watcher {
         extensions.model_request_contributor(Arc::new(watcher));
     }
+    if let Some(budget) = guards.budget {
+        extensions.model_request_contributor(budget);
+    }
     let earlier = route::earlier(&config, &info, &auth, &route)?;
     let now = route.clone();
     let check = Arc::new(move |saved: &SessionRoute| route::resumes(saved, &now, &earlier));
+    // What the profile says is on record by now. A read may run beside other calls only where
+    // the profile itself lets commands write nothing: the mode can be turned off again.
+    let beside_others = config::is_read_only(&config);
+    if guards.read_only {
+        guards.mode.begin(&mut config)?;
+    }
     let db = init_state_db(&config).await;
     let store = ThreadStoreBuilder::from_config(&config, db.clone())
         .with_session_route(route, check, confirm_legacy_route)
@@ -1473,7 +1660,7 @@ async fn start(
         skel_tools,
         page: read::page_bytes(info.truncation_policy.into()),
         images,
-        beside_others: config::is_read_only(&config),
+        beside_others,
     }));
     let manager = ThreadManager::new(
         &config,
@@ -1481,7 +1668,7 @@ async fn start(
         CodexAppsToolsCache::default(),
         SessionSource::Exec,
         environments,
-        Arc::new(extensions.build_with_tool_policy(Some(tools::policy()))),
+        Arc::new(extensions.build_with_tool_policy(Some(tools::policy(guards.mode.flag())))),
         Arc::new(CodexHomeUserInstructionsProvider::new(
             config.codex_home.clone(),
         )),
@@ -1632,6 +1819,62 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), home.path().join("skel-output")).unwrap();
         remove_saved_output(home.path(), &thread_id);
         assert!(victim.join("keep.txt").exists());
+    }
+
+    #[test]
+    fn the_exit_status_says_how_far_the_run_came() {
+        let code = |err: anyhow::Error, began| Exit::after(&err, began).code;
+        // Before the run began nothing was sent, and the same failure after it is the run's own.
+        assert_eq!(code(anyhow::anyhow!("no such profile"), false), REFUSED);
+        assert_eq!(code(anyhow::anyhow!("the server broke"), true), FAILED);
+        // What a run came to says more than when.
+        for began in [false, true] {
+            assert_eq!(code(Outcome::Denied.into(), began), BLOCKED);
+            assert_eq!(code(Outcome::Cancelled.into(), began), CANCELLED);
+            assert_eq!(code(Outcome::Limited.into(), began), LIMITED);
+            let failed_later = anyhow::anyhow!("the server broke").context(Outcome::Denied);
+            assert_eq!(code(failed_later, began), BLOCKED);
+            // The session's own process said its status, and this one only passes it on.
+            let passed = Exit {
+                code: FAILED,
+                error: None,
+            };
+            assert_eq!(code(passed.into(), began), FAILED);
+        }
+        assert_eq!(
+            [FAILED, REFUSED, BLOCKED, LIMITED, CANCELLED],
+            [1, 2, 3, 4, 130]
+        );
+
+        // A ceiling is told in its own words, without the name of the outcome after them.
+        let limited = anyhow::Error::new(Outcome::Limited).context("at its ceiling: 3 requests");
+        let exit = Exit::after(&limited, true);
+        assert_eq!(exit.error.as_deref(), Some("at its ceiling: 3 requests"));
+        // A bare outcome was reported where it happened.
+        assert_eq!(Exit::after(&Outcome::Cancelled.into(), true).error, None);
+    }
+
+    #[test]
+    fn the_ceilings_and_read_only_parse_before_and_after_the_command() {
+        let args = Args::try_parse_from([
+            "skel",
+            "--max-requests",
+            "40",
+            "exec",
+            "--read-only",
+            "--max-spend",
+            "1.50",
+            "--max-tokens=900000",
+            "look",
+        ])
+        .expect("parse");
+        assert!(args.read_only && !args.json);
+        assert_eq!(
+            (args.max_requests, args.max_tokens, args.max_spend),
+            (Some(40), Some(900_000), Some(1.5))
+        );
+        assert!(Args::try_parse_from(["skel", "--max-requests", "-1"]).is_err());
+        assert!(Args::try_parse_from(["skel", "--max-spend", "a lot"]).is_err());
     }
 
     #[test]

@@ -998,7 +998,7 @@ def check_damaged_checkpoint(cli, server, env, cwd, thread, path):
             check=False,
         )
         require(
-            failure.returncode == 1
+            failure.returncode == 2
             and not failure.stdout
             and expected in failure.stderr
             and len(server.attempts) == attempts
@@ -1316,7 +1316,7 @@ def check_journal(cli, server, root, env, cwd):
         unfinished = ["exec_command"] * (min(count, 2) - max(count - 2, 0))
         named = f"No result was recorded for {', '.join(unfinished)}."
         require(
-            resumed.returncode == 1
+            resumed.returncode == 2
             and reason in resumed.stderr
             and named in resumed.stderr
             and not resumed.stdout
@@ -1456,7 +1456,7 @@ def check_poll_resume(cli, server, root, env, cwd):
         )
         if error:
             require(
-                proc.returncode == 1
+                proc.returncode == 2
                 and not proc.stdout
                 and error in proc.stderr
                 and server.token not in proc.stderr
@@ -1707,7 +1707,7 @@ def check_context_reset(cli, server, root, env, cwd):
     profile.write_text("[features]\ntoken_budget = true\n")
     refused = run("Confirm.", thread)
     require(
-        refused.returncode == 1
+        refused.returncode == 2
         and len(server.requests) == count
         and "does not support features.token_budget" in refused.stderr,
         "context feature on resume",

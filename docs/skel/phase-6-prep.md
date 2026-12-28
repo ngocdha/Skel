@@ -5,7 +5,7 @@
 [Phase 6 record](phase-6.md) covers the deletion itself and replaces the
 suggestions below where they differ.
 
-This covers steps 1–5 of [Phase 6](../../skel-history.md#phase-6-remove-unused-applications).
+This covers steps 1–5 of [Phase 6](../skel-history.md#phase-6-remove-unused-applications).
 The deletion was rehearsed on macOS arm64 and then on
 [x86-64 Linux](#linux-results), in throwaway copies under the ignored
 `.local-control` directory.
@@ -181,7 +181,7 @@ script cannot imitate, and they pass there with the old `codex`. That would keep
 ## Stock exec events
 
 Recorded from [`exec_events.rs`](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/exec_events.rs)
-and its JSONL writer, for the [Phase 5 comparison](../../skel-plan.md#measurements-and-release-rule).
+and its JSONL writer, for the [Phase 5 comparison](../skel-plan.md#measurements-and-release-rule).
 Skel wraps each event as `{"version":1,"type":…,"data":…}`.
 
 | Meaning | `codex exec --json` | `skel exec --json` |

@@ -104,8 +104,9 @@ pub fn form(app: &App, p: &Pal) -> El {
                 .child(label(p, "There is no profile yet"))
                 .child(quiet(
                     p,
-                    "A profile names the model and its server. Put one in Skel's home as \
-                     NAME.config.toml. docs/skel in Skel's source has examples to copy.",
+                    "A profile names the model and its server. In a terminal, skel init writes one \
+                     for a server that runs on this device. For any other, put NAME.config.toml in \
+                     Skel's home: docs/skel in Skel's source has examples to copy.",
                 ))
                 .child(row().child(again_button(p, "home-again")));
             return page(app, p, "home", column.child(own));

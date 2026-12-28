@@ -137,6 +137,12 @@ fn advice(cause: Cause, session: &Session, compacts: bool) -> Option<(String, St
             format!("{host} failed while it answered"),
             format!("Try once more: {again}. If it fails again, the server's own log says why."),
         ),
+        Cause::Ceiling => (
+            "The session is at a ceiling you set".into(),
+            "Nothing more is sent to the model. To go on, leave and resume it with a higher \
+             ceiling."
+                .into(),
+        ),
         Cause::Full => (
             "The context is full".into(),
             match session.renews {

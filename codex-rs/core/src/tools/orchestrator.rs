@@ -215,6 +215,7 @@ impl ToolOrchestrator {
             &requirement,
             has_denied_reads,
             /*already_approved*/ initial_approval_source.is_some(),
+            codex_sandboxing::confined(),
         );
         let (escalated_profile, writable_root_metadata) = if sandbox_override
             == SandboxOverride::EscalatedSandboxWithRestrictions
@@ -397,7 +398,8 @@ impl ToolOrchestrator {
                     );
                     return Err(ToolError::Codex(err));
                 }
-                if !tool.escalate_on_failure() {
+                // Skel only: a read-only session never runs a command again outside the sandbox.
+                if !tool.escalate_on_failure() || codex_sandboxing::confined() {
                     otel.sandbox_outcome(
                         &otel_tn,
                         otel_ci,

@@ -15,6 +15,7 @@ use codex_core_api::StartIfIdleSubmission;
 use codex_core_api::ThreadId;
 use codex_core_api::TurnInputRequest;
 use codex_core_api::UserInput;
+use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::ExecCommandStatus;
 use codex_protocol::protocol::PatchApplyStatus;
@@ -29,12 +30,16 @@ pub use skel_tui::printable;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
+use crate::budget::Budget;
 use crate::counters::Counters;
 
 #[derive(Debug)]
 pub enum Outcome {
+    /// An approval or an answer was needed that nobody gave.
     Denied,
     Cancelled,
+    /// A ceiling on requests, tokens or spending kept the next request from being sent.
+    Limited,
 }
 
 impl fmt::Display for Outcome {
@@ -64,8 +69,14 @@ const SETTLES: Duration = Duration::from_secs(3);
 
 /// The data of the record that ends a turn without an answer. A failed request also names its
 /// kind, and the time the server gave to try again.
-fn ending(err: &anyhow::Error, denied: bool, counters: Value) -> Value {
+fn ending(err: &anyhow::Error, denied: bool, counters: Value, budget: Option<&Budget>) -> Value {
     let mut data = json!({"message": err.to_string(), "denied": denied, "counters": counters});
+    if let Some(budget) = budget {
+        data["used"] = budget.used();
+        if let (Some(Outcome::Limited), Some(ceiling)) = (err.downcast_ref(), budget.hit()) {
+            data["limit"] = json!(ceiling.name());
+        }
+    }
     if let Some(RequestFailed(error)) = err.downcast_ref() {
         data["cause"] = json!(crate::failure::cause(error.codex_error_info.as_ref()));
         if let Some(retry_at) = error.retry_at {
@@ -194,7 +205,13 @@ impl Signals {
 }
 
 pub struct Terminal {
-    pub batch: bool,
+    /// One turn with nobody to ask: `exec`, `--json`, or a prompt that is piped in.
+    pub unattended: bool,
+    /// Stdout carries JSON lines. Without it stdout carries the answer alone, and what happens on
+    /// the way goes to stderr.
+    pub json: bool,
+    /// The session's ceilings, where it has any.
+    pub budget: Option<Arc<Budget>>,
     /// `--background detached`: a turn that fails or that Core aborts leaves
     /// the servers its commands started for the shutdown to hand over, as a
     /// turn that completes does. Ctrl-C still stops them: a person who aborts
@@ -278,7 +295,7 @@ impl Terminal {
     }
 
     fn emit(&self, kind: &str, data: Value) -> anyhow::Result<()> {
-        if self.batch {
+        if self.json {
             let mut out = std::io::stdout().lock();
             writeln!(out, "{}", json!({"version":1, "type":kind, "data":data}))?;
             out.flush()?;
@@ -307,7 +324,7 @@ impl Terminal {
     }
 
     async fn ask(&self, kind: &str, details: Value) -> anyhow::Result<bool> {
-        if self.batch || !std::io::stderr().is_terminal() {
+        if self.unattended || !std::io::stderr().is_terminal() {
             eprintln!("Denied unattended {kind} request");
             return Ok(false);
         }
@@ -336,14 +353,26 @@ impl Terminal {
         truncation: TruncationPolicy,
         skel_tools: bool,
         sandbox_available: Option<bool>,
+        read_only: bool,
         signals: &mut Signals,
     ) -> anyhow::Result<()> {
-        self.emit(
-            "thread.started",
-            started(&id, profile, temperature, server, sandbox_available),
-        )?;
-        if !self.batch {
+        let limits = self.budget.as_ref().and_then(|budget| budget.limits());
+        let mut data = started(&id, profile, temperature, server, sandbox_available);
+        if read_only {
+            data["read_only"] = json!(true);
+        }
+        if let Some(limits) = limits {
+            data["limits"] = limits;
+        }
+        self.emit("thread.started", data)?;
+        if !self.json {
             eprintln!("Thread {id}");
+            if read_only {
+                eprintln!("Read-only: commands change nothing and nothing is asked");
+            }
+            if let Some(told) = self.budget.as_ref().and_then(|budget| budget.told()) {
+                eprintln!("The session {told}");
+            }
         }
         let cwd = thread.config_snapshot().await.cwd().to_path_buf();
         loop {
@@ -361,7 +390,7 @@ impl Terminal {
                 result = self.turn(thread, prompt, &mut denied, &mut running, &mut counters) => result,
             };
             // Someone at the prompt can try again, as after an empty answer.
-            let again = !self.batch
+            let again = !self.unattended
                 && !denied
                 && result
                     .as_ref()
@@ -379,9 +408,11 @@ impl Terminal {
                 let kind = match err.downcast_ref::<Outcome>() {
                     Some(Outcome::Denied) => "turn.denied",
                     Some(Outcome::Cancelled) => "turn.cancelled",
+                    Some(Outcome::Limited) => "turn.limited",
                     None => "turn.failed",
                 };
-                self.emit(kind, ending(&err, denied, counters.to_json(kind)))?;
+                let data = ending(&err, denied, counters.to_json(kind), self.budget.as_deref());
+                self.emit(kind, data)?;
                 // A caller must not retry a declined request because the turn
                 // failed later. Keep the failure as the cause of the denial.
                 return Err(if denied && kind == "turn.failed" {
@@ -390,7 +421,7 @@ impl Terminal {
                     err
                 });
             }
-            if self.batch {
+            if self.unattended {
                 return Ok(());
             }
             let Some(next) = self.read_prompt(signals).await? else {
@@ -432,7 +463,7 @@ impl Terminal {
                     self.emit("turn.started", json!({"turn_id":e.turn_id}))?
                 }
                 EventMsg::ExecCommandBegin(e) => {
-                    if !self.batch {
+                    if !self.json {
                         eprintln!("Running {:?}", e.command);
                     }
                     self.emit(
@@ -442,7 +473,7 @@ impl Terminal {
                 }
                 EventMsg::ExecCommandEnd(e) => {
                     *denied |= matches!(e.status, ExecCommandStatus::Declined);
-                    if !self.batch && matches!(e.status, ExecCommandStatus::Failed) {
+                    if !self.json && matches!(e.status, ExecCommandStatus::Failed) {
                         eprintln!("{}", failure(e.exit_code, &e.aggregated_output));
                     }
                     self.emit(
@@ -452,7 +483,7 @@ impl Terminal {
                 }
                 EventMsg::PatchApplyEnd(e) => {
                     *denied |= matches!(e.status, PatchApplyStatus::Declined);
-                    if !self.batch {
+                    if !self.json {
                         eprintln!("Patch {:?} {:?}", e.status, e.changes.keys());
                     }
                     // `json!` panics on a path that is not UTF-8.
@@ -513,14 +544,16 @@ impl Terminal {
                         .await?;
                 }
                 EventMsg::Warning(e) => eprintln!("warning: {}", printable(&e.message)),
-                EventMsg::RequestUserInput(_) => bail!("unsupported question tool"),
+                // Skel offers the model none of these. One that asks all the same waits for an
+                // answer that nobody can give, as a denied approval does.
+                EventMsg::RequestUserInput(_) => return Err(unanswered("a question")),
+                EventMsg::ElicitationRequest(_) => return Err(unanswered("an MCP question")),
                 EventMsg::DynamicToolCallRequest(_) => bail!("unsupported dynamic tool"),
-                EventMsg::ElicitationRequest(_) => bail!("unsupported MCP elicitation"),
                 EventMsg::PermissionReplyError { message } => bail!("{message}"),
                 EventMsg::TurnAborted(_) => return Err(Outcome::Cancelled.into()),
                 EventMsg::StreamError(e) => {
                     let (data, line) = retrying(e);
-                    if !self.batch {
+                    if !self.json {
                         eprintln!("{}", printable(&line));
                     }
                     self.emit("request.retrying", data)?;
@@ -531,15 +564,15 @@ impl Terminal {
                     if settled(thread, counters).await {
                         *running = false;
                     }
-                    return Err(RequestFailed(e).into());
+                    return Err(self.failed(e));
                 }
                 EventMsg::TurnComplete(e) => {
                     if let Some(error) = e.error {
-                        return Err(RequestFailed(error).into());
+                        return Err(self.failed(error));
                     }
                     let answer = e.last_agent_message.filter(|m| !m.trim().is_empty());
                     if let Some(message) = &answer {
-                        if !self.batch {
+                        if !self.json {
                             println!("{}", printable(message));
                         }
                         self.emit("message", json!({"text":message}))?;
@@ -550,19 +583,38 @@ impl Terminal {
                     if answer.is_none() {
                         // Someone at the prompt can ask again. A script cannot
                         // tell this from a finished task unless the turn fails.
-                        ensure!(!self.batch, "the model returned an empty answer");
+                        ensure!(!self.unattended, "the model returned an empty answer");
                         eprintln!("The model returned an empty answer");
                     }
                     let kind = "turn.completed";
-                    return self.emit(
-                        kind,
-                        json!({"turn_id":e.turn_id,"counters":counters.to_json(kind)}),
-                    );
+                    let mut data = json!({"turn_id":e.turn_id,"counters":counters.to_json(kind)});
+                    if let Some(budget) = &self.budget {
+                        data["used"] = budget.used();
+                    }
+                    return self.emit(kind, data);
                 }
                 _ => {}
             }
         }
     }
+
+    /// A request that failed, or the ceiling that kept one from being sent.
+    fn failed(&self, error: ErrorEvent) -> anyhow::Error {
+        let kept = matches!(
+            error.codex_error_info,
+            Some(CodexErrorInfo::SessionBudgetExceeded)
+        );
+        let budget = self.budget.as_ref().filter(|_| kept);
+        match budget.and_then(|budget| budget.stopped()) {
+            Some(why) => anyhow::Error::new(Outcome::Limited).context(why),
+            None => RequestFailed(error).into(),
+        }
+    }
+}
+
+/// The model asked for `what`, and this run has nobody who could give it.
+fn unanswered(what: &str) -> anyhow::Error {
+    anyhow::anyhow!("the model asked {what}, which nobody here can answer").context(Outcome::Denied)
 }
 
 /// The data of `thread.started`. A script cannot read the warning on stderr,
@@ -720,13 +772,13 @@ mod tests {
             "message": "busy", "denied": false, "counters": {},
             "cause": "busy", "retry_at": 1_798_300_000,
         });
-        assert_eq!(ending(&busy, false, json!({})), whole);
+        assert_eq!(ending(&busy, false, json!({}), None), whole);
         let key = failed(json!({"message": "no", "codex_error_info": "unauthorized"}));
         let whole = json!({"message": "no", "denied": true, "counters": {}, "cause": "key"});
-        assert_eq!(ending(&key, true, json!({})), whole);
+        assert_eq!(ending(&key, true, json!({}), None), whole);
         // What is not the server's doing has no such cause.
         let other = anyhow::anyhow!("the model returned an empty answer");
-        let said = ending(&other, false, json!({}));
+        let said = ending(&other, false, json!({}), None);
         assert!(said.get("cause").is_none() && said.get("retry_at").is_none());
     }
 

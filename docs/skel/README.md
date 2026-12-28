@@ -9,14 +9,15 @@ This page has what you need to use it. In its examples `$agent` is the Skel you 
 
 | Page | What is there |
 | --- | --- |
-| [Sessions](sessions.md) | Alerts, worktrees, sessions that go on without their terminal, SSH, what happens after a crash and when a model repeats itself |
+| [Setup](setup.md) | `skel init` writes a profile for a server that runs, `skel doctor` checks what there is |
+| [Sessions](sessions.md) | Alerts, worktrees, listing, pruning and exporting sessions, sessions that go on without their terminal, SSH, what happens after a crash and when a model repeats itself |
 | [Scripts](exec.md) | The plain prompt, `skel exec`, its JSON records, background servers and exit codes |
 | [Routes](routes.md) | Servers, keys, retries, commands on another machine, [DeepSeek](routes.md#use-deepseek) |
 | [ChatGPT](chatgpt.md), [Claude Code](claude-code.md), [Unsloth Studio](studio.md) | Setting up each one |
 | [Context](context.md) | What happens when the context fills, and checkpoints |
 | [Tools](tools.md) | Features, tools, Skel's prompt and Codex's, output limits |
 | [Desktop window](desktop.md) | The same sessions in a window, on Linux |
-| [Build and install](release.md), [testing](testing.md), [benchmark runner](benchmark.md) | For work on Skel itself, with [how the interface is built](terminal-interface-design.md#how-the-interface-is-built) |
+| [Build and install](release.md), [testing](testing.md), [benchmark runner](benchmark.md), [upstream Codex](upstream.md) | For work on Skel itself, with [how the interface is built](terminal-interface-design.md#how-the-interface-is-built) |
 | [DeepSeek](deepseek-verification.md), [Phase 4](phase-4.md), [Phase 6](phase-6.md), [Qwen](device-qwen.md), [Nanbeige](device-nanbeige.md) | Records of what was checked, when and how |
 
 ## Run the host
@@ -160,6 +161,7 @@ around the composer is redrawn. The rules it is drawn by are in the
 | Ctrl+O | Open or fold thoughts, long output, long changes and the sources of diagrams of the last turn. When it has none, list the older ones, as `/open` does. While a card is open it opens and folds, and lists nothing. |
 | Ctrl+L | Draw the last turn again on an empty screen. |
 | Ctrl+G | Write the message in `$VISUAL` or `$EDITOR`. |
+| Shift+Tab | Turn [read-only](exec.md#read-only) on or off, between turns: no edits, no network, nothing asked. `/read-only` does the same. |
 | Ctrl+Q | Leave a [session that can detach](sessions.md#leave-a-session-running), which goes on. |
 | Ctrl+C twice, Ctrl+D | Leave. Ctrl+D asks for a second one when something would stop. |
 | Ctrl+Z | Suspend Skel, until `fg`. Over SSH, suspend `ssh` itself instead, from an empty prompt: Enter, then `~` and Ctrl+Z. Not while a card is open, which Enter would answer. |
@@ -178,6 +180,7 @@ terminal that does not say how it draws them (mode 2027).
 | --- | --- |
 | `/status` | What Skel may do, what it used, what runs and how to come back. |
 | `/effort` | How hard the model thinks, from the next message on. `/effort low` chooses without the list. Only on the Responses routes, for a model whose levels are known or whose profile names an effort, and with the [`claude` profile](claude-code.md#use-claude-code), which takes low, medium and high. A resumed session keeps the choice until the profile's own effort is changed. `exec`, `--json` and `--plain` go by the profile. |
+| `/read-only` | Change nothing from the next turn on, whatever the profile allows, until you turn it off again. While Skel works, stop it first: a turn keeps the permissions it began with. `--read-only` starts a session so. |
 | `/ps` | The commands in the background. Enter shows what one printed last, and Ctrl+X stops it. |
 | `/open` | What was folded, the newest first. Enter prints it whole. |
 | `/copy` | Copy the last answer, as the model wrote it. Over SSH, or where no clipboard tool works (on Linux `wl-copy`, `xclip` or `xsel`), your terminal is asked to take it, which some refuse, so paste to check. A terminal is sent at most 100,000 bytes. |
@@ -452,7 +455,7 @@ until you have looked at what it did.
 
 Each named profile selects a model and provider. Put the provider definition in
 the isolated home. The provider's `wire_api` defaults to `"responses"`. Unknown
-values fail at startup. The [four profile examples](../../skel-plan.md#responses-and-chat-completions)
+values fail at startup. The [four profile examples](../skel-plan.md#responses-and-chat-completions)
 show how to select the protocol independently of where the model runs.
 
 | Provider | Wire | Current behavior |

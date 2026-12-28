@@ -356,7 +356,7 @@ def check_refused(binary, server, root, case, settings, reason):
     env, home, cwd, sentinels = prepare(root, server, lambda _: settings)
     proc = run(binary, env, cwd, "exec", "Write started.txt.")
     require(
-        proc.returncode == 1 and not proc.stdout and reason in proc.stderr,
+        proc.returncode == 2 and not proc.stdout and reason in proc.stderr,
         case,
         proc.stderr[-600:],
     )
@@ -401,7 +401,7 @@ def check_unnamed(binary, server, root):
     )
 
     def only_hosted(case):
-        said = unnamed("exec", "Unused.", code=1)
+        said = unnamed("exec", "Unused.", code=2)
         require(hosted in said, case, said[-600:])
         require(not server.attempts, case, "a refused start contacted something")
 
@@ -414,7 +414,7 @@ def check_unnamed(binary, server, root):
         'check_for_update_on_startup = false\n[model_providers.fixture]\nname = "fixture"\n'
         f'base_url = "http://127.0.0.1:{server.server_port}/v1"\nwire_api = "responses"\n'
     )
-    said = unnamed("exec", "Unused.", code=1)
+    said = unnamed("exec", "Unused.", code=2)
     require("There are: deepseek, local." in said, "one of each", said[-600:])
     aside = device.rename(home / "local.config.toml.bak")
     only_hosted("a device profile set aside")
@@ -444,11 +444,11 @@ def check_unnamed(binary, server, root):
         "--profile NAME is required. There are: deepseek, second. To go without "
         f"the option, set default_profile under [skel] in {home / 'config.toml'}"
     )
-    require(choice in unnamed("exec", "Unused.", code=1), "two profiles", choice)
+    require(choice in unnamed("exec", "Unused.", code=2), "two profiles", choice)
     project = cwd / ".codex"
     project.mkdir()
     (project / "config.toml").write_text('[skel]\ndefault_profile = "second"\n')
-    said = unnamed("exec", "Unused.", code=1)
+    said = unnamed("exec", "Unused.", code=2)
     require(choice in said, "a project named the default", said[-600:])
     (project / "config.toml").unlink()
     project.rmdir()
@@ -457,11 +457,11 @@ def check_unnamed(binary, server, root):
     require(began in said and profile == "deepseek", "resume of two", said[-600:])
     # What sends an old session somewhere new is said of a profile by name.
     legacy = ("resume", "--confirm-legacy-route", thread, "Unused.")
-    said = unnamed(*legacy, code=1)
+    said = unnamed(*legacy, code=2)
     require("--confirm-legacy-route needs --profile NAME" in said, "legacy", said)
     elsewhere = root / "elsewhere"
     elsewhere.mkdir()
-    said = unnamed("resume", thread, "Unused.", code=1, cwd=elsewhere)
+    said = unnamed("resume", thread, "Unused.", code=2, cwd=elsewhere)
     belongs = f"session {thread} belongs to {cwd}: resume it from there, or add --cd"
     require(belongs in said, "another folder", said[-600:])
 
@@ -480,7 +480,7 @@ def check_unnamed(binary, server, root):
         proc.stderr[-600:],
     )
     (home / "config.toml").write_text('[skel]\ndefault_profile = "gone"\n' + trust)
-    said = unnamed("exec", "Unused.", code=1)
+    said = unnamed("exec", "Unused.", code=2)
     gone = "names gone, which has no file. There are: deepseek, second"
     require(gone in said, "a default that is not there", said[-600:])
     print("startup unnamed profile passed", flush=True)

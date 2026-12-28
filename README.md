@@ -48,14 +48,13 @@ cargo install --locked --path skel
 ```
 
 Skel needs a model. Start a server on your machine that speaks the Responses API, such as
-llama.cpp's `llama-server` on port 8080, and copy the example profile:
+llama.cpp's `llama-server`, and let Skel write a profile for the model it has loaded:
 
 ```sh
-mkdir -p ~/.skel
-cp -n ../docs/skel/local.config.toml ~/.skel
+skel init
 ```
 
-In `~/.skel/local.config.toml`, set the model and the context size to what your server has loaded.
+`skel doctor` checks the [setup](docs/skel/setup.md) at any time, without using a token.
 Then go to the folder you want Skel to work in:
 
 ```sh
@@ -64,8 +63,9 @@ skel exec --profile local "Run the tests"
 skel resume --profile local
 ```
 
-The first opens the terminal interface. The second runs one task without asking you anything, and
-writes JSON lines for scripts. The third goes on with this folder's last session.
+The first opens the terminal interface. The second runs one task without asking you anything and
+prints the answer, or [JSON lines for scripts](docs/skel/exec.md#unattended-runs) with `--json`.
+The third goes on with this folder's last session.
 
 To use DeepSeek instead, which costs money, see [Use DeepSeek](docs/skel/routes.md#use-deepseek).
 The [guide](docs/skel/README.md) has the keys, permissions, sessions that outlive their terminal
@@ -92,18 +92,18 @@ pictures on this page show the real programs with a scripted stand-in for the mo
 | **Local model.** Repairs and resumes with [Qwen3.5-4B](docs/skel/device-qwen.md) on llama.cpp, on macOS | A repair on Linux. Ollama, LM Studio |
 | **DeepSeek.** [Repairs and resumes](docs/skel/deepseek-verification.md#verify-deepseek-responses) on macOS and Linux | Other companies' Responses APIs |
 | **Claude and ChatGPT plans.** A few repairs each. Both are experiments | ChatGPT on Linux |
-| **Chat Completions.** Repairs with local models on macOS | A hosted provider. The work is [paused](skel-plan.md#chat-work-is-paused) |
+| **Chat Completions.** Repairs with local models on macOS | A hosted provider. The work is [paused](docs/skel-plan.md#chat-work-is-paused) |
 | **Systems.** macOS on Apple silicon, Linux on x86-64 | Windows. ARM Linux with a live model |
 | **Desktop window.** Linux with Wayland | X11, macOS, Windows |
 
 These were small tasks, many of them on earlier builds. Nothing here says that Skel is faster or
 cheaper than another agent. Asked only to look, a small local model sometimes changed files, so
-use a read-only profile for that. [Where Skel stands](docs/skel/status.md) has the runs and the plan.
+add [`--read-only`](docs/skel/exec.md#read-only) for that. [Where Skel stands](docs/skel/status.md) has the runs and the plan.
 
 ## More
 
 - [Build, test, package and install](docs/skel/release.md)
-- [Plan](skel-plan.md)
+- [Plan](docs/skel-plan.md)
 - [Contributing](docs/contributing.md) and [security policy](SECURITY.md)
 
 ## License
@@ -116,10 +116,11 @@ subject to both licenses. See [NOTICE](NOTICE).
 ## Origins
 
 Skel is an independent project derived from [OpenAI Codex](https://github.com/openai/codex)
-at revision `e783d554bf`. The [upstream README](CODEX-README.md), [Apache 2.0
+at revision `e783d554bf`. The [upstream README](docs/CODEX-README.md), [Apache 2.0
 license](LICENSE) and [notices](NOTICE) are preserved. Skel's own
 workflows are in [.github/workflows](.github/workflows). The
 upstream ones, with Bazel, the npm workspace and the SDKs, were removed. They
 are in the history at [`bdd6510c89`](https://github.com/ngocdha/Skel/tree/bdd6510c89).
 The upstream issue forms and ownership rules were removed later. They are in the history at
 [`85a2f29688`](https://github.com/ngocdha/Skel/tree/85a2f29688/.github/upstream).
+Skel does not follow upstream's features. It takes [selected security fixes](docs/skel/upstream.md).

@@ -1,5 +1,6 @@
 #[cfg(target_os = "linux")]
 mod bwrap;
+mod confined;
 mod denial;
 pub mod linux;
 mod linux_pid_namespace;
@@ -31,6 +32,8 @@ pub use codex_mxc_sandbox::is_available as windows_mxc_available;
 pub use codex_mxc_sandbox::run_main as run_windows_mxc_main;
 pub use codex_protocol::permissions::compatibility_sandbox_policy_for_permission_profile;
 pub use codex_windows_sandbox::WindowsSandboxProxySettingsMode;
+pub use confined::confine;
+pub use confined::confined;
 pub use denial::is_likely_executor_managed_sandbox_denied;
 pub use denial::is_likely_sandbox_denied;
 pub use linux_pid_namespace::LinuxSandboxPidNamespace;

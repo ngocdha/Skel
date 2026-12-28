@@ -76,7 +76,11 @@ class Subscription(ChatFixture):
         self.body(payload)
 
 
-def invoke(cmd, cwd, env, success):
+def invoke(cmd, cwd, env, success, code=2):
+    """Run Skel. One that does not succeed is refused before it begins, or fails with `code`."""
+    # Only --json makes stdout JSON lines.
+    if "--json" not in cmd:
+        cmd = [cmd[0], "--json", *cmd[1:]]
     result = subprocess.run(
         cmd,
         cwd=cwd,
@@ -89,7 +93,7 @@ def invoke(cmd, cwd, env, success):
     )
     output = result.stdout + result.stderr
     require(TOKEN not in output and OTHER not in output, "credentials", "leaked token")
-    require(result.returncode == (0 if success else 1), "CLI", output[-800:])
+    require(result.returncode == (0 if success else code), "CLI", output[-800:])
     return [json.loads(line) for line in result.stdout.splitlines()]
 
 
@@ -203,7 +207,7 @@ def offline(binary, server, root, case):
     if case == "repair":
         profile.write_text("responses.temperature = 0.5\n" + settings(False, cwd))
     success = case == "repair"
-    events = invoke([*base, "exec", PROMPT], cwd, env, success)
+    events = invoke([*base, "exec", PROMPT], cwd, env, success, code=1)
     require(
         events
         and events[-1]["type"] == ("turn.completed" if success else "turn.failed"),

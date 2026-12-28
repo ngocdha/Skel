@@ -29,6 +29,50 @@ use skel_tui::Saved;
 
 use crate::config;
 use crate::detach;
+use crate::export;
+use crate::prune;
+
+/// Which sessions to list.
+#[derive(Debug, clap::Args, PartialEq, Eq)]
+pub struct Which {
+    /// Those of every folder.
+    #[arg(long)]
+    pub all: bool,
+    /// At most this many.
+    #[arg(long, value_name = "COUNT", default_value_t = 20)]
+    pub most: usize,
+    /// Only those in which you or the model said TEXT, in any case, each with the place.
+    #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
+    pub find: Option<String>,
+}
+
+/// What to do with the saved sessions. Without one they are listed.
+#[derive(Debug, clap::Subcommand, PartialEq, Eq)]
+pub enum Command {
+    /// List them, as without a command.
+    List(#[command(flatten)] Which),
+    #[command(flatten)]
+    Here(Here),
+}
+
+/// What is only done on the machine that has the sessions.
+#[derive(Debug, clap::Subcommand, PartialEq, Eq)]
+pub enum Here {
+    /// Remove old sessions, what ended ones left behind and the worktrees that none of them needs.
+    /// It only says what it would remove, until you add --apply.
+    Prune(#[command(flatten)] prune::Options),
+    /// Write what a session changed as a patch, or its record for a bug report.
+    Export(#[command(flatten)] export::Options),
+}
+
+impl Here {
+    pub async fn run(self, home: &AbsolutePathBuf, folder: &Path) -> anyhow::Result<()> {
+        match self {
+            Self::Prune(options) => prune::run(home, folder, &options).await,
+            Self::Export(options) => export::run(home, &options).await,
+        }
+    }
+}
 
 /// The saved sessions of a folder, or of all.
 pub struct Found {
@@ -36,8 +80,10 @@ pub struct Found {
     pub saved: Vec<(StoredThread, Option<String>)>,
     /// There are older ones.
     pub more: bool,
-    running: Vec<detach::Runs>,
-    silent: Vec<ThreadId>,
+    /// Those that run in a process of their own, whatever their folder.
+    pub running: Vec<detach::Runs>,
+    /// Those whose process gives no answer.
+    pub silent: Vec<ThreadId>,
     /// Where each says the words it was looked for by.
     says: HashMap<ThreadId, String>,
 }
@@ -116,6 +162,17 @@ pub async fn recorded(home: &Path, thread: ThreadId) -> anyhow::Result<Option<St
     Ok(meta.meta.route.map(|route| route.profile))
 }
 
+/// Where the sessions of `home` are saved.
+pub fn saved_in(home: &AbsolutePathBuf) -> RolloutConfig {
+    RolloutConfig {
+        codex_home: home.to_path_buf(),
+        sqlite: SqliteConfig::from_sqlite_home_with_nfs_enforcement(home.clone(), false),
+        cwd: home.to_path_buf(),
+        model_provider_id: OPENAI_PROVIDER_ID.into(),
+        generate_memories: false,
+    }
+}
+
 /// With `words`, only the sessions in which the person or the model said them.
 async fn search(
     home: &AbsolutePathBuf,
@@ -125,13 +182,7 @@ async fn search(
     words: Option<&str>,
 ) -> anyhow::Result<(Found, LocalThreadStore)> {
     let (running, silent) = detach::running(home).await?;
-    let config = RolloutConfig {
-        codex_home: home.to_path_buf(),
-        sqlite: SqliteConfig::from_sqlite_home_with_nfs_enforcement(home.clone(), false),
-        cwd: home.to_path_buf(),
-        model_provider_id: OPENAI_PROVIDER_ID.into(),
-        generate_memories: false,
-    };
+    let config = saved_in(home);
     // The search would go by the index alone, which a session can be missing from: one that was
     // copied here, or whose row could not be written. The files are the truth, as for the list.
     let db = match words {
@@ -420,4 +471,4 @@ fn open(home: &Path, thread: &ThreadId) -> bool {
 
 #[cfg(test)]
 #[path = "sessions_tests.rs"]
-mod tests;
+pub mod tests;

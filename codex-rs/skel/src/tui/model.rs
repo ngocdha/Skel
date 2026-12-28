@@ -773,7 +773,10 @@ impl State {
                         self.core.end(call, &mut self.events);
                     }
                 }
-                Step::Patch { .. } | Step::Permissions { .. } | Step::Effort(_) => {
+                Step::Patch { .. }
+                | Step::Permissions { .. }
+                | Step::Effort(_)
+                | Step::ReadOnly(_) => {
                     unreachable!("never asked")
                 }
             }

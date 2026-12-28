@@ -56,6 +56,28 @@ jobs:
       - name: Check the links
         run: python3 scripts/check_links.py
 
+  # Neither the desktop window nor WezTerm may become part of Skel's own build. It builds nothing.
+  graph:
+    name: What Skel is built from
+    needs: changes
+    # Skip only on a clear no. GitHub takes a skipped job for one that passed.
+    if: ${{ !cancelled() && needs.changes.outputs.suite != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        working-directory: codex-rs
+        run: rustup toolchain install
+      - name: Check the check
+        run: python3 scripts/check_skel_graph.py --self-check
+      - name: Check the packages
+        run: python3 scripts/check_skel_graph.py
+
   # The suite in parts, each on a machine of its own. A part must not count on
   # what another one built.
   fixtures:
@@ -98,6 +120,7 @@ jobs:
           fetch-depth: 2
       - id: setup
         uses: ./.github/actions/setup-skel-linux
+      # The Stateright models are among them, and it fails if one is gone.
       - name: Test the changed crates
         run: python3 scripts/test_skel.py --crates --offline
 
@@ -163,7 +186,7 @@ jobs:
   # takes for a pass, also when they were skipped because something broke.
   result:
     name: CI result
-    needs: [changes, links, fixtures, crates, sandbox, core, integration]
+    needs: [changes, links, graph, fixtures, crates, sandbox, core, integration]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10

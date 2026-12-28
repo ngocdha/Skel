@@ -43,7 +43,7 @@ with the JSON around each piece: about 240,000 tokens.
 ## Chat Completions
 
 **Both Chat routes are experimental** and new Chat work is
-[paused](../../skel-plan.md#chat-work-is-paused). Choose Responses when a server
+[paused](../skel-plan.md#chat-work-is-paused). Choose Responses when a server
 offers both. On Chat, Skel sends the full text history and function
 catalog to `/chat/completions` under the base URL. The server must stream one indexed choice
 as `text/event-stream`, finish with `stop` or `tool_calls` and send `[DONE]`.

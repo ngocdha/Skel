@@ -65,6 +65,8 @@ pub struct Remote {
     pub cd: Option<PathBuf>,
     pub worktree: Option<String>,
     pub codex_defaults: bool,
+    pub read_only: bool,
+    pub ceilings: crate::budget::Asked,
     pub team_credits_disabled: bool,
     pub chatgpt_account: Option<String>,
     pub resume: Resume,
@@ -151,6 +153,12 @@ impl Remote {
         if self.codex_defaults {
             out.push("--codex-defaults".into());
         }
+        // A Skel over there that is too old for these refuses to start, and nothing runs without
+        // what was asked for.
+        if self.read_only {
+            out.push("--read-only".into());
+        }
+        out.extend(self.ceilings.options());
         if self.team_credits_disabled {
             // Its first name, which a Skel of any age over there knows.
             out.push("--verified-team-credits-disabled".into());
@@ -195,6 +203,12 @@ impl Remote {
         }
         if self.codex_defaults {
             out.push_str(" --codex-defaults");
+        }
+        if self.read_only {
+            out.push_str(" --read-only");
+        }
+        for option in self.ceilings.options() {
+            out.push_str(&format!(" {option}"));
         }
         if self.resume != Resume::Latest {
             return format!("{out} resume {thread}");
@@ -431,6 +445,10 @@ pub async fn run(remote: Remote) -> anyhow::Result<()> {
         let ended = connection(ssh, &mut signals, &mark, &mut reached).await;
         let lasted = began.elapsed();
         reached |= !settings.tells() && lasted >= PAST_LOGIN;
+        // Past the login the other machine's Skel ran, and says itself how it ended.
+        if reached {
+            crate::began();
+        }
         let (status, interrupted) = match ended {
             Ok(ended) => ended,
             Err(err) => {
@@ -444,12 +462,13 @@ pub async fn run(remote: Remote) -> anyhow::Result<()> {
         match verdict(status, reached, interrupted) {
             Verdict::Over(0) => return Ok(()),
             Verdict::Over(code) => {
-                if !matches!(code, 1..=3 | 130) {
+                if !matches!(code, 1..=4 | 130) {
                     before.restore();
                 }
+                // Skel ends so when it refuses to begin, and also for an option it does not know.
                 if code == 2 {
                     complain(&format!(
-                        "skel: the Skel on {} may be older than this one",
+                        "skel: if that is about an option, the Skel on {} is older than this one",
                         remote.host
                     ));
                 }
@@ -723,19 +742,25 @@ pub fn remember_let_in(home: &Path, visitor: &str) {
 
 /// Removes the choices of visitors that will not come back.
 fn forget_visits(folder: &Path) {
+    for file in old_visits(folder) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// The files in `folder` that are about visitors who will not come back.
+pub fn old_visits(folder: &Path) -> Vec<PathBuf> {
     const KEPT: Duration = Duration::from_secs(90 * 24 * 60 * 60);
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    for file in files {
+    let old = |file: &std::fs::DirEntry| {
         let path = file.path();
         let visit = path
             .extension()
             .is_some_and(|end| end == "visit" || end == "in");
         let age = file.metadata().and_then(|file| file.modified());
         let age = age.ok().and_then(|at| at.elapsed().ok());
-        if visit && age.is_some_and(|age| age > KEPT) {
-            let _ = std::fs::remove_file(file.path());
-        }
-    }
+        visit && age.is_some_and(|age| age > KEPT)
+    };
+    files.filter(old).map(|file| file.path()).collect()
 }
 
 #[cfg(test)]

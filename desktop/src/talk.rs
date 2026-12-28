@@ -253,6 +253,24 @@ impl Talk {
             Event::Effort(effort) => {
                 self.effort = Some(effort.clone()).filter(|effort| !effort.is_empty());
             }
+            // The row under the message box says what the session may do. What changed is said
+            // once, in the terminal's words.
+            Event::Permissions(may) => {
+                let said = match (self.session.read_only, may.read_only) {
+                    (false, true) => Some(
+                        "Read-only from here on: commands change no file and reach no network, \
+                         and nothing is asked. ctrl+shift+r turns it off.",
+                    ),
+                    (true, false) => {
+                        Some("Read-only is off: the session may do what its profile says again.")
+                    }
+                    _ => None,
+                };
+                self.session.may(may.clone());
+                if let Some(said) = said {
+                    self.feed.take(&Event::Note(said.into()), now);
+                }
+            }
             Event::Ask(ask) => {
                 self.cards
                     .push_back(Card::new(ask.clone(), &self.session.cwd));
@@ -310,6 +328,7 @@ impl Talk {
             | Event::Note(_)
             | Event::Output { .. }
             | Event::Effort(_)
+            | Event::Permissions(_)
             | Event::Retrying(_) => turn.doing,
             _ => None,
         };

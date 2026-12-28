@@ -419,7 +419,7 @@ def second(begin, start):
     s.until("enter choose")
     thread, path = the_socket(s)
     b = back(start, s, thread)
-    b.exit(1)
+    b.exit(2)
     require("open in another terminal" in b.text, f"{b.text!r}")
     require("add --take-over after resume" in b.text, "no word of how to move it")
     b = back(start, s, "--take-over", thread)
@@ -435,7 +435,7 @@ def second(begin, start):
     c.until("╱ try", "Allowed.")
     b.exit(1)
     d = back(start, s, thread, profile="other")
-    d.exit(1)
+    d.exit(2)
     require("runs with --profile freehand" in d.text, f"{d.text!r}")
     c.leave()
     gone(s)
@@ -475,7 +475,7 @@ def crash(begin, start):
     os.kill(host(s), signal.SIGKILL)
     time.sleep(0.3)
     b = back(start, s)
-    b.exit(1)
+    b.exit(2)
     require("uncertain tool outcome" in b.text, f"{b.text!r}")
     require((s.cwd / "ran.txt").read_text() == "ran\n", "the command ran again")
     for path in sockets(s).values():
@@ -610,17 +610,17 @@ def rest(begin, start):
 def early(begin, start):
     """What goes wrong before the session runs is said in the terminal, with its status."""
     s = start(["Unused."], arguments=("--detachable",), profile="missing")
-    s.exit(1)
+    s.exit(2)
     require("missing profile" in s.text, f"{s.text!r}")
     s = start(["Unused."], arguments=("--detachable", "resume"))
-    s.exit(1)
+    s.exit(2)
     require("no saved session" in s.text, f"{s.text!r}")
     for arguments, why in (
         (("--detachable", "--plain"), "needs the terminal interface"),
         (("--host",), "only for Skel itself"),
     ):
         s = start(["Unused."], arguments=arguments)
-        s.exit(1)
+        s.exit(2)
         require(why in s.text, f"{arguments}: {s.text!r}")
     require(not sockets(s), "a session runs")
     # The person changes their mind while it starts.
@@ -678,7 +678,7 @@ def versions(begin, start):
     threading.Thread(target=answer, daemon=True).start()
     try:
         b = start(["Unused."], arguments=("resume", thread))
-        b.exit(1)
+        b.exit(2)
     finally:
         listener.close()
         path.unlink()
@@ -932,7 +932,7 @@ def begins(begin, start):
             b.proc.wait()
         # One that never lets anyone in is named as what it is.
         b = back(start, s, "--take-over", thread)
-        b.exit(1)
+        b.exit(2)
         require("open elsewhere" in b.text, f"{b.text!r}")
 
 

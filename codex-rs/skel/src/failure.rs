@@ -43,6 +43,7 @@ pub fn cause(info: Option<&CodexErrorInfo>) -> Cause {
     match info {
         Some(info) if info.is_usage_limit() => Cause::Spent,
         Some(Info::ContextWindowExceeded) => Cause::Full,
+        Some(Info::SessionBudgetExceeded) => Cause::Ceiling,
         Some(Info::ModelNotFound) => Cause::Model,
         Some(Info::Unauthorized) => Cause::Key,
         Some(
@@ -126,6 +127,8 @@ mod tests {
             (http(Some(503)), Cause::Busy),
             (CodexErrorInfo::ServerOverloaded, Cause::Busy),
             (CodexErrorInfo::ContextWindowExceeded, Cause::Full),
+            // The person's own ceiling, which is no balance at the server.
+            (CodexErrorInfo::SessionBudgetExceeded, Cause::Ceiling),
             // It can mean a region, a policy or the key.
             (http(Some(403)), Cause::Other),
             (CodexErrorInfo::Other, Cause::Other),

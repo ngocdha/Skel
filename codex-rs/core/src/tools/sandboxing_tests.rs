@@ -172,9 +172,36 @@ fn additional_permissions_allow_bypass_sandbox_first_attempt_when_execpolicy_ski
             },
             /*has_denied_reads*/ false,
             /*already_approved*/ false,
+            /*confined*/ false,
         ),
         SandboxOverride::BypassSandboxFirstAttempt
     );
+}
+
+#[test]
+fn a_confined_session_lets_no_rule_or_approval_out_of_the_sandbox() {
+    for (permissions, bypass_sandbox) in [
+        (SandboxPermissions::UseDefault, true),
+        (SandboxPermissions::WithAdditionalPermissions, true),
+        (SandboxPermissions::RequireEscalated, false),
+    ] {
+        for has_denied_reads in [false, true] {
+            assert_eq!(
+                sandbox_override_for_first_attempt(
+                    permissions,
+                    &ExecApprovalRequirement::Skip {
+                        bypass_sandbox,
+                        proposed_execpolicy_amendment: None,
+                    },
+                    has_denied_reads,
+                    /*already_approved*/ true,
+                    /*confined*/ true,
+                ),
+                SandboxOverride::NoOverride,
+                "{permissions:?} {has_denied_reads}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -188,6 +215,7 @@ fn guardian_bypasses_sandbox_for_explicit_escalation_on_first_attempt() {
             },
             /*has_denied_reads*/ false,
             /*already_approved*/ true,
+            /*confined*/ false,
         ),
         SandboxOverride::BypassSandboxFirstAttempt
     );
@@ -213,6 +241,7 @@ fn deny_read_preserves_the_sandbox_for_explicit_escalation_and_blocks_policy_byp
             },
             has_denied_reads,
             /*already_approved*/ true,
+            /*confined*/ false,
         ),
         SandboxOverride::EscalatedSandboxWithRestrictions,
         "explicit escalation must widen the first attempt without dropping the sandbox",
@@ -251,6 +280,7 @@ fn deny_read_preserves_the_sandbox_for_explicit_escalation_and_blocks_policy_byp
             },
             has_denied_reads,
             /*already_approved*/ true,
+            /*confined*/ false,
         ),
         SandboxOverride::NoOverride,
         "exec-policy allow rules would drop deny-read filesystem policy, so keep the first attempt sandboxed",

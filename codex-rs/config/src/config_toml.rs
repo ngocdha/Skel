@@ -740,7 +740,23 @@ pub enum SkelTheme {
     Terminal,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+/// What a model costs, in US dollars for a million tokens. Skel knows no prices of its own, so a
+/// ceiling on spending counts with these.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SkelPrice {
+    /// Input tokens.
+    #[schemars(range(min = 0))]
+    pub input: f64,
+    /// Input tokens that the server had cached. Defaults to the price of input.
+    #[schemars(range(min = 0))]
+    pub cached_input: Option<f64>,
+    /// Output tokens, the model's reasoning included.
+    #[schemars(range(min = 0))]
+    pub output: f64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct SkelToml {
     /// Command to run, as a list of arguments, when Skel alerts a user who looks elsewhere.
@@ -754,6 +770,19 @@ pub struct SkelToml {
     pub allow_unix_sockets: Option<bool>,
     /// The profile of a run that names none. Read from `config.toml` in Skel's home alone.
     pub default_profile: Option<String>,
+    /// The most requests a run may send to the model. `--max-requests` takes its place.
+    #[schemars(range(min = 1))]
+    pub max_requests: Option<u64>,
+    /// The most tokens a session may use, input and output together, earlier runs of it
+    /// included. `--max-tokens` takes its place.
+    #[schemars(range(min = 1))]
+    pub max_tokens: Option<u64>,
+    /// The most a session may spend in US dollars at `price`, earlier runs of it included.
+    /// `--max-spend` takes its place.
+    #[schemars(range(min = 0))]
+    pub max_spend: Option<f64>,
+    /// What the profile's model costs. A ceiling on spending needs it.
+    pub price: Option<SkelPrice>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]

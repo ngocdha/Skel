@@ -136,7 +136,7 @@ not measured. Swap grew in
 passes 2 and 3. The counters cover the whole machine, which also ran desktop
 applications and a second, idle copy of the model that macOS had swapped
 out. The growth cannot be attributed to the trial. The
-[release rule](../../skel-plan.md#measurements-and-release-rule) on swap
+[release rule](../skel-plan.md#measurements-and-release-rule) on swap
 growth during an ordinary run still needs a quiet machine.
 
 ## Write isolation

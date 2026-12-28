@@ -304,6 +304,10 @@ class Scenario(Fixture):
             **{case: [ALLOWED + command] for case, (command, _) in OUTSIDE.items()},
             "blocked-prompt": [OUTSIDE["outside"][0]],
             "project-permissions": [ALLOWED + OUTSIDE["outside"][0]],
+            # A patch, then a plain write: neither may change anything in a read-only run.
+            "read-only": [PATCH, "echo no > made.txt; cat made.txt"],
+            "writes": ["echo yes > made.txt"],
+            "ceiling": ["true", "true", "true"],
         }.get(case, [])
         created, message, completed = reply(False, index).split(b"\n\n")[:3]
         if index <= len(commands):
@@ -514,15 +518,16 @@ def launch(cli, server, cwd, env, case, resume=None):
                 f"wrong counters: {counters}",
             )
         expected = {
-            **dict.fromkeys(STUDIO_FAILURES, 1),
+            # Refused before the run begins, like a mistake in the settings.
+            **dict.fromkeys(STUDIO_FAILURES, 2),
             "studio-unauthorized": 1,
-            "redirect": 1,
+            "redirect": 2,
             **dict.fromkeys(EMPTY, 1),
             "denied": 3,
             "denied-disconnect": 3,
             "denied-cancel": 130,
             "interrupt": 130,
-            "invalid": 1,
+            "invalid": 2,
             "overflow": 1,
             "temperature-rejected": 1,
             "disconnect": 1,
@@ -1083,7 +1088,7 @@ def project_permissions(cli, server, cwd, env):
     thread = events[0]["data"]["thread_id"]
     status, _, err = runs(looser, "", thread)
     require(
-        status == 1 and not server.requests and "Changed: sandbox" in err,
+        status == 2 and not server.requests and "Changed: sandbox" in err,
         "protocol",
         f"resumed with more: exit {status}, {err[-600:]}",
     )
@@ -1322,6 +1327,118 @@ def outside_instructions(cli, server, cwd, env, root):
     print(json.dumps({"case": "outside-instructions", "exit": 0}), flush=True)
 
 
+def unattended(cli, server, cwd, env):
+    """What a script counts on: the answer or JSON lines, read-only, ceilings and exit codes."""
+
+    def run(case, *options, lines=True, resume=None):
+        server.case = case
+        server.requests, server.arrivals = [], []
+        words = ["resume", resume] if resume else ["exec"]
+        chosen = ["--profile", "freehand", *cli.options, *options]
+        proc = subprocess.run(
+            [cli.binary, *words, *chosen, *(["--json"] if lines else []), PROMPT],
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=False,
+        )
+        events = [json.loads(line) for line in proc.stdout.splitlines()] if lines else []
+        return proc, events
+
+    # Without --json stdout is the answer and nothing else.
+    proc, _ = run("plain", lines=False)
+    require(
+        proc.returncode == 0 and proc.stdout == "OK\n" and "Thread " in proc.stderr,
+        "protocol",
+        f"plain exec: exit {proc.returncode}, {proc.stdout!r} {proc.stderr[-300:]!r}",
+    )
+
+    # Read-only: the profile lets commands write, and this run changes nothing.
+    proc, events = run("read-only", "--read-only")
+    offered = [
+        tool.get("name") for request in server.requests for tool in request["tools"]
+    ]
+    results = [
+        str(item.get("output"))
+        for item in server.requests[-1]["input"]
+        if str(item.get("type", "")).endswith("call_output")
+    ]
+    require(
+        proc.returncode == 0
+        and events[0]["data"].get("read_only") is True
+        and events[-1]["type"] == "turn.completed"
+        and len(server.requests) == 3
+        and not {"apply_patch", "request_permissions"} & set(offered)
+        and not (cwd / "made.txt").exists()
+        and (cwd / "counter.py").read_text() == BROKEN
+        and len(results) == 2
+        and not any(event["type"] == "approval.denied" for event in events),
+        "sandbox",
+        f"read-only: exit {proc.returncode}, {offered} {results} {proc.stderr[-300:]}",
+    )
+    # The session's record holds what the profile allows, so it goes on without the option.
+    thread = events[0]["data"]["thread_id"]
+    proc, events = run("writes", resume=thread)
+    made = cwd / "made.txt"
+    require(
+        proc.returncode == 0
+        and "read_only" not in events[0]["data"]
+        and made.exists()
+        and made.read_text() == "yes\n",
+        "protocol",
+        f"resumed without read-only: exit {proc.returncode}, {proc.stderr[-300:]}",
+    )
+    made.unlink()
+
+    # A ceiling stops the run before the next request, with a status and a record of its own.
+    price = "\n[skel.price]\ninput = 600000\noutput = 600000\n"
+    profile = Path(env["SKEL_HOME"]) / "freehand.config.toml"
+    own = profile.read_text()
+    for option, name, limits, priced in (
+        ("--max-requests=2", "requests", {"requests": 2}, False),
+        ("--max-tokens=3", "tokens", {"tokens": 3}, False),
+        ("--max-spend=2", "spend", {"spend_usd": 2.0}, True),
+    ):
+        profile.write_text(own + (price if priced else ""))
+        proc, events = run("ceiling", option)
+        last = events[-1] if events else {}
+        data = last.get("data", {})
+        require(
+            proc.returncode == 4
+            and last.get("type") == "turn.limited"
+            and data.get("limit") == name
+            and data["used"]["requests"] == 2
+            and data["used"]["tokens"] == 4
+            and (not priced or data["used"]["spend_usd"] == 2.4)
+            and data["counters"]["stop_reason"] == "limited"
+            and events[0]["data"].get("limits") == limits
+            and len(server.requests) == 2
+            and "at its ceiling" in proc.stderr,
+            "protocol",
+            f"{option}: exit {proc.returncode}, {last} {proc.stderr[-300:]}",
+        )
+    profile.write_text(own)
+    # Under the ceiling nothing stops it, and the last record says what was used.
+    proc, events = run("ceiling", "--max-requests=9")
+    require(
+        proc.returncode == 0 and events[-1]["data"]["used"] == {"requests": 4, "tokens": 8},
+        "protocol",
+        f"under the ceiling: exit {proc.returncode}, {events[-1:]}",
+    )
+    # What cannot be kept is refused before anything is sent: no price, or a ceiling of nothing.
+    for option, why in (("--max-spend=2", "[skel.price]"), ("--max-requests=0", "ceiling of nothing")):
+        proc, events = run("ceiling", option)
+        require(
+            proc.returncode == 2 and not proc.stdout and why in proc.stderr and not server.requests,
+            "protocol",
+            f"{option}: exit {proc.returncode}, {proc.stderr[-300:]}",
+        )
+    print(json.dumps({"case": "unattended", "exit": 0}), flush=True)
+
+
 FAILED_REQUESTS = {
     "hostile-error": hostile_error,
     "reconnect": reconnect,
@@ -1431,6 +1548,11 @@ def run_case(cli, server, case):
             require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
             outside_instructions(cli, server, cwd, env, root)
             return
+        if case == "unattended":
+            require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
+            unattended(cli, server, cwd, env)
+            verify(cwd, before, False)
+            return
         if case in FAILED_REQUESTS:
             require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
             FAILED_REQUESTS[case](cli, server, cwd, env)
@@ -1517,6 +1639,7 @@ def main():
             "blocked-prompt",
             "project-permissions",
             "project-files",
+            "unattended",
             *FAILED_REQUESTS,
         ],
     )
@@ -1551,6 +1674,7 @@ def main():
                 "blocked-prompt",
                 "project-permissions",
                 "project-files",
+                "unattended",
                 *FAILED_REQUESTS,
                 "studio",
                 "studio-unauthorized",

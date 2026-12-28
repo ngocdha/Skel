@@ -35,7 +35,7 @@ pub const SIDE: usize = 1;
 pub const CHANGES: usize = 2;
 
 /// What the keys do, for whoever asks. The words are those of the terminal where it has the key too.
-pub const TOLD: [(&str, &str); 14] = [
+pub const TOLD: [(&str, &str); 15] = [
     ("enter", "send, or tell Skel now"),
     ("shift+enter", "new line"),
     ("esc", "stop, close, or say no"),
@@ -44,6 +44,7 @@ pub const TOLD: [(&str, &str); 14] = [
     ("tab", "go to the next part of the window"),
     ("ctrl+l", "write a message"),
     ("ctrl+o", "show thoughts, or fold them"),
+    ("ctrl+shift+r", "read-only on or off, between turns"),
     ("ctrl+d", "changes: ↑ ↓ line, [ ] file, enter comments"),
     ("ctrl+b", "list of sessions"),
     ("ctrl+n", "new session"),
@@ -52,7 +53,7 @@ pub const TOLD: [(&str, &str); 14] = [
     ("ctrl+q", "quit"),
 ];
 
-pub static ALL: [Shortcut; 9] = [
+pub static ALL: [Shortcut; 10] = [
     Shortcut {
         name: "New session",
         keys: LazyLock::new(|| Keybind::new("mod+n")),
@@ -77,6 +78,11 @@ pub static ALL: [Shortcut; 9] = [
         name: "Thoughts",
         keys: LazyLock::new(|| Keybind::new("mod+o")),
         does: App::unfold,
+    },
+    Shortcut {
+        name: "Read-only",
+        keys: LazyLock::new(|| Keybind::new("mod+shift+r")),
+        does: App::read_only,
     },
     Shortcut {
         name: "Quit",

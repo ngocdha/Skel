@@ -2,7 +2,7 @@
 
 `skel-desktop` shows a Skel session in a window on Linux. It only draws. The work is done by
 `skel --window`, which it starts for each session and which ends with it. The
-[plan](../../skel-plan.md#desktop-window) has the decision and the protocol's rules.
+[plan](../skel-plan.md#desktop-window) has the decision and the protocol's rules.
 
 ## Install
 
@@ -38,6 +38,7 @@ logins are kept.
 | Ctrl+N, Ctrl+B, Ctrl+D | new session, list of sessions, changes |
 | ↑ ↓, `[` `]`, Enter | in the changes: line, file, write a comment; with Shift the arrows mark several lines |
 | Ctrl+O | show thoughts, or fold them |
+| Ctrl+Shift+R | [read-only](exec.md#read-only) on or off, between turns |
 | Ctrl+L, Ctrl+Q | write, quit |
 | Ctrl+=, Ctrl+-, Ctrl+0 | larger, smaller, normal size |
 

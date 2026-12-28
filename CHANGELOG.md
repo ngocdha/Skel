@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+- **`--read-only` makes a run change nothing, and Shift+Tab does it in the terminal interface.**
+  Asked only to look, a small model sometimes edited files, and the advice was to switch profiles.
+  Now [one option](docs/skel/exec.md#read-only) holds whatever the profile allows: commands have
+  nowhere to write and no network, nothing is asked, no rule and no earlier yes lets a command out of
+  its sandbox, and the model is offered neither `apply_patch` nor `request_permissions`. It is for
+  the run alone, so the session resumes with or without it. In the interface Shift+Tab or
+  `/read-only` turns it on and off between turns, and in the desktop window Ctrl+Shift+R. The
+  window protocol is now 3, so `skel` and `skel-desktop` have to be of the same build. Two edits to
+  Core: `sandbox_override_for_first_attempt` takes whether the session is confined, and the
+  orchestrator does not run a confined command again outside the sandbox.
+- **A session can have ceilings: `--max-requests`, `--max-tokens` and `--max-spend`.** A run that
+  nobody watches could send requests for as long as its server took them. Skel now checks
+  [before each request](docs/skel/exec.md#ceilings) and sends no more at a ceiling. An unattended
+  run then ends with `turn.limited` and exit code 4. Tokens and money count for the whole session,
+  and the same settings can stand under `[skel]` in a profile. **Skel knows no prices**: the model
+  catalog holds none, so a ceiling on spending counts with `[skel.price]` in the profile and is
+  refused without it.
+- **`skel exec` prints the answer, and only `--json` writes JSON lines.** Until now `exec` and a
+  prompt that was piped in wrote JSON lines without the option. **A script that reads them has to
+  add `--json`.** Without it stdout has the answer alone, and stderr what happened on the way.
+- **The exit code says how far a run came.** 2 now also means that Skel refused to begin: the
+  arguments, the settings, a policy, or a session that cannot be resumed. Nothing was sent to a
+  model then. Such a start exited with 1 before, which stays for what fails after the run began.
+  3 is for an approval or an answer that nobody gave, and 4 for a ceiling. The
+  [table](docs/skel/exec.md#exit-codes) has them all.
+- `skel init` writes a profile for a model server that runs on this device, with the model it has
+  loaded and its context size. It replaces copying and editing `local.config.toml`.
+- `skel doctor` checks the settings files, the sandbox, your model servers and where keys are kept,
+  and exits with 1 if a check failed. Neither command uses a token, sends a key or contacts a hosted
+  service. Both warn of a key written into a settings file, and of a key file or login that others
+  on the machine can read. A Skel home that is newly made is readable by you alone.
+- **Old sessions and worktrees can be cleaned up.** `skel sessions prune` lists sessions last used
+  more than 30 days ago, what ended ones left behind, and the worktrees Skel made that no session
+  needs. `--apply` removes them, and `--branches` also deletes merged branches. A session that runs
+  and a worktree with uncommitted work or a commit on no branch stay. Until now Skel never deleted a
+  worktree, and without `--apply` it still does not.
+- **A session can be exported.** `skel sessions export ID --patch` writes what it changed for
+  `git apply`, and `--trace` its record for a bug report, without recognized keys, your folders,
+  your user name and the machine's. The conversation stays in it, so read it before you send it.
+- CI fails if the desktop window, WezTerm or anything else from outside `codex-rs` becomes part of
+  what `skel` is built from, if one of the three Stateright models is gone, and if a fixture script
+  checked nothing.
+- A [release workflow](docs/skel/release.md#publish-a-release) builds, tests and publishes binaries
+  with checksums for Linux x86-64 and macOS arm64 when a version tag is pushed. It has not run yet.
+- Skel formally stopped following upstream Codex. It takes only
+  [selected security fixes](docs/skel/upstream.md).
+- The plan, the history, the two assessments and the upstream README moved from the root into
+  `docs/`.
+
 - **Compaction keeps more of what the model needs.** Every earlier summary used to be dropped, and
   one long paste could push out a short correction while the first message still gave the old value.
   A long session now loses fewer decisions and changed files.
@@ -381,7 +430,7 @@
   - A `/* … */` comment over several lines is coloured as one.
 
 - Features in Core that Skel never runs are deleted, about 98,000 lines, tests included. This
-  amends the plan's decision to [keep Core whole](skel-plan.md#keep-core-whole). Skel
+  amends the plan's decision to [keep Core whole](docs/skel-plan.md#keep-core-whole). Skel
   had them switched off, and what it sends to a model is unchanged.
   - **Real-time voice**: the engine, its endpoint, prompts, history and settings in Core,
     `codex-api`, `codex-prompts`, `codex-thread-store` and `codex-backend-client`.
@@ -583,7 +632,7 @@
   the interface, or Esc miss it.
 - The two Stateright models cost less and find more, and the one of lost connections is
   gone: it ran none of the code. Five cases in the detach and SSH fixtures take its
-  place. The [plan](skel-plan.md#stage-b-model-managed-context) has what was measured.
+  place. The [plan](docs/skel-plan.md#stage-b-model-managed-context) has what was measured.
 - Core's integration tests run in CI with every change to Core or a crate below it.
 - New `scripts/with_slow_shell.py` runs a command where every shell starts late, to find
   tests that count on a quick one. With a delay of one second 26 of Core's integration
@@ -648,7 +697,7 @@
 - Updated the Skel Cargo toolchain to Rust 1.101.0, with `anyhow`, `chrono`,
   `encoding_rs`, `spiffe` and `webbrowser`. The suite passes with them on macOS.
 - Removed stock Codex's build and release tooling on 24 December 2026, in
-  [Phase 7](skel-plan.md#phase-7-simplify-the-remaining-repository): 634
+  [Phase 7](docs/skel-plan.md#phase-7-simplify-the-remaining-repository): 634
   files and about 117,000 lines. Bazel, the npm workspace, `sdk`,
   `codex-cli`, `patches`, the release scripts and actions under `.github`,
   the archived upstream workflows, `scripts/codex_package`,
@@ -661,7 +710,7 @@
   - `just argument-comment-lint` now always runs the prebuilt linter. The
     Bazel aspect it used for whole-repository runs is gone.
 - Added the session features of
-  [Phase 7.5](skel-plan.md#phase-75-session-features-and-detach), after ideas
+  [Phase 7.5](docs/skel-plan.md#phase-75-session-features-and-detach), after ideas
   from [herdr](https://github.com/herdrdev/herdr). What Skel sends to a model
   is unchanged. They are checked on Linux and macOS.
   - The window title shows whether Skel works, needs you, is done or failed.
@@ -748,7 +797,7 @@
   the installed view unchanged, after a checkpoint and after the fallback.
   This closes one of the two open Phase 5 questions. The other is decided:
   the context meter stays on every step. The
-  [plan](skel-plan.md#stage-b-model-managed-context) has both.
+  [plan](docs/skel-plan.md#stage-b-model-managed-context) has both.
 - New [build report](docs/skel/release.md#build-report) in each CI run's
   summary: graph drift, startup time and waiting memory, and for the release
   job the cold and repeat build times and the binary and archive sizes.
@@ -776,7 +825,7 @@
   - A second [Stateright model](codex-rs/skel/src/tui/model.rs) runs the
     interface and its bridge to Core in every order that keys and events can
     meet, within a small bound. It found seven faults, now fixed. The
-    [plan](skel-plan.md#stage-b-model-managed-context) describes them and how
+    [plan](docs/skel-plan.md#stage-b-model-managed-context) describes them and how
     useful the models have been.
   - [`verify_skel_tui.py`](scripts/verify_skel_tui.py) drives the binary in a
     pseudo-terminal and runs with the suite.
@@ -1117,7 +1166,7 @@
 - Updated the Skel Cargo toolchain to Rust 1.100.1.
 
 - Renamed the preview CLI and Cargo package to `skel`. The default home is
-  `~/.skel`. See the [guide](skel-history.md#phase-25-unify-skel-product-identity) to reuse an earlier home.
+  `~/.skel`. See the [guide](docs/skel-history.md#phase-25-unify-skel-product-identity) to reuse an earlier home.
 
 - Added native Chat Completions for hosted and device profiles. Responses
   remains the default.

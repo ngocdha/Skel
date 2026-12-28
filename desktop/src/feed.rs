@@ -215,6 +215,7 @@ impl Feed {
             | Event::Ask(_)
             | Event::Withdrawn { .. }
             | Event::Effort(_)
+            | Event::Permissions(_)
             | Event::Error { .. }
             | Event::Quit => {}
         }
