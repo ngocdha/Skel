@@ -496,7 +496,7 @@ def unattended(start):
         profile.write_text(more + own)
         _, told = execute(start, steps, "exec")
         require(offered(start) == sorted(OWN), f"{more}: {offered(start)}")
-        require("nobody is asked about its calls here" in told, told)
+        require("nobody is asked about their calls here" in told and "tools: fake" in told, told)
         require(not fake.events(), "it was started for nothing")
         names(start, "fake/echo", "fake/ecko")
         records, told = execute(start, steps, "exec")

@@ -132,15 +132,21 @@ impl Servers {
             false => Some(crate::config::mcp_unattended(config)?),
         };
         let mut servers = HashMap::new();
-        let mut names = BTreeSet::new();
+        let (mut names, mut unasked) = (BTreeSet::new(), vec![]);
         for server in &approved {
             let name = server.name();
             match own.add(server, config, named.as_ref(), &mut names) {
-                Ok(settings) => {
-                    servers.extend(settings.map(|settings| (name.to_string(), settings)));
-                }
+                Ok(Some(settings)) => drop(servers.insert(name.to_string(), settings)),
+                Ok(None) => unasked.push(name),
                 Err(err) => own.stays_out(name, &format!("{err:#}")),
             }
+        }
+        if !unasked.is_empty() {
+            own.notes.push(format!(
+                "these MCP servers are not started, as nobody is asked about their calls here and \
+                 `mcp_unattended` under [skel] names none of their tools: {}",
+                unasked.join(", ")
+            ));
         }
         // One that no server has is mostly a slip.
         let has = |tool: &&String| own.own.iter().any(|(name, own)| own.has(name, tool));
@@ -163,7 +169,7 @@ impl Servers {
             .push(format!("MCP server {name} is not started: {why}"));
     }
 
-    /// The settings that start `server`. `None` if it is of no use to this session.
+    /// The settings that start `server`. `None` if nobody is asked and no setting names a tool of it.
     fn add(
         &mut self,
         server: &Approved,
@@ -190,9 +196,6 @@ impl Servers {
             let may = |tool: &String| named.contains(&format!("{name}/{tool}"));
             own.kept = own.tools.extract_if(.., |tool| !may(tool)).collect();
             if own.tools.is_empty() {
-                let why = "nobody is asked about its calls here, and `mcp_unattended` under [skel] \
-                           names none of its tools";
-                self.stays_out(name, why);
                 return Ok(None);
             }
         }
