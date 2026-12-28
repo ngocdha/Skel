@@ -569,7 +569,7 @@ async fn session(
     }
     #[cfg(unix)]
     if let Some(Command::McpServer { launch }) = args.command {
-        return mcp::serve::run(&find_codex_home()?, &launch, &paths);
+        return mcp::serve::run(&find_codex_home()?, &launch);
     }
     if let Some(Command::ExecServer) = args.command {
         ensure!(

@@ -1289,6 +1289,10 @@ pub async fn load(
     ] {
         config.features.set_enabled(feature, false)?;
     }
+    // The one way of Core's to ask about the tool of a server that Skel answers.
+    config
+        .features
+        .set_enabled(Feature::ToolCallMcpElicitation, true)?;
     // Managed policy can pin a feature on without an entry in the profile.
     for feature in config.features.get().enabled_features() {
         ensure!(
@@ -3195,13 +3199,14 @@ base_url = "http://127.0.0.1:9999/v1"
     }
 
     #[tokio::test]
-    async fn no_setting_takes_the_newest_mcp_away() -> anyhow::Result<()> {
+    async fn no_setting_changes_how_servers_are_spoken_to_and_asked_about() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
         let home = root.join("home");
         let work = root.join("work");
         std::fs::create_dir_all(work.join(".codex"))?;
-        let off = "[features]\nmcp_2026_07_28 = false\nmcp_connection_sharing = false\n";
+        let off = "[features]\nmcp_2026_07_28 = false\nmcp_connection_sharing = false\n\
+                   tool_call_mcp_elicitation = false\n";
         let trust = format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display());
         for (user, project) in [
             ("", ""),
@@ -3216,6 +3221,8 @@ base_url = "http://127.0.0.1:9999/v1"
             let version = config.mcp_protocol_mode().preferred_protocol_version();
             assert_eq!(version.as_str(), "2026-07-28", "{user:?} {project:?}");
             assert!(config.mcp_optional_startup_grace.is_zero());
+            let asks = Feature::ToolCallMcpElicitation;
+            assert!(config.features.enabled(asks), "{user:?} {project:?}");
         }
         Ok(())
     }

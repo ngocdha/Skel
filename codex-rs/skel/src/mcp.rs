@@ -419,13 +419,19 @@ fn settings(
         digest: server.digest().to_string(),
         commands: config.permissions.effective_permission_profile(),
         cwd: config.cwd.clone(),
+        sandbox: config.codex_linux_sandbox_exe.clone(),
         legacy_landlock: config.features.use_legacy_landlock(),
     };
     let text = |path: Option<&std::ffi::OsStr>| {
         let path = path.and_then(std::ffi::OsStr::to_str);
         path.map(str::to_string)
     };
-    let skel = config.codex_self_exe.as_ref().map(|own| own.as_os_str());
+    // This very program, also if another one took its place on the disk since: an update, or a
+    // command of a session that works on Skel itself.
+    let skel = match cfg!(target_os = "linux") {
+        true => Some("/proc/self/exe".as_ref()),
+        false => config.codex_self_exe.as_ref().map(|own| own.as_os_str()),
+    };
     let mut environment = json!({ "SKEL_HOME": text(Some(config.codex_home.as_os_str())) });
     // As the person's shell has it, without this process's helpers.
     if let Some(path) = text(crate::detach::path().as_deref()) {

@@ -75,7 +75,8 @@ With [`--read-only`](exec.md#read-only) and after Shift+Tab the model has no suc
   sight, and nothing can be written in the Skel home. If the commands have the whole disk, a server
   still has the project and the temporary folders alone. If no sandbox can be made, it does not start.
 - **Its end.** It ends with the session. Skel closes its input, and stops it if that is not enough,
-  also when Skel itself was killed.
+  also when Skel itself was killed. Only what an `unsandboxed` server puts out of reach on purpose,
+  in a session of its own, can stay.
 
 A server that ended is started again, three times in a session, and no call is sent again. The model
 reads that the call failed. If Skel was killed in the middle of a call, the session

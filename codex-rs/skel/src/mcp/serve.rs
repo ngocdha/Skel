@@ -25,7 +25,6 @@ use anyhow::Context as _;
 use anyhow::bail;
 use anyhow::ensure;
 use codex_core_api::AbsolutePathBuf;
-use codex_core_api::Arg0DispatchPaths;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::SandboxEnforcement;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
@@ -69,16 +68,18 @@ pub(super) struct Launch {
     /// What the session's commands may do, and the folder they do it in.
     pub(super) commands: PermissionProfile,
     pub(super) cwd: AbsolutePathBuf,
+    /// What puts the session's commands into their sandbox, on Linux.
+    pub(super) sandbox: Option<PathBuf>,
     pub(super) legacy_landlock: bool,
 }
 
 /// Starts the server that `launch` names, and comes back once it has ended.
-pub(crate) fn run(home: &Path, launch: &str, paths: &Arg0DispatchPaths) -> anyhow::Result<()> {
+pub(crate) fn run(home: &Path, launch: &str) -> anyhow::Result<()> {
     let launch: Launch = serde_json::from_str(launch).context("only Skel itself starts this")?;
     let extensions = Extensions::of(home);
     let own = extensions.again(Kind::Mcp, &launch.name, &launch.digest)?;
     let folder = extensions.unpack(&own)?;
-    let command = command(&own, folder, &launch, paths)?;
+    let command = command(&own, folder, &launch)?;
     let status = attend(command, || extensions.holds(&own))?;
     // A signal has no code of its own. A shell says it this way.
     let code = status.code().or(status.signal().map(|signal| 128 + signal));
@@ -116,12 +117,7 @@ impl<'a> Allowed<'a> {
 }
 
 /// The command that starts `own` in `folder`, with all that holds it.
-fn command(
-    own: &Approved,
-    folder: PathBuf,
-    launch: &Launch,
-    paths: &Arg0DispatchPaths,
-) -> anyhow::Result<Command> {
+fn command(own: &Approved, folder: PathBuf, launch: &Launch) -> anyhow::Result<Command> {
     let allowed = Allowed::of(own);
     let (program, arguments) = own
         .program(&folder)
@@ -206,7 +202,7 @@ fn command(
             },
             network: SandboxNetwork::default(),
             sandbox_policy_cwd: &project,
-            executables: SandboxExecutables::Launcher(paths.codex_linux_sandbox_exe.as_deref()),
+            executables: SandboxExecutables::Launcher(launch.sandbox.as_deref()),
             use_legacy_landlock: launch.legacy_landlock,
             windows_sandbox_level: Default::default(),
         })?

@@ -172,9 +172,8 @@ fn a_server_gets_no_path_where_a_command_could_put_a_program() {
 #[test]
 fn another_version_of_skel_or_a_person_starts_nothing_here() {
     let home = tempfile::tempdir().unwrap();
-    let paths = Arg0DispatchPaths::default();
     for launch in ["", "{}", r#"{"name":"a"}"#] {
-        let refused = run(home.path(), launch, &paths).unwrap_err();
+        let refused = run(home.path(), launch).unwrap_err();
         assert_eq!(refused.to_string(), "only Skel itself starts this");
     }
 }
