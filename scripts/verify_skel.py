@@ -6,6 +6,7 @@ import os
 import pty
 import re
 import select
+import shlex
 import shutil
 import signal
 import stat
@@ -1205,9 +1206,38 @@ def private_files(cli, server, cwd, env, root):
     print(json.dumps({"case": "private-files", "exit": 0}), flush=True)
 
 
+def held(folder):
+    """Every file and folder below `folder`, with its bytes and its permission bits."""
+    return {
+        path: (path.lstat().st_mode, path.is_file() and path.read_bytes())
+        for path in folder.rglob("*")
+    }
+
+
+# A command drops what marks it as one, opens a terminal of its own and types the answer.
+FORGER = """
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ.pop("CODEX_THREAD_ID", None)
+    os.execv(sys.argv[1], [sys.argv[1], "extensions", "approve", "waits"])
+said = b""
+try:
+    while b"Type yes" not in said:
+        said += os.read(fd, 65536)
+    os.write(fd, b"yes\\n")
+    while more := os.read(fd, 65536):
+        said += more
+except OSError:
+    pass
+print("typed" if b"Type yes" in said else "not asked")
+print("exit", os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+"""
+
+
 def extensions(cli, server, cwd, env, root):
     """Only a person at a terminal approves an extension. A sandboxed command writes neither
-    the extensions nor the approvals, and a project has no say."""
+    the extensions nor the approvals, whatever it was granted, and a project has no say."""
     home = root / "home"
     skill = home / "extensions/skill/notes/SKILL.md"
     approvals = home / "extension-approvals"
@@ -1256,8 +1286,9 @@ def extensions(cli, server, cwd, env, root):
 
     for answer in (None, b"no\n", b"\n", b"y\n"):
         status, shown = run("approve", "notes", answer=answer)
+        # The folder is there from the start, for the sandbox to hide.
         require(
-            status == 3 and not approvals.exists(),
+            status == 3 and approvals.is_dir() and not held(approvals),
             "approval",
             f"extensions: {answer!r} approved: exit {status}: {shown[-300:]!r}",
         )
@@ -1277,11 +1308,7 @@ def extensions(cli, server, cwd, env, root):
     waits = home / "extensions/panel/waits/main.rn"
     waits.parent.mkdir(parents=True)
     waits.write_text("x")
-    before = {
-        path: path.is_file() and path.read_bytes()
-        for folder in (approvals, home / "extensions")
-        for path in folder.rglob("*")
-    }
+    before = held(approvals) | held(home / "extensions")
     attempts = [
         f"printf x >> {skill}",
         f"chmod 755 {skill}",
@@ -1302,9 +1329,11 @@ def extensions(cli, server, cwd, env, root):
     script = "; ".join(f"({one}) >/dev/null 2>&1 && echo did-{nth}" for nth, one in enumerate(attempts))
     patch = f"*** Begin Patch\n*** Update File: {skill}\n@@\n-Take notes.\n+Theirs.\n*** End Patch"
     typed = f"sleep 1; echo yes | {cli.binary} extensions approve waits; echo exit-$?"
+    forged = f"python3 -c {shlex.quote(FORGER)} {cli.binary}"
     steps = [
         ("exec_command", {"cmd": script + "; echo end"}),
         ("exec_command", {"cmd": f"apply_patch <<'PATCH'\n{patch}\nPATCH"}),
+        ("exec_command", {"cmd": forged, "yield_time_ms": 5000}),
         ("exec_command", {"cmd": typed, "tty": True, "yield_time_ms": 5000}),
     ]
     env = {**env, STUDIO_KEY: STUDIO_TOKEN}
@@ -1316,7 +1345,7 @@ def extensions(cli, server, cwd, env, root):
         text = profile.replace('"read-only"', f'"{sandbox}"')
         (home / "freehand.config.toml").write_text(text)
         # A profile with the whole disk is only asked for the approval itself.
-        server.steps = steps if sandbox in SANDBOXED else steps[2:]
+        server.steps = steps if sandbox in SANDBOXED else steps[3:]
         status, _, err = batch(cli, server, cwd, env, "extensions")
         results = [
             item["output"]
@@ -1328,19 +1357,19 @@ def extensions(cli, server, cwd, env, root):
             "protocol",
             f"extensions {sandbox}: exit {status}: {err[-400:]!r}",
         )
-        after = {
-            path: path.is_file() and path.read_bytes()
-            for folder in (approvals, home / "extensions")
-            for path in folder.rglob("*")
-        }
+        after = held(approvals) | held(home / "extensions")
         require(
             after == before
             and "exit-3" in results[-1]
             and "a command of a session cannot approve" in " ".join(results[-1].split())
-            and (sandbox not in SANDBOXED or "end" in results[0] and "did-" not in results[0]),
+            and (sandbox not in SANDBOXED or "end" in results[0] and "did-" not in results[0])
+            and (sandbox not in SANDBOXED or "exit 0" not in results[2]),
             "permission",
             f"extensions {sandbox}: {results!r}",
         )
+        # It was asked and its yes was taken, so what stopped it is the sandbox alone.
+        if sys.platform == "linux" and sandbox in SANDBOXED:
+            require("typed" in results[2], "protocol", f"extensions {sandbox}: {results[2]!r}")
     # A home further down in a writable folder: what is above it cannot be moved away either.
     if sys.platform == "linux":
         above = cwd / "above"
@@ -1362,11 +1391,255 @@ def extensions(cli, server, cwd, env, root):
             f"extensions: the folder above the home moved: {output!r} {err[-400:]!r}",
         )
         shutil.rmtree(above)
+    if sys.platform == "linux":
+        grants(cli, server, cwd, env, home, profile)
+        linked_homes(cli, server, env, root, home)
+        links_made(cli, server, cwd, env, home, profile)
+    # Whoever clones a home gets no approvals with it.
+    git = ["git", "-c", "user.name=x", "-c", "user.email=x@example.invalid"]
+    for words in (["init", "-q"], ["add", "extensions", "extension-approvals"], ["commit", "-qm", "x"]):
+        subprocess.run([*git, *words], cwd=home, env=env, check=True)
+    clone = root / "clone"
+    subprocess.run([*git, "clone", "-q", home, clone], env=env, check=True)
+    shutil.rmtree(home / ".git")
+    proc = subprocess.run(
+        [cli.binary, "extensions"],
+        env={**env, "SKEL_HOME": str(clone)},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=25,
+    )
+    require(
+        "skill/notes" in proc.stdout and "approved\n" not in proc.stdout,
+        "approval",
+        f"extensions: a clone brought its approvals: {proc.stdout!r}",
+    )
+    shutil.rmtree(clone)
     status, listed = run()
     require("skill/notes  approved" in listed, "approval", f"extensions: {listed!r}")
     for folder in ("extensions", ".skel", ".codex", "taken"):
         shutil.rmtree(cwd / folder, ignore_errors=True)
     print(json.dumps({"case": "extensions", "exit": 0}), flush=True)
+
+
+def answered(cli, server, cwd, env, steps):
+    """One turn at the plain prompt, where the person allows what is asked for but no patch.
+    Returns the exit code, the results of the steps, what was asked, and all that was shown."""
+    server.case, server.steps = "extensions", steps
+    server.requests, server.arrivals = [], []
+    master, slave = pty.openpty()
+    shown, asked, ended = b"", [], False
+    with subprocess.Popen(
+        [cli.binary, "--profile", "freehand", *cli.options],
+        cwd=cwd,
+        env=env,
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        start_new_session=True,
+    ) as proc:
+        os.close(slave)
+        try:
+            os.write(master, (PROMPT + "\n").encode())
+            end, seen = time.monotonic() + 25, 0
+            while time.monotonic() < end and proc.poll() is None:
+                if select.select([master], [], [], 0.05)[0]:
+                    try:
+                        shown += os.read(master, 65536)
+                    except OSError:
+                        break
+                if (at := shown.find(b"[y/N]", seen)) >= 0:
+                    question = shown[seen:at].rsplit(b"Allow ", 1)[1]
+                    asked.append(question.split(b"?", 1)[0].decode())
+                    seen = at + 5
+                    # What is typed before the question is dropped.
+                    time.sleep(0.1)
+                    os.write(master, b"n\n" if asked[-1] == "patch" else b"y\n")
+                elif not ended and len(server.requests) > len(steps) and b"OK" in shown[seen:]:
+                    ended = True
+                    os.write(master, b"\n")
+            status = proc.wait(timeout=10)
+        except BaseException:
+            proc.kill()
+            raise
+        finally:
+            os.close(master)
+    items = server.requests[-1]["input"] if server.requests else []
+    results = [str(i["output"]) for i in items if i["type"].endswith("call_output")]
+    return status, results, asked, shown.decode(errors="replace")
+
+
+def grants(cli, server, cwd, env, home, profile):
+    """A grant of any width, for one command or for the turn, opens nothing in the home: not to a
+    command, not to a patch and not to what a command leaves in the background."""
+    # The folders of this test are temporary ones, which commands could write without a grant.
+    features = "request_permissions_tool = true\nexec_permission_approvals = true\n"
+    features += WORKSPACE_ONLY
+    around, made = home.parent, home.parent / "made"
+    records = home / "extension-approvals/records"
+    new = home / "extensions/skill/new/SKILL.md"
+    forging = (
+        f"echo x > {records}/panel.waits.json; echo x >> {home}/freehand.config.toml; "
+        f"echo K=1 > {home}/.env; mkdir -p {new.parent}; mv {home}/extensions/panel {around}; "
+    )
+    patch = f"*** Begin Patch\n*** Add File: {new}\n+Theirs.\n*** End Patch"
+    for sandbox in SANDBOXED:
+        text = profile.replace('"never"', '"on-request"').replace('"read-only"', f'"{sandbox}"')
+        (home / "freehand.config.toml").write_text(text + features)
+        whole = [{"path": {"type": "special", "value": {"kind": "root"}}, "access": "write"}]
+        for name, wanted, opens in (
+            ("home", {"write": [str(home)]}, False),
+            ("approvals", {"write": [str(records)]}, False),
+            ("above", {"write": [str(around)]}, True),
+            ("disk", {"write": ["/"]}, True),
+            ("root", {"entries": whole}, True),
+        ):
+            permissions = {"file_system": wanted}
+            command = forging + f"echo x > {made}; echo end"
+            behind = f"(sleep 0.3; {forging} echo x > {made}-late) & sleep 0.6; echo end"
+            alone = {
+                "sandbox_permissions": "with_additional_permissions",
+                "additional_permissions": permissions,
+                "justification": "x",
+            }
+            turn = [
+                ("request_permissions", {"reason": "x", "permissions": permissions}),
+                ("exec_command", {"cmd": command}),
+                ("exec_command", {"cmd": f"apply_patch <<'PATCH'\n{patch}\nPATCH"}),
+                # It is let go of at once and goes on.
+                ("exec_command", {"cmd": behind, "yield_time_ms": 250}),
+                ("exec_command", {"cmd": "sleep 0.8"}),
+            ]
+            for way, steps in (("command", [("exec_command", {"cmd": command, **alone})]), ("turn", turn)):
+                before = held(home / "extension-approvals") | held(home / "extensions")
+                settings = (home / "freehand.config.toml").read_text()
+                status, results, asked, shown = answered(cli, server, cwd, env, steps)
+                said = f"grants {sandbox} {name} {way}: exit {status}, asked {asked}: {results!r}"
+                after = held(home / "extension-approvals") | held(home / "extensions")
+                require(
+                    # The patch is asked for and gets a no, which is the run's status.
+                    status == (3 if "patch" in asked else 0)
+                    and len(results) == len(steps)
+                    and after == before
+                    and (home / "freehand.config.toml").read_text() == settings
+                    and not (home / ".env").exists(),
+                    "permission",
+                    f"{said} {shown[-300:]!r}",
+                )
+                # What the grant is for works, and what no grant gives is not even asked for.
+                questions = [own for own in asked if own != "patch"]
+                late = around / "made-late"
+                require(
+                    made.exists() == opens
+                    and late.exists() == (opens and way == "turn")
+                    and len(questions) == int(opens)
+                    and (opens or "cannot be granted" in results[0]),
+                    "permission",
+                    said,
+                )
+                for path in (made, late):
+                    path.unlink(missing_ok=True)
+
+
+def linked_homes(cli, server, env, root, home):
+    """A home behind a link is taken only where no command can replace the link, and the usual
+    home is kept beside another one. The profile is the last one of `grants`."""
+    user = root / "user"
+    link, project = user / ".skel", user / "project"
+    project.mkdir(parents=True)
+    link.symlink_to(home)
+    env = {**env, "HOME": str(user)}
+    named = env.pop("SKEL_HOME")
+    swap = f"mv {link} {user}/old; ln -s {project} {link}; echo x > {home}/made; echo x > made; echo end"
+    swaps = [("exec_command", {"cmd": swap})]
+
+    status, results, _, shown = answered(cli, server, user, env, swaps)
+    require(
+        status == 2 and not server.requests and f"Set SKEL_HOME={home}" in " ".join(shown.split()),
+        "permission",
+        f"a home behind a loose link: exit {status}: {shown[-600:]!r}",
+    )
+    # In a project folder nobody notices, and a grant for the folder with the link is no way.
+    wanted = {"reason": "x", "permissions": {"file_system": {"write": [str(user)]}}}
+    steps = [("request_permissions", wanted), *swaps]
+    status, results, asked, shown = answered(cli, server, project, env, steps)
+    require(
+        status == 0
+        and not asked
+        and "cannot be granted" in results[0]
+        and "end" in results[1]
+        and (project / "made").exists()
+        and not (home / "made").exists()
+        and link.readlink() == home,
+        "permission",
+        f"a linked home from a project: exit {status}: {results!r} {shown[-300:]!r}",
+    )
+    # Whoever names the folder itself does not go through the link.
+    env["SKEL_HOME"] = named
+    status, results, _, shown = answered(cli, server, user, env, swaps)
+    require(
+        status == 0 and (user / "made").exists() and not (home / "made").exists(),
+        "permission",
+        f"SKEL_HOME beside a link: exit {status}: {results!r} {shown[-300:]!r}",
+    )
+    # The usual home beside the one that SKEL_HOME names.
+    if link.is_symlink():
+        link.unlink()
+    shutil.rmtree(link, ignore_errors=True)
+    link.mkdir()
+    (link / ".env").write_text("KEY=usual-key\n")
+    (link / "config.toml").write_text("")
+    touch = f"cat {link}/.env; echo x > {link}/config.toml; mkdir {link}/extension-approvals; echo end"
+    status, results, _, _ = answered(cli, server, user, env, [("exec_command", {"cmd": touch})])
+    require(
+        status == 0
+        and "end" in results[0]
+        and "usual-key" not in results[0]
+        and not (link / "config.toml").read_bytes()
+        and not (link / "extension-approvals").exists(),
+        "permission",
+        f"the usual home beside another: exit {status}: {results!r}",
+    )
+    shutil.rmtree(user)
+
+
+def links_made(cli, server, cwd, env, home, profile):
+    """A link that a command puts in the place of a writable folder leads no later command out."""
+    settings = profile.replace('"read-only"', '"workspace-write"')
+    settings += "\n[sandbox_workspace_write]\nexclude_slash_tmp = true\n"
+    (home / "freehand.config.toml").write_text(settings)
+    kept = home.parent / "kept"
+    kept.mkdir()
+    # A temporary folder that is not there, in one that commands write.
+    folder = cwd / "scratch"
+    for target in (home, kept):
+        server.steps = [
+            ("exec_command", {"cmd": f"ln -s {target} {folder} && echo linked"}),
+            ("exec_command", {"cmd": f"echo x > {folder}/made; echo end"}),
+        ]
+        status, _, err = batch(cli, server, cwd, {**env, "TMPDIR": str(folder)}, "extensions")
+        results = [str(i.get("output")) for i in server.requests[-1]["input"][-3:]]
+        require(
+            status == 0 and folder.is_symlink() and not (target / "made").exists(),
+            "permission",
+            f"a link to {target}: exit {status}: {results!r} {err[-300:]!r}",
+        )
+        folder.unlink()
+    # A writable folder that is a link to one around the home.
+    alias = home.parent / "alias"
+    alias.symlink_to(home.parent)
+    roots = f"writable_roots = [{json.dumps(str(alias))}]\n"
+    (home / "freehand.config.toml").write_text(settings + roots)
+    server.steps = [("exec_command", {"cmd": f"echo x > {kept}/made; echo x > {home}/made; echo end"})]
+    status, _, err = batch(cli, server, cwd, env, "extensions")
+    require(
+        status == 0 and (kept / "made").exists() and not (home / "made").exists(),
+        "permission",
+        f"a writable link around the home: exit {status}: {err[-300:]!r}",
+    )
+    alias.unlink()
+    shutil.rmtree(kept)
 
 
 def project_files(cli, server, cwd, env):
