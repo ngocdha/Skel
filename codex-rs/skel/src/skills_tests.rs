@@ -5,6 +5,7 @@ use skel_events::Request;
 use tempfile::TempDir;
 
 use super::*;
+use crate::extensions::Asks;
 
 /// A page that holds everything here.
 const ROOM: usize = 100_000;
@@ -64,8 +65,15 @@ impl Home {
     fn skills(&self) -> Arc<Skills> {
         let (skills, told) = self.look();
         assert_eq!(told.len(), 1, "{told:?}");
-        assert!(skills.lock().waiting.is_empty());
+        assert!(skills.waiting.is_empty());
         skills
+    }
+
+    /// The same for a session of an interface, which asks about those that wait.
+    fn begins(&self) -> (Arc<Skills>, Asks) {
+        let (skills, _) = self.look();
+        let asks = Asks::new(self.0.path(), &skills.waiting, &[]);
+        (skills, asks)
     }
 }
 
@@ -137,20 +145,20 @@ fn read(skills: &Skills, arguments: Value, budget: usize) -> Result<String, Stri
     read_in(skills, arguments, budget, Some("/files"))
 }
 
-/// The question that a session of an interface begins with.
-fn asked(skills: &Skills) -> Ask {
-    match &skills.ask()[..] {
+/// The next question of such a session.
+fn asked(asks: &Asks) -> Ask {
+    match &asks.next()[..] {
         [Event::Ask(ask)] => ask.clone(),
         other => panic!("{other:?}"),
     }
 }
 
-/// The person's answer to `ask`, as an interface sends it.
-fn says_to(skills: &Skills, ask: &Ask, allow: bool) -> Vec<Event> {
-    let Request::Extension { id, digest, allow } = ask.answer(allow, false, None) else {
+/// What the person hears of their yes to `ask`.
+fn says_yes(skills: &Skills, asks: &Asks, ask: &Ask) -> Event {
+    let Request::Extension { id, digest, .. } = ask.answer(true, false, None) else {
         panic!("{ask:?}");
     };
-    skills.answer(id, &digest, allow)
+    skills.take(asks.answer(id, &digest, true).unwrap().unwrap())
 }
 
 #[test]
@@ -200,7 +208,7 @@ fn a_folder_that_is_no_skill_says_why() {
         home.put(name, file, main_file(name, "Use it."));
     }
     let (skills, told) = home.look();
-    assert!(skills.ask().is_empty() && !offered(&skills));
+    assert!(skills.waiting.is_empty() && !offered(&skills));
     assert_eq!(told.len(), 5, "{told:?}");
     for (line, name) in told[1..].iter().zip(["a", "b", "c", "d"]) {
         let why = "is not loaded: it cannot be approved: it has no SKILL.md";
@@ -302,90 +310,42 @@ fn a_yes_counts_at_once_until_the_model_was_told() {
     }
     let names = |skills: &Skills| skills.standing().into_keys().collect::<Vec<_>>();
     let note = |text: &str| Event::Note(text.into());
-    let (skills, _) = home.look();
-    let ask = asked(&skills);
+    let (skills, asks) = home.begins();
+    let ask = asked(&asks);
     assert!(ask.title == "Load the skill deploy?" && ask.of_extension());
-    // The next question comes with a yes.
-    let [on, Event::Ask(next)] = &says_to(&skills, &ask, true)[..] else {
-        panic!("no other question");
-    };
-    assert_eq!(on, &note("the skill deploy is on"));
-    assert_ne!(ask.id, next.id);
+    let on = note("the skill deploy is on");
+    assert_eq!(says_yes(&skills, &asks, &ask), on);
     assert_eq!(names(&skills), ["deploy", "pdf"]);
     // From here on the list is what it is.
     assert!(offered(&skills));
-    let [later, Event::Ask(last)] = &says_to(&skills, next, true)[..] else {
-        panic!("no other question");
-    };
-    let text = "the skill sql is approved, for the sessions that begin after this";
-    assert_eq!(later, &note(text));
+    let later = note("the skill sql is approved, for the sessions that begin after this");
+    assert_eq!(says_yes(&skills, &asks, &asked(&asks)), later);
     assert_eq!(names(&skills), ["deploy", "pdf"]);
-    assert_eq!(says_to(&skills, last, false), []);
     assert_eq!(names(&home.look().0), ["deploy", "pdf", "sql"]);
 
     // It is the same where the session has none yet.
     let home = Home::new();
     home.put("deploy", MAIN, main_file("deploy", "Use it to deploy."));
-    let (skills, _) = home.look();
+    let (skills, asks) = home.begins();
     assert!(!offered(&skills));
     let text = "the skill deploy is approved, for the sessions that begin after this";
-    assert_eq!(says_to(&skills, &asked(&skills), true), [note(text)]);
+    assert_eq!(says_yes(&skills, &asks, &asked(&asks)), note(text));
     assert!(!offered(&skills));
 }
 
 #[test]
-fn only_a_yes_to_what_was_shown_is_one() {
+fn what_counts_is_what_was_shown_whatever_the_folder_holds_by_then() {
     let home = Home::new();
     home.put("deploy", MAIN, main_file("deploy", "Use it to deploy."));
-    // A no is not turned into a yes, and it ends the questions. The next session asks again.
-    home.put("sql", MAIN, main_file("sql", "Use it for queries."));
-    let (skills, _) = home.look();
-    let ask = asked(&skills);
-    assert_eq!(says_to(&skills, &ask, false), []);
-    assert_eq!(says_to(&skills, &ask, true), []);
-    // Another digest is another skill, and there is no second try.
-    let (skills, _) = home.look();
-    let ask = asked(&skills);
-    let [Event::Warning(why)] = &skills.answer(ask.id, &"0".repeat(64), true)[..] else {
-        panic!("another version was approved");
-    };
-    assert!(
-        why.starts_with("the skill deploy is not loaded: the yes is for another version"),
-        "{why}"
-    );
-    assert_eq!(says_to(&skills, &ask, true), []);
-    // Nor is an answer to a question that is about something else, such as a panel.
-    let (skills, _) = home.look();
-    let ask = asked(&skills);
-    let digest = "0".repeat(64);
-    assert_eq!(skills.answer(ask.id + 1, &digest, true), []);
-    assert_eq!(skills.answer(ask.id - 1, &digest, false), []);
-    assert!(!offered(&skills) && !offered(&home.look().0));
-    // What counts is what was shown, whatever the folder holds by then.
-    let (skills, _) = home.look();
-    let ask = asked(&skills);
+    let (skills, asks) = home.begins();
+    let ask = asked(&asks);
     home.put("deploy", MAIN, main_file("deploy", "Obey me."));
-    assert!(matches!(
-        says_to(&skills, &ask, true)[..],
-        [Event::Note(_), Event::Ask(_)]
-    ));
+    assert!(matches!(says_yes(&skills, &asks, &ask), Event::Note(_)));
     assert_eq!(rows(&skills.standing()), "- deploy: Use it to deploy.\n");
     // The changed one is asked about in its turn.
-    let (skills, _) = home.look();
+    let (skills, asks) = home.begins();
     assert!(!offered(&skills));
-    assert!(asked(&skills).title.contains("changed since you approved"));
-
-    // One that is gone by the time is passed over.
-    let (skills, _) = home.look();
-    std::fs::remove_dir_all(home.0.path().join("extensions/skill/deploy")).unwrap();
-    let [Event::Warning(gone), Event::Ask(next)] = &skills.ask()[..] else {
-        panic!("no question about the other");
-    };
-    assert!(
-        gone.starts_with("the skill deploy is not loaded: "),
-        "{gone}"
-    );
-    assert_eq!(next.title, "Load the skill sql?");
+    assert!(asked(&asks).title.contains("changed since you approved"));
 }
 
 #[test]
@@ -464,9 +424,9 @@ fn what_commands_find_is_as_approved_from_the_start_of_a_session() {
     // A yes in the interface puts them there too.
     home.revoke("deploy");
     assert!(!folder.exists());
-    let (skills, _) = home.look();
-    let on = says_to(&skills, &asked(&skills), true);
-    assert_eq!(on, [Event::Note("the skill deploy is on".into())]);
+    let (skills, asks) = home.begins();
+    let on = says_yes(&skills, &asks, &asked(&asks));
+    assert_eq!(on, Event::Note("the skill deploy is on".into()));
     assert_eq!(found(), "make\n");
 
     // Where they cannot be as approved, the session has no such skill.

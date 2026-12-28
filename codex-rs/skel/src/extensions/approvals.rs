@@ -20,6 +20,7 @@ mod question;
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs::File;
 use std::fs::TryLockError;
 use std::io;
@@ -43,6 +44,7 @@ use serde::Serialize;
 use skel_events::Ask;
 use skel_events::one_row;
 
+use super::named::Files;
 use bundle::Extension;
 pub use bundle::Kind;
 pub use bundle::Right;
@@ -117,6 +119,12 @@ impl Approved {
         files.map(|(path, file)| (path.as_str(), file.bytes.as_slice()))
     }
 
+    /// The files outside its copy that the command line of a server names, as they were when the person
+    /// said yes. Those that only root could change are not among them.
+    pub(crate) fn elsewhere(&self) -> &Files {
+        self.extension.elsewhere()
+    }
+
     /// The script of a panel.
     pub fn script(&self) -> Option<&str> {
         self.extension.script().ok()
@@ -126,22 +134,19 @@ impl Approved {
     /// from [`Extensions::unpack`] of this very one, where it has to start. For another folder there
     /// is no program.
     ///
-    /// The approval covers the words and the files of the copy. Before each start whoever loads it
-    /// still has to look at what lies elsewhere, as it runs without a sandbox: refuse it if commands
-    /// of the session could write
+    /// The approval covers the words, the files of the copy and those of [`Self::elsewhere`]. Before
+    /// each start whoever loads it still has to look at the last ones, and refuse it if one changed. It
+    /// may do more than commands of the session, so it is also refused if they could write
     ///
     /// - the program, or whatever another word names by a path, also after a `=` or in a list: a
     ///   script there is as good as the program,
     /// - a folder in the `PATH` that it gets, or one that is not there yet: a script of the copy can
     ///   begin with `#!/usr/bin/env node`.
     ///
-    /// Look at where each path leads, and at the folders above it.
+    /// Look at where each path leads, by every name of it, and at the folders above it. `mcp/serve.rs`
+    /// does all of this.
     pub fn program(&self, folder: &Path) -> Option<(PathBuf, &[String])> {
-        let words = self.rights().iter().find_map(|own| match own {
-            Right::Run(words) => Some(words),
-            Right::Session | Right::Variable(_) => None,
-        })?;
-        let (program, arguments) = words.split_first()?;
+        let (program, arguments) = self.extension.command()?.split_first()?;
         let folder = self.unpacked.get().filter(|own| *own == folder)?;
         // An absolute one stays what it is.
         Some((folder.join(program.trim_start_matches("./")), arguments))
@@ -205,10 +210,32 @@ impl Extensions {
 
     /// Looks at every extension there is.
     pub fn look(&self) -> Found {
+        self.look_at(|_| true, &|| None)
+    }
+
+    /// Looks at those of `kind` alone, for who loads no other. What is wrong with the folders themselves
+    /// it says of all.
+    pub fn look_for(&self, kind: Kind) -> Found {
+        self.look_at(|own| own == kind, &|| None)
+    }
+
+    /// Looks at the servers alone, for a session where each gets `search` as its `PATH`.
+    pub fn look_for_servers(&self, search: impl Fn() -> OsString) -> Found {
+        self.look_at(|own| own == Kind::Mcp, &|| Some(search()))
+    }
+
+    fn look_at(
+        &self,
+        wanted: impl Fn(Kind) -> bool,
+        search: &dyn Fn() -> Option<OsString>,
+    ) -> Found {
         let mut found = Found::default();
         let mut seen = BTreeSet::new();
         for (kind, name) in self.sources(&mut found.problems) {
-            match self.state(kind, &name) {
+            if !wanted(kind) {
+                continue;
+            }
+            match self.state(kind, &name, search) {
                 Ok(approved) => found.approved.push(approved),
                 Err((why, proposal)) => found.waiting.push(Waiting {
                     kind,
@@ -220,7 +247,7 @@ impl Extensions {
             seen.insert((kind, name));
         }
         for (kind, name) in self.recorded(&mut found.problems) {
-            if !seen.contains(&(kind, name.clone())) {
+            if wanted(kind) && !seen.contains(&(kind, name.clone())) {
                 found.waiting.push(Waiting {
                     kind,
                     name: one_row(&name),
@@ -236,12 +263,31 @@ impl Extensions {
         found
     }
 
+    /// What [`Self::look`] gave a session, for another process of the same one: the approved copy
+    /// with this `digest`, if the yes to it still stands. It has not looked at the folder since.
+    pub fn again(&self, kind: Kind, name: &str, digest: &str) -> anyhow::Result<Approved> {
+        let own = self
+            .saved(kind, name)?
+            .context("it is no longer approved")?;
+        ensure!(
+            own.digest() == digest,
+            "you approved another version of it since this session began"
+        );
+        Ok(own)
+    }
+
     /// The extension in this folder if it is approved as it is now, or else why it is not and what
-    /// can be asked for.
-    fn state(&self, kind: Kind, name: &str) -> Result<Approved, (String, Option<Proposal>)> {
+    /// can be asked for. `search` gives the `PATH` of a server, if that is known.
+    fn state(
+        &self,
+        kind: Kind,
+        name: &str,
+        search: &dyn Fn() -> Option<OsString>,
+    ) -> Result<Approved, (String, Option<Box<Proposal>>)> {
         let folder = self.folder(kind, name);
-        let read = Extension::read(kind, name, &folder).and_then(|own| {
+        let read = Extension::read(kind, name, &folder).and_then(|mut own| {
             self.keeps_keys(&own)?;
+            own.look_elsewhere(&folder, search)?;
             // Nobody is asked for a skill that no session would have.
             if kind == Kind::Skill {
                 let main = own.files().get(crate::skills::MAIN);
@@ -255,11 +301,13 @@ impl Extensions {
         };
         let (why, before) = match self.saved(kind, name) {
             // The folder only says whether it changed. What is loaded is the copy.
-            Ok(Some(own)) if own.extension == extension => return Ok(own),
-            Ok(Some(own)) => {
-                let why = "it changed since you approved it";
-                (why.into(), Some(own.extension))
-            }
+            Ok(Some(own)) => match own.extension.news(&extension) {
+                None => return Ok(own),
+                Some(news) => {
+                    let why = format!("{news} since you approved it");
+                    (why, Some(own.extension))
+                }
+            },
             Ok(None) => ("you have not approved it".into(), None),
             Err(err) => (format!("what you approved cannot be used: {err:#}"), None),
         };
@@ -268,7 +316,7 @@ impl Extensions {
             before,
             folder,
         };
-        Err((why, Some(proposal)))
+        Err((why, Some(Box::new(proposal))))
     }
 
     /// Fails if `own` asks for the variable of a key that a profile here names.
@@ -295,14 +343,14 @@ impl Extensions {
     /// may say yes: these neither ask nor load what is not approved yet.
     pub fn ask(&self, kind: Kind, name: &str) -> anyhow::Result<Ask> {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let (why, proposal) = match self.state(kind, name) {
+        let (why, proposal) = match self.state(kind, name, &|| None) {
             Ok(_) => bail!("{}/{name} is approved already", kind.word()),
             Err(waiting) => waiting,
         };
         let proposal = proposal.with_context(|| one_row(&why))?;
         let ask = proposal.ask(id);
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        asked.insert(id, proposal);
+        asked.insert(id, *proposal);
         Ok(ask)
     }
 

@@ -1,6 +1,7 @@
 use super::environment::environment_has_full_disk_write;
 use super::input_queue::InputQueue;
 use super::mcp_refresh::McpRefresh;
+use super::mcp_restart::McpRestarts;
 use super::retained_context::CodeModeMessageTasks;
 use super::step_context::StepContext;
 use super::step_settings::ModelInfoOverrides;
@@ -112,6 +113,7 @@ pub(crate) struct Session {
     pub(super) multi_agent_version: OnceLock<MultiAgentVersion>,
     /// Owns invalidation and serializes refreshes without blocking captured calls.
     pub(super) mcp_refresh: McpRefresh,
+    pub(super) mcp_restarts: McpRestarts,
     /// Serializes cloud publication with capture of a step's plugin and skill snapshots.
     pub(super) cloud_catalog_preparation: super::cloud_plugins::CloudCatalogPreparation,
     /// Non-owning lookup for approval data retained by running MCP invocations.
@@ -2182,6 +2184,7 @@ impl Session {
                 windows_sandbox_proxy_settings_mode,
                 multi_agent_version,
                 mcp_refresh: McpRefresh::new(),
+                mcp_restarts: McpRestarts::default(),
                 cloud_catalog_preparation: Default::default(),
                 mcp_tool_approval_metadata: Default::default(),
                 mcp_elicitation_reviewer_handle: OnceLock::new(),

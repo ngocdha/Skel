@@ -6,7 +6,21 @@ use codex_protocol::mcp::McpServerConnectionStatus;
 
 use super::McpConnectionSet;
 use crate::McpServerKey;
+use crate::client_tool_catalog::ToolCatalogSnapshot;
+use crate::plain_tool::written_out;
 use crate::server::McpServerConnectionIdentity;
+
+/// The names of a server's own tools that a person is told, and the characters of each. A server can
+/// list as many and as long ones as it likes.
+const MOST_NAMES: usize = 200;
+const LONGEST_NAME: usize = 128;
+
+pub(super) fn listed_names(catalog: ToolCatalogSnapshot) -> Vec<String> {
+    let names = catalog.tools.iter().take(MOST_NAMES);
+    names
+        .map(|own| own.tool.name.chars().take(LONGEST_NAME).collect())
+        .collect()
+}
 
 impl McpConnectionSet {
     pub(crate) fn has_failed_startup_for_retry(&self) -> bool {
@@ -34,6 +48,21 @@ impl McpConnectionSet {
             .as_ref()
             .is_some_and(McpServerConnectionIdentity::has_fixed_status_credentials)
             && connection.client.connection_status().await == McpServerConnectionStatus::Connected
+    }
+
+    /// The servers that were ready and have ended since, each with the last that it printed.
+    pub(crate) async fn ended(&self) -> Vec<(McpServerKey, Option<String>)> {
+        let mut ended = vec![];
+        for (key, view) in &self.servers {
+            if let Some(Ok(own)) = view.connection.client.client.peek()
+                && own.client.is_closed().await
+            {
+                let printed = own.client.printed().await;
+                ended.push((key.clone(), printed.map(|own| written_out(&own))));
+            }
+        }
+        ended.sort_by(|(left, _), (right, _)| left.name().cmp(right.name()));
+        ended
     }
 
     pub(crate) async fn connection_statuses(

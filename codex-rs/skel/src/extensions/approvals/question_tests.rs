@@ -3,6 +3,7 @@ use std::path::Path;
 use skel_events::Ask;
 
 use super::super::bundle::TAG;
+use super::super::bundle::TAG_SERVER;
 use super::*;
 
 /// The extension `notes` of `kind` with these files, each with its mode.
@@ -74,32 +75,68 @@ fn diff(ask: &Ask) -> &str {
 }
 
 /// What a yes means is these words and what each kind and right does, which no digest holds. If a
-/// word here has to change, or what it allows, the tag takes the next number and every extension
-/// asks again. A right that is new needs no other tag: nobody said yes to it yet.
+/// word here has to change, or what it allows, the tag of the kind takes the next number and every one
+/// of its extensions asks again. A right that is new needs no other tag: nobody said yes to it yet.
 #[test]
 fn what_a_yes_means_goes_with_the_tag() {
-    let mut meaning = String::from_utf8(TAG.to_vec()).unwrap();
-    for kind in Kind::ALL {
+    let begin = |tag: &[u8]| String::from_utf8(tag.to_vec()).unwrap();
+    let says = |rights: &[Right]| {
+        let all: BTreeSet<_> = rights.iter().cloned().collect();
+        format!("\n{}", in_order(allowed(&all, &all)))
+    };
+    let mut meaning = begin(TAG);
+    for kind in [Kind::Panel, Kind::Skill] {
         meaning += &format!("\n{}: {}", kind.word(), kind.does());
     }
-    let run = ["/bin/sh", "a"].map(String::from);
-    for right in [
-        Right::Session,
-        Right::Run(run.into()),
-        Right::Variable("A".into()),
-    ] {
-        meaning += &format!("\n{right}");
-    }
+    meaning += &says(&[Right::Session]);
     assert_eq!(
         meaning,
         "skel-extension-v1\0\n\
          panel: draw a panel in the desktop window\n\
          skill: give the model instructions and files\n\
+         see what the session used, and its limits"
+    );
+
+    let mut meaning = begin(TAG_SERVER);
+    meaning += &format!("\nmcp: {}", Kind::Mcp.does());
+    let run = Right::Run(["/bin/sh", "a"].map(String::from).into());
+    let [a, b] = ["a", "b"].map(String::from);
+    for rights in [
+        &[
+            run.clone(),
+            Right::Variable(a.clone()),
+            Right::Tool(a.clone()),
+        ][..],
+        &[run.clone(), Right::Network],
+        &[
+            run,
+            Right::Network,
+            Right::Unsandboxed,
+            Right::Variable(a.clone()),
+            Right::Variable(b.clone()),
+            Right::Tool(a),
+            Right::Tool(b),
+        ],
+    ] {
+        meaning += &says(rights);
+    }
+    assert_eq!(
+        meaning,
+        "skel-extension-v2\0\n\
          mcp: offer the model the tools of an MCP server\n\
-         see what the session used, and its limits\n\
-         start \"/bin/sh a\" as you and outside the sandbox. From then on it can do whatever you can: \
-         read and change your files and keys, approve extensions, use the network\n\
-         get the value of the environment variable A"
+         start \"/bin/sh a\" in the sandbox, where it can read and write what a command of the \
+         session can, without the network\n\
+         get the value of the environment variable a\n\
+         offer the model its tool a, and ask you before each call that you did not allow already\n\
+         use the network, so it can send anything that it reads to any host\n\
+         start \"/bin/sh a\" in the sandbox, where it can read and write what a command of the \
+         session can\n\
+         start as you and outside the sandbox. From then on it can do whatever you can: read and \
+         change your files and keys, approve extensions, use the network\n\
+         use the network\n\
+         start \"/bin/sh a\"\n\
+         get the values of the environment variables a, b\n\
+         offer the model its tools a, b, and ask you before each call that you did not allow already"
     );
 }
 
@@ -128,13 +165,13 @@ fn a_new_extension_shows_all_that_it_is_and_first_what_it_may_do() {
     let (name, allows) = &ask.facts[0];
     assert_eq!(name, "allows");
     let allows: Vec<_> = allows.lines().collect();
-    assert_eq!(allows[0], "offer the model the tools of an MCP server");
-    assert!(allows[1].starts_with("start \"./a.sh x\" as you and outside the sandbox."));
+    assert_eq!(allows[0], "be loaded with one file that you have not seen");
+    assert!(allows[1].starts_with("start \"./a.sh x\" in the sandbox, "));
     assert_eq!(
         allows[2..],
         [
             "get the value of the environment variable HOME",
-            "be loaded with one file that you have not seen"
+            "offer the model the tools of an MCP server"
         ]
     );
     assert_eq!(
@@ -165,6 +202,74 @@ fn a_new_extension_shows_all_that_it_is_and_first_what_it_may_do() {
     );
     assert_eq!(fact(&whole, "not shown"), None);
     assert_eq!(fact(&whole, "look closely"), None);
+}
+
+#[test]
+fn one_key_allows_nothing_out_of_the_sandbox_or_to_the_network() {
+    for (more, takes_enter) in [
+        ("", false),
+        ("'variable A', 'tool a'", false),
+        ("'network'", true),
+        ("'unsandboxed'", true),
+    ] {
+        let about = format!("may = ['run ./a.sh', {more}]\n");
+        let files = [
+            ("extension.toml", 0o644, about.as_bytes()),
+            ("a.sh", 0o755, b"echo a\n"),
+        ];
+        let own = extension_of(Kind::Mcp, &files);
+        assert_eq!(ask(None, own.clone()).takes_enter(), takes_enter, "{more}");
+        // Also if it had the right before, and only a file changed.
+        assert_eq!(ask(Some(own.clone()), own).takes_enter(), takes_enter);
+    }
+}
+
+#[test]
+fn what_can_do_the_most_harm_is_nearest_to_the_answer() {
+    let tools = (1..=9).map(|nth| format!("'tool issue_tool_{nth}'"));
+    let tools = tools.collect::<Vec<_>>().join(", ");
+    let about = format!("may = ['run ./a.sh', 'variable A', 'network', {tools}, 'unsandboxed']\n");
+    let server = |about: &str| {
+        let files = [
+            ("extension.toml", 0o644, about.as_bytes()),
+            ("a.sh", 0o755, b"echo a\n"),
+        ];
+        extension_of(Kind::Mcp, &files)
+    };
+    // A session's card has its facts from the top, and a terminal has the question at the bottom.
+    let new = ask(None, server(&about));
+    let changed = ask(Some(server("may = ['run ./a.sh']\n")), server(&about));
+    for (ask, name) in [(new, "allows"), (changed, "also allows")] {
+        let (first, allows) = &ask.facts[0];
+        assert_eq!(first, name);
+        let harm = [
+            "start as you and outside the sandbox. ",
+            "use the network",
+            if name == "allows" {
+                "start \"./a.sh\""
+            } else {
+                ""
+            },
+            "get the value of the environment variable A",
+            "offer the model its tools issue_tool_1, issue_tool_2, ",
+        ];
+        let harm: Vec<_> = harm.into_iter().filter(|own| !own.is_empty()).collect();
+        let rows: Vec<_> = allows.lines().take(harm.len()).collect();
+        for (row, own) in rows.iter().zip(&harm) {
+            assert!(row.starts_with(own), "{allows}");
+        }
+        let plain = skel_tui::plainly(&ask);
+        let rows: Vec<_> = plain.lines().collect();
+        let first = |what: &str| rows.iter().position(|row| row.contains(what)).expect(what);
+        let last = |what: &str| rows.iter().rposition(|row| row.contains(what)).expect(what);
+        assert!(last("issue_tool_9") < first("use the network"), "{plain}");
+        assert!(
+            first("use the network") < first("outside the sandbox"),
+            "{plain}"
+        );
+        // It is a few rows above the end, whatever else there is.
+        assert!(rows.len() - first("outside the sandbox") <= 6, "{plain}");
+    }
 }
 
 #[cfg(unix)]
@@ -226,7 +331,11 @@ fn a_changed_extension_shows_what_is_different_and_not_the_rest() {
         ask.facts[1].1,
         "get the value of the environment variable A"
     );
-    assert!(ask.facts[2].1.starts_with("start \"/bin/sh\" as you"));
+    assert!(
+        ask.facts[2]
+            .1
+            .starts_with("start \"/bin/sh\" in the sandbox")
+    );
     assert_eq!(
         fact(&ask, "files"),
         Some(

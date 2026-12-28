@@ -26,7 +26,8 @@
 //! Where the model differs from Core:
 //! - What Core says in one go is one action, such as the start of a turn and its first message.
 //! - A step has one call. Reads and checkpoints are left out: they wait for
-//!   nothing. So are patches and requests for permissions, whose cards do wait.
+//!   nothing. So are patches, requests for permissions and the tools of MCP servers, whose cards do
+//!   wait.
 //! - A stop that cuts off a call is cooperative or forced, and nothing comes in between.
 //! - A yes that lasts, a stop from `/ps` and `/effort` are left out.
 //!
@@ -775,6 +776,7 @@ impl State {
                 }
                 Step::Patch { .. }
                 | Step::Permissions { .. }
+                | Step::Call { .. }
                 | Step::Effort(_)
                 | Step::ReadOnly(_) => {
                     unreachable!("never asked")

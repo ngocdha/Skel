@@ -17,7 +17,8 @@ This page has what you need to use it. In its examples `$agent` is the Skel you 
 | [Context](context.md) | What happens when the context fills, and checkpoints |
 | [Tools](tools.md) | Features, tools, Skel's prompt and Codex's, output limits |
 | [Skills](skills.md) | Instructions for one kind of task, which the model reads when it needs them |
-| [Extensions](extensions.md) | Approving panels, skills and MCP servers. So far panels and skills are loaded |
+| [MCP servers](mcp.md) | More tools for the model, from servers that you approved, with a question before each call |
+| [Extensions](extensions.md) | Approving panels, skills and MCP servers |
 | [Desktop window](desktop.md) | The same sessions in a window, on Linux, and [panels](desktop.md#panels) beside them |
 | [Build and install](release.md), [testing](testing.md), [benchmark runner](benchmark.md), [upstream Codex](upstream.md) | For work on Skel itself, with [how the interface is built](terminal-interface-design.md#how-the-interface-is-built) |
 | [DeepSeek](deepseek-verification.md), [Phase 4](phase-4.md), [Phase 6](phase-6.md), [Qwen](device-qwen.md), [Nanbeige](device-nanbeige.md) | Records of what was checked, when and how |
@@ -64,9 +65,9 @@ a command could make, and a hard link — the file has a second name, as a `cp -
 and a command could write the file there. The message says the one copy that puts it right.
 
 **A session keeps to the `skel` it began with** on Linux. It starts its own file again for the sandbox
-of each command, for patches, for `/new` and more, and that is the file that runs, whatever is at its
-path by then. So an update leaves running sessions as they are, and a command that can write the folder
-of `skel` puts nothing in its place there.
+of each command, for patches, for [MCP servers](mcp.md), for `/new` and more, and that is the file that
+runs, whatever is at its path by then. So an update leaves running sessions as they are, and a command
+that can write the folder of `skel` puts nothing in its place there.
 
 For DeepSeek, see [Use DeepSeek](routes.md#use-deepseek). To use a running local Responses server
 with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.

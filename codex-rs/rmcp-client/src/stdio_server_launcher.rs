@@ -66,7 +66,6 @@ use rmcp::service::RoleClient;
 use rmcp::service::RxJsonRpcMessage;
 use rmcp::service::TxJsonRpcMessage;
 use rmcp::transport::Transport;
-use tokio::io::AsyncBufReadExt;
 use tokio::io::BufReader;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
@@ -79,6 +78,8 @@ use tracing::warn;
 
 use crate::executor_process_transport::ExecutorProcessTransport;
 use crate::local_stdio_transport::LocalStdioTransport;
+use crate::printed::Printed;
+use crate::printed::next_line;
 use crate::program_resolver;
 use crate::protocol_mode::McpProtocolMode;
 use crate::utils::create_env_for_mcp_server;
@@ -111,6 +112,8 @@ pub struct StdioServerCommand {
     cwd: Option<String>,
     protocol_mode: McpProtocolMode,
     replacement_slot: Option<StdioProcessSlot>,
+    /// Of the last process that was started with this.
+    printed: Arc<Printed>,
 }
 
 /// A replacement holds the slot from OS spawn through registration. Closing it seals that handoff.
@@ -313,7 +316,12 @@ impl StdioServerCommand {
             cwd,
             protocol_mode,
             replacement_slot: None,
+            printed: Arc::default(),
         }
+    }
+
+    pub(super) fn printed(&self) -> &Printed {
+        &self.printed
     }
 
     /// Registers the replacement with its original client before the native spawn can finish.
@@ -378,6 +386,9 @@ const PROCESS_GROUP_TERM_GRACE_PERIOD: Duration = Duration::from_secs(2);
 
 #[cfg(unix)]
 const RESTART_DRAIN_GRACE_PERIOD: Duration = Duration::from_millis(250);
+
+#[cfg(unix)]
+const FINISH_GRACE_PERIOD: Duration = Duration::from_millis(500);
 
 // Keep queued stderr diagnostics before closing the reader, even when an
 // escaped descendant prevents the pipe from reaching EOF.
@@ -452,6 +463,9 @@ enum StdioServerProcessKind {
 #[derive(Clone, Copy)]
 pub(super) enum StdioTermination {
     Shutdown,
+    /// As the protocol has it: a server first gets the time to end by itself at the end of its
+    /// input, so that it can save what it has.
+    Finish,
     Restart,
 }
 
@@ -474,6 +488,7 @@ impl LocalStdioServerLauncher {
             cwd,
             protocol_mode,
             replacement_slot,
+            printed,
         } = command;
         let program_name = program.to_string_lossy().into_owned();
         let envs = create_env_for_mcp_server(env, &env_vars).map_err(io::Error::other)?;
@@ -586,7 +601,10 @@ impl LocalStdioServerLauncher {
             let program_name = program_name.clone();
             let (stop_tx, mut stop_rx) = watch::channel(());
             std::mem::drop(tokio::spawn(async move {
-                let mut reader = BufReader::new(stderr).lines();
+                let _reads = printed.reader();
+                // A non-UTF-8 diagnostic must not close the server's stderr pipe.
+                let mut reader = BufReader::new(stderr);
+                let mut line = Vec::new();
                 // Give queued diagnostics time to reach the logs without waiting
                 // indefinitely for a descendant that still has stderr open.
                 let drain_deadline = tokio::time::sleep(STDERR_READER_DRAIN_GRACE_PERIOD);
@@ -602,12 +620,16 @@ impl LocalStdioServerLauncher {
                                 Instant::now() + STDERR_READER_DRAIN_GRACE_PERIOD
                             );
                         }
-                        line = reader.next_line() => {
-                            match line {
-                                Ok(Some(line)) => {
-                                    info!("MCP server stderr ({program_name}): {line}");
+                        read = next_line(&mut reader, &mut line) => {
+                            match read {
+                                Ok(true) => {
+                                    let text = line.strip_suffix(b"\r").unwrap_or(&line);
+                                    let text = String::from_utf8_lossy(text);
+                                    info!("MCP server stderr ({program_name}): {text}");
+                                    printed.line(&text);
+                                    line.clear();
                                 }
-                                Ok(None) => break,
+                                Ok(false) => break,
                                 Err(error) => {
                                     warn!("Failed to read MCP server stderr ({program_name}): {error}");
                                     break;
@@ -641,6 +663,28 @@ impl LocalStdioServerLauncher {
     }
 }
 
+/// Wait until `child` has ended, and do not reap it: its group keeps its number for the signals
+/// that go to what it leaves behind.
+#[cfg(unix)]
+fn wait_for_end(child: &Child, grace: Duration) {
+    let Some(pid) = child.id() else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + grace;
+    while std::time::Instant::now() < deadline {
+        // SAFETY: siginfo_t holds plain numbers, for which zero is a value.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        // SAFETY: `info` lives through the call, which only writes to it.
+        let failed = unsafe { libc::waitid(libc::P_PID, pid, &mut info, flags) } != 0;
+        // SAFETY: waitid filled it in, or left the zero that says nothing ended.
+        if failed || unsafe { info.si_pid() } != 0 {
+            return;
+        }
+        sleep(Duration::from_millis(10));
+    }
+}
+
 impl LocalProcessTerminator {
     #[cfg(unix)]
     fn take_leader(&self) -> Option<Box<Child>> {
@@ -660,6 +704,10 @@ impl LocalProcessTerminator {
                 // Give the failed server time to release its endpoint on stdin EOF.
                 sleep(RESTART_DRAIN_GRACE_PERIOD);
                 RESTART_DRAIN_GRACE_PERIOD
+            }
+            StdioTermination::Finish => {
+                wait_for_end(&child, FINISH_GRACE_PERIOD);
+                PROCESS_GROUP_TERM_GRACE_PERIOD
             }
             StdioTermination::Shutdown => PROCESS_GROUP_TERM_GRACE_PERIOD,
         };
@@ -909,6 +957,8 @@ impl ExecutorStdioServerLauncher {
             cwd,
             protocol_mode,
             replacement_slot: _,
+            // The other machine keeps it.
+            printed: _,
         } = command;
         let Some(cwd) = cwd else {
             return Err(io::Error::other(

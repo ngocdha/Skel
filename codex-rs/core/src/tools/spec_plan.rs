@@ -69,6 +69,9 @@ use codex_protocol::openai_models::ConfigShellToolType;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ToolMode;
+use codex_protocol::protocol::Event;
+use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::WarningEvent;
 use codex_tools::IndirectNamespacePrefixes;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::TOOL_SEARCH_TOOL_NAME;
@@ -93,6 +96,7 @@ const IMAGEGEN_TOOL_NAME: &str = "imagegen";
 #[derive(Clone, Copy)]
 struct CoreToolPlanContext<'a> {
     tool_policy: &'a codex_extension_api::ToolPolicy,
+    can_defer_tools: bool,
     turn_context: &'a TurnContext,
     model_info: &'a ModelInfo,
     environments: &'a TurnEnvironmentSnapshot,
@@ -105,7 +109,7 @@ impl CoreToolPlanContext<'_> {
         let mode = effective_tool_mode(self.turn_context, self.model_info);
         if exec_enabled(mode, registry) && !is_excluded_from_code_mode(self.turn_context, name) {
             ToolExposure::Deferred
-        } else if mode != ToolMode::CodeModeOnly && tool_search_enabled(self.model_info, registry) {
+        } else if mode != ToolMode::CodeModeOnly && self.can_defer_tools {
             ToolExposure::DeferredModelOnly
         } else {
             ToolExposure::DirectModelOnly
@@ -186,8 +190,15 @@ pub(crate) fn build_tool_router(
             /*exec_definitions*/ None,
         );
     }
+    // Don't replace a client search function just to defer tools we can expose directly.
+    let can_defer_tools = tool_search_enabled(model_info, &registry)
+        && !dynamic_tools.iter().any(|tool| match tool {
+            DynamicToolSpec::Function(tool) => tool.name == TOOL_SEARCH_TOOL_NAME,
+            DynamicToolSpec::Namespace(namespace) => namespace.name == TOOL_SEARCH_TOOL_NAME,
+        });
     let context = CoreToolPlanContext {
         tool_policy: &tool_policy,
+        can_defer_tools,
         turn_context,
         model_info,
         environments,
@@ -196,15 +207,25 @@ pub(crate) fn build_tool_router(
     };
     add_core_tool_sources(&context, &mut registry);
 
-    let registered_mcp_tools = session.services.mcp_handler_cache.append_mcp_tools(
+    let (registered_mcp_tools, left_out) = session.services.mcp_handler_cache.append_mcp_tools(
         mcp,
         &turn_context.config,
         apps_enabled,
         &mcp.config().mcp_server_catalog,
-        model_info.supports_search_tool,
+        can_defer_tools,
+        crate::mcp_tool_exposure::mcp_tool_budget(
+            &turn_context.config,
+            model_info.usable_context_window(),
+        ),
         session.services.mcp_manager.shared_definitions(),
         &mut registry,
     );
+    for message in left_out {
+        let msg = EventMsg::Warning(WarningEvent { message });
+        let id = turn_context.sub_id.clone();
+        // Nobody listens any more if this fails.
+        let _ = session.get_tx_event().try_send(Event { id, msg });
+    }
     apply_mcp_tool_exposure_policy(
         turn_context,
         model_info,
@@ -338,11 +359,36 @@ fn apply_mcp_tool_exposure_policy(
         }
     }
 
+    apply_mcp_exposures(
+        turn_context,
+        model_info,
+        &omitted_exposures_by_tool,
+        registry,
+    );
+}
+
+fn apply_mcp_exposures(
+    turn_context: &TurnContext,
+    model_info: &ModelInfo,
+    omitted_exposures_by_tool: &HashMap<ToolName, ToolExposures>,
+    registry: &mut ToolRegistry,
+) {
+    let strict = code_mode_only_strict_3p_tools(turn_context, model_info);
+    let search_enabled = tool_search_enabled(model_info, registry);
+    let mode = effective_tool_mode(turn_context, model_info);
+    let can_exec = exec_enabled(mode, registry);
     for tool in registry.entries_mut() {
         let tool_name = tool.runtime.tool_name();
         let Some(omitted_exposures) = omitted_exposures_by_tool.get(&tool_name) else {
             continue;
         };
+        // Registration marks aggregate overflow model-only. Preserve the
+        // original catalog when top-level MCP search is unavailable.
+        let native_only = tool.exposure == ToolExposure::DeferredModelOnly;
+        if native_only && (mode == ToolMode::CodeModeOnly || !search_enabled) {
+            tool.exposure = ToolExposure::Hidden;
+            continue;
+        }
         if strict {
             // Ignore MCP/app omit_tools_from; eligible tools must stay deferred in exec.
             // Log conflicts without adding a warning to the model's prompt.
@@ -367,10 +413,24 @@ fn apply_mcp_tool_exposure_policy(
             exposures = exposures.difference(ToolExposures::DEFERRED | ToolExposures::CODE_MODE);
         }
 
-        exposures = if model_info.supports_search_tool
+        if native_only {
+            // Overflow may be searchable, but must never displace an admitted
+            // tool in the direct or Code Mode catalog.
+            exposures &= ToolExposures::DEFERRED;
+        }
+
+        // The deferred namespace list skips `functions`, but Code Mode can still
+        // advertise those tools through ALL_TOOLS.
+        let needs_direct_hint = tool_name.is_default_namespace()
+            && (!can_exec
+                || !exposures.contains(ToolExposures::CODE_MODE)
+                || is_excluded_from_code_mode(turn_context, &tool_name));
+        let prefer_direct = exposures.contains(ToolExposures::DIRECT)
+            && (!tool.exposure.is_deferred() || needs_direct_hint);
+        exposures = if search_enabled
+            && !prefer_direct
             && exposures.contains(ToolExposures::DEFERRED)
-            && (effective_tool_mode(turn_context, model_info) != ToolMode::CodeModeOnly
-                || exposures.contains(ToolExposures::CODE_MODE))
+            && (mode != ToolMode::CodeModeOnly || exposures.contains(ToolExposures::CODE_MODE))
         {
             exposures.difference(ToolExposures::DIRECT)
         } else {
@@ -402,15 +462,16 @@ pub(crate) fn build_core_tool_registry(
     mcp: &codex_mcp::McpBinding,
     wait_for_environment_tool_config: Option<&Arc<crate::WaitForEnvironmentToolConfig>>,
 ) -> ToolRegistry {
+    let mut registry = ToolRegistry::default();
     let context = CoreToolPlanContext {
         tool_policy: &Default::default(),
+        can_defer_tools: tool_search_enabled(model_info, &registry),
         turn_context,
         model_info,
         environments,
         mcp,
         wait_for_environment_tool_config,
     };
-    let mut registry = ToolRegistry::default();
     add_core_tool_sources(&context, &mut registry);
     registry
 }
@@ -1437,7 +1498,7 @@ fn add_core_utility_tools(
     };
     let can_defer_user_messages = catalog_uses_message_user
         && features.enabled(Feature::DeferAsyncUserMessaging)
-        && tool_search_enabled(context.model_info, registry);
+        && context.can_defer_tools;
     let model_only_message_exposure = if can_defer_user_messages {
         ToolExposure::DeferredModelOnly
     } else {

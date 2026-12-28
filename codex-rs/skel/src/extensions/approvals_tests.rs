@@ -51,9 +51,9 @@ impl Home {
         assert_eq!(found.problems, Vec::<String>::new());
         assert_eq!(found.approved.len() + found.waiting.len(), 1);
         let own = found.waiting.pop()?;
-        let (_, proposal) = self.all().state(own.kind, &own.name).unwrap_err();
+        let (_, proposal) = self.all().state(own.kind, &own.name, &|| None).unwrap_err();
         assert_eq!(own.asks, proposal.is_some());
-        proposal
+        proposal.map(|own| *own)
     }
 
     /// Says yes to what `all` asks about the skill.
@@ -973,7 +973,7 @@ fn asking(kind: Kind, may: &[&str]) -> Result<BTreeSet<Right>, String> {
     let key = "[model_providers.own]\nname = 'own'\nenv_key = 'OWN_KEY'\n";
     std::fs::write(home.path().join("a.config.toml"), key).unwrap();
     let all = Extensions::of(home.path());
-    match all.state(kind, "own").unwrap_err() {
+    match all.state(kind, "own", &|| None).unwrap_err() {
         (_, Some(proposal)) => Ok(proposal.extension.rights().clone()),
         (why, None) => Err(why),
     }
@@ -989,15 +989,20 @@ fn each_kind_asks_only_for_what_something_enforces() {
         // What nothing would hold back, and what no version of Skel knows.
         for right in ["network a.example", "network *", "read /etc", "fly", ""] {
             let refused = asking(kind, &[right]).unwrap_err();
-            assert!(
-                refused.contains("is nothing that a"),
-                "{kind:?} {right}: {refused}"
-            );
+            // A server has the network or not. Nothing holds it to a single host.
+            let why = match (kind, right.starts_with("network")) {
+                (Kind::Mcp, true) => "takes nothing after it",
+                _ => "is nothing that a",
+            };
+            assert!(refused.contains(why), "{kind:?} {right}: {refused}");
         }
     }
     for (kind, right) in [
         (Kind::Panel, "run /bin/sh"),
+        (Kind::Panel, "network"),
         (Kind::Panel, "variable HOME"),
+        (Kind::Panel, "tool a"),
+        (Kind::Skill, "unsandboxed"),
         (Kind::Skill, "session"),
         (Kind::Skill, "run ./bin/server"),
         (Kind::Mcp, "session"),
@@ -1018,6 +1023,11 @@ fn each_kind_asks_only_for_what_something_enforces() {
         let all = BTreeSet::from([Right::Run(words(own)), Right::Variable("HOME".into())]);
         assert_eq!(asked, Ok(all), "{own}");
     }
+    let more = ["tool b/c-d_e.f", "unsandboxed", "tool A", "network"];
+    let tools = ["A", "b/c-d_e.f"].map(|name| Right::Tool(name.into()));
+    let mut all = BTreeSet::from([Right::Network, Right::Unsandboxed]);
+    all.extend(tools);
+    assert_eq!(asking(Kind::Mcp, &more), Ok(all));
     for (right, why) in [
         // Looked up somewhere, or in the project.
         ("run node server.js", "by its whole path"),
@@ -1054,6 +1064,17 @@ fn each_kind_asks_only_for_what_something_enforces() {
         ),
         ("run /usr/bin/env", "env starts another program"),
         ("run /usr/bin/nohup node", "nohup starts another program"),
+        ("run /bin/busybox sh -c x", "busybox starts another program"),
+        // Nobody would see to what this starts.
+        ("run /bin/sh -c ./bin/server", "/bin/sh is given code here"),
+        (
+            "run /usr/bin/python3 -c x",
+            "/usr/bin/python3 is given code here",
+        ),
+        // Node would find a file with another ending, which nobody compares.
+        ("run /usr/bin/node /opt/gone", "there is no file /opt/gone"),
+        ("run /usr/bin/node server", "there is no file server"),
+        ("run /usr/bin/node /tmp", "there is no file /tmp"),
         (
             "run /usr/bin/timeout 9 node",
             "timeout starts another program",
@@ -1066,6 +1087,10 @@ fn each_kind_asks_only_for_what_something_enforces() {
         ("variable OPENAI_API_KEY", "the key of a model"),
         ("variable openai_api_key", "the key of a model"),
         ("variable OWN_KEY", "holds the key of a model"),
+        ("tool", "that the server gives a tool"),
+        ("tool a b", "that the server gives a tool"),
+        ("tool \u{430}", "that the server gives a tool"),
+        ("unsandboxed yes", "takes nothing after it"),
         ("session ", "is nothing that a"),
     ] {
         let refused = asking(Kind::Mcp, &[right]).unwrap_err();
@@ -1087,7 +1112,7 @@ fn a_program_is_one_of_the_copy_or_a_whole_path() {
     let all = Extensions::of(home.path());
     for (run, program) in [
         ("./bin/server a b", "bin/server"),
-        ("/bin/sh -c x", "/bin/sh"),
+        ("/bin/sh ./bin/server x", "/bin/sh"),
     ] {
         std::fs::write(server.join(ABOUT), format!("may = ['run {run}']\n")).unwrap();
         mode(&server.join(ABOUT), 0o644);
@@ -1107,6 +1132,142 @@ fn a_program_is_one_of_the_copy_or_a_whole_path() {
             assert_eq!(ran, format!("{} a b\n", path.display()));
         }
     }
+}
+
+#[test]
+fn a_server_asks_again_when_a_file_elsewhere_changes() {
+    let home = tempfile::tempdir().unwrap();
+    let at = home.path().canonicalize().unwrap();
+    let other = |name: &str| at.join("other").join(name);
+    let program = |name: &str, text: &str| {
+        std::fs::create_dir_all(other(name).parent().unwrap()).unwrap();
+        std::fs::write(other(name), text).unwrap();
+        mode(&other(name), 0o755);
+    };
+    let server = at.join("extensions/mcp/own");
+    std::fs::create_dir_all(&server).unwrap();
+    program("tool.js", "one");
+    let run = format!(
+        "may = ['run /bin/sh {} --config={}']\n",
+        other("tool.js").display(),
+        other("a.json").display()
+    );
+    std::fs::write(server.join(ABOUT), run).unwrap();
+    mode(&server.join(ABOUT), 0o644);
+    let all = Extensions::of(&at);
+    let approve = || {
+        let ask = all.ask(Kind::Mcp, "own").unwrap();
+        let own = all.answer(ask.id, shown_digest(&ask).unwrap()).unwrap();
+        (ask, own)
+    };
+    let waits = || {
+        let mut found = all.look();
+        found.waiting.pop().map(|own| own.why).unwrap_or_default()
+    };
+    let says = |ask: &Ask, name: &str| {
+        let mut facts = ask.facts.iter();
+        let own = facts.find(|(own, _)| own == name);
+        own.map(|(_, value)| value.clone()).unwrap_or_default()
+    };
+    let tool = other("tool.js").display().to_string();
+    let rest = "What is in these is not shown here. When one changes, Skel asks again";
+    let (ask, first) = approve();
+    assert_eq!(says(&ask, "elsewhere"), format!("{tool}, 3 B\n{rest}"));
+    assert_eq!(waits(), "");
+    assert!(all.holds(&first));
+
+    // A command that the person let write there did this, or one of another session.
+    program("tool.js", "two");
+    assert_eq!(waits(), format!("{tool} changed since you approved it"));
+    let (ask, second) = approve();
+    let changed = format!("{tool} changed, and Skel cannot show how");
+    assert_eq!(says(&ask, "look closely"), changed);
+    let row = format!("{tool}, 3 B, changed\n{rest}");
+    assert_eq!(says(&ask, "elsewhere"), row);
+    assert_ne!(first.digest(), second.digest());
+    assert_eq!(waits(), "");
+    // One that was not there is as good as a change, and so is one that went.
+    program("a.json", "{}");
+    let config = other("a.json").display().to_string();
+    assert_eq!(waits(), format!("{config} is new since you approved it"));
+    let (ask, _) = approve();
+    let rows = format!("{config}, 2 B, new\n{tool}, 3 B\n{rest}");
+    assert_eq!(says(&ask, "elsewhere"), rows);
+    std::fs::remove_file(other("a.json")).unwrap();
+    assert_eq!(waits(), format!("{config} is gone since you approved it"));
+    let (ask, _) = approve();
+    assert_eq!(says(&ask, "look closely"), format!("{config} is gone"));
+    assert_eq!(waits(), "");
+    // A link to a program of the system is shown by where it leads, but to root, who can change it.
+    symlink("/bin/cat", other("a.json")).unwrap();
+    let (ask, _) = approve();
+    let rows = says(&ask, "elsewhere");
+    // SAFETY: it only reads who this is.
+    if unsafe { libc::geteuid() } != 0 {
+        let row = rows.lines().next().unwrap();
+        let begins = format!("{config}, which leads to /");
+        assert!(
+            row.starts_with(&begins) && row.ends_with("/cat, new"),
+            "{row}"
+        );
+    }
+    assert_eq!(waits(), "");
+}
+
+#[test]
+fn a_session_looks_at_the_programs_that_its_servers_get() {
+    let home = tempfile::tempdir().unwrap();
+    let at = home.path().canonicalize().unwrap();
+    let node = |folder: &str, text: &str| {
+        let own = at.join(folder).join("skel-test-node");
+        std::fs::create_dir_all(at.join(folder)).unwrap();
+        std::fs::write(&own, text).unwrap();
+        mode(&own, 0o755);
+    };
+    let server = at.join("extensions/mcp/own");
+    std::fs::create_dir_all(&server).unwrap();
+    std::fs::write(server.join(ABOUT), "may = ['run ./server']\n").unwrap();
+    std::fs::write(server.join("server"), "#!/usr/bin/env skel-test-node\n").unwrap();
+    mode(&server.join(ABOUT), 0o644);
+    mode(&server.join("server"), 0o755);
+    node("theirs", "x");
+    node("ours", "x");
+    let all = Extensions::of(&at);
+    let ask = all.ask(Kind::Mcp, "own").unwrap();
+    all.answer(ask.id, shown_digest(&ask).unwrap()).unwrap();
+    let why = |folders: &[&str]| {
+        let folders = folders.iter().map(|own| at.join(own));
+        let search = std::env::join_paths(folders).unwrap();
+        let mut found = all.look_for_servers(|| search.clone());
+        found.waiting.pop().map(|own| own.why).unwrap_or_default()
+    };
+    // The one that asked had none of these in its PATH.
+    assert!(why(&["ours"]).contains("ours/skel-test-node is new since"));
+    assert!(why(&["theirs", "ours"]).contains("theirs/skel-test-node is new since"));
+    assert_eq!(why(&[]), "");
+}
+
+/// The yes that somebody gave to a panel or a skill before there were servers.
+#[test]
+fn a_panel_and_a_skill_are_named_as_they_always_were() {
+    let home = Home::new();
+    let skill = home.proposal().unwrap().extension;
+    assert_eq!(
+        skill.digest(),
+        "cce7dce44c2952a0329dc7a2eae1995efe0f2798b5bd8a13cbc4b6be62896852"
+    );
+    let folder = home.path().join("p");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("panel.js"), "x\n").unwrap();
+    std::fs::write(folder.join(ABOUT), "may = ['session']\n").unwrap();
+    for name in ["panel.js", ABOUT] {
+        mode(&folder.join(name), 0o644);
+    }
+    let panel = Extension::read(Kind::Panel, "p", &folder).unwrap();
+    assert_eq!(
+        panel.digest(),
+        "f7f6c099fb31adc3b7f8bd7628cbeb4f85aac3d10e0a7f0b2358e58864d179ac"
+    );
 }
 
 #[test]

@@ -123,7 +123,7 @@ pub(crate) fn body(ask: &Ask, cwd: &Path, width: usize) -> Vec<Line> {
 
 /// All of `ask` in rows without colour, for a person at a terminal without the interface. What comes
 /// first elsewhere comes last here, right above the question, where it is not scrolled away: the
-/// facts after the changes, and the first of each at the end.
+/// facts after the changes, and the first of each and the first line of each fact at the end.
 pub fn plainly(ask: &Ask) -> String {
     // Some terminals say that they have no columns.
     let size = crossterm::terminal::size().ok().filter(|size| size.0 > 0);
@@ -133,6 +133,10 @@ pub fn plainly(ask: &Ask) -> String {
 fn plainly_at(ask: &Ask, width: usize) -> String {
     let mut ask = ask.clone();
     ask.facts.reverse();
+    for (_, value) in &mut ask.facts {
+        let lines: Vec<_> = value.lines().rev().collect();
+        *value = lines.join("\n");
+    }
     if let Subject::Changes(changes) | Subject::Extension { changes, .. } = &mut ask.subject {
         changes.reverse();
     }
@@ -149,6 +153,10 @@ fn parts(ask: &Ask, cwd: &Path, width: usize) -> (Vec<Line>, Vec<Line>) {
         Subject::Command(command) => command
             .lines()
             .flat_map(|line| continued(line, width, plainly_coloured))
+            .collect(),
+        Subject::Call(arguments) => arguments
+            .lines()
+            .flat_map(|line| continued(line, width, |row| Line::from(row)))
             .collect(),
         Subject::Changes(changes) | Subject::Extension { changes, .. } => {
             tool::patched(changes, cwd, width, None, true)
@@ -392,7 +400,15 @@ impl Approval {
             // Only a bare key chooses. Escape and the key after it can come as one, which reads as
             // Alt and that key: a no, and then a yes that nobody gave.
             KeyCode::Enter if key.modifiers.is_empty() => self.at,
-            KeyCode::Char(c @ '1'..='4') if key.modifiers.is_empty() => c as usize - '1' as usize,
+            KeyCode::Char(c @ '1'..='4') if key.modifiers.is_empty() => {
+                let own = c as usize - '1' as usize;
+                if self.ask.takes_enter() {
+                    let marks = own < offered(&self.ask).len();
+                    self.at = if marks { own } else { self.at };
+                    return None;
+                }
+                own
+            }
             _ => return None,
         };
         let choice = offered(&self.ask).get(chosen)?;
@@ -569,7 +585,10 @@ mod tests {
             title: "Load the skill a?".into(),
             subject: Subject::Facts,
             facts: vec![
-                ("allows".into(), format!("run x{}pay", " ".repeat(40))),
+                (
+                    "allows".into(),
+                    format!("run x{}pay\nshow a tool", " ".repeat(40)),
+                ),
                 ("folder".into(), "/h\u{1b}[2J".into()),
             ],
             lasting: None,
@@ -577,7 +596,9 @@ mod tests {
         let text = plainly_at(&ask, 30);
         let rows: Vec<&str> = text.lines().collect();
         assert_eq!(rows[0], "  folder  /h\\u{1b}[2J");
-        assert_eq!(rows[1].trim_end(), "  allows  run x", "{text}");
+        // The first line of a fact is the last too: it matters most.
+        assert_eq!(rows[1], "  allows  show a tool", "{text}");
+        assert_eq!(rows[2].trim_end(), "          run x", "{text}");
         // What wraps cannot begin where Skel's own rows do.
         let pay = rows.iter().find(|row| row.contains("pay"));
         assert!(
@@ -594,12 +615,42 @@ mod tests {
         let subject = Subject::Extension {
             digest: "d".into(),
             changes: vec![added("/run.sh"), added("/notes.md")],
+            wide: false,
         };
         let text = plainly_at(&Ask { subject, ..ask }, 30);
         let at = |what: &str| text.find(what).expect(what);
         assert!(
             at("notes.md") < at("run.sh") && at("run.sh") < at("folder"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn a_call_of_a_server_shows_all_that_is_sent_and_where_it_runs() {
+        let ask = |facts: Vec<(String, String)>| Ask {
+            id: 1,
+            title: "Use find of the MCP server docs?".into(),
+            subject: Subject::Call("{\n  \"a\": \"b\u{202e}\\nc\"\n}".into()),
+            facts,
+            lasting: Some("any call of find of docs".into()),
+        };
+        let plain = ask(vec![]);
+        let rows: Vec<_> = body(&plain, Path::new("/w"), 80)
+            .iter()
+            .map(Line::plain)
+            .collect();
+        assert_eq!(rows, ["  {", "    \"a\": \"b\\u{202e}\\nc\"", "  }"]);
+        assert!(!risky(&plain));
+        let runs = ("runs".to_string(), "outside the sandbox".to_string());
+        assert!(risky(&ask(vec![runs])));
+        let offered: Vec<_> = choices(&plain, 0, 80)
+            .iter()
+            .map(|(_, row)| row.plain())
+            .collect();
+        assert_eq!(offered[0], "› 1 Yes, this once");
+        assert_eq!(
+            offered[3],
+            "  4 Yes, for any call of find of docs until the session ends"
         );
     }
 

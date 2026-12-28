@@ -48,7 +48,7 @@ impl Panels {
         budget: Option<Arc<Budget>>,
     ) -> (Self, Vec<Down>) {
         let extensions = Extensions::of(home);
-        let found = extensions.look();
+        let found = extensions.look_for(Kind::Panel);
         let mut own = Self {
             extensions: Arc::new(extensions),
             asked: BTreeMap::new(),
@@ -60,9 +60,6 @@ impl Panels {
         let approved = found.approved.into_iter();
         let mut told: Vec<Down> = approved.filter_map(|panel| own.load(panel)).collect();
         for waiting in found.waiting {
-            if waiting.kind != Kind::Panel {
-                continue;
-            }
             // It is read again for the question, which is what a yes is for.
             let ask = match waiting.asks {
                 true => own.extensions.ask(Kind::Panel, &waiting.name),

@@ -10,7 +10,6 @@
 //! after reading one has the sandbox and the approvals of any other.
 
 use std::collections::BTreeMap;
-use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -30,6 +29,7 @@ use codex_extension_api::WorldStateContributionInput;
 use codex_extension_api::WorldStateSectionContribution;
 use codex_extension_api::input_text;
 use codex_history::RolloutItem;
+use codex_mcp::unseen;
 use codex_protocol::models::ContentItemMetadata;
 use codex_skills::parse_skill_frontmatter_metadata;
 use codex_tools::FunctionCallError;
@@ -49,13 +49,13 @@ use skel_events::Event;
 use skel_events::printable;
 use skel_events::unprintable;
 
+use crate::extensions;
 use crate::extensions::Approved;
 use crate::extensions::Extensions;
 use crate::extensions::Found;
 use crate::extensions::Kind;
 use crate::read::ReadOutput;
 use crate::read::page_bytes;
-use crate::unseen;
 
 /// The tool that reads a skill. Claude Code has a `Skill` of its own, and shows Skel's tools under
 /// their own names.
@@ -107,9 +107,11 @@ const CHANGED: &str = "Changed, so that what you read of them before is out of d
 
 /// The skills of one session.
 pub(crate) struct Skills {
-    /// Where they come from, and what the person is asked about them.
+    /// Where they come from.
     extensions: Extensions,
     now: Mutex<Now>,
+    /// The names of those that wait for a yes, which an interface asks about.
+    pub(crate) waiting: Vec<String>,
 }
 
 #[derive(Default)]
@@ -119,10 +121,6 @@ struct Now {
     /// The model was told of them, or is about to be. What the person approves from then on is for
     /// the next session, so that the model's tools and the start of its context stay as they are.
     begun: bool,
-    /// The names of those that wait for a yes and were not asked about.
-    waiting: VecDeque<String>,
-    /// The question that waits for an answer, by its number, and the skill that it is about.
-    asked: Option<(u64, String)>,
 }
 
 struct Skill {
@@ -137,20 +135,21 @@ impl Skills {
         Self {
             extensions: Extensions::of(home),
             now: Mutex::default(),
+            waiting: vec![],
         }
     }
 
     /// Looks once at the skills in `home`, as a session starts. Returns what there is to tell the
     /// person of them too, in lines.
     pub(crate) fn look(home: &Path) -> (Self, Vec<String>) {
-        let own = Self::none(home);
+        let mut own = Self::none(home);
         let Found {
             approved,
             waiting,
             problems,
-        } = own.extensions.look();
-        let (mut asks, mut more, mut over) = (VecDeque::new(), vec![], 0);
-        for approved in approved.into_iter().filter(|own| own.kind() == Kind::Skill) {
+        } = own.extensions.look_for(Kind::Skill);
+        let (mut asks, mut more, mut over) = (vec![], vec![], 0);
+        for approved in approved {
             let name = approved.name().to_string();
             match own.add(approved) {
                 Ok(true) => {}
@@ -159,10 +158,9 @@ impl Skills {
             }
         }
         for waiting in waiting {
-            match waiting.kind {
-                Kind::Skill if waiting.asks => asks.push_back(waiting.name),
-                Kind::Skill => more.push(not_loaded(&waiting.name, &anyhow!(waiting.why))),
-                Kind::Panel | Kind::Mcp => {}
+            match waiting.asks {
+                true => asks.push(waiting.name),
+                false => more.push(not_loaded(&waiting.name, &anyhow!(waiting.why))),
             }
         }
         if over > 0 {
@@ -171,14 +169,14 @@ impl Skills {
             ));
         }
         more.extend(problems);
-        let mut now = own.lock();
-        let on = match now.skills.len() {
+        let count = own.lock().skills.len();
+        let on = match count {
             0 => "no skill is on".to_string(),
             1 => "1 skill is on".to_string(),
             on => format!("{on} skills are on"),
         };
-        let first = match &*asks.make_contiguous() {
-            [] if now.skills.is_empty() && more.is_empty() => {
+        let first = match &asks[..] {
+            [] if count == 0 && more.is_empty() => {
                 let folder = home.join("extensions/skill");
                 format!("{on}: there is none in {}", folder.display())
             }
@@ -189,8 +187,7 @@ impl Skills {
                 format!("{on}, and {names} wait for your yes: skel extensions approve NAME")
             }
         };
-        now.waiting = asks;
-        drop(now);
+        own.waiting = asks;
         (own, std::iter::once(first).chain(more).collect())
     }
 
@@ -221,49 +218,14 @@ impl Skills {
         Ok(room)
     }
 
-    /// The question about the next skill that waits for the person, for an interface that shows it
-    /// whole. The one after it comes with a yes, so a no ends them for this session.
-    pub(crate) fn ask(&self) -> Vec<Event> {
-        let mut told = vec![];
-        loop {
-            let next = self.lock().waiting.pop_front();
-            let Some(name) = next else {
-                return told;
-            };
-            match self.extensions.ask(Kind::Skill, &name) {
-                Ok(ask) => {
-                    self.lock().asked = Some((ask.id, name));
-                    told.push(Event::Ask(ask));
-                    return told;
-                }
-                // Its folder changed since, or the person approved it elsewhere.
-                Err(why) => told.push(Event::Warning(not_loaded(&name, &why))),
-            }
+    /// Takes a skill that the person approved just now. Returns what there is to tell them.
+    pub(crate) fn take(&self, own: Approved) -> Event {
+        let (name, later) = (own.name().to_string(), extensions::for_later(&own));
+        match self.add(own) {
+            Ok(true) => Event::Note(format!("the skill {name} is on")),
+            Ok(false) => later,
+            Err(why) => Event::Warning(not_loaded(&name, &why)),
         }
-    }
-
-    /// Takes the person's answer to the question `id`, which showed them `digest`. Returns what there
-    /// is to tell and to ask them next: nothing if the question is about something else, or over.
-    pub(crate) fn answer(&self, id: u64, digest: &str, allow: bool) -> Vec<Event> {
-        let asked = self.lock().asked.take_if(|(own, _)| *own == id);
-        let Some((_, name)) = asked else {
-            return vec![];
-        };
-        if !allow {
-            self.extensions.forget(id);
-            return vec![];
-        }
-        let kept = self.extensions.answer(id, digest);
-        let told = match kept.and_then(|own| self.add(own)) {
-            Ok(true) => format!("the skill {name} is on"),
-            Ok(false) => {
-                format!("the skill {name} is approved, for the sessions that begin after this")
-            }
-            Err(why) => return vec![Event::Warning(not_loaded(&name, &why))],
-        };
-        std::iter::once(Event::Note(told))
-            .chain(self.ask())
-            .collect()
     }
 
     /// The model is about to be told. Says whether the session has skills, which stays as it is from
@@ -359,7 +321,7 @@ impl Skills {
 }
 
 fn not_loaded(name: &str, why: &anyhow::Error) -> String {
-    format!("the skill {name} is not loaded: {why:#}")
+    extensions::not_loaded(Kind::Skill, name, why)
 }
 
 /// What a skill says of itself in the list, by its SKILL.md, or why the folder `name` is no skill. The

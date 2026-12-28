@@ -229,12 +229,12 @@ Completed call/result pairs replay through normal history.
 **After a crash the session goes on, and Skel runs nothing twice.** If a result is
 missing, the resume records one in its place:
 
-- **Outcome unknown**, for a command or a patch that may have run in whole, in part or
-  not at all. The model is told so, and to look before it repeats anything.
+- **Outcome unknown**, for a command, a patch or a tool of an [MCP server](mcp.md) that may have
+  run in whole, in part or not at all. The model is told so, and to look before it repeats anything.
 - **Not finished**, for a call that never began or could change nothing, as a `read`.
   The model may send it again.
 
-**You are asked first if a command or a patch was cut off**, in the terminal, in the
+**You are asked first if one of these was cut off**, in the terminal, in the
 window and at the plain prompt. That includes a command that still ran in the background
 of an unfinished turn. The question names it. Look at the working tree, at what still runs
 and at anything the command changes elsewhere, then say yes. Until then the model gets no

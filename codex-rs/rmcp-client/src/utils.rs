@@ -13,7 +13,9 @@ use std::ffi::OsString;
 
 pub(crate) const MCP_USER_AGENT: &str = concat!("codex-mcp-client/", env!("CARGO_PKG_VERSION"));
 
-pub(crate) fn create_env_for_mcp_server(
+/// The variables that a local server gets: the plain ones that any program needs, those that are
+/// named, and what is given here.
+pub fn create_env_for_mcp_server(
     extra_env: Option<HashMap<OsString, OsString>>,
     env_vars: &[McpServerEnvVar],
 ) -> Result<HashMap<OsString, OsString>> {

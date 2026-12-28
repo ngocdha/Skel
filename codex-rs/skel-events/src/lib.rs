@@ -599,6 +599,13 @@ impl Ask {
         matches!(self.subject, Subject::Extension { .. })
     }
 
+    /// Whether a digit only marks an answer, for Enter to take. The model can have the person asked one
+    /// thing after the other right before such a question. Whoever allows each of them with the same
+    /// key must not let an extension out of the sandbox with the last one.
+    pub fn takes_enter(&self) -> bool {
+        matches!(self.subject, Subject::Extension { wide: true, .. })
+    }
+
     /// The person's answer to it.
     pub fn answer(&self, allow: bool, lasting: bool, why: Option<String>) -> Request {
         let id = self.id;
@@ -627,7 +634,7 @@ impl Ask {
     /// What a yes is called that is not [`Self::lasting`]: it says how long it holds.
     pub fn yes(&self) -> &'static str {
         match self.subject {
-            Subject::Command(_) | Subject::Changes(_) => "Yes, this once",
+            Subject::Command(_) | Subject::Call(_) | Subject::Changes(_) => "Yes, this once",
             // Only a request for permissions says all in its facts, and it asks for the turn.
             Subject::Facts => "Yes, for this turn",
             Subject::Extension { .. } => "Yes, until it changes",
@@ -639,7 +646,7 @@ impl Ask {
         match self.subject {
             // The next session asks again.
             Subject::Extension { .. } => "No, not now",
-            Subject::Command(_) | Subject::Changes(_) | Subject::Facts => "No",
+            Subject::Command(_) | Subject::Call(_) | Subject::Changes(_) | Subject::Facts => "No",
         }
     }
 }
@@ -648,6 +655,8 @@ impl Ask {
 #[serde(rename_all = "snake_case")]
 pub enum Subject {
     Command(String),
+    /// A tool of an MCP server would be called with these arguments, as JSON on more than one row.
+    Call(String),
     Changes(Vec<Change>),
     /// The facts say it all.
     Facts,
@@ -657,6 +666,8 @@ pub enum Subject {
         digest: String,
         /// Its files, or what is new in them since the last yes.
         changes: Vec<Change>,
+        /// It may leave the sandbox or use the network. See [`Ask::takes_enter`].
+        wide: bool,
     },
 }
 
@@ -957,12 +968,14 @@ mod tests {
             }),
             Event::Retrying(Retry::default()),
             ask(Subject::Command("ls".into()), Some("this same command")),
+            ask(Subject::Call("{}".into()), Some("this tool")),
             ask(Subject::Changes(changes()), None),
             ask(Subject::Facts, None),
             ask(
                 Subject::Extension {
                     digest: "d".into(),
                     changes: changes(),
+                    wide: true,
                 },
                 None,
             ),
@@ -1089,7 +1102,7 @@ mod tests {
         ] {
             let ask = of(subject);
             assert_eq!((ask.yes(), ask.no()), (yes, "No"));
-            assert!(!ask.of_extension());
+            assert!(!ask.of_extension() && !ask.takes_enter());
             assert!(matches!(
                 ask.answer(true, false, None),
                 Request::Answer { id: 1, .. }
@@ -1098,6 +1111,7 @@ mod tests {
         let ask = of(Subject::Extension {
             digest: "d".into(),
             changes: vec![],
+            wide: false,
         });
         assert_eq!(ask.yes(), "Yes, until it changes");
         assert_eq!(ask.no(), "No, not now");
@@ -1123,6 +1137,7 @@ mod tests {
         let extension = own(Subject::Extension {
             digest: "d".into(),
             changes: vec![],
+            wide: false,
         });
         let (t, e) = (&turn, &extension);
         for (wait, of_turn, of_extension) in [

@@ -187,6 +187,7 @@ fn approval_metadata(
         mcp_app_ui: None,
         codex_apps_meta: None,
         openai_file_input_optional_fields: None,
+        declaration: None,
     }
 }
 
@@ -1216,6 +1217,7 @@ fn custom_servers_support_session_and_persistent_approval() {
         connector_id: None,
         link_id: None,
         tool_name: "run_action".to_string(),
+        declaration: None,
     };
 
     assert_eq!(
@@ -1266,6 +1268,7 @@ fn serialized_host_key_distinguishes_every_part_of_the_registration() {
         connector_id: Some("calendar".into()),
         link_id: Some("work".into()),
         tool_name: "create_event".into(),
+        declaration: None,
     };
     let original = serde_json::to_vec(&key).expect("serialize host key");
     let changes: [fn(&mut McpToolApprovalKey); 6] = [
@@ -1308,6 +1311,7 @@ fn codex_apps_connectors_support_persistent_approval() {
         connector_id: Some("calendar".to_string()),
         link_id: Some("link_a".to_string()),
         tool_name: "calendar/list_events".to_string(),
+        declaration: None,
     };
 
     assert_eq!(
@@ -1909,6 +1913,7 @@ async fn codex_apps_tool_call_request_meta_includes_turn_metadata_and_codex_apps
         tool_description: Some("Create a calendar event.".to_string()),
         mcp_app_resource_uri: None,
         mcp_app_ui: None,
+        declaration: None,
         codex_apps_meta: Some(
             serde_json::json!({
                 "resource_uri": "connector://calendar/tools/calendar_create_event",
@@ -2419,6 +2424,7 @@ fn guardian_mcp_review_request_includes_annotations_when_present() {
         mcp_app_ui: None,
         codex_apps_meta: None,
         openai_file_input_optional_fields: None,
+        declaration: None,
     };
 
     let request = build_guardian_mcp_tool_review_request(
@@ -2905,6 +2911,7 @@ async fn maybe_persist_mcp_tool_approval_reloads_session_config() {
         connector_id: Some("calendar".to_string()),
         link_id: None,
         tool_name: "calendar/list_events".to_string(),
+        declaration: None,
     };
 
     maybe_persist_mcp_tool_approval(&session, &turn_context, key).await;
@@ -2963,6 +2970,7 @@ async fn persistent_mcp_tool_approval_remembers_scoped_session_key(
         connector_id: None,
         link_id: None,
         tool_name: "search".to_string(),
+        declaration: None,
     };
 
     apply_mcp_tool_approval_decision(
@@ -3017,6 +3025,7 @@ async fn maybe_persist_mcp_tool_approval_preserves_plugin_default_activation() {
         connector_id: None,
         link_id: None,
         tool_name: "search".to_string(),
+        declaration: None,
     };
 
     maybe_persist_mcp_tool_approval(&session, &turn_context, key).await;
@@ -3109,6 +3118,7 @@ async fn maybe_persist_mcp_tool_approval_writes_project_config_for_project_serve
         connector_id: None,
         link_id: None,
         tool_name: "search".to_string(),
+        declaration: None,
     };
 
     maybe_persist_mcp_tool_approval(&session, &turn_context, key).await;
@@ -3161,6 +3171,7 @@ async fn approve_mode_skips_when_annotations_do_not_require_approval() {
         mcp_app_ui: None,
         codex_apps_meta: None,
         openai_file_input_optional_fields: None,
+        declaration: None,
     };
 
     let decision = maybe_request_mcp_tool_approval(
@@ -3247,6 +3258,7 @@ async fn guardian_mode_skips_auto_when_annotations_do_not_require_approval() {
         mcp_app_ui: None,
         codex_apps_meta: None,
         openai_file_input_optional_fields: None,
+        declaration: None,
     };
 
     let decision = maybe_request_mcp_tool_approval(
@@ -3315,6 +3327,7 @@ async fn permission_request_hook_allows_mcp_tool_call() {
         mcp_app_ui: None,
         codex_apps_meta: None,
         openai_file_input_optional_fields: None,
+        declaration: None,
     };
 
     let decision = tokio::time::timeout(
@@ -3499,6 +3512,7 @@ async fn permission_request_hook_runs_after_remembered_mcp_approval() {
         mcp_app_ui: None,
         codex_apps_meta: None,
         openai_file_input_optional_fields: None,
+        declaration: None,
     };
     let remembered_key = session_mcp_tool_approval_key(
         &McpServerKey::unscoped(&invocation.server),
@@ -3616,6 +3630,7 @@ async fn strict_auto_review_forces_guardian_for_mcp_policy_skip(
         mcp_app_ui: None,
         codex_apps_meta: None,
         openai_file_input_optional_fields: None,
+        declaration: None,
     };
     if approval_mode == AppToolApproval::Auto && !read_only {
         let key = session_mcp_tool_approval_key(
@@ -3725,6 +3740,7 @@ async fn assert_mcp_user_approval_persistence(
         mcp_app_ui: None,
         codex_apps_meta: None,
         openai_file_input_optional_fields: None,
+        declaration: None,
     };
 
     let approval_task = tokio::spawn({
@@ -3817,6 +3833,7 @@ async fn prompt_mode_waits_for_approval_when_annotations_do_not_require_approval
         mcp_app_ui: None,
         codex_apps_meta: None,
         openai_file_input_optional_fields: None,
+        declaration: None,
     };
 
     let mut approval_task = {
@@ -3885,6 +3902,7 @@ async fn never_policy_denies_a_call_that_needs_approval_without_prompting() {
         mcp_app_ui: None,
         codex_apps_meta: None,
         openai_file_input_optional_fields: None,
+        declaration: None,
     };
 
     let decision = tokio::time::timeout(
@@ -3958,6 +3976,7 @@ async fn full_access_mode_skips_mcp_tool_approval_for_all_approval_modes() {
         mcp_app_ui: None,
         codex_apps_meta: None,
         openai_file_input_optional_fields: None,
+        declaration: None,
     };
 
     for approval_mode in [
@@ -4022,6 +4041,7 @@ async fn approve_mode_skips_guardian_in_every_permission_mode() {
         mcp_app_ui: None,
         codex_apps_meta: None,
         openai_file_input_optional_fields: None,
+        declaration: None,
     };
 
     for approval_policy in [

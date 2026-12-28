@@ -786,6 +786,9 @@ pub struct SkelToml {
     /// Offer the model the skills that you approved: folders with instructions for one kind of
     /// task. Defaults to false.
     pub skills: Option<bool>,
+    /// The tools of approved MCP servers that are called without a question where nobody can be
+    /// asked, each as `SERVER/TOOL`. No other is offered there.
+    pub mcp_unattended: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]

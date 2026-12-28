@@ -906,6 +906,7 @@ pub async fn load(
     let loader = LoaderOverrides {
         user_config_path: Some(path),
         user_config_profile: Some(profile),
+        ignore_project_mcp_servers: true,
         ..Default::default()
     };
     // Establish the user's destination independently of any project layer.
@@ -1348,6 +1349,11 @@ pub async fn load(
     config.mcp_servers.set(Default::default())?;
     // Nor one that the settings on another machine name, where commands may run.
     config.ignore_environment_mcp_servers = true;
+    // A server gets calls of its tools, in the newest protocol that it speaks, and nothing else.
+    config.mcp_tools_only = true;
+    // The first request waits until each one is ready or has failed, as a run without the tools that
+    // it was given is worth less than the wait. An old server takes ten seconds to be known as one.
+    config.mcp_optional_startup_grace = std::time::Duration::ZERO;
     config.web_search_mode.set(WebSearchMode::Disabled)?;
     config.web_search_mode_was_explicit = true;
     config.agents_enabled = false;
@@ -1379,6 +1385,10 @@ pub async fn load(
     ] {
         config.features.set_enabled(feature, false)?;
     }
+    // The one way of Core's to ask about the tool of a server that Skel answers.
+    config
+        .features
+        .set_enabled(Feature::ToolCallMcpElicitation, true)?;
     // Managed policy can pin a feature on without an entry in the profile.
     for feature in config.features.get().enabled_features() {
         ensure!(
@@ -1412,6 +1422,13 @@ pub async fn load(
         config.startup_warnings.push(format!(
             "these settings do nothing in Skel: {}",
             skel_events::one_row(&ignored.join(", "))
+        ));
+    }
+    if ignored.iter().any(|own| own.starts_with("mcp_servers.")) {
+        let folder = home.join("extensions/mcp");
+        config.startup_warnings.push(format!(
+            "an MCP server is an extension, which you approve: put it in a folder of its own in {}",
+            skel_events::one_row(&folder.to_string_lossy())
         ));
     }
     Ok(config)
@@ -1530,6 +1547,7 @@ pub async fn effort(
             loader_overrides: LoaderOverrides {
                 user_config_path: Some(resolve_profile_v2_config_path(home, profile)),
                 user_config_profile: Some(profile.clone()),
+                ignore_project_mcp_servers: true,
                 ..Default::default()
             },
             ..Default::default()
@@ -1890,6 +1908,20 @@ pub(crate) fn ceilings(
         spend: own.max_spend,
     };
     Ok((asked, own.price))
+}
+
+/// The tools of MCP servers, as `SERVER/TOOL`, that the user's own files let a run call where nobody
+/// can be asked. A project names none, and neither does the extension that has the server.
+pub(crate) fn mcp_unattended(config: &Config) -> anyhow::Result<BTreeSet<String>> {
+    let named = own_settings(config)?.mcp_unattended.unwrap_or_default();
+    for name in &named {
+        let fits = |(server, tool): (&str, &str)| !server.is_empty() && !tool.is_empty();
+        ensure!(
+            name.split_once('/').is_some_and(fits),
+            "[skel] mcp_unattended: {name:?} has to be SERVER/TOOL"
+        );
+    }
+    Ok(named.into_iter().collect())
 }
 
 /// See [`Settings::unix_sockets`].
@@ -3386,6 +3418,35 @@ base_url = "http://127.0.0.1:9999/v1"
     }
 
     #[tokio::test]
+    async fn no_setting_changes_how_servers_are_spoken_to_and_asked_about() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let home = root.join("home");
+        let work = root.join("work");
+        std::fs::create_dir_all(work.join(".codex"))?;
+        let off = "[features]\nmcp_2026_07_28 = false\nmcp_connection_sharing = false\n\
+                   tool_call_mcp_elicitation = false\n";
+        let trust = format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display());
+        for (user, project) in [
+            ("", ""),
+            (off, ""),
+            ("", off),
+            ("[features]\nmcp_connection_sharing = true\n", ""),
+        ] {
+            std::fs::write(work.join(".codex/config.toml"), project)?;
+            let user = format!("{user}{trust}");
+            let config = load_workspace_write(&home, work.as_path(), &user).await?;
+            assert!(config.mcp_tools_only, "{user:?} {project:?}");
+            let version = config.mcp_protocol_mode().preferred_protocol_version();
+            assert_eq!(version.as_str(), "2026-07-28", "{user:?} {project:?}");
+            assert!(config.mcp_optional_startup_grace.is_zero());
+            let asks = Feature::ToolCallMcpElicitation;
+            assert!(config.features.enabled(asks), "{user:?} {project:?}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn settings_that_do_nothing_are_named_in_one_warning() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
@@ -3427,6 +3488,14 @@ base_url = "http://127.0.0.1:9999/v1"
             let named: Vec<_> = warnings.filter(|own| own.contains("do nothing")).collect();
             let expected = expected.map(|own| format!("these settings do nothing in Skel: {own}"));
             assert_eq!(named, expected.iter().collect::<Vec<_>>(), "{user}");
+            // Where a server goes instead is said beside it, and only then.
+            let folder = home.join("extensions/mcp").to_string_lossy().into_owned();
+            let told = config
+                .startup_warnings
+                .iter()
+                .any(|own| own.ends_with(&folder));
+            let servers = expected.is_some_and(|own| own.contains("mcp_servers."));
+            assert_eq!(told, servers, "{user}");
         }
 
         // A key above the first table of the profile.
@@ -3750,6 +3819,39 @@ base_url = "http://127.0.0.1:9999/v1"
                 work.display()
             )
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_servers_of_a_project_do_nothing_whatever_they_say() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let (home, work) = (root.join("home"), root.join("work"));
+        std::fs::create_dir_all(work.join(".codex"))?;
+        let trust = format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display());
+        for project in [
+            "[mcp_servers.a]\ncommand = 'true'\n",
+            // This one could keep Skel from starting without it.
+            "[mcp_servers.a]\ncommand = 'true'\nrequired = true\n",
+            "[mcp_servers.a]\n",
+            "[mcp_servers.a]\ncommand = 1\nurl = 'x'\nnew = true\n",
+            "mcp_servers = 'none'\n",
+        ] {
+            let project = format!("model_reasoning_effort = 'high'\n{project}");
+            std::fs::write(work.join(".codex/config.toml"), &project)?;
+            let config = load_workspace_write(&home, work.as_path(), &trust).await?;
+            assert!(config.mcp_servers.get().is_empty(), "{project}");
+            assert_eq!(config.startup_warnings, Vec::<String>::new(), "{project}");
+            // The rest of the file counts.
+            let high = Some(codex_protocol::openai_models::ReasoningEffort::High);
+            assert_eq!(config.model_reasoning_effort, high, "{project}");
+            let read = super::effort(&home, &"test".parse()?, work.as_path()).await?;
+            assert_eq!(read.as_deref(), Some("high"), "{project}");
+        }
+        // Your own is checked as the rest of your settings is.
+        let own = format!("[mcp_servers.a]\n{trust}");
+        let refused = load_workspace_write(&home, work.as_path(), &own).await;
+        assert!(refused.is_err());
         Ok(())
     }
 
