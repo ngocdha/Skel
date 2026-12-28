@@ -40,6 +40,7 @@ python3 scripts/verify_skel.py --cli skel --binary "$agent" --codex-defaults
 python3 scripts/verify_skel_tui.py --binary "$agent"
 python3 scripts/verify_skel_detach.py --binary "$agent"
 python3 scripts/verify_skel_window.py --binary "$agent"
+python3 scripts/verify_skel_mcp.py --binary "$agent"
 python3 scripts/verify_skel_ssh.py --binary "$agent"
 python3 scripts/verify_skel_remote.py --binary "$agent"
 python3 scripts/verify_skel_skills.py --binary "$agent"
@@ -117,7 +118,8 @@ Nobody has measured it with Skel yet. It takes your key and money, so nothing he
 The [macOS workflow](../../.github/workflows/skel-macos.yml) runs the fixtures, the changed crates,
 the Core library and Core's integration tests on GitHub's Apple silicon runners, by the same rule as
 the [Linux one](#linux-ci). It leaves out what no system changes: links, licenses, schemas and the
-build graph. Its one result is **CI result on macOS**.
+build graph. **Require none of its checks before a merge.** GitHub has few Macs and cancels a job for
+which it finds none in 15 minutes. A cancelled job says nothing; run it again from the Actions tab.
 
 These are for one system by nature, and have no counterpart on the other: the tests of the Linux
 sandbox itself, a missing bubblewrap, [with_slow_shell.py](../../scripts/with_slow_shell.py), which

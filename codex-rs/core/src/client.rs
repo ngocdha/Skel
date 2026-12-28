@@ -35,6 +35,7 @@ use std::sync::OnceLock;
 mod chat;
 pub(crate) use chat::check_chat_call;
 pub(crate) use chat::is_chat_group_message;
+pub(crate) use chat::takes_function;
 mod http_transport;
 mod response_delivery;
 #[path = "client_tool_metadata.rs"]

@@ -3,6 +3,9 @@ name: Skel macOS arm64
 # The same tests as on Linux, for what differs on a Mac: Seatbelt in place of bubblewrap, no
 # namespaces, and no signal for the child of a process that was killed. The checks that are the same
 # on every system, such as links, licenses and schemas, are in the Linux workflow alone.
+#
+# No check here may be required. GitHub has few Macs, and cancels a job for which it finds none in 15
+# minutes. Such a job says nothing about the change, so no other one makes a failure of that.
 on:
   push:
     branches: [main]
@@ -116,21 +119,3 @@ jobs:
       - *setup
       - name: Run Core's integration tests
         run: python3 scripts/test_skel.py --integration --offline --part ${{ matrix.part }}
-
-  # One check for all of it, as in the Linux workflow.
-  result:
-    name: CI result on macOS
-    needs: [changes, suite, integration]
-    if: ${{ always() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Check that every job passed or had nothing to do
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
-          jq -e 'def want($run): if $run == "false" then "skipped" else "success" end;
-            .changes.result == "success"
-            and .suite.result == want(.changes.outputs.suite)
-            and .integration.result == want(.changes.outputs.core)' <<<"$NEEDS"

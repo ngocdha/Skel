@@ -143,6 +143,9 @@ pub struct McpClientConfig {
     pub mcp_tool_list_changed: bool,
     /// Client-side elicitation capabilities advertised during MCP initialization.
     pub client_elicitation_capability: ElicitationCapability,
+    /// Call a server's tools and nothing else. It gets no input, is told nothing of the session
+    /// and is not shared with another one.
+    pub tools_only: bool,
 }
 
 /// MCP runtime settings derived from `codex_core::config::Config`.

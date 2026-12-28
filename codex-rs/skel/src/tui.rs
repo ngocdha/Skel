@@ -62,6 +62,12 @@ use crate::counters::Counters;
 use crate::cut_off::CutOff;
 use crate::detach::Host;
 use crate::effort::Chosen;
+use crate::extensions::Approved;
+use crate::extensions::Asks;
+use crate::extensions::Kind;
+use crate::extensions::not_loaded;
+use crate::mcp;
+use crate::mcp::Servers;
 use crate::preview::Previews;
 use crate::read_only::ReadOnly;
 use crate::recall::Recall;
@@ -442,9 +448,16 @@ pub enum Over {
     Anew,
 }
 
-/// What holds the session back: read-only, its ceilings, what a crash cut off, and the skills, some of
-/// which can wait for a yes.
-type Guards = (ReadOnly, Option<Arc<Budget>>, Option<CutOff>, Arc<Skills>);
+/// What holds the session back: read-only, its ceilings, and what a crash cut off. And what the person
+/// approved for it: the skills, some of which can wait for a yes, and its MCP servers, whose calls are
+/// asked about.
+type Guards = (
+    ReadOnly,
+    Option<Arc<Budget>>,
+    Option<CutOff>,
+    Arc<Skills>,
+    Servers,
+);
 
 /// Runs the session until the person leaves.
 pub async fn session(
@@ -538,7 +551,7 @@ async fn run(
     session: Session,
     mut previews: Previews,
     (own, chosen, recall): (Settings, Chosen, Recall),
-    (mode, budget, cut_off, skills): Guards,
+    (mode, budget, cut_off, skills, servers): Guards,
     signals: &mut Signals,
     place: Place<'_>,
 ) -> (anyhow::Result<Over>, Option<Last>) {
@@ -583,6 +596,7 @@ async fn run(
     bridge.denies_reads = files.has_denied_read_restrictions();
     bridge.cwd = folder.to_string_lossy().into_owned();
     bridge.budget = budget;
+    bridge.servers = servers;
     if let Some(cut_off) = cut_off {
         bridge.cut_off(&cut_off);
     }
@@ -594,8 +608,10 @@ async fn run(
     let mut rested = false;
     // The question of a session that was cut off is there before anything comes.
     let mut begun = perform(&mut bridge, thread, &ui, &chosen, (&mode, &folder)).await;
-    // Those about skills come after it. No turn waits for them.
-    about_skills(&skills, &ui, Skills::ask).await;
+    // Those about extensions come after it. No turn waits for them.
+    let home = &thread.config().await.codex_home;
+    let asks = Arc::new(Asks::new(home, &skills.waiting, &bridge.servers.waiting));
+    ask_next(&asks, &ui).await;
     let result = loop {
         if let Err(err) = std::mem::replace(&mut begun, Ok(())) {
             break Err(err);
@@ -647,8 +663,19 @@ async fn run(
                 }
                 // What they say next has to come after it.
                 Some(Request::Extension { id, digest, allow }) => {
-                    let answer = move |skills: &Skills| skills.answer(id, &digest, allow);
-                    about_skills(&skills, &ui, answer).await;
+                    let own = Arc::clone(&asks);
+                    let yes = on_disk(move || own.answer(id, &digest, allow)).await;
+                    let told = match yes.flatten() {
+                        Some(Ok(own)) if own.kind() == Kind::Skill => {
+                            let skills = Arc::clone(&skills);
+                            on_disk(move || vec![skills.take(own)]).await
+                        }
+                        Some(Ok(own)) => Some(take_server(thread, &mut bridge.servers, &own).await),
+                        Some(Err(why)) => Some(vec![why]),
+                        None => None,
+                    };
+                    told.into_iter().flatten().for_each(|event| ui.send(event));
+                    ask_next(&asks, &ui).await;
                     Ok(())
                 }
                 Some(request) => {
@@ -708,18 +735,29 @@ async fn run(
     (result, last)
 }
 
-/// Asks the person about a skill, or takes their answer. Either reads files, or writes them too, so
-/// it has a thread for that.
-async fn about_skills(
-    skills: &Arc<Skills>,
-    ui: &Shown,
-    what: impl FnOnce(&Skills) -> Vec<Event> + Send + 'static,
-) {
-    let skills = Arc::clone(skills);
-    let told = tokio::task::spawn_blocking(move || what(&skills)).await;
-    for event in told.unwrap_or_default() {
-        ui.send(event);
+/// Asks the person about the next extension that waits.
+async fn ask_next(asks: &Arc<Asks>, ui: &Shown) {
+    let asks = Arc::clone(asks);
+    let told = on_disk(move || asks.next()).await.unwrap_or_default();
+    told.into_iter().for_each(|event| ui.send(event));
+}
+
+/// Does what reads files, or writes them too, on a thread for that.
+async fn on_disk<T: Send + 'static>(what: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(what).await.ok()
+}
+
+/// Starts a server that the person approved just now, if the session still takes one. Returns what
+/// there is to tell them.
+async fn take_server(thread: &CodexThread, servers: &mut Servers, server: &Approved) -> Vec<Event> {
+    let (settings, told) = servers.take(server);
+    if let Some(settings) = settings
+        && let Err(why) = mcp::start(thread, server.name(), settings).await
+    {
+        let why = not_loaded(server.kind(), server.name(), &why);
+        return vec![Event::Warning(why)];
     }
+    told
 }
 
 /// The processes that Core lists: commands that run, and those that ended while something they
@@ -785,6 +823,15 @@ async fn perform(
             }
             Step::Patch { id, decision } => {
                 thread.submit(Op::PatchApproval { id, decision }).await?;
+            }
+            Step::Call {
+                asked,
+                allow,
+                lasting,
+                why,
+            } => {
+                let answer = crate::mcp::answer(&asked, allow, lasting, why.as_deref());
+                thread.submit(answer).await?;
             }
             Step::Permissions { request, allow } => {
                 // Without a reply the request no longer waits.

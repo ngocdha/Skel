@@ -200,14 +200,13 @@ and check it, and what it leaves out.
 
 **Decided on 28 December 2026.** This reverses "Defer a plugin API" and the choice to leave out
 plugins, skills and MCP. A person can add panels, skills and MCP servers to Skel, only through one
-approval. This entry decides the approval and nothing else. Panels, skills and MCP follow one at a
-time, each with an entry of its own here. [Panels](#panels) are the first. Until the others are there,
-nothing loads one.
+approval. This entry decides the approval and nothing else. [Panels](#panels), [skills](#skills) and
+[MCP servers](#mcp-servers) have an entry of their own each.
 
 | Rule | Why |
 | --- | --- |
 | Extensions are in `SKEL_HOME/extensions` alone. | A project that was cloned must not add, name or approve one. |
-| The digest covers the kind, name, rights, and every file's path, mode and bytes, each with its length before it. | Any change asks again, and nothing can move from one field to another. |
+| The digest covers the kind, name, rights, and every file's path, mode and bytes, each with its length before it. For a server it also covers the files elsewhere that its command line names. | Any change asks again, and nothing can move from one field to another. |
 | The folder is read once. A yes stores those bytes, and only that copy is loaded, checked against the record. | What runs is what was shown, with no gap between check and use. |
 | A question has a number, and a yes goes back with it and the digest that was on the screen. | The one who shows it can be another process, and the folder can change meanwhile. |
 | The question itself says how much of the extension it does not show. | The model will write extensions too, and can hide things in one. |
@@ -215,14 +214,17 @@ nothing loads one.
 | The sandbox hides the approvals and keeps the home read-only, at every launch and after any grant. | **This is the control:** a sandboxed command cannot approve or change an extension. |
 | A yes is asked for on a terminal, or in the [desktop window](#panels), and no option gives it. | It stops a mistake and a script. It proves no person, so no later step may rely on it. |
 | No automatic reviewer, no `never` policy, no piped input and no unattended run answers. | Each would be a yes that nobody gave. |
-| A right exists only where something enforces it: `session` for a panel, none for a skill, `run` and `variable` for an MCP server. | A right that nothing holds to is a promise the person relies on. |
-| The words that a person reads for a kind or right, and what these allow, go with the tag of the digest. A change to either takes the next tag. | An old yes must not cover a new meaning. |
+| A right exists only where something enforces it: `session` for a panel, none for a skill, and for an MCP server `run`, `network`, `unsandboxed`, `variable` and `tool`. | A right that nothing holds to is a promise the person relies on. |
+| The words that a person reads for a kind or right, and what these allow, go with the tag of the digest. A change to either takes the next tag for that kind. | An old yes must not cover a new meaning, and one for another kind stays. |
+| What can do the most harm is nearest to the answer: first on a card, last on a terminal. | The list of a server's tools pushed "outside the sandbox" off the screen. |
+| If an extension may leave the sandbox or use the network, a digit only marks an answer and Enter gives it. | The model can ask for two commands right before it, and the same key would allow all three. |
 | A changed extension is not loaded in its old version either. | The person may have changed it for a reason. |
 
 A step that loads a kind takes an `Approved` and nothing else, sees to every right it has, and asks
 `holds` before a use that a revoke should stop. A program gets its files from `unpack`, which
 compares them with the approved ones at each start, and runs in that folder. It is refused if
-commands of the session could write it, a script that it is given or a folder of its `PATH`.
+commands of the session could write it, a script that it is given or a folder of its `PATH`, or if one
+of `elsewhere` changed.
 
 The settings for plugins, hooks, skills and `[mcp_servers]` inherited from Codex still do nothing.
 The code is [extensions.rs](../codex-rs/skel/src/extensions.rs), and
@@ -280,7 +282,7 @@ off until [SkillsBench](skel/testing.md#do-skills-help) shows that they help it.
 | The model is told the names and descriptions once, in at most 8 KB, as text that neither the person nor Skel wrote. | The prompt cache needs the same bytes for the whole session. After a compaction the list comes again, and a resumed session is told what changed. |
 | A name is `a-z`, `0-9` and hyphens, and no tool's. A description is one line that can neither end the list nor hide a character. | Both are in the prompt before anybody wanted the skill. |
 | Commands read and run the files in the folder that `unpack` makes, as a session starts and whenever the model reads `SKILL.md`. Skel runs none itself. | A script then has the sandbox and the approvals of any other command, so a skill needs no right. A resumed session knows the folder from before. |
-| What draws nothing is a number in the question and for the model, unless the character before it uses it ([unseen.rs](../codex-rs/skel/src/unseen.rs)). | A row of joiners can hold words that nobody saw. An emoji or a Persian word needs one. |
+| What draws nothing is a number in the question and for the model, unless the character before it uses it ([unseen.rs](../codex-rs/codex-mcp/src/unseen.rs)). | A row of joiners can hold words that nobody saw. An emoji or a Persian word needs one. |
 | `holds` is asked before each read and at each step. | What the person takes back is gone in the middle of a session, and the model is told not to follow it, after a compaction again. The tools stay as they are, for the cache. |
 | An interface asks about one skill after the other, until a no. A yes that comes after the first request counts from the next session on. | Whoever copied forty skills can still work, and the list does not change under the model. |
 | Skel writes no skill and approves none. | In SkillsBench, skills that models wrote made results worse. |
@@ -292,6 +294,39 @@ safely is not needed, since a session opens none.
 
 [Skills](skel/skills.md) says how to use them. The code is
 [skills.rs](../codex-rs/skel/src/skills.rs).
+
+### MCP servers
+
+**Decided on 28 December 2026**, as the third use of the [approval](#extensions). It reverses the choice
+to clear every MCP server. The code is the one that came with Codex, kept dormant until now. What is
+new is who decides.
+
+| Rule | Why |
+| --- | --- |
+| A server is an extension of the person's. `[mcp_servers]` does nothing in any settings file. | There is one approval, for exact bytes, and a project has no say in it. |
+| The model is offered the tools that `extension.toml` names and no other. | The person reads each name before they say yes. A server can add a tool, or change what it says of one. |
+| Each call is asked about, with the server, the tool and all that is sent. A yes is for once, or for that tool until the session ends or the tool says something else of itself. | A server's hints are its own word. No policy, reviewer or hook answers. |
+| Where nobody can be asked, only a tool that the person's own settings name is offered. | A run in the background must not stop, or widen anything. |
+| An interface asks about the servers that wait once it has asked about the skills, one at a time ([asks.rs](../codex-rs/skel/src/extensions/asks.rs)). A no ends those of its kind alone. A yes that comes after the first request counts from the next session on. | One rule and one order for both. A server that came later would change the start of each request. |
+| No tool of a server in a read-only, an ephemeral or a remote session. | Nobody knows what a tool changes, an ephemeral run records no call, and a server here would work on the wrong machine. |
+| The sandbox is that of the session's commands, without the network. `network` and `unsandboxed` are rights that the person reads. | A server then gives the model nothing that a command would not, until somebody says so. |
+| No word of `run`, no first line of a script and no folder of `PATH` may lead to where commands write. | Else a command could become the server, and have its network and its token. |
+| A file elsewhere that one of these names is compared with what it was at the yes, before each start, unless only root can change it ([named.rs](../codex-rs/skel/src/extensions/named.rs)). | A command can still change it: with a grant, from another project, or by a hard link. What an interpreter loads by itself stays open. |
+| Code on the command line is refused, as in `sh -c`. | Nobody would see to what it starts. |
+| Each server has a temporary folder of its own in the Skel home. | Commands write in the one of the session. |
+| Skel starts itself beside each server, on Linux by the file that it runs and not by its path. That process takes the approval again, makes the sandbox and ends the server when Skel is gone or the yes is. | Each start passes the same checks, also the third one, and nothing outlives a crash. A command can have put another program at the path. |
+| A call is sent once. A result that a crash took is recorded as unknown. | As for commands. |
+| Only text comes back. | An image that a provider does not take would fail every later request. |
+| Only local servers over stdio. No sign-in, elicitation, sampling, roots, resources, prompts, tasks or apps. | Each is a way around the question, or a second one to answer it. |
+
+The protocol is MCP 2026-07-28, with the older ones for servers that do not know it. Tool search came over
+with the port and stays off: the budget for all tools is 64,000 bytes or a tenth of the window, and a
+person names few. **Next, if somebody needs it:** servers over HTTP, which want a rule for the sign-in and
+for the address, and images from a tool.
+
+[MCP servers](skel/mcp.md) says how to add one and what holds it. The code is
+[mcp.rs](../codex-rs/skel/src/mcp.rs) and [serve.rs](../codex-rs/skel/src/mcp/serve.rs). Core's part hangs
+on `mcp_tools_only` in its [config](../codex-rs/core/src/config/mod.rs).
 
 ### Keep Core whole
 

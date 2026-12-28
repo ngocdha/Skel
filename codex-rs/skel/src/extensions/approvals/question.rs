@@ -8,12 +8,14 @@
 //! has a line of its own.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
 use std::time::Instant;
 
+use codex_mcp::unseen;
 use similar::Algorithm;
 use similar::DiffOp;
 use skel_events::Ask;
@@ -30,8 +32,8 @@ use super::bundle::Kind;
 use super::bundle::Right;
 use super::bundle::draws_nothing;
 use super::bundle::is_blank;
+use crate::extensions::named;
 use crate::prune::bytes;
-use crate::unseen;
 
 /// The most that is shown of the change of one file. A person does not read more of it here either.
 pub(super) const MOST_SHOWN: usize = 64 * 1024;
@@ -52,7 +54,7 @@ const VERY_LONG: usize = 2_000;
 const GAP: usize = 40;
 
 impl Kind {
-    fn called(self) -> &'static str {
+    pub fn called(self) -> &'static str {
         match self {
             Self::Panel => "panel",
             Self::Skill => "skill",
@@ -70,22 +72,91 @@ impl Kind {
     }
 }
 
-/// What a person reads before they allow it. Its meaning is at each [`Right`].
-impl std::fmt::Display for Right {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Session => f.write_str("see what the session used, and its limits"),
-            Self::Run(words) => write!(
-                f,
-                "start \"{}\" as you and outside the sandbox. From then on it can do whatever you \
-                 can: read and change your files and keys, approve extensions, use the network",
-                words.join(" ")
+/// What `own` allow, as a person reads it before they say yes: what can do the most harm first, and all
+/// tools together, as there can be many. `all` are the rights that the extension has then. The meaning
+/// is at each [`Right`].
+fn allowed<'a>(
+    own: impl IntoIterator<Item = &'a Right>,
+    all: &BTreeSet<Right>,
+) -> Vec<(Harm, String)> {
+    let unsandboxed = all.contains(&Right::Unsandboxed);
+    let (mut rows, mut variables, mut tools) = (vec![], vec![], vec![]);
+    for right in own {
+        rows.push(match right {
+            Right::Unsandboxed => (
+                Harm::Most,
+                "start as you and outside the sandbox. From then on it can do whatever you can: read \
+                 and change your files and keys, approve extensions, use the network"
+                    .to_string(),
             ),
-            Self::Variable(name) => {
-                write!(f, "get the value of the environment variable {name}")
+            Right::Network if unsandboxed => (Harm::Much, "use the network".to_string()),
+            Right::Network => (
+                Harm::Much,
+                "use the network, so it can send anything that it reads to any host".to_string(),
+            ),
+            Right::Run(words) => {
+                let place = match (unsandboxed, all.contains(&Right::Network)) {
+                    (true, _) => "",
+                    (_, true) => {
+                        " in the sandbox, where it can read and write what a command of the session can"
+                    }
+                    _ => {
+                        " in the sandbox, where it can read and write what a command of the session \
+                         can, without the network"
+                    }
+                };
+                (
+                    Harm::Some,
+                    format!("start \"{}\"{place}", words.join(" ")),
+                )
             }
-        }
+            Right::Session => {
+                let sees = "see what the session used, and its limits";
+                (Harm::Some, sees.to_string())
+            }
+            Right::Variable(name) => {
+                variables.push(name.as_str());
+                continue;
+            }
+            Right::Tool(name) => {
+                tools.push(name.as_str());
+                continue;
+            }
+        });
     }
+    let some = |names: &[&str]| if names.len() == 1 { "" } else { "s" };
+    if !variables.is_empty() {
+        let (s, names) = (some(&variables), variables.join(", "));
+        let text = format!("get the value{s} of the environment variable{s} {names}");
+        rows.push((Harm::Some, text));
+    }
+    if !tools.is_empty() {
+        let (s, names) = (some(&tools), tools.join(", "));
+        let text = format!(
+            "offer the model its tool{s} {names}, and ask you before each call that you did not \
+             allow already"
+        );
+        rows.push((Harm::Least, text));
+    }
+    rows
+}
+
+/// What can happen after a yes, the worst first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Harm {
+    Most,
+    Much,
+    /// What the person has not seen.
+    Unseen,
+    Some,
+    Least,
+}
+
+/// The rows of a fact, the worst first.
+fn in_order(mut rows: Vec<(Harm, String)>) -> String {
+    rows.sort_by_key(|(harm, _)| *harm);
+    let rows: Vec<_> = rows.into_iter().map(|(_, text)| text).collect();
+    rows.join("\n")
 }
 
 /// The digest that an [`Ask`] of [`Extensions::ask`](super::Extensions::ask) shows. A yes goes back
@@ -579,6 +650,8 @@ impl Proposal {
     pub(super) fn ask(&self, id: u64) -> Ask {
         let (now, before) = (&self.extension, self.before.as_ref());
         let what = format!("the {} {}", now.kind().called(), now.name());
+        let mut rights = now.rights().iter();
+        let wide = rights.any(|own| matches!(own, Right::Unsandboxed | Right::Network));
         let rows = rows(before, now);
 
         // Comparing comes first: what counts is how much there is to read, not how long a file is.
@@ -634,6 +707,9 @@ impl Proposal {
             remarks.insert(0, format!("{late} of the files {all}"));
         }
 
+        let (elsewhere, changed) = self.elsewhere();
+        remarks.splice(0..0, changed);
+
         let mut facts = self.allowed(unshown.len());
         let mut fact = |name: &str, value: String| facts.push((name.to_string(), value));
         let mut list = |name: &str, rows: Vec<String>| {
@@ -644,6 +720,7 @@ impl Proposal {
         let hidden = unshown.len();
         list("not shown", unshown);
         list("look closely", remarks);
+        list("elsewhere", elsewhere);
         list("permissions", rows.iter().filter_map(Row::mode).collect());
         let gone = rows.iter().filter(|row| row.is.is_none());
         list("removed", gone.map(|row| row.path.to_string()).collect());
@@ -666,7 +743,11 @@ impl Proposal {
                 None => format!("Load {what}{but}?"),
                 Some(_) => format!("Load {what}, which changed since you approved it{but}?"),
             },
-            subject: Subject::Extension { digest, changes },
+            subject: Subject::Extension {
+                digest,
+                changes,
+                wide,
+            },
             facts,
             lasting: None,
         }
@@ -675,7 +756,6 @@ impl Proposal {
     /// What it may do, the new first. An interface sets off a fact called `allows` or `also
     /// allows`, and does not have Enter say yes to it. To load what was not shown is among it.
     fn allowed(&self, unshown: usize) -> Vec<(String, String)> {
-        let lines = |rights: Vec<String>| rights.join("\n");
         let now = self.extension.rights();
         let unseen = match unshown {
             0 => None,
@@ -684,32 +764,66 @@ impl Proposal {
                 "be loaded with {more} files that you have not seen"
             )),
         };
+        let unseen = unseen.map(|text| (Harm::Unseen, text));
         let Some(before) = &self.before else {
-            let own = self.extension.kind().does().to_string();
-            let rights = now.iter().map(Right::to_string);
-            let all = std::iter::once(own).chain(rights).chain(unseen).collect();
-            return vec![("allows".into(), lines(all))];
+            let mut rows = allowed(now, now);
+            rows.extend(unseen);
+            rows.push((Harm::Least, self.extension.kind().does().to_string()));
+            return vec![("allows".into(), in_order(rows))];
         };
         let before = before.rights();
-        let listed = |rights: Vec<&Right>| lines(rights.iter().map(ToString::to_string).collect());
-        let lost: Vec<_> = before.difference(now).collect();
-        let kept: Vec<_> = now.intersection(before).collect();
-        let gained = now.difference(before).map(Right::to_string);
-        let gained: Vec<_> = gained.chain(unseen).collect();
-        let mut facts = vec![(
-            "also allows".to_string(),
-            match gained.is_empty() {
-                true => "nothing that it could not do before".to_string(),
-                false => lines(gained),
-            },
-        )];
-        if !lost.is_empty() {
-            facts.push(("no longer".into(), listed(lost)));
+        let mut gained = allowed(now.difference(before), now);
+        gained.extend(unseen);
+        if gained.is_empty() {
+            let nothing = "nothing that it could not do before";
+            gained.push((Harm::Least, nothing.to_string()));
         }
-        if !kept.is_empty() {
-            facts.push(("still allows".into(), listed(kept)));
+        let mut facts = vec![("also allows".to_string(), in_order(gained))];
+        for (name, rows) in [
+            ("no longer", allowed(before.difference(now), before)),
+            ("still allows", allowed(now.intersection(before), now)),
+        ] {
+            if !rows.is_empty() {
+                facts.push((name.into(), in_order(rows)));
+            }
         }
         facts
+    }
+
+    /// The files elsewhere that its command line names, each as it is now, and what is different in them.
+    /// Skel keeps no copy of those, so it cannot tell what changed in one.
+    fn elsewhere(&self) -> (Vec<String>, Vec<String>) {
+        let (mut rows, mut remarks) = (vec![], vec![]);
+        let now = self.extension.elsewhere();
+        let before = self.before.as_ref().map(Extension::elsewhere);
+        for (path, own) in now {
+            let was = before.map(|all| all.get(path));
+            let path = unseen::written_out(path);
+            let leads = own.leads.as_deref().map(unseen::written_out);
+            let news = match was {
+                Some(None) => ", new",
+                Some(Some(was)) if was != own => {
+                    remarks.push(match &leads {
+                        Some(end) => format!("{path} leads to {end} now"),
+                        None => format!("{path} changed, and Skel cannot show how"),
+                    });
+                    ", changed"
+                }
+                _ => "",
+            };
+            let what = match leads {
+                Some(end) => format!("which leads to {end}"),
+                None => bytes(own.size),
+            };
+            rows.push(format!("{path}, {what}{news}"));
+        }
+        let gone = before.into_iter().flat_map(|was| named::gone(was, now));
+        remarks.extend(gone.map(|path| format!("{} is gone", unseen::written_out(path))));
+        if !rows.is_empty() {
+            let rest = "What is in these is not shown here. When one changes, Skel asks again";
+            rows.push(rest.to_string());
+        }
+        (rows, remarks)
     }
 }
 

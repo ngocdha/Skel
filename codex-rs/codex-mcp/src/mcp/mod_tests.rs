@@ -133,6 +133,7 @@ async fn status_snapshot_only_downgrades_oauth_and_ema_authentication_failures()
         error: "OAuth refresh token was rejected".to_string(),
         is_authentication_required: true,
         http_status: None,
+        retryable_since: None,
         is_ema_authentication_required: false,
         shutdown: None,
     };
@@ -152,6 +153,7 @@ async fn status_snapshot_only_downgrades_oauth_and_ema_authentication_failures()
                 error: "provider temporarily unavailable".to_string(),
                 is_authentication_required: false,
                 http_status: None,
+                retryable_since: None,
                 is_ema_authentication_required: false,
                 shutdown: None,
             }),
@@ -223,6 +225,7 @@ pub(crate) fn test_mcp_config(codex_home: PathBuf) -> McpConfig {
             discover_local_stdio: false,
             mcp_tool_list_changed: true,
             client_elicitation_capability: ElicitationCapability::default(),
+            tools_only: false,
         },
         apps_mcp_product_sku: None,
         codex_home,

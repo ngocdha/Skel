@@ -41,6 +41,8 @@ pub mod context_snapshot;
 pub mod guardian;
 pub mod hooks;
 pub mod oauth;
+#[cfg(target_os = "linux")]
+mod offline;
 pub mod process;
 pub mod responses;
 pub mod runtime_auth;
@@ -65,6 +67,9 @@ static TEST_ARG0_PATH_ENTRY: OnceLock<Option<Arg0PathEntryGuard>> = OnceLock::ne
 
 #[ctor]
 fn enable_deterministic_unified_exec_process_ids_for_tests() {
+    // Naming it here keeps the linker from taking the system's in its place.
+    #[cfg(target_os = "linux")]
+    std::hint::black_box(offline::getaddrinfo as *const ());
     codex_core::test_support::set_thread_manager_test_mode(/*enabled*/ true);
     codex_core::test_support::set_deterministic_process_ids(/*enabled*/ true);
 }

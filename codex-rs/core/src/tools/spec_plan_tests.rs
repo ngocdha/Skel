@@ -1461,6 +1461,112 @@ async fn clock_tools_in_code_mode(defer_current_time: bool) {
     }
 }
 
+#[test_case::test_case("functions", ToolMode::Direct, false, ToolExposure::DeferredModelOnly; "default namespace")]
+#[test_case::test_case("reports", ToolMode::Direct, false, ToolExposure::DeferredModelOnly; "native search")]
+#[test_case::test_case("reports", ToolMode::CodeMode, false, ToolExposure::DeferredModelOnly; "mixed mode")]
+#[test_case::test_case("reports", ToolMode::CodeModeOnly, false, ToolExposure::Hidden; "strict code mode")]
+#[test_case::test_case("reports", ToolMode::CodeMode, true, ToolExposure::Hidden; "direct-only namespace")]
+#[tokio::test]
+async fn portable_overflow_can_only_gain_native_search_exposure(
+    overflow_namespace: &str,
+    mode: ToolMode,
+    direct_only: bool,
+    expected_overflow: ToolExposure,
+) {
+    let (_session, mut turn) = make_session_and_context().await;
+    turn.code_mode_available = true;
+    set_feature(
+        &mut turn,
+        Feature::CodeModeOnlyStrictThirdPartyTools,
+        /*enabled*/ true,
+    );
+    if direct_only {
+        update_config(&mut turn, |config| {
+            config.code_mode.direct_only_tool_namespaces = vec!["reports".to_string()];
+        });
+    }
+    update_turn_settings_for_test(&mut turn, |settings| {
+        let model = Arc::make_mut(&mut settings.model_info);
+        model.supports_search_tool = true;
+        model.tool_mode = Some(mode);
+    });
+
+    let overflow = ToolName::namespaced(overflow_namespace, "generate_detailed_breakdown");
+    let admitted = ToolName::namespaced("reports", "open");
+    let mut registry = super::ToolRegistry::default();
+    // Registration skips a definition that doesn't fit and can still admit a later one.
+    for (namespace, name, admission) in [
+        (
+            overflow_namespace,
+            &overflow,
+            ToolExposure::DeferredModelOnly,
+        ),
+        ("reports", &admitted, ToolExposure::Deferred),
+    ] {
+        let info = mcp_tool(namespace, namespace, &name.name);
+        let handler = McpHandler::new_agent_plugin(info).unwrap();
+        assert!(registry.register_external_with_exposure(Arc::new(handler), admission));
+    }
+    let omissions = [overflow.clone(), admitted.clone()]
+        .map(|name| (name, super::ToolExposures::empty()))
+        .into();
+    super::apply_mcp_exposures(&turn, turn.model_info(), &omissions, &mut registry);
+    let router = ToolRouter::from_registry(
+        &turn,
+        turn.model_info(),
+        registry,
+        Vec::new(),
+        &Default::default(),
+    );
+    let expected_admitted = if direct_only {
+        ToolExposure::DirectModelOnly
+    } else {
+        ToolExposure::Deferred
+    };
+    assert_eq!(
+        router.tool_exposure_for_test(&admitted),
+        Some(expected_admitted)
+    );
+    assert_eq!(
+        router.tool_exposure_for_test(&overflow),
+        Some(expected_overflow)
+    );
+
+    let exec = router.code_mode_tool_names();
+    assert!(!exec.values().any(|name| name == &overflow));
+    assert_eq!(
+        exec.values().any(|name| name == &admitted),
+        mode != ToolMode::Direct && !direct_only
+    );
+}
+
+#[tokio::test]
+async fn a_tool_that_is_declared_needs_no_search() {
+    let (_session, mut turn) = make_session_and_context().await;
+    update_turn_settings_for_test(&mut turn, |settings| {
+        Arc::make_mut(&mut settings.model_info).supports_search_tool = true;
+    });
+    let declared = ToolName::namespaced("docs", "lookup");
+    let mut registry = super::ToolRegistry::default();
+    let handler = McpHandler::new_agent_plugin(mcp_tool("docs", "docs", "lookup")).unwrap();
+    assert!(registry.register_external_with_exposure(Arc::new(handler), ToolExposure::Direct));
+    let omissions = [(declared.clone(), super::ToolExposures::empty())].into();
+    super::apply_mcp_exposures(&turn, turn.model_info(), &omissions, &mut registry);
+    let router = ToolRouter::from_registry(
+        &turn,
+        turn.model_info(),
+        registry,
+        Vec::new(),
+        &Default::default(),
+    );
+    assert_eq!(
+        router.tool_exposure_for_test(&declared),
+        Some(ToolExposure::Direct)
+    );
+    let search = ToolName::plain(codex_tools::TOOL_SEARCH_TOOL_NAME);
+    assert!(!router.exposes_tool(&search));
+}
+
 #[tokio::test]
 async fn mcp_and_tool_search_follow_direct_and_deferred_tool_exposure() {
     let direct_mcp = probe_with(

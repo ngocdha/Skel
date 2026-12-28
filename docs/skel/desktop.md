@@ -59,7 +59,7 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
 | Enter, Shift+Enter | send, or begin a new line |
 | Esc | stop the turn, or say no to a question |
 | ↑ ↓ | earlier messages, also from other sessions in this folder; the first ↑ takes back one that was not sent yet |
-| 1 to 4, or arrows and Enter | answer a question, while its card has the keys |
+| 1 to 4, or arrows and Enter | answer a question, while its card has the keys. For an [extension](extensions.md#approve-it) that may leave the sandbox or use the network a number only marks the answer |
 | Page Up, Page Down | read on in a question |
 | Tab, Shift+Tab | the next part of the window, the one before; in the list of sessions use the arrows |
 | Ctrl+N, Ctrl+B, Ctrl+D | new session, list of sessions, changes |

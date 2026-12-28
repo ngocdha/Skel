@@ -507,6 +507,7 @@ pub fn loads() -> Event {
         subject: Subject::Extension {
             digest: "abc".into(),
             changes: vec![file],
+            wide: false,
         },
         facts: vec![("allows".into(), "draw a panel".into())],
         lasting: None,

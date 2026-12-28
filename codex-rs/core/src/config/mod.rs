@@ -1223,6 +1223,11 @@ pub struct Config {
     /// result. Skel sets it. Not read from config.toml.
     pub declare_apply_patch: bool,
 
+    /// Host override that calls the tools of MCP servers and does nothing else
+    /// with them. Every one is asked for the newest protocol first, whatever
+    /// the features say. Skel sets it. Not read from config.toml.
+    pub mcp_tools_only: bool,
+
     /// Host override that takes MCP servers from `mcp_servers` alone, and none
     /// from the settings of a machine that commands run on, which a project
     /// there can write. Skel sets it. Not read from config.toml.
@@ -2204,8 +2209,11 @@ impl Config {
                 chatgpt_base_url: self.chatgpt_base_url.clone(),
                 requires_read_only_mcp_tools: false,
                 protocol_mode: self.mcp_protocol_mode(),
-                discover_local_stdio: self.features.enabled(Feature::McpConnectionSharing),
-                mcp_tool_list_changed: self.features.enabled(Feature::McpToolListChanged),
+                discover_local_stdio: self.mcp_tools_only
+                    || self.features.enabled(Feature::McpConnectionSharing),
+                // A yes to a tool is a yes to what it said of itself, so that stays as it began.
+                mcp_tool_list_changed: !self.mcp_tools_only
+                    && self.features.enabled(Feature::McpToolListChanged),
                 client_elicitation_capability: if self.features.enabled(Feature::AuthElicitation) {
                     ElicitationCapability::new()
                         .with_form(FormElicitationCapability::new())
@@ -2215,6 +2223,7 @@ impl Config {
                     // indicates this should be an empty object.
                     ElicitationCapability::default()
                 },
+                tools_only: self.mcp_tools_only,
             },
             apps_mcp_product_sku: self.apps_mcp_product_sku.clone(),
             codex_home: self.codex_home.to_path_buf(),
@@ -2282,7 +2291,7 @@ impl Config {
     }
 
     pub fn mcp_protocol_mode(&self) -> McpProtocolMode {
-        if self.features.enabled(Feature::Mcp20260728) {
+        if self.mcp_tools_only || self.features.enabled(Feature::Mcp20260728) {
             McpProtocolMode::V20260728
         } else {
             McpProtocolMode::Legacy
@@ -5115,6 +5124,7 @@ impl Config {
             update_plan_enabled,
             direct_tools: false,
             declare_apply_patch: false,
+            mcp_tools_only: false,
             ignore_environment_mcp_servers: false,
             tool_registry,
             response_process_mode,

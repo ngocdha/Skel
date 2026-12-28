@@ -24,7 +24,9 @@ use startup::chatgpt_auth_provider_for_server;
 use startup::emit_update;
 use startup::mcp_init_error_display;
 use startup::mcp_startup_failure_reason;
+use startup::plain_failure;
 use startup::should_share_codex_apps_tools_cache;
+use status::listed_names;
 pub(crate) use tool_catalog::BindingCatalogRevision;
 pub use tool_catalog::tool_is_model_visible;
 
@@ -101,6 +103,7 @@ static LIVE_CONNECTIONS: Gauge = Gauge::new("mcp.connections.live");
 
 pub(crate) struct McpServerConnection {
     identity: Option<McpServerConnectionIdentity>,
+    startup_retries: u32,
     client: AsyncManagedClient,
     legacy_fallback: Option<Arc<OnceLock<Arc<Self>>>>,
     // Startup-only budget; changing it must not replace a ready connection.
@@ -253,6 +256,8 @@ impl Drop for McpServerConnection {
 #[derive(Clone)]
 struct McpServerView {
     connection: Arc<McpServerConnection>,
+    // A retry shares a fresh grace period without restarting the wait for pending servers.
+    optional_startup_deadline: Arc<OnceLock<tokio::time::Instant>>,
     protocol_mode: McpProtocolMode,
     startup_readiness: McpStartupReadiness,
     metadata: McpServerMetadata,
@@ -264,6 +269,19 @@ struct McpServerView {
 }
 
 impl McpServerView {
+    fn retry_due(&self) -> bool {
+        let client = &self.connection.client;
+        let retries = self.connection.startup_retries;
+        client.startup_reconnect.is_none()
+            && client.ema_auth.is_none()
+            && !client.cancel_token.is_cancelled()
+            && matches!(
+                client.client.peek(),
+                Some(Err(StartupOutcomeError::Failed { retryable_since: Some(at), .. }))
+                    if retries == 0 || at.elapsed() >= crate::rmcp_client::reconnect_backoff(retries)
+            )
+    }
+
     fn allows_cached_startup(&self) -> bool {
         self.startup_readiness == McpStartupReadiness::Catalog
             || self.connection.startup_is_dormant()
@@ -385,7 +403,6 @@ pub(crate) struct McpConnectionSet {
     pub(crate) event_stream_connection: Option<Arc<EventStreamConnectionSettings>>,
     disabled_servers: Vec<McpServerKey>,
     required_servers: Vec<McpServerKey>,
-    optional_startup_deadline: OnceLock<tokio::time::Instant>,
     tool_plugin_context: Arc<ToolPluginContext>,
     prefix_mcp_tool_names: bool,
     non_prefixed_mcp_tool_servers: Vec<String>,
@@ -394,6 +411,10 @@ pub(crate) struct McpConnectionSet {
 }
 
 impl McpConnectionSet {
+    pub(crate) fn has_due_http_retry(&self) -> bool {
+        self.servers.values().any(McpServerView::retry_due)
+    }
+
     pub(crate) fn needs_request_auth_refresh(&self) -> bool {
         self.servers.values().any(|view| {
             view.connection
@@ -467,8 +488,10 @@ impl McpConnectionSet {
         let client_elicitation_capability = config.client.client_elicitation_capability.clone();
         let tool_plugin_context = crate::mcp::tool_plugin_context(&config);
         let auth = auth.as_ref();
-        let mut servers = HashMap::new();
-        let mut event_stream_connection = None;
+        let retry = previous.filter(|_| startup_policy == McpStartupPolicy::RetryFailedHttp);
+        let retry_only = retry.is_some();
+        let mut servers = retry.map(|set| set.servers.clone()).unwrap_or_default();
+        let mut event_stream_connection = retry.and_then(|set| set.event_stream_connection.clone());
         let disabled_servers = mcp_servers
             .iter()
             .filter(|(_, server)| !server.enabled())
@@ -515,6 +538,7 @@ impl McpConnectionSet {
             )
         };
         let tool_plugin_context = Arc::new(tool_plugin_context);
+        let optional_startup_deadline = Arc::new(OnceLock::new());
         let startup_submit_id = submit_id;
         let static_chatgpt_auth_provider = auth
             .filter(|auth| auth.uses_codex_backend())
@@ -531,8 +555,14 @@ impl McpConnectionSet {
             .into_iter()
             .filter(|(_, server)| server.enabled())
         {
-            let server =
-                server.with_read_only_mcp_tools(config.client.requires_read_only_mcp_tools);
+            let startup_retries = match servers.get(&server_key) {
+                Some(view) if view.retry_due() => view.connection.startup_retries.saturating_add(1),
+                _ if retry_only => continue,
+                _ => 0,
+            };
+            let server = server
+                .with_read_only_mcp_tools(config.client.requires_read_only_mcp_tools)
+                .with_tools_only(config.client.tools_only);
             let registration = config.mcp_server_catalog.server(&server_key);
             let server_name = registration
                 .map_or(server_key.name(), |server| server.name())
@@ -775,6 +805,8 @@ impl McpConnectionSet {
                     || server_name == CODEX_APPS_MCP_SERVER_NAME
                     || server.requires_read_only_mcp_tools()
                     || matches!(configured_config.auth, McpServerAuth::EmaAuth)
+                    // A retry can pick up new credentials after the catalog identity was read.
+                    || (retry_only && !connection_identity.has_fixed_status_credentials())
                 {
                     return None;
                 }
@@ -799,7 +831,7 @@ impl McpConnectionSet {
                 Some(context)
             });
             let allow_deferred_startup = match startup_policy {
-                McpStartupPolicy::Eager => false,
+                McpStartupPolicy::Eager | McpStartupPolicy::RetryFailedHttp => false,
                 McpStartupPolicy::DeferCachedStdio => configured_config.can_defer_stdio_startup(),
                 McpStartupPolicy::DeferCachedServers => true,
             };
@@ -821,6 +853,7 @@ impl McpConnectionSet {
             let connection_pool = runtime_context.connection_pool.as_ref().filter(|_| {
                 // Sharing a signed-in helper requires tracking account changes.
                 discover_local_stdio
+                    && !config.client.tools_only
                     && protocol_mode != McpProtocolMode::Legacy
                     && (auth.is_none() || auth_manager.is_some())
             });
@@ -873,6 +906,7 @@ impl McpConnectionSet {
                             server_key.clone(),
                             McpServerView {
                                 connection: Arc::clone(connection),
+                                optional_startup_deadline: Arc::clone(&optional_startup_deadline),
                                 protocol_mode,
                                 startup_readiness: configured_config.startup_readiness,
                                 refresh_tool_list: config.client.mcp_tool_list_changed,
@@ -953,6 +987,7 @@ impl McpConnectionSet {
                         server_key.clone(),
                         McpServerView {
                             connection,
+                            optional_startup_deadline: Arc::clone(&optional_startup_deadline),
                             protocol_mode,
                             startup_readiness: configured_config.startup_readiness,
                             refresh_tool_list: config.client.mcp_tool_list_changed,
@@ -995,6 +1030,8 @@ impl McpConnectionSet {
                                                 .scoped_environment_id()
                                                 .map(str::to_owned),
                                             status,
+                                            protocol_version: None,
+                                            tools: Vec::new(),
                                             duration_ms: None,
                                         },
                                     )
@@ -1077,10 +1114,11 @@ impl McpConnectionSet {
                 auth_manager
                     .as_ref()
                     .filter(|_| {
-                        matches!(
-                            &configured_config.transport,
-                            McpServerTransportConfig::Stdio { .. }
-                        )
+                        !config.client.tools_only
+                            && matches!(
+                                &configured_config.transport,
+                                McpServerTransportConfig::Stdio { .. }
+                            )
                     })
                     .map(|manager| manager.auth_change_state_receiver()),
                 protocol_mode,
@@ -1104,7 +1142,9 @@ impl McpConnectionSet {
             servers.insert(
                 server_key.clone(),
                 McpServerView {
+                    optional_startup_deadline: Arc::clone(&optional_startup_deadline),
                     connection: Arc::new(McpServerConnection {
+                        startup_retries,
                         identity: Some(connection_identity),
                         client: async_managed_client.clone(),
                         legacy_fallback,
@@ -1125,8 +1165,10 @@ impl McpConnectionSet {
             );
             let tx_event = tx_event.clone().filter(|_| report_startup);
             let submit_id = startup_submit_id.clone();
+            let tools_only = config.client.tools_only;
 
-            if !defer_startup && report_startup {
+            // Automatic retries report outcomes only. Starting resets the TUI's warning deduplication.
+            if !defer_startup && report_startup && !retry_only {
                 eager_starts.push(server_key.clone());
             }
             let startup = async move {
@@ -1146,6 +1188,8 @@ impl McpConnectionSet {
                             server: server_name.clone(),
                             environment_id: server_key.scoped_environment_id().map(str::to_owned),
                             status: McpStartupStatus::Starting,
+                            protocol_version: None,
+                            tools: Vec::new(),
                             duration_ms: None,
                         },
                     )
@@ -1201,6 +1245,10 @@ impl McpConnectionSet {
                     let status = match &outcome {
                         Ok(_) => McpStartupStatus::Ready,
                         Err(StartupOutcomeError::Cancelled) => McpStartupStatus::Cancelled,
+                        Err(error) if tools_only => McpStartupStatus::Failed {
+                            error: plain_failure(error, startup_timeout),
+                            reason: None,
+                        },
                         Err(error) => {
                             let reason = mcp_startup_failure_reason(auth_state, error);
                             let error_str = mcp_init_error_display(
@@ -1219,6 +1267,12 @@ impl McpConnectionSet {
                     let duration_ms = initial_measurement
                         .get()
                         .and_then(|measurement| measurement.duration_ms_for(&status));
+                    let ready = outcome.as_ref().ok();
+                    let protocol_version = ready.map(|client| client.protocol_version.to_string());
+                    let tools = match ready.filter(|_| tools_only) {
+                        Some(client) => client.tool_catalog.read(listed_names).await,
+                        None => Vec::new(),
+                    };
                     let _ = emit_update(
                         submit_id.as_str(),
                         tx_event,
@@ -1226,6 +1280,8 @@ impl McpConnectionSet {
                             server: server_name.clone(),
                             environment_id: server_key.scoped_environment_id().map(str::to_owned),
                             status,
+                            protocol_version,
+                            tools,
                             duration_ms,
                         },
                     )
@@ -1258,7 +1314,6 @@ impl McpConnectionSet {
             event_stream_connection,
             disabled_servers,
             required_servers,
-            optional_startup_deadline: OnceLock::new(),
             tool_plugin_context,
             prefix_mcp_tool_names,
             non_prefixed_mcp_tool_servers,
@@ -1280,6 +1335,8 @@ impl McpConnectionSet {
                             server: server.name().to_owned(),
                             environment_id: server.scoped_environment_id().map(str::to_owned),
                             status: McpStartupStatus::Starting,
+                            protocol_version: None,
+                            tools: Vec::new(),
                             duration_ms: None,
                         },
                     )
@@ -1290,6 +1347,9 @@ impl McpConnectionSet {
                 tokio::spawn(worker);
             }
             let outcomes = JoinSet::from_iter(eager_workers).join_all().await;
+            if retry_only {
+                return;
+            }
             let legacy_name = |key: McpServerKey| {
                 summary_config
                     .mcp_server_catalog
@@ -1310,6 +1370,8 @@ impl McpConnectionSet {
                             server: key.name().to_owned(),
                             environment_id: key.scoped_environment_id().map(str::to_owned),
                             status: McpStartupStatus::Ready,
+                            protocol_version: None,
+                            tools: Vec::new(),
                             duration_ms: None,
                         },
                     )
@@ -1349,7 +1411,6 @@ impl McpConnectionSet {
             event_stream_connection: None,
             disabled_servers: Vec::new(),
             required_servers: Vec::new(),
-            optional_startup_deadline: OnceLock::new(),
             tool_plugin_context: Arc::new(ToolPluginContext::default()),
             prefix_mcp_tool_names,
             non_prefixed_mcp_tool_servers: Vec::new(),

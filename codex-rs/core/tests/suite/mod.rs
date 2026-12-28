@@ -152,6 +152,8 @@ mod mcp_startup_refresh_http_proxy;
 mod mcp_subagent_elicitation;
 mod mcp_tool_cache;
 mod mcp_tool_exposure;
+#[cfg(unix)]
+mod mcp_tools_only;
 mod mcp_turn_metadata;
 mod mcp_user_verification;
 mod model_overrides;
@@ -170,6 +172,8 @@ mod multi_agent_restore;
 #[path = "multi_agent_v1_ownership_tests.rs"]
 mod multi_agent_v1_ownership;
 mod network_approval;
+#[cfg(target_os = "linux")]
+mod offline;
 mod openai_file_mcp;
 mod otel;
 mod output_token_replay;

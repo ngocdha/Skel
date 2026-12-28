@@ -98,6 +98,21 @@ fn accepts(schema: &JsonSchema, value: &Value) -> bool {
     }
 }
 
+/// Whether a function with this name and these arguments can be offered.
+fn takes(name: &str, schema: &JsonSchema) -> bool {
+    supported(schema)
+        && schema.schema_type == Some(JsonSchemaType::Single(Primitive::Object))
+        && (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// The same for the tool of a server, which is left out if not. One would fail the whole request.
+pub(crate) fn takes_function(spec: &ToolSpec) -> bool {
+    matches!(spec, ToolSpec::Function(tool) if takes(&tool.name, &tool.parameters))
+}
+
 fn tools(specs: &[ToolSpec]) -> Result<(Vec<ChatTool>, Catalog)> {
     let mut catalog = Catalog::new();
     let mut tools = Vec::new();
@@ -117,14 +132,7 @@ fn tools(specs: &[ToolSpec]) -> Result<(Vec<ChatTool>, Catalog)> {
             ),
             _ => return Err(invalid(&format!("unsupported tool {name}"))),
         };
-        if !supported(&schema)
-            || schema.schema_type != Some(JsonSchemaType::Single(Primitive::Object))
-            || name.is_empty()
-            || name.len() > 64
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        {
+        if !takes(name, &schema) {
             return Err(invalid(&format!(
                 "unsupported function or schema for {name}"
             )));

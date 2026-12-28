@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import verify_skel_tui as tui
 from verify_skel_tui import ESCALATED, alive, call, require, run
 
-HELLO = {"hello": {"window": 4, "version": "test"}}
+HELLO = {"hello": {"window": 5, "version": "test"}}
 # The window takes these on a thread of its own, and what it starts inherits that they are blocked.
 BLOCKED = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
 WAIT = "echo $$ > {0}.pid; echo ticking; exec sleep 60"
@@ -384,7 +384,7 @@ def panels(start):
     e.open()
     ask = e.until("ask")
     require(ask["title"] == "Load the panel usage?", ask)
-    require(["allows", "draw a panel in the desktop window\nsee what the session used, and its limits"]
+    require(["allows", "see what the session used, and its limits\ndraw a panel in the desktop window"]
             in ask["facts"], ask["facts"])
     shown = {own["path"]: own["edit"] for own in ask["subject"]["extension"]["changes"]}
     require(shown["panel.js"] == {"added": script} and len(shown) == 2, shown)

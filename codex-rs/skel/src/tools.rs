@@ -11,9 +11,15 @@ use codex_extension_api::ToolName;
 use codex_extension_api::ToolPolicy;
 use codex_extension_api::ToolRestriction;
 
-/// The policy for a session. While `read_only` is set the model is offered nothing that changes a
-/// file or asks for more than the sandbox gives.
-pub(crate) fn policy(read_only: Arc<AtomicBool>) -> Arc<HostToolPolicy<Config>> {
+use crate::mcp::Offered;
+
+/// The policy for a session, with the tools of its MCP servers. While `read_only` is set the model is
+/// offered nothing that changes a file or asks for more than the sandbox gives, and none of those
+/// tools: nobody knows what they do.
+pub(crate) fn policy(
+    read_only: Arc<AtomicBool>,
+    servers: Arc<Offered>,
+) -> Arc<HostToolPolicy<Config>> {
     let allowing = |poller: &str, checkpoint: bool, read_only: bool| {
         let mut allowed_tools = vec![
             ToolName::plain("exec_command"),
@@ -47,7 +53,9 @@ pub(crate) fn policy(read_only: Arc<AtomicBool>) -> Arc<HostToolPolicy<Config>> 
     });
     Arc::new(move |config: &Config, _, _| {
         // Read at each request, so that the mode counts from the one after it is turned on.
-        let policies = &policies[usize::from(read_only.load(Ordering::Relaxed))];
+        let read_only = read_only.load(Ordering::Relaxed);
+        let policies = &policies[usize::from(read_only)];
+        let mcp = servers.begin();
         let (stock, skel) =
             &policies[usize::from(config.features.enabled(Feature::SkelCheckpoint))];
         let policy = if config.features.enabled(Feature::SkelTools) {
@@ -55,12 +63,18 @@ pub(crate) fn policy(read_only: Arc<AtomicBool>) -> Arc<HostToolPolicy<Config>> 
         } else {
             stock
         };
-        Some(ToolRestriction::Remove(Arc::clone(policy)))
+        if read_only || mcp.is_empty() {
+            return Some(ToolRestriction::Remove(Arc::clone(policy)));
+        }
+        let mut policy = ToolPolicy::clone(policy);
+        policy.allowed_tools.get_or_insert_default().extend(mcp);
+        Some(ToolRestriction::Remove(Arc::new(policy)))
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::Offered;
     use super::policy;
     use codex_core::config::ConfigBuilder;
     use codex_core_api::Feature;
@@ -72,6 +86,12 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::Ordering;
 
+    fn servers() -> Arc<Offered> {
+        let offered = Offered::default();
+        assert!(offered.add("docs", "search") && !offered.add("docs", "search"));
+        Arc::new(offered)
+    }
+
     #[tokio::test]
     async fn the_poller_follows_the_tool_setting() -> anyhow::Result<()> {
         let home = tempfile::tempdir()?;
@@ -81,7 +101,7 @@ mod tests {
             .build()
             .await?;
         let read_only = Arc::new(AtomicBool::new(false));
-        let policy = policy(Arc::clone(&read_only));
+        let policy = policy(Arc::clone(&read_only), servers());
         let allowed = |config: &_| {
             let Some(ToolRestriction::Remove(policy)) =
                 policy(config, &SessionSource::Exec, &ExtensionData::new("test"))
@@ -94,6 +114,12 @@ mod tests {
         assert!(skel.contains(&ToolName::plain("wait_command")));
         assert!(!skel.contains(&ToolName::plain("write_stdin")));
         assert!(skel.contains(&ToolName::plain("checkpoint")));
+        // The tools of servers are there by name. One that no name is for is not.
+        assert!(skel.contains(&ToolName::plain("mcp__docs__search")));
+        assert!(!skel.contains(&ToolName::plain("mcp__docs__write")));
+        // By this alone the journal knows them, so none of Skel's own may have it.
+        let of_servers = skel.iter().filter(|own| own.name.starts_with("mcp__"));
+        assert_eq!(of_servers.count(), 1);
 
         // `checkpoint` is offered only under its own setting.
         config
@@ -120,7 +146,7 @@ mod tests {
             .build()
             .await?;
         let read_only = Arc::new(AtomicBool::new(false));
-        let policy = policy(Arc::clone(&read_only));
+        let policy = policy(Arc::clone(&read_only), servers());
         let now = || {
             let Some(ToolRestriction::Remove(policy)) =
                 policy(&config, &SessionSource::Exec, &ExtensionData::new("test"))
@@ -131,6 +157,7 @@ mod tests {
         };
         let writes = [
             ToolName::plain("apply_patch"),
+            ToolName::plain("mcp__docs__search"),
             ToolName::namespaced("permissions", "request_permissions"),
         ];
         let before = now();

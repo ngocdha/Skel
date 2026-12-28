@@ -1,5 +1,10 @@
 use super::How;
+#[cfg(unix)]
+use super::Kept;
 use super::Loose;
+#[cfg(target_os = "linux")]
+use super::Rules;
+use super::changed_by_commands;
 use super::deny_private;
 use super::hold_read_only;
 use super::is_private;
@@ -239,6 +244,137 @@ fn no_rule_lets_commands_write_in_a_folder_that_is_kept() -> anyhow::Result<()> 
         hold_read_only(&mut policy, &work, &homes)?;
         assert_eq!(policy, before);
     }
+    Ok(())
+}
+
+/// A process of Skel's that starts one program has a folder there for that one.
+#[cfg(unix)]
+#[test]
+fn one_folder_in_a_kept_one_can_be_opened() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let (home, work) = (root.join("home"), root.join("work"));
+    let folders = ["home/tmp/a", "home/tmp/b", "work"];
+    for folder in folders {
+        std::fs::create_dir_all(root.join(folder))?;
+    }
+    let homes = [home.clone()];
+    let open = home.join("tmp/a");
+    let writes = |profile: PermissionProfile, open: Option<&Path>| {
+        let (mut policy, _) = profile.to_runtime_permissions();
+        // One that has the home too: without the rest of this it would write in all of it.
+        policy
+            .entries
+            .push(rule(&root, FileSystemAccessMode::Write));
+        let kept = Kept {
+            private: vec![],
+            read_only: homes.to_vec(),
+            open: open.map(Path::to_path_buf),
+        };
+        kept.hold(&mut policy, &work).unwrap();
+        let folders = folders.iter().map(|own| root.join(own).join("x"));
+        let can = |path: PathBuf| policy.can_write_local_path_with_cwd(&path, &work);
+        folders.map(can).collect::<Vec<_>>()
+    };
+    for profile in [
+        PermissionProfile::read_only(),
+        PermissionProfile::workspace_write(),
+    ] {
+        assert_eq!(writes(profile.clone(), None), [false, false, true]);
+        assert_eq!(writes(profile, Some(&open)), [true, false, true]);
+    }
+    Ok(())
+}
+
+/// What Skel starts outside the sandbox, or with more than commands have, must not be theirs.
+#[cfg(unix)]
+#[test]
+fn what_commands_could_change_is_told_by_any_way_to_it() -> anyhow::Result<()> {
+    use FileSystemAccessMode::Read;
+    use FileSystemAccessMode::Write;
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let (project, own) = (root.join("project"), root.join("own"));
+    std::fs::create_dir_all(project.join("kept"))?;
+    std::fs::create_dir_all(&own)?;
+    for file in [own.join("tool"), project.join("tool")] {
+        std::fs::write(file, "x")?;
+    }
+    // Out of the project, into it, and through it back out.
+    symlink(own.join("tool"), project.join("out"))?;
+    symlink("../project/tool", own.join("in"))?;
+    symlink(project.join("out"), own.join("through"))?;
+    // The rule names the project by a link to it.
+    symlink(&project, root.join("work"))?;
+
+    let (mut policy, _) = PermissionProfile::read_only().to_runtime_permissions();
+    let rules = [
+        rule(&root.join("work"), Write),
+        rule(&project.join("kept"), Read),
+    ];
+    policy.entries.extend(rules);
+    let changed = |path: &Path| changed_by_commands(&policy, &project, path);
+
+    assert_eq!(changed(&own.join("tool")), None);
+    assert_eq!(changed(&own.join("gone")), None);
+    assert_eq!(changed(&project.join("kept/tool")), None);
+    let tool = Some(project.join("tool"));
+    assert_eq!(changed(&project.join("tool")), tool);
+    assert_eq!(changed(&root.join("work/tool")), tool);
+    assert_eq!(changed(&own.join("in")), tool);
+    assert_eq!(changed(&own.join("../project/kept/../tool")), tool);
+    // The link is what they could replace.
+    let out = Some(project.join("out"));
+    assert_eq!(changed(&project.join("out")), out);
+    assert_eq!(changed(&own.join("through")), out);
+    // One that is not there yet could come from them, also where a link leads to it.
+    let gone = Some(project.join("new/tool"));
+    assert_eq!(changed(&project.join("new/tool")), gone);
+    symlink("../project/new", own.join("to-new"))?;
+    assert_eq!(changed(&own.join("to-new/tool")), gone);
+    assert_eq!(changed(&project), Some(project.clone()));
+    Ok(())
+}
+
+/// Commands can have a folder by the name that a second mount gives it.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_commands_could_change_is_told_by_a_second_mount_too() -> anyhow::Result<()> {
+    use crate::mounts::Mounts;
+    use FileSystemAccessMode::Read;
+    use FileSystemAccessMode::Write;
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let (project, tools) = (root.join("project"), root.join("tools"));
+    std::fs::create_dir_all(tools.join("bin/kept"))?;
+    std::fs::create_dir_all(&project)?;
+    std::fs::write(tools.join("bin/tool"), "x")?;
+    symlink("/usr/bin/env", tools.join("bin/link"))?;
+    // A link stands in for the mount: what is below it are the same files.
+    let second = project.join("second");
+    symlink(&tools, &second)?;
+    let table = format!(
+        "20 1 0:9 / / rw - ext4 /dev/x rw\n\
+         21 20 0:9 {} {} rw - ext4 /dev/x rw\n",
+        tools.display(),
+        second.display()
+    );
+    let mounts = Mounts::of(table.as_bytes());
+    let others = |own: Vec<PathBuf>| own.iter().flat_map(|own| mounts.others(own)).collect();
+    let rules = Rules(vec![(project, Write), (second.join("bin/kept"), Read)]);
+    let changed = |path: &str| rules.changed(&tools.join(path), others);
+
+    // One that is not there yet, a link and a folder count like a program.
+    for path in ["bin/tool", "bin/new/tool", "bin/link", "bin"] {
+        assert_eq!(changed(path), Some(second.join(path)));
+        assert_eq!(rules.changed(&tools.join(path), |_| vec![]), None);
+    }
+    assert_eq!(changed("bin/kept/tool"), None);
+    assert_eq!(rules.changed(Path::new("/usr/bin/env"), others), None);
     Ok(())
 }
 

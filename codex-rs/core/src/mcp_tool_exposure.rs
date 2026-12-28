@@ -1,3 +1,6 @@
+mod budget;
+
+pub(crate) use budget::AgentPluginSearchBudget;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
@@ -15,22 +18,39 @@ use codex_mcp::ToolInfo as McpToolInfo;
 use codex_mcp::tool_is_model_visible;
 use codex_tools::ToolExposure;
 use codex_tools::ToolName;
+use codex_utils_string::approx_bytes_for_tokens;
 use tracing::instrument;
 use tracing::warn;
 
 const MAX_AGENT_PLUGIN_MCP_SPEC_BYTES: usize = 8_000;
 const MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES: usize = 64_000;
 
+use crate::client::takes_function;
 use crate::config::Config;
 use crate::search_mcp::check_web_run_policy;
 use crate::search_mcp::is_registered_web_run;
 use crate::tools::handlers::McpHandler;
 use crate::tools::handlers::McpHandlerDefinition;
+use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolRegistry;
+
+/// What the tools of such servers may take together. A host with direct tools leaves a small model
+/// its window: they get a tenth of it at most.
+pub(crate) fn mcp_tool_budget(config: &Config, window: Option<i64>) -> usize {
+    let tenth = window.and_then(|tokens| usize::try_from(tokens / 10).ok());
+    match tenth {
+        Some(tokens) if config.direct_tools => {
+            approx_bytes_for_tokens(tokens).min(MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES)
+        }
+        _ => MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES,
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct McpHandlerCache {
     handlers: Mutex<HashMap<ToolName, Arc<McpHandler>>>,
+    /// Why each plain tool is not offered that the person named, once they were told.
+    left_out: Mutex<HashMap<ToolName, String>>,
 }
 
 /// Shares definitions for already-shared catalogs without keeping completed sessions alive.
@@ -111,23 +131,73 @@ impl McpHandlerCache {
         apps_enabled: bool,
         mcp_server_catalog: &codex_mcp::ResolvedMcpCatalog,
         search_tool_enabled: bool,
+        total_bytes: usize,
         shared_definitions: &SharedMcpDefinitions,
         registry: &mut ToolRegistry,
-    ) -> HashSet<ToolName> {
+    ) -> (HashSet<ToolName>, Vec<String>) {
         let mut handlers = self
             .handlers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        append_mcp_tools(
+        let registered = append_mcp_tools(
             binding.tools(),
             config,
             apps_enabled,
             mcp_server_catalog,
             search_tool_enabled,
+            total_bytes,
             &mut handlers,
             shared_definitions,
             registry,
-        )
+        );
+        let mut told = self
+            .left_out
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        told.retain(|name, _| !registered.contains(name));
+        let plain = binding.tools().iter().filter(|tool| tool.is_plain());
+        let news = plain.filter_map(|tool| {
+            let name = tool.canonical_tool_name();
+            // What the host keeps back, as in a mode that only reads, it tells itself.
+            if registered.contains(&name) || !registry.tool_policy.allows(&name) {
+                return None;
+            }
+            let why = why_left_out(handlers.get(&name).map(Arc::as_ref), config, total_bytes);
+            let is_news = told.insert(name, why.clone()).as_ref() != Some(&why);
+            is_news.then(|| {
+                format!(
+                    "the tool {} of the MCP server {} is left out: {why}",
+                    tool.tool.name,
+                    tool.server_name()
+                )
+            })
+        });
+        let news = news.collect();
+        (registered, news)
+    }
+}
+
+/// Whether a request fails as a whole if it offers `handler` to the provider of `config`.
+fn fails_request(handler: &McpHandler, config: &Config) -> bool {
+    config.model_provider.is_stateless()
+        && handler
+            .immutable_spec()
+            .is_some_and(|spec| !takes_function(spec))
+}
+
+fn why_left_out(handler: Option<&McpHandler>, config: &Config, total_bytes: usize) -> String {
+    match handler {
+        None => "what it says of its arguments cannot be read".to_string(),
+        Some(own) if fails_request(own, config) => {
+            "its arguments cannot be put in the way that this provider takes".to_string()
+        }
+        Some(own) if own.agent_plugin_spec_bytes() > Some(MAX_AGENT_PLUGIN_MCP_SPEC_BYTES) => {
+            format!("what it says of itself is longer than {MAX_AGENT_PLUGIN_MCP_SPEC_BYTES} bytes")
+        }
+        Some(_) => format!(
+            "there is no room for it. What the tools of all servers say of themselves goes into \
+             each request, and may take {total_bytes} bytes with this model"
+        ),
     }
 }
 
@@ -139,6 +209,7 @@ fn append_mcp_tools(
     apps_enabled: bool,
     mcp_server_catalog: &codex_mcp::ResolvedMcpCatalog,
     search_tool_enabled: bool,
+    total_bytes: usize,
     handlers: &mut HashMap<ToolName, Arc<McpHandler>>,
     shared_definitions: &SharedMcpDefinitions,
     registry: &mut ToolRegistry,
@@ -155,7 +226,8 @@ fn append_mcp_tools(
         .then(|| filter_codex_apps_mcp_tools(all_mcp_tools, config, mcp_server_catalog))
         .into_iter()
         .flatten();
-    let exposure = if search_tool_enabled {
+    // A host with direct tools declares what fits, and has only the rest searched for.
+    let exposure = if search_tool_enabled && !config.direct_tools {
         ToolExposure::Deferred
     } else {
         ToolExposure::Direct
@@ -166,7 +238,10 @@ fn append_mcp_tools(
     for tool in non_app_tools.chain(app_tools) {
         let tool_name = tool.canonical_tool_name();
         let server = mcp_server_catalog.server(tool.server_key());
-        let agent_plugin = server.is_some_and(|server| server.source().is_agent_plugin());
+        // It holds every server to the limits of a portable plugin: a server says what it likes of
+        // its tools, and that goes into each request.
+        let agent_plugin =
+            config.direct_tools || server.is_some_and(|server| server.source().is_agent_plugin());
         let tool_input_schema_max_bytes =
             server.and_then(|server| server.config().tool_input_schema_max_bytes);
         // Handlers contain immutable tool metadata, not a connection or authorization snapshot.
@@ -212,28 +287,22 @@ fn append_mcp_tools(
             handler
         };
 
-        let fits_agent_budget = if agent_plugin {
-            handler.model_spec_bytes().is_ok_and(|bytes| {
-                if bytes > MAX_AGENT_PLUGIN_MCP_SPEC_BYTES {
-                    return false;
-                }
-                let next = agent_plugin_bytes.saturating_add(bytes);
-                if next <= MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES {
-                    agent_plugin_bytes = next;
-                    true
-                } else {
-                    false
-                }
-            })
-        } else {
-            true
+        // Keep the original admission order for the eager Code Mode catalog.
+        // Overflow can still participate in native search, subject to policy.
+        let tool_exposure = match handler.agent_plugin_spec_bytes() {
+            _ if tool.is_plain() && fails_request(&handler, config) => ToolExposure::Hidden,
+            None => exposure,
+            Some(bytes) if bytes > MAX_AGENT_PLUGIN_MCP_SPEC_BYTES => ToolExposure::Hidden,
+            Some(bytes) if bytes <= total_bytes - agent_plugin_bytes => {
+                agent_plugin_bytes += bytes;
+                exposure
+            }
+            Some(_) if search_tool_enabled => ToolExposure::DeferredModelOnly,
+            Some(_) => ToolExposure::Hidden,
         };
-        let tool_exposure = if fits_agent_budget {
-            exposure
-        } else {
-            ToolExposure::Hidden
-        };
-        if registry.register_external_with_exposure(handler, tool_exposure) && fits_agent_budget {
+        if registry.register_external_with_exposure(handler, tool_exposure)
+            && tool_exposure != ToolExposure::Hidden
+        {
             registered_tools.insert(tool_name);
         }
     }
