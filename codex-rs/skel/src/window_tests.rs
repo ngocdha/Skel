@@ -163,7 +163,7 @@ async fn a_window_that_leaves_ends_the_session_once() {
     let mut front = Front::new(ups, Downs(downs), "p");
     let own = front.run.clone();
     let (requests, mut asked) = mpsc::unbounded_channel();
-    front.open(Session::default(), move |request| {
+    front.open(Session::default(), None, move |request| {
         let _ = requests.send(request);
     });
     let Some(Down::Opened { run, .. }) = said.recv().await else {
@@ -190,7 +190,7 @@ async fn nothing_after_nonsense_is_heard() {
     let mut front = Front::new(ups, Downs(downs), "p");
     let own = front.run.clone();
     let (requests, mut asked) = mpsc::unbounded_channel();
-    front.open(Session::default(), move |request| {
+    front.open(Session::default(), None, move |request| {
         let _ = requests.send(request);
     });
     window.send(Up::Open(Open::default())).unwrap();
@@ -293,4 +293,75 @@ async fn a_look_lists_profiles_and_what_is_wrong_with_them() -> anyhow::Result<(
     assert!(matches!(own, Standing::SignedOut { .. }), "{own:?}");
     assert!(!folder.path().join("chatgpt-auth").exists());
     Ok(())
+}
+
+#[tokio::test]
+async fn only_the_answer_that_names_a_panel_loads_it() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("extensions/panel/p");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("panel.js"), "return []").unwrap();
+    // The person answers in one session after the other, by these requests.
+    let begins = |requests: fn(&skel_events::Ask) -> Vec<Request>| {
+        let (say, said) = mpsc::unbounded_channel();
+        let (window, ups) = window([]);
+        let mut front = Front::new(ups, Downs(say), "p");
+        front.home = AbsolutePathBuf::from_absolute_path(home.path()).ok();
+        let run = front.run.clone();
+        let (to_the_turn, turn) = mpsc::unbounded_channel();
+        front.open(Session::default(), None, move |request| {
+            let _ = to_the_turn.send(request);
+        });
+        async move {
+            let (mut said, mut turn) = (said, turn);
+            assert!(matches!(said.try_recv(), Ok(Down::Opened { .. })));
+            let Ok(Down::Event(Event::Ask(ask))) = said.try_recv() else {
+                panic!("no question");
+            };
+            for request in requests(&ask) {
+                let run = run.clone();
+                window.send(Up::Do { run, request }).unwrap();
+            }
+            drop(window);
+            let mut heard = vec![];
+            while let Some(request) = turn.recv().await {
+                heard.push(request);
+            }
+            drop(front);
+            (heard, said.recv().await)
+        }
+    };
+    // An answer to a command goes on to the turn, and one about another extension to whoever asked.
+    let other = |ask: &skel_events::Ask| {
+        let mut command = ask.clone();
+        command.subject = skel_events::Subject::Command("ls".into());
+        let (id, digest) = (1, "d".to_string());
+        let allow = true;
+        vec![
+            command.answer(allow, false, None),
+            Request::Extension { id, digest, allow },
+        ]
+    };
+    let (heard, told) = begins(other).await;
+    assert!(
+        matches!(
+            &heard[..],
+            [
+                Request::Answer { .. },
+                Request::Extension { id: 1, .. },
+                Request::Lost
+            ]
+        ),
+        "{heard:?}"
+    );
+    assert_eq!(told, None);
+    let (heard, told) = begins(|ask| vec![ask.answer(false, false, None)]).await;
+    assert_eq!((heard, told), (vec![Request::Lost], None));
+    assert!(!home.path().join("extension-approvals").exists());
+    let (heard, told) = begins(|ask| vec![ask.answer(true, false, None)]).await;
+    assert_eq!(heard, [Request::Lost]);
+    assert!(
+        matches!(&told, Some(Down::Panel(panel)) if panel.script == "return []"),
+        "{told:?}"
+    );
 }

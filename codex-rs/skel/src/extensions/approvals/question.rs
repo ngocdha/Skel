@@ -33,7 +33,7 @@ use super::bundle::is_blank;
 use crate::prune::bytes;
 
 /// The most that is shown of the change of one file. A person does not read more of it here either.
-const MOST_SHOWN: usize = 64 * 1024;
+pub(super) const MOST_SHOWN: usize = 64 * 1024;
 /// The same for all files of one question.
 const MOST_TOGETHER: usize = 256 * 1024;
 /// The files whose change is shown. Among more than these, one is lost on whoever looks.
@@ -221,6 +221,11 @@ fn lines(file: &File) -> Option<Vec<&[u8]>> {
     });
     let text = odd.sum::<usize>() * 10 <= file.bytes.len() + 100;
     text.then(|| file.bytes.split_inclusive(|byte| *byte == b'\n').collect())
+}
+
+/// Whether the question about it shows all of `file`, if it is new.
+pub(super) fn is_shown(file: &File) -> bool {
+    lines(file).is_some_and(|lines| whole(&lines).is_some())
 }
 
 /// `line` without its end, and with whatever would be lost at the end of a row, or push the rest out

@@ -1305,7 +1305,7 @@ def extensions(cli, server, cwd, env, root):
         f"extensions: {listed!r}",
     )
 
-    waits = home / "extensions/panel/waits/main.rn"
+    waits = home / "extensions/panel/waits/panel.js"
     waits.parent.mkdir(parents=True)
     waits.write_text("x")
     before = held(approvals) | held(home / "extensions")

@@ -1117,7 +1117,13 @@ impl App {
                     self.standings.insert(profile, Known::Is(standing));
                 }
                 Word::Says(Down::Over { code, error }) => self.over = Some((code, error)),
-                Word::Says(Down::Hello(_) | Down::Home(_)) => {}
+                Word::Says(
+                    Down::Hello(_)
+                    | Down::Home(_)
+                    | Down::Panel(_)
+                    | Down::Sees { .. }
+                    | Down::Revoked { .. },
+                ) => {}
                 Word::Gone(why) => self.gone(why, tx),
             }
         }

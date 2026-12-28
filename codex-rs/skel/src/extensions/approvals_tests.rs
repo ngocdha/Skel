@@ -319,10 +319,10 @@ fn a_record_that_is_damaged_unknown_or_of_another_extension_is_no_approval() {
     }
     // A good record in the place of another one.
     let records = home.path().join("extension-approvals/records");
-    std::fs::rename(home.record(), records.join("panel.notes.json")).unwrap();
-    let panels = home.path().join("extensions/panel");
-    std::fs::create_dir(&panels).unwrap();
-    std::fs::rename(home.at(""), panels.join("notes")).unwrap();
+    std::fs::rename(home.record(), records.join("mcp.notes.json")).unwrap();
+    let servers = home.path().join("extensions/mcp");
+    std::fs::create_dir(&servers).unwrap();
+    std::fs::rename(home.at(""), servers.join("notes")).unwrap();
     assert!(
         home.why().contains("that of another extension"),
         "{}",
@@ -750,6 +750,11 @@ fn asking(kind: Kind, may: &[&str]) -> Result<BTreeSet<Right>, String> {
     mode(&folder.join(ABOUT), 0o644);
     mode(&folder.join("server.js"), 0o644);
     mode(&folder.join("bin/server"), 0o755);
+    if kind == Kind::Panel {
+        // That is all there is to one.
+        std::fs::remove_dir_all(folder.join("bin")).unwrap();
+        std::fs::rename(folder.join("server.js"), folder.join("panel.js")).unwrap();
+    }
     let key = "[model_providers.own]\nname = 'own'\nenv_key = 'OWN_KEY'\n";
     std::fs::write(home.path().join("a.config.toml"), key).unwrap();
     let all = Extensions::of(home.path());
@@ -868,6 +873,42 @@ fn a_program_is_one_of_the_copy_or_a_whole_path() {
             let ran = String::from_utf8(ran.unwrap().stdout).unwrap();
             assert_eq!(ran, format!("{} a b\n", path.display()));
         }
+    }
+}
+
+#[test]
+fn a_panel_is_one_script_that_a_person_can_read() {
+    let refused = |files: &[(&str, &[u8])]| {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("extensions/panel/p");
+        std::fs::create_dir_all(&folder).unwrap();
+        for (name, bytes) in files {
+            std::fs::write(folder.join(name), bytes).unwrap();
+            mode(&folder.join(name), 0o644);
+        }
+        let own = Extensions::of(home.path()).look().waiting.pop().unwrap();
+        (!own.asks).then_some(own.why)
+    };
+    let script = ("panel.js", &b"return []"[..]);
+    assert_eq!(refused(&[script]), None);
+    assert_eq!(refused(&[script, (ABOUT, b"may = ['session']")]), None);
+    // The second one is short, and what a person would see of it is not.
+    let (long, returns) = ([b'x'; 64 * 1024 + 1], [b'\r'; 60_000]);
+    for (files, why) in [
+        (
+            vec![(ABOUT, &b"may = []"[..])],
+            "a panel needs the file panel.js",
+        ),
+        (
+            vec![script, ("more.js", b"1")],
+            "more.js: a panel has panel.js and",
+        ),
+        (vec![("panel.js", &long[..])], "at most 64 KB"),
+        (vec![("panel.js", &returns[..])], "at most 64 KB"),
+        (vec![("panel.js", b"\xff")], "it has to be text"),
+    ] {
+        let said = refused(&files).unwrap_or_default();
+        assert!(said.contains(why), "{why}: {said}");
     }
 }
 
