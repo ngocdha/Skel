@@ -7,6 +7,8 @@ mod linux_pid_namespace;
 #[cfg(unix)]
 mod linux_policy;
 mod manager;
+#[cfg(target_os = "linux")]
+mod mounts;
 pub mod policy_transforms;
 mod private;
 mod sandbox_integrity;

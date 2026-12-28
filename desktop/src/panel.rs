@@ -143,8 +143,8 @@ impl Panel {
         match Run::start(program, &input, wake.clone()) {
             Ok(run) => self.run = Some(run),
             Err(err) => {
-                let program = program.path().display();
-                self.took(Err(format!("{program} does not start: {err}")));
+                // It is beside this one, and the column has no room for its folder.
+                self.took(Err(format!("skel-panel does not start: {err}")));
             }
         }
         changed || self.run.is_none()

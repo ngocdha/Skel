@@ -2,15 +2,6 @@
 
 ## Unreleased
 
-- **A session goes on after a crash.** If Skel was killed while a call ran, the session could not be
-  resumed any more. Now the resume records the missing result, as "outcome unknown" for a command or
-  a patch that may have run and as "not finished" for a call that changed nothing, and nothing runs
-  twice. [You are asked first](docs/skel/sessions.md#after-an-interrupted-command) if a command or a
-  patch was cut off, also one that still ran behind an unfinished turn, in the terminal, in the window
-  and at the plain prompt, and the model gets no request before a yes. An unattended resume ends with
-  exit code 2 unless it has `--confirm-cut-off`. The rule and its test cases come from Pi. Two edits to Core: the store can be
-  told that its host asks, and a Chat history may hold fewer calls of a step than it was sent with,
-  as long as each has its answer.
 - **MCP servers.** Skel starts [servers on your machine](docs/skel/mcp.md) that you approved as
   extensions, and the model gets their tools. This reverses the choice to clear every server.
   `[mcp_servers]` still does nothing, and the warning about it now says where a server goes.
@@ -90,8 +81,12 @@
   the next session asks. A script gets one value and returns lines. It runs in a process of its own,
   with no files or network, and one that hangs is ended after a second and taken out while the window
   goes on. The window protocol has a new number, so `skel` and `skel-desktop` have to be of the same
-  build.
-  A question about an extension offers "Yes, until it changes" and no, in the terminal interface too.
+  build. A question about an extension offers "Yes, until it changes" and "No, not now", in the
+  terminal interface too. It can wait: a turn goes on beside it, and what the turn asks comes first.
+- **The desktop window starts no other program in the place of its own.** It starts `skel` for each
+  session, outside the sandbox, and a command that could write the folder of `skel` could put another
+  file there. One that changed since the window began is now refused, so **restart the window after an
+  update of Skel**.
 - **One approval for everything you can add to Skel.** Panels, skills and MCP servers come one
   at a time, and all of them through `skel extensions`, which lists, shows, approves and revokes
   [extensions](docs/skel/extensions.md). **Skills are not loaded yet.** A yes covers the kind, the
@@ -103,11 +98,13 @@
   `exec_permission_approvals`, a yes to write access in the home, in `~` or on the whole disk let a
   command change your profiles, make a `.env` and forge the approval of an extension. A yes to the
   whole disk also showed it your keys. Every launch now asks again what is kept, with all grants in,
-  by where each folder leads. That also covers a writable folder that is a link, and the usual
-  `~/.skel` beside another `SKEL_HOME`. A request for the home, your keys or logins is refused before
-  you are asked, and one for a link names the folder it leads to. **A session does not start if its
-  commands could replace a link that leads to the Skel home**, such as `~/.skel` in a session that
-  works in `~`. The message says what to do.
+  by where each folder leads. That also covers a writable folder that is a link, the usual `~/.skel`
+  beside another `SKEL_HOME` and, on Linux, a second mount of the same files. WSL has one of the whole
+  disk, and there the `read` tool could still show your keys. A request for the home, your keys or
+  logins is refused before you are asked, and one for a link names the folder it leads to. **A session
+  does not start if its commands could replace a link that leads to the Skel home**, such as `~/.skel`
+  in a session that works in `~`, also if `SKEL_HOME` names the folder itself. The message says what
+  to do.
 - **No link leads a command out of its sandbox on Linux.** If `TMPDIR` named a folder that was not
   there, in one that commands write, a command could put a link in its place, and the next one had
   write access to whatever it led to. A grant for a folder in the workspace had the same fault. Such
@@ -115,6 +112,15 @@
   code from Codex: in `codex-sandboxing` `launch.rs`, `linux.rs`, `manager.rs` and
   `policy_transforms.rs`, in `codex-linux-sandbox` `bwrap.rs` and `linux_run_main.rs`, which has the
   new option `--steady-roots`, and in Core the handlers of `request_permissions` and `exec_command`.
+- **A session goes on after a crash.** If Skel was killed while a call ran, the session could not be
+  resumed any more. Now the resume records the missing result, as "outcome unknown" for a command or
+  a patch that may have run and as "not finished" for a call that changed nothing, and nothing runs
+  twice. [You are asked first](docs/skel/sessions.md#after-an-interrupted-command) if a command or a
+  patch was cut off, also one that still ran behind an unfinished turn, in the terminal, in the window
+  and at the plain prompt, and the model gets no request before a yes. An unattended resume ends with
+  exit code 2 unless it has `--confirm-cut-off`. The rule and its test cases come from Pi. Two edits to Core: the store can be
+  told that its host asks, and a Chat history may hold fewer calls of a step than it was sent with,
+  as long as each has its answer.
 - **The settings of another machine no longer start MCP servers.** With
   [commands on another machine](docs/skel/routes.md#run-commands-on-another-machine), Skel left out
   the MCP servers in your own files but not those over HTTP in the files there. At each start it

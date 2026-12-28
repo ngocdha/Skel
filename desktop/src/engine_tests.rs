@@ -131,7 +131,7 @@ fn an_engine_that_was_changed_since_the_window_began_is_not_started() {
     let other = stand_in(other.path(), &format!("touch {}", ran.display()));
     std::fs::rename(other, path).unwrap();
     let why = Engine::start(&program, Arc::new(|| {})).err().unwrap();
-    assert!(why.to_string().contains("restart the window"), "{why}");
+    assert!(why.to_string().contains("Restart the window"), "{why}");
     std::thread::sleep(Duration::from_millis(200));
     assert!(!ran.exists());
 }

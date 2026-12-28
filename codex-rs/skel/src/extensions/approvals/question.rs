@@ -41,12 +41,13 @@ const MOST_FILES: usize = 100;
 /// The rows of a list, before the rest of it is only counted, and those about one file in it.
 const MOST_ROWS: usize = 30;
 const MOST_REMARKS: usize = 5;
-/// How long the files of one question are compared for. What is left then counts as changed whole.
+/// How long the files of one question are compared for, the smallest first. What is left then counts as
+/// changed whole.
 const PATIENCE: Duration = Duration::from_secs(2);
 /// The characters of a line above which a change in it, or its end, is easily missed.
 const LONG: usize = 300;
 const VERY_LONG: usize = 2_000;
-/// The blanks in a row that are still drawn as they are, and the empty lines.
+/// The spaces in a row that are still drawn as they are, and the empty lines.
 const GAP: usize = 40;
 
 impl Kind {
@@ -107,6 +108,9 @@ pub fn shown_digest(ask: &Ask) -> Option<&str> {
     }
 }
 
+/// The permission bits that a text has from one umask or another. Skel gives none of them on.
+const PLAIN: [u32; 6] = [0o644, 0o640, 0o600, 0o664, 0o660, 0];
+
 /// Why a change is not shown.
 #[derive(Clone, Copy)]
 enum Unshown {
@@ -143,6 +147,8 @@ struct Row<'a> {
 struct Shown {
     edit: Edit,
     remarks: Vec<String>,
+    /// The time ran out, so lines that stayed the same may read as changed.
+    late: bool,
 }
 
 impl Row<'_> {
@@ -182,7 +188,7 @@ impl Row<'_> {
     fn mode(&self) -> Option<String> {
         let is = self.is?;
         let was = self.was.filter(|was| was.mode != is.mode);
-        if was.is_none() && (self.was.is_some() || matches!(is.mode, 0o644 | 0o640 | 0o600 | 0)) {
+        if was.is_none() && (self.was.is_some() || PLAIN.contains(&is.mode)) {
             return None;
         }
         let what = match (was.is_some_and(File::runs), is.runs()) {
@@ -198,8 +204,11 @@ impl Row<'_> {
         let Some(is) = self.is else {
             let text = self.was.and_then(|was| whole(&lines(was)?));
             let edit = Edit::Removed(text.ok_or(Unshown::TooLong)?);
-            let remarks = vec![];
-            return Ok(Shown { edit, remarks });
+            return Ok(Shown {
+                edit,
+                remarks: vec![],
+                late: false,
+            });
         };
         let new = lines(is).ok_or(Unshown::NotText)?;
         let why = match (self.was, self.part) {
@@ -208,9 +217,10 @@ impl Row<'_> {
             (Some(_), Some(part)) if self.began => {
                 Some(format!("it is {part} now and was not before"))
             }
-            (Some(was), _) => match lines(was).and_then(|old| changed(&old, &new, until)) {
-                Some(shown) => return Ok(shown),
-                None => Some("it could not be compared".to_string()),
+            (Some(was), _) => match lines(was).map(|old| changed(&old, &new, until)) {
+                Some(Ok(shown)) => return Ok(shown),
+                Some(Err(why)) => Some(why.to_string()),
+                None => Some("it was no text before".to_string()),
             },
         };
         let edit = Edit::Added(whole(&new).ok_or(Unshown::TooLong)?);
@@ -220,7 +230,11 @@ impl Row<'_> {
             let whole = format!("{why}, so all of it is shown{}", from.unwrap_or_default());
             remarks.insert(0, whole);
         }
-        Ok(Shown { edit, remarks })
+        Ok(Shown {
+            edit,
+            remarks,
+            late: false,
+        })
     }
 }
 
@@ -241,7 +255,8 @@ pub(super) fn is_shown(file: &File) -> bool {
 }
 
 /// `line` without its end, and with whatever would be lost at the end of a row, or push the rest out
-/// of sight, written out. What only does not show the interface writes out itself.
+/// of sight, or pass for a space, written out. What does not show at all the interface writes out
+/// itself.
 fn written(line: &[u8]) -> String {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     let mut text = String::with_capacity(line.len());
@@ -252,23 +267,32 @@ fn written(line: &[u8]) -> String {
             let _ = write!(text, "\\x{byte:02x}");
         }
     }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text.as_str();
+    // Tabs before the text set it in.
+    let mut tabs = text.len() - text.trim_start_matches('\t').len();
+    if tabs > GAP {
+        tabs = 0;
+    }
+    let (mut out, mut rest) = (text[..tabs].to_string(), &text[tabs..]);
+    if rest.is_empty() && out.pop().is_some() {
+        out.push_str("\\u{9}");
+    }
     while let Some(at) = rest.find(is_blank) {
-        let after = rest[at..].trim_start_matches(is_blank);
-        let mut gap = rest[at..rest.len() - after.len()].chars();
+        let after = rest[at..].trim_start_matches(' ');
+        let size = rest.len() - at - after.len();
         out.push_str(&rest[..at]);
-        let size = gap.clone().count();
-        if size > GAP {
-            let _ = write!(out, " ‹{size} spaces› ");
-        } else if after.is_empty()
-            && let Some(last) = gap.next_back()
-        {
-            let _ = write!(out, "{}{}", gap.as_str(), last.escape_unicode());
-        } else {
-            out.push_str(gap.as_str());
-        }
         rest = after;
+        match size {
+            0 => {
+                let mut left = after.chars();
+                out.extend(left.next().into_iter().flat_map(char::escape_unicode));
+                rest = left.as_str();
+            }
+            _ if size > GAP => {
+                let _ = write!(out, " ‹{size} spaces› ");
+            }
+            _ if after.is_empty() => out.push_str(&(" ".repeat(size - 1) + "\\u{20}")),
+            _ => out.push_str(&" ".repeat(size)),
+        }
     }
     out + rest
 }
@@ -286,8 +310,9 @@ fn whole(lines: &[&[u8]]) -> Option<String> {
     Some(out)
 }
 
-/// What is different between two texts, as the hunks of a unified diff. `None` if that is too much.
-fn changed(old: &[&[u8]], new: &[&[u8]], until: Instant) -> Option<Shown> {
+/// What is different between two texts, as the hunks of a unified diff. An error says why that is too
+/// much.
+fn changed(old: &[&[u8]], new: &[&[u8]], until: Instant) -> Result<Shown, &'static str> {
     let mut remarks = vec![];
     // Another end on every line would bury what else is different.
     let (was, is) = (ends_in_cr(old), ends_in_cr(new));
@@ -310,6 +335,7 @@ fn changed(old: &[&[u8]], new: &[&[u8]], until: Instant) -> Option<Shown> {
         new.iter().map(bare).collect(),
     );
     let ops = similar::capture_diff_slices_deadline(Algorithm::Myers, &old, &new, Some(until));
+    let late = Instant::now() > until;
 
     let mut out = String::new();
     for hunk in similar::group_diff_ops(ops.clone(), 3) {
@@ -335,19 +361,24 @@ fn changed(old: &[&[u8]], new: &[&[u8]], until: Instant) -> Option<Shown> {
                     out.push_str("\\ No newline at end of file\n");
                 }
                 if out.len() > MOST_SHOWN {
-                    return None;
+                    return Err(match line.len() > MOST_SHOWN / 4 {
+                        true => "what changed is in a line too long to show the old one beside it",
+                        false if late => "it took too long to compare",
+                        false => "too much of it changed to show the old beside it",
+                    });
                 }
             }
         }
     }
 
-    let new_lines: Vec<&[u8]> = new.iter().map(Vec::as_slice).collect();
+    let changes = ops.iter().filter(|op| !matches!(op, DiffOp::Equal { .. }));
+    let lines: Vec<&[u8]> = new.iter().map(Vec::as_slice).collect();
+    remarks.extend(look_closely(
+        &lines,
+        changes.clone().flat_map(DiffOp::new_range),
+    ));
     let (mut alike, mut first) = (0, 0);
-    for op in ops {
-        if let DiffOp::Equal { .. } = op {
-            continue;
-        }
-        remarks.extend(look_closely(&new_lines, op.new_range()));
+    for op in changes {
         // Only the first lines of a large change, which is not taken for a small one.
         const MOST: usize = 64;
         let seen = |lines: &[Vec<u8>]| -> Vec<Vec<char>> {
@@ -368,15 +399,24 @@ fn changed(old: &[&[u8]], new: &[&[u8]], until: Instant) -> Option<Shown> {
             }
         }
     }
+    // First, as it matters most, and the last ones are only counted.
     match alike {
         0 => {}
-        1 => remarks.push(format!("line {first} looks the same as before and is not")),
-        more => remarks.push(format!(
-            "{more} lines look the same as before and are not, the first is line {first}"
-        )),
+        1 => remarks.insert(
+            0,
+            format!("line {first} looks the same as before and is not"),
+        ),
+        more => remarks.insert(
+            0,
+            format!("{more} lines look the same as before and are not, the first is line {first}"),
+        ),
     }
     let edit = Edit::Changed(out);
-    Some(Shown { edit, remarks })
+    Ok(Shown {
+        edit,
+        remarks,
+        late,
+    })
 }
 
 /// Whether every line ends in CR LF, or every line in LF alone. `None` if both are there or none.
@@ -419,35 +459,43 @@ fn new_part(was: &[char], is: &[char]) -> Option<(usize, String)> {
     Some((new.len(), part))
 }
 
-/// What among `new`, the new ones of `lines`, is easily missed by who reads it.
-fn look_closely(lines: &[&[u8]], new: std::ops::Range<usize>) -> Vec<String> {
-    let mut remarks = vec![];
-    let (mut empty, mut longest, mut mixed) = (0, (0, 0), None);
+/// What some programs take for the end of a line, and an interface does not draw as one.
+const ENDS: [char; 6] = ['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
+
+/// What is easily missed among those of `lines` that are new, by their numbers. Each thing is said
+/// once, where it is first, and what can do the most harm before the rest.
+fn look_closely(lines: &[&[u8]], new: impl Iterator<Item = usize>) -> Vec<String> {
+    let (mut ends, mut mixed, mut gap, mut longest) = (None, None, None, (0, 0));
+    let (mut empty, mut next) = (0, 0);
     for at in new {
-        let line = lines[at];
-        let text = String::from_utf8_lossy(line);
+        // Lines that stayed between two changes are no part of a gap.
+        empty = if at == next { empty } else { 0 };
+        next = at + 1;
+        let text = String::from_utf8_lossy(lines[at]);
         if text.chars().all(is_blank) {
             empty += 1;
             continue;
         }
-        mixed = mixed.or_else(|| mixes(&text).then_some(at + 1));
-        if empty > GAP {
-            remarks.push(format!(
-                "more follows on line {}, after {empty} empty ones",
-                at + 1
-            ));
-        }
+        ends = ends.or_else(|| {
+            let text = text.trim_end_matches(['\r', '\n']);
+            let end = text.chars().find(|c| ENDS.contains(c))?;
+            let end = end.escape_unicode();
+            Some(format!(
+                "line {next} has {end}, where some programs begin a new line"
+            ))
+        });
+        mixed = mixed.or_else(|| {
+            let told = || format!("a word on line {next} has letters of two alphabets");
+            mixes(&text).then(told)
+        });
+        let told = || format!("more follows on line {next}, after {empty} empty ones");
+        gap = gap.or_else(|| (empty > GAP).then(told));
         empty = 0;
-        longest = longest.max((written(line).chars().count(), at + 1));
+        longest = longest.max((written(lines[at]).chars().count(), next));
     }
     let (size, at) = longest;
-    if size > VERY_LONG {
-        remarks.push(format!("line {at} has {size} characters"));
-    }
-    if let Some(at) = mixed {
-        remarks.push(format!("a word on line {at} has letters of two alphabets"));
-    }
-    remarks
+    let long = (size > VERY_LONG).then(|| format!("line {at} has {size} characters"));
+    [ends, mixed, gap, long].into_iter().flatten().collect()
 }
 
 /// Whether a word of `line` has letters of ours beside some of those that can look the same: Greek,
@@ -540,17 +588,19 @@ impl Proposal {
 
         // Comparing comes first: what counts is how much there is to read, not how long a file is.
         let until = Instant::now() + PATIENCE;
-        let mut all: Vec<_> = rows
-            .iter()
-            .filter(|row| row.has_more())
-            .map(|row| (row, row.shown(until)))
-            .collect();
+        let mut all: Vec<_> = rows.iter().filter(|row| row.has_more()).collect();
+        all.sort_by_key(|row| {
+            let files = [row.was, row.is].into_iter().flatten();
+            files.map(|file| file.bytes.len()).sum::<usize>()
+        });
+        let all = all.into_iter().map(|row| (row, row.shown(until)));
+        let mut all: Vec<_> = all.collect();
         all.sort_by_key(|(row, shown)| {
             let size = shown.as_ref().map_or(usize::MAX, |own| length(&own.edit));
             (row.rank(), size, row.path)
         });
         let (mut changes, mut unshown, mut remarks) = (vec![], vec![], vec![]);
-        let mut left = MOST_TOGETHER;
+        let (mut left, mut late) = (MOST_TOGETHER, 0);
         for (row, shown) in all {
             let shown = shown.and_then(|own| match length(&own.edit) {
                 _ if changes.len() == MOST_FILES => Err(Unshown::TooMany),
@@ -566,6 +616,7 @@ impl Proposal {
             }
             match shown {
                 Ok(own) => {
+                    late += usize::from(own.late);
                     // One file does not crowd out what there is to say of the others.
                     let told = cut(own.remarks, MOST_REMARKS).into_iter();
                     remarks.extend(told.map(|remark| format!("{}: {remark}", row.path)));
@@ -581,6 +632,11 @@ impl Proposal {
                 Err(_) if row.is.is_none() => {}
                 Err(why) => unshown.push(format!("{}: {}", row.text(), why.why())),
             }
+        }
+
+        if late > 0 {
+            let all = "took too long to compare, so lines that stayed the same may read as changed";
+            remarks.insert(0, format!("{late} of the files {all}"));
         }
 
         let mut facts = self.allowed(unshown.len());

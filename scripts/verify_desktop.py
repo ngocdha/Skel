@@ -203,9 +203,12 @@ class Person:
         """Reads the question to its end and says yes to it, by keys."""
         self.there("ask-card")
         self.until(lambda: self.shown(text="read to its end") or self.shown(text="or a number"), "a card")
-        while not self.shown(text="or a number"):
+
+        def read():
             self.keys("PageDown")
-            time.sleep(0.1)
+            return self.shown(text="or a number")
+
+        self.until(read, "the end of the question")
         self.keys("1")
 
     def until(self, test, what, timeout=20):
@@ -470,6 +473,57 @@ def stuck_panel(p):
     require(not alive(script), "the script outlived the window")
 
 
+def panel_waits(p):
+    """A question about a panel that nobody answers hides nothing of the turn beside it."""
+    about = "Load the panel usage?"
+
+    def says(word):
+        """What the turn is at, in the view's words. It keeps the ones before out of sight."""
+        p.until(lambda: any(own.get("text") == word for own in p.shown(key="working")), word)
+
+    p.add_panel("usage")
+    p.server.script = [
+        run(WAIT.format("first"), "call_1"),
+        run("echo x > one.txt", "call_2", **ESCALATED),
+        run(WAIT.format("second"), "call_3"),
+        "Never said.",
+    ]
+    p.open()
+    p.start()
+    p.sees(about)
+    # A turn works beside it, and says so.
+    p.say("do it")
+    pid = p.pid_in("first")
+    p.sees("ticking")
+    require(p.shown(text=about), "the question went away")
+    says("Working")
+    p.picture("panel-waits")
+    # What the turn asks takes the place of that question, which comes back after the answer.
+    os.kill(pid, signal.SIGKILL)
+    p.sees("Run this command?")
+    p.sees("1 more after this")
+    require(not p.shown(text=about), "both questions at once")
+    says("Waiting for approval")
+    p.picture("panel-waits-behind")
+    # The card has the keys, as nobody writes.
+    p.asked()
+    p.keys("1")
+    pid = p.pid_in("second")
+    require(p.made("one.txt"), "what was allowed")
+    p.sees(about)
+    says("Working")
+    # Escape in the message box stops the turn, and says no to nothing.
+    p.tap("prompt")
+    p.keys("Escape")
+    p.until(lambda: not alive(pid), "the command to stop")
+    p.gone(text="Working")
+    require(p.shown(text=about), "Escape said no to the panel")
+    p.tap("ask-card")
+    p.allow_panel()
+    p.there("panel-usage")
+    p.quits(lambda: p.keys("cmd+q"))
+
+
 def early_keys(p):
     """What is pressed as a question comes up is not meant for it."""
     p.server.script = [run("echo x > never.txt", "call_1", **ESCALATED), "Fine."]
@@ -552,16 +606,31 @@ def lost(p):
     p.there("over-resume")
     require(not p.shown(key="ask-card"), "a question that nobody hears the answer to")
     p.pictures("lost")
-    # What came of the command is not known, so Skel does not go on from there, and says so.
+    # What came of the command is not known, so the person is asked before the model hears a word.
+    asked = len(p.server.requests)
     p.tap("over-resume")
-    p.sees("cannot tell what came of that")
-    p.picture("not-resumed")
+    p.asked()
+    p.sees("This session ended while a command ran. Go on?")
+    p.picture("cut-off")
     p.server.script = ["Back."]
+    p.say("go on")
+    require(len(p.server.requests) == asked, "the model was asked before the person")
+    p.tap("answer-1")
+    p.sees("Back.")
+    require("outcome unknown: " in json.dumps(p.server.requests[-1]), "the model was not told")
+    # A session whose file is gone cannot go on, and the page that says so leads to a new one.
+    p.gone(text="Working")
+    p.until(lambda: len(p.engines()) == 1, "one engine")
+    os.kill(p.engines()[0], signal.SIGKILL)
+    p.there("over-resume")
+    for own in (Path(p.env["SKEL_HOME"]) / "sessions").rglob("*.jsonl"):
+        own.unlink()
+    p.tap("over-resume")
+    p.there("failed-back")
+    p.picture("not-resumed")
     p.tap("failed-back")
     p.start()
     p.there("prompt")
-    p.say("go on")
-    p.sees("Back.")
     p.server.script = [run(WAIT.format("orphan"), "call_2")]
     p.say("wait")
     pid = p.pid_in("orphan")
@@ -1104,6 +1173,7 @@ CASES = {
     "approvals": approvals,
     "panels": panels,
     "stuck_panel": stuck_panel,
+    "panel_waits": panel_waits,
     "early_keys": early_keys,
     "interrupt": interrupt,
     "background": background,

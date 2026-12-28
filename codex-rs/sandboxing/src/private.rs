@@ -35,9 +35,26 @@ pub fn keep_private(source: impl Fn() -> Vec<PathBuf> + Send + Sync + 'static) {
     let _ = SOURCE.set(Box::new(source));
 }
 
-/// What [`keep_private`] named, as it is now.
+/// What [`keep_private`] named, as it is now, by every name that a mount gives it.
 pub fn private_paths() -> Vec<PathBuf> {
-    SOURCE.get().map(|source| source()).unwrap_or_default()
+    let mut paths = SOURCE.get().map(|source| source()).unwrap_or_default();
+    let real = paths.iter().filter_map(|path| path.canonicalize().ok());
+    let others = other_names(real);
+    paths.extend(others);
+    paths
+}
+
+/// The names that these have besides `paths`, by a second mount of what they are in. None of `paths`
+/// leads through a link.
+#[cfg(target_os = "linux")]
+fn other_names(paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mounts = crate::mounts::Mounts::now();
+    paths.flat_map(|path| mounts.others(&path)).collect()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn other_names(_paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+    vec![]
 }
 
 /// Name the folders of this process that commands may read and never write. A link to one is
@@ -183,9 +200,16 @@ pub fn hold_read_only(
     if !policy.entries.iter().any(|rule| rule.access.can_write()) {
         return Ok(());
     }
+    // By their other names too, and those of a link on the way.
+    let real = folders.iter().filter_map(|own| own.canonicalize().ok());
+    let mut others = other_names(real.chain(folders.iter().flat_map(|own| links(own))));
+    // WSL shows the whole disk a second time here. The sandbox covers all of that, and takes no rule
+    // for a part of it.
+    others.retain(|own| !own.starts_with("/mnt/wslg/distro"));
     // One that is not there has nothing to keep.
     let folders: Vec<(&PathBuf, PathBuf)> = folders
         .iter()
+        .chain(&others)
         .filter_map(|folder| Some((folder, folder.canonicalize().ok()?)))
         .collect();
     let mut rules = Rules::default();

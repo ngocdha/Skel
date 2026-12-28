@@ -483,6 +483,35 @@ fn a_long_request_can_be_read_and_allowed_by_key() {
 }
 
 #[test]
+fn the_hint_names_only_keys_that_work_from_where_they_are() {
+    let mut w = Window::live();
+    let command: Vec<_> = (0..200).map(|at| format!("echo {at}")).collect();
+    w.happens(ask(1, &command.join("\n"), &[]));
+    w.is_shown(1);
+    w.waits(1.0);
+    let hint = |w: &Window| {
+        let all = w.rt.elements();
+        let own = all
+            .iter()
+            .find(|own| own.key.as_deref() == Some("ask-hint"));
+        own.and_then(|own| own.text.clone()).unwrap()
+    };
+    assert!(hint(&w).contains("page down"), "{}", hint(&w));
+    w.rt.update(|app, tx| app.write(tx));
+    w.waits(0.5);
+    assert!(hint(&w).contains("tab to this card"), "{}", hint(&w));
+    // While a turn runs beside a question about an extension, Escape is no answer from there.
+    let mut w = Window::live();
+    w.happens(panels::loads());
+    w.is_shown(u64::MAX);
+    w.waits(1.0);
+    assert!(hint(&w).contains("esc says no"), "{}", hint(&w));
+    w.rt.update(|app, tx| app.write(tx));
+    w.waits(0.5);
+    assert!(!hint(&w).contains("esc"), "{}", hint(&w));
+}
+
+#[test]
 fn a_question_that_something_lies_over_takes_no_answer() {
     let open: [fn(&mut App, &mut Tx); 3] = [App::toggle_changes, App::toggle_side, |app, _| {
         app.dialog = Some(Dialog::Link("https://example.com".into()))

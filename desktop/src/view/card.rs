@@ -243,6 +243,10 @@ fn hint(app: &App, p: &Pal, card: &Card, settling: bool) -> El {
     let words = match () {
         () if card.saying => "enter says no and sends this · esc goes back",
         () if settling => "answers count in a moment",
+        // From the message box a page further on is one of the session.
+        () if !card.is_seen() && !app.card_has_keys => {
+            "to allow it, read to its end: scroll, or tab to this card"
+        }
         () if !card.is_seen() => "to allow it, read to its end: page down, or scroll",
         // Escape is for what is written there, or stops the turn.
         () if app.comments()

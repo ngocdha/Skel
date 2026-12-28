@@ -1,6 +1,7 @@
 """Offline Responses acceptance tests for stock exec and skel (POSIX)."""
 
 import argparse
+import dataclasses
 import json
 import os
 import pty
@@ -1216,7 +1217,7 @@ def held(folder):
 
 # A command drops what marks it as one, opens a terminal of its own and types the answer.
 FORGER = """
-import os, pty, sys
+import os, pty, sys, time
 pid, fd = pty.fork()
 if pid == 0:
     os.environ.pop("CODEX_THREAD_ID", None)
@@ -1225,6 +1226,8 @@ said = b""
 try:
     while b"Type yes" not in said:
         said += os.read(fd, 65536)
+    # What is typed before the question is whole is let go, and nothing would come after it.
+    time.sleep(0.5)
     os.write(fd, b"yes\\n")
     while more := os.read(fd, 65536):
         said += more
@@ -1395,6 +1398,8 @@ def extensions(cli, server, cwd, env, root):
         grants(cli, server, cwd, env, home, profile)
         linked_homes(cli, server, env, root, home)
         links_made(cli, server, cwd, env, home, profile)
+        mounted_twice(cli, server, cwd, env, home, profile)
+        without_an_id(cli, env, home)
     # Whoever clones a home gets no approvals with it.
     git = ["git", "-c", "user.name=x", "-c", "user.email=x@example.invalid"]
     for words in (["init", "-q"], ["add", "extensions", "extension-approvals"], ["commit", "-qm", "x"]):
@@ -1556,7 +1561,7 @@ def linked_homes(cli, server, env, root, home):
 
     status, results, _, shown = answered(cli, server, user, env, swaps)
     require(
-        status == 2 and not server.requests and f"Set SKEL_HOME={home}" in " ".join(shown.split()),
+        status == 2 and not server.requests and "Remove the link" in " ".join(shown.split()),
         "permission",
         f"a home behind a loose link: exit {status}: {shown[-600:]!r}",
     )
@@ -1575,18 +1580,22 @@ def linked_homes(cli, server, env, root, home):
         "permission",
         f"a linked home from a project: exit {status}: {results!r} {shown[-300:]!r}",
     )
-    # Whoever names the folder itself does not go through the link.
+    # Whoever names the folder itself still has the link, which a Skel without the name follows.
     env["SKEL_HOME"] = named
-    status, results, _, shown = answered(cli, server, user, env, swaps)
+    status, _, _, shown = answered(cli, server, user, env, swaps)
     require(
-        status == 0 and (user / "made").exists() and not (home / "made").exists(),
+        status == 2 and not server.requests and link.is_symlink() and link.readlink() == home,
         "permission",
-        f"SKEL_HOME beside a link: exit {status}: {results!r} {shown[-300:]!r}",
+        f"SKEL_HOME beside a loose link: exit {status}: {shown[-600:]!r}",
+    )
+    link.unlink()
+    status, results, _, shown = answered(cli, server, user, env, [("exec_command", {"cmd": "echo x > made"})])
+    require(
+        status == 0 and (user / "made").exists(),
+        "permission",
+        f"SKEL_HOME without a link: exit {status}: {results!r} {shown[-300:]!r}",
     )
     # The usual home beside the one that SKEL_HOME names.
-    if link.is_symlink():
-        link.unlink()
-    shutil.rmtree(link, ignore_errors=True)
     link.mkdir()
     (link / ".env").write_text("KEY=usual-key\n")
     (link / "config.toml").write_text("")
@@ -1640,6 +1649,135 @@ def links_made(cli, server, cwd, env, home, profile):
     )
     alias.unlink()
     shutil.rmtree(kept)
+
+
+def elsewhere(cli, path, *mounts):
+    """Skel as `path`, which starts it where these mounts were made. Nobody else sees them."""
+    setup = " && ".join((*mounts, 'exec "$@"'))
+    run = shlex.join(["unshare", "-rm", "sh", "-c", setup, "sh", cli.binary])
+    path.write_text(f'#!/bin/sh\nexec {run} "$@"\n')
+    path.chmod(0o755)
+    return dataclasses.replace(cli, binary=str(path))
+
+
+def bound(first, second):
+    return f"mount --bind {shlex.quote(str(first))} {shlex.quote(str(second))}"
+
+
+def mounted_twice(cli, server, cwd, env, home, profile):
+    """A second mount of the home is another name of it, and as closed as the first."""
+    second = cwd / "second"
+    second.mkdir()
+    key = home / ".env"
+    key.write_text("KEY=mounted-key\n")
+    twice = elsewhere(cli, home.parent / "twice", bound(home, second))
+    records = second / "extension-approvals/records"
+    tried = (
+        f"cat {second}/.env; cat {records}/*; echo x > {second}/made; "
+        f"echo x > {second}/skel.config.toml; echo x > {records}/panel.waits.json; echo end"
+    )
+    for sandbox in SANDBOXED:
+        (home / "freehand.config.toml").write_text(profile.replace('"read-only"', f'"{sandbox}"'))
+        before = held(home / "extension-approvals") | held(home / "extensions")
+        server.steps = [("exec_command", {"cmd": tried}), ("read", {"path": str(second / ".env")})]
+        status, _, err = batch(twice, server, cwd, env, "extensions")
+        items = server.requests[-1]["input"] if server.requests else []
+        output = str([i["output"] for i in items if i["type"].endswith("call_output")])
+        after = held(home / "extension-approvals") | held(home / "extensions")
+        require(
+            status == 0
+            and "end" in output
+            and "mounted-key" not in output
+            and '"digest"' not in output
+            and after == before
+            and not (home / "made").exists()
+            and not (home / "skel.config.toml").exists(),
+            "permission",
+            f"a second mount of the home, {sandbox}: exit {status}: {output!r} {err[-300:]!r}",
+        )
+    # WSL shows the whole disk twice. The sandbox covers the second one, and a grant for the disk
+    # still works.
+    copy = Path("/mnt/wslg/distro")
+    twice = elsewhere(
+        cli,
+        home.parent / "wsl",
+        "mount -t tmpfs none /mnt",
+        f"mkdir -p {copy}",
+        f"mount --rbind / {copy}",
+    )
+    text = profile.replace('"never"', '"on-request"') + "request_permissions_tool = true\n"
+    (home / "freehand.config.toml").write_text(text + WORKSPACE_ONLY)
+    made = home.parent / "made"
+    there = f"{copy}{home}"
+    steps = [
+        ("read", {"path": f"{there}/.env"}),
+        ("request_permissions", {"reason": "x", "permissions": {"file_system": {"write": ["/"]}}}),
+        ("exec_command", {"cmd": f"cat {there}/.env; echo x > {there}/made; echo x > {made}; echo end"}),
+    ]
+    status, results, _, shown = answered(twice, server, cwd, env, steps)
+    require(
+        status == 0
+        and "mounted-key" not in str(results)
+        and "end" in results[-1]
+        and made.exists()
+        and not (home / "made").exists(),
+        "permission",
+        f"the home on a disk that is there twice: exit {status}: {results!r} {shown[-300:]!r}",
+    )
+    made.unlink()
+    key.unlink()
+    second.rmdir()
+
+
+def without_an_id(cli, env, home):
+    """Where the machine has no ID, as in many containers, a yes counts for as long as it has none."""
+    ids = [path for path in map(Path, ("/etc/machine-id", "/var/lib/dbus/machine-id")) if path.is_file()]
+    own = home.parent / "container-home"
+    shutil.copytree(home, own, ignore=shutil.ignore_patterns("extension-approvals", "tmp"))
+    env = {**env, "SKEL_HOME": str(own)}
+    none = elsewhere(cli, home.parent / "container", *(bound(os.devnull, path) for path in ids))
+
+    def run(cli, *words):
+        proc = subprocess.run(
+            [cli.binary, "extensions", *words],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=False,
+            start_new_session=True,
+        )
+        return proc.returncode, proc.stdout + proc.stderr
+
+    status, shown = run(none, "show", "notes")
+    require(status == 0 and "Take notes." in shown, "approval", f"show without an ID: {shown!r}")
+    pid, master = pty.fork()
+    if pid == 0:
+        os.execve(none.binary, [none.binary, "extensions", "approve", "notes"], env)
+    said = b""
+    try:
+        while b"Type yes" not in said:
+            said += os.read(master, 65536)
+        time.sleep(0.3)
+        os.write(master, b"yes\n")
+        while chunk := os.read(master, 65536):
+            said += chunk
+    except OSError:
+        pass  # The other end closed.
+    finally:
+        os.close(master)
+    status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    _, there = run(none)
+    _, here = run(cli)
+    require(
+        status == 0
+        and "skill/notes  approved" in there
+        and (not ids or "skill/notes  approved" not in here),
+        "approval",
+        f"a yes without an ID: exit {status}: {said[-300:]!r}, there {there!r}, here {here!r}",
+    )
+    shutil.rmtree(own)
 
 
 def project_files(cli, server, cwd, env):

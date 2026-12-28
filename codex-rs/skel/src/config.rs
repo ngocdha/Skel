@@ -367,16 +367,14 @@ fn create_home(home: &Path, stock: &Path) -> anyhow::Result<PathBuf> {
 }
 
 /// The folders that a Skel of this person takes for its home: `home` itself, the name for it that was
-/// `given`, and the usual one, which a Skel without `SKEL_HOME` takes.
+/// `given`, and the usual one. That counts whatever `SKEL_HOME` says, also as a link to the same
+/// folder: a Skel that is started without the variable goes there.
 fn homes(home: &Path, given: PathBuf, user: &Path) -> Vec<PathBuf> {
-    let usual = user.join(".skel");
     let mut homes = vec![home.to_path_buf()];
-    if given != home {
-        homes.push(given);
-    }
-    // Who names the folder itself no longer goes through a usual link to it.
-    if !homes.contains(&usual) && usual.canonicalize().ok().as_deref() != Some(home) {
-        homes.push(usual);
+    for own in [given, user.join(".skel")] {
+        if !homes.contains(&own) {
+            homes.push(own);
+        }
     }
     homes
 }
@@ -2087,12 +2085,11 @@ fn protect_home(
         let homes = [own_home.to_path_buf()];
         let cwd = config.cwd.as_path();
         codex_sandboxing::hold_read_only(&mut held, cwd, &homes).map_err(|link| {
-            let folder = link.folder.display();
-            let named = match link.folder == home.as_path() {
-                true => format!("Set SKEL_HOME={folder}"),
-                false => format!("Put {folder} itself there"),
-            };
-            anyhow::anyhow!("{link}. {named}, or work in a folder further down, as a project's")
+            anyhow::anyhow!(
+                "{link}. Remove the link and set SKEL_HOME={}, or work in a folder further down, as \
+                 a project's",
+                link.folder.display()
+            )
         })?;
         // A folder above the home got a rule beside it. One in the home had to give way.
         ensure!(
@@ -3082,9 +3079,10 @@ base_url = "http://127.0.0.1:9999/v1"
         assert_eq!(homes(&home), [home.clone(), usual.clone()]);
         std::fs::remove_dir(&usual)?;
         symlink(&home, &usual)?;
-        // The link counts for who goes through it, and not for who names the folder itself.
+        // A link to the same folder counts for who names that folder too.
         assert_eq!(homes(&usual), [home.clone(), usual.clone()]);
-        assert_eq!(homes(&home), [home]);
+        assert_eq!(homes(&home), [home.clone(), usual]);
+        assert_eq!(homes(&user.join("other")).len(), 3);
         Ok(())
     }
 
@@ -3135,7 +3133,7 @@ base_url = "http://127.0.0.1:9999/v1"
         let mut config = load(&user, "").await?;
         let error = super::protect_home(&mut config, &home, &homes).expect_err("a loose link");
         let error = error.to_string();
-        let named = format!("Set SKEL_HOME={}", home.display());
+        let named = format!("Remove the link and set SKEL_HOME={}", home.display());
         assert!(error.contains(&named), "{error}");
         super::protect_home(&mut config, &home, &homes[..1])?;
         Ok(())

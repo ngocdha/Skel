@@ -48,8 +48,11 @@ before 20 December 2026 no longer match their recorded route.
 **It stays read-only whatever you grant.** If you let a command write in `~` or on the whole
 disk, the home in it is left out, and so is the usual `~/.skel` beside another `SKEL_HOME`. A
 request for the home itself, or for the keys and logins below, is refused before you are asked.
-If `~/.skel` is a link, a command that may write in `~` could put another one in its place. So
-such a session does not start, and says what to do. In a project's folder nothing changes.
+On Linux this holds under every name that a second mount gives them, but for the
+[few that Skel does not find](extensions.md#what-it-does-not-protect-against).
+If `~/.skel` is a link, even one to the folder that `SKEL_HOME` names, a command that may write in
+`~` could put another one in its place. So such a session does not start, and says what to do. In a
+project's folder nothing changes.
 
 For DeepSeek, see [Use DeepSeek](routes.md#use-deepseek). To use a running local Responses server
 with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.
