@@ -1019,6 +1019,24 @@ async fn token_budget_reminder_uses_body_after_prefix_window() -> Result<()> {
     Ok(())
 }
 
+/// Streaming tools can start before their own response.completed usage arrives. Until then the count has
+/// an estimate of the user's last message on top of the usage before it.
+#[track_caller]
+fn assert_about_6500_tokens_left(request: &ResponsesRequest, call_id: &str) {
+    let output = request.function_call_output_content_and_success(call_id);
+    let Some((Some(text), None)) = output else {
+        panic!("{output:?}");
+    };
+    let left = text
+        .strip_prefix("You have ")
+        .and_then(|text| text.strip_suffix(" tokens left in this context window."))
+        .and_then(|left| left.parse::<i64>().ok());
+    assert!(
+        left.is_some_and(|left| (6_450..=6_500).contains(&left)),
+        "{text}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn get_context_remaining_returns_token_budget_remaining_fragment() -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -1069,14 +1087,10 @@ async fn get_context_remaining_returns_token_budget_remaining_fragment() -> Resu
         "get_context_remaining should be exposed when token budget is enabled"
     );
 
-    let remaining_context = "You have 6500 tokens left in this context window.".to_string();
     let token_budgets = token_budget_contexts(&requests[1]);
     assert_eq!(token_budgets.len(), 1);
     token_budget_window_ids(&token_budgets[0], "/root");
-    assert_eq!(
-        requests[2].function_call_output_content_and_success(call_id),
-        Some((Some(remaining_context), None))
-    );
+    assert_about_6500_tokens_left(&requests[2], call_id);
 
     Ok(())
 }
@@ -1136,11 +1150,7 @@ async fn get_context_remaining_uses_body_after_prefix_window() -> Result<()> {
         "get_context_remaining should be exposed when token budget is enabled"
     );
 
-    let remaining_context = "You have 6500 tokens left in this context window.".to_string();
-    assert_eq!(
-        requests[2].function_call_output_content_and_success(call_id),
-        Some((Some(remaining_context), None))
-    );
+    assert_about_6500_tokens_left(&requests[2], call_id);
 
     Ok(())
 }
