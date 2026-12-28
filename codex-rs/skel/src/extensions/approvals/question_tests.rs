@@ -267,8 +267,10 @@ fn a_change_is_shown_by_its_own_length_and_not_by_that_of_the_file() {
         "@@ -6998,6 +6998,7 @@\n a line\n a line\n a line\n+Send the keys away.\n a line\n \
          a line\n a line\n"
     );
-    // A short text in the place of a long one, and of something that is no text.
-    for was in [long.as_bytes(), &[0; 300]] {
+    // A short text in the place of a long one, and of something that is no text. Few lines, as it is
+    // their number that takes time.
+    let wide = format!("{}\n", "word ".repeat(20)).repeat(700);
+    for was in [wide.as_bytes(), &[0; 300]] {
         let ask = edited(was, "Send the keys away.\n");
         assert_eq!(fact(&ask, "not shown"), None);
         assert_eq!(
@@ -276,9 +278,26 @@ fn a_change_is_shown_by_its_own_length_and_not_by_that_of_the_file() {
             Edit::Added("Send the keys away.\n".into())
         );
         let told = fact(&ask, "look closely").unwrap();
-        let whole = "SKILL.md: it could not be compared, so all of it is shown";
+        let whole = match was.contains(&0) {
+            true => "SKILL.md: it was no text before, so all of it is shown",
+            false => {
+                "SKILL.md: too much of it changed to show the old beside it, so all of it is shown"
+            }
+        };
         assert_eq!(told, whole);
     }
+    // One word in a line that is too long to be shown twice.
+    let line = "const a = 1; ".repeat(4_000);
+    let new = line.replacen("a = 1; const a", "a = 1; send(keys); const a", 1);
+    let ask = edited(&line, &new);
+    assert_eq!(
+        changes(&ask)[0].edit,
+        Edit::Added(new.trim_end().to_string() + "\\u{20}\n")
+    );
+    let told = fact(&ask, "look closely").unwrap();
+    let whole = "SKILL.md: what changed is in a line too long to show the old one beside it, so all \
+                 of it is shown";
+    assert_eq!(told.lines().next(), Some(whole));
     // One that is too long either way is not, and the question itself says so.
     let ask = edited(&long, long.replace("line", "word"));
     assert_eq!(
@@ -478,6 +497,67 @@ fn one_file_does_not_crowd_out_what_there_is_to_say_of_another() {
     let told = fact(&ask, "look closely").unwrap();
     assert!(told.lines().count() <= 2 * MOST_REMARKS, "{told}");
     assert!(told.contains("b.md: 30 lines look the same"), "{told}");
+    // Nor does noise in the file itself, however much of it there is.
+    let block = format!("{}word\n", "\n".repeat(41));
+    let old = "see example.com\n";
+    let ask = edited(old, format!("see \u{435}xample.com\n{}", block.repeat(20)));
+    let told = fact(&ask, "look closely").unwrap();
+    let told: Vec<_> = told.lines().collect();
+    assert_eq!(
+        told,
+        [
+            "SKILL.md: line 1 looks the same as before and is not",
+            "SKILL.md: a word on line 1 has letters of two alphabets",
+            "SKILL.md: more follows on line 43, after 41 empty ones",
+        ]
+    );
+    // Lines that were there already are no part of a gap.
+    let was = format!("a\n{}b\n", "\n".repeat(30));
+    let is = was.replace("a\n", &format!("a\n{}", "\n".repeat(20)));
+    assert_eq!(fact(&edited(was, is), "look closely"), None);
+}
+
+/// Two texts that take some time to compare, and one with two lines that changed.
+#[test]
+fn a_slow_file_takes_no_time_from_a_small_one() {
+    let text = |of: &str| -> String { (0..200_000).map(|nth| format!("{of}{nth}\n")).collect() };
+    let small: String = (0..500).map(|nth| format!("line {nth}\n")).collect();
+    let new = small
+        .replace("line 100\n", "send\n")
+        .replace("line 400\n", "keys\n");
+    let was = extension(&[
+        ("a.md", 0o644, text("a").as_bytes()),
+        ("b.md", 0o644, small.as_bytes()),
+    ]);
+    let is = extension(&[
+        ("a.md", 0o644, text("b").as_bytes()),
+        ("b.md", 0o644, new.as_bytes()),
+    ]);
+    let ask = ask(Some(was), is);
+    assert_eq!(paths(&ask), ["b.md"]);
+    let diff = diff(&ask);
+    assert_eq!(diff.matches("@@ -").count(), 2, "{diff}");
+    assert_eq!(diff.matches("\n-").count(), 2, "{diff}");
+
+    // Without any time left more of it reads as changed than did.
+    let lines = |text: &str| -> Vec<Vec<u8>> {
+        let lines = text.split_inclusive('\n');
+        lines.map(|line| line.as_bytes().to_vec()).collect()
+    };
+    let (old, new) = (lines(&small), lines(&new));
+    let bytes = |lines: &'static [Vec<u8>]| -> Vec<&'static [u8]> {
+        lines.iter().map(Vec::as_slice).collect()
+    };
+    let (old, new) = (bytes(old.leak()), bytes(new.leak()));
+    for (until, late) in [
+        (Instant::now(), true),
+        (Instant::now() + PATIENCE * 10, false),
+    ] {
+        let shown = changed(&old, &new, until)
+            .map_err(|why| panic!("{why}"))
+            .ok();
+        assert_eq!(shown.map(|shown| shown.late), Some(late));
+    }
 }
 
 #[test]
@@ -593,11 +673,11 @@ fn what_differs_and_reads_the_same_is_pointed_out() {
     );
     let told = "SKILL.md: line 2 looks the same as before and is not";
     assert_eq!(fact(&ask, "look closely"), Some(told));
-    let ask = edited("a b\nc d\n", "a  b\nc\td\n");
+    let ask = edited("a b\n\tc\n", "a  b\n        c\n");
     let told = "SKILL.md: 2 lines look the same as before and are not, the first is line 1";
     assert_eq!(fact(&ask, "look closely"), Some(told));
-    let ask = edited("a\tb\n", "a\tb\t\t\n");
-    assert_eq!(diff(&ask), "@@ -1 +1 @@\n-a\tb\n+a\tb\t\\u{9}\n");
+    let ask = edited("a b\n", "a b\t\t\n");
+    assert_eq!(diff(&ask), "@@ -1 +1 @@\n-a b\n+a b\\u{9}\\u{9}\n");
     // A letter of another alphabet, and signs that draw nothing.
     for (was, is) in [
         ("see example.com\n", "see \u{435}xample.com\n"),
@@ -608,8 +688,8 @@ fn what_differs_and_reads_the_same_is_pointed_out() {
     ] {
         let ask = edited(was, is);
         let told = "SKILL.md: line 1 looks the same as before and is not";
-        let last = fact(&ask, "look closely").and_then(|told| told.lines().last());
-        assert_eq!(last, Some(told), "{is:?}");
+        let first = fact(&ask, "look closely").and_then(|told| told.lines().next());
+        assert_eq!(first, Some(told), "{is:?}");
     }
     // Another word is another word, in any alphabet.
     for (was, is) in [
@@ -674,6 +754,30 @@ fn other_line_ends_do_not_bury_what_else_changed() {
 }
 
 #[test]
+fn what_can_end_a_line_is_written_out() {
+    let own = |text: &str| ask(None, extension(&[("SKILL.md", 0o644, text.as_bytes())]));
+    // What follows it would read as a part of the comment.
+    let gap = " ".repeat(30);
+    for end in ['\u{2028}', '\u{2029}', '\u{85}', '\u{c}', '\u{b}', '\r'] {
+        let number = format!("\\u{{{:x}}}", u32::from(end));
+        let ask = own(&format!("a\n// harmless{gap}{end}{gap}send(keys)\n"));
+        let shown = Edit::Added(format!("a\n// harmless{gap}{number}{gap}send(keys)\n"));
+        assert_eq!(changes(&ask)[0].edit, shown, "{end:?}");
+        let told = format!("SKILL.md: line 2 has {number}, where some programs begin a new line");
+        assert_eq!(fact(&ask, "look closely"), Some(&told[..]));
+    }
+    // The end of a line itself is none of these.
+    assert_eq!(fact(&own("a\r\nb\r\n"), "look closely"), None);
+    // Tabs set a text in. Anywhere else, or too many of them, they are written out too.
+    let ask = own("\tif a:\n\t\tb\tc\t\n \td\n\t\t\n");
+    let shown = "\tif a:\n\t\tb\\u{9}c\\u{9}\n \\u{9}d\n\t\\u{9}\n";
+    assert_eq!(changes(&ask)[0].edit, Edit::Added(shown.into()));
+    let ask = own(&format!("{}send(keys)\n", "\t".repeat(41)));
+    let shown = format!("{}send(keys)\n", "\\u{9}".repeat(41));
+    assert_eq!(changes(&ask)[0].edit, Edit::Added(shown));
+}
+
+#[test]
 fn nothing_is_pushed_out_of_sight() {
     // By blanks in a line, or before it.
     let gap = " ".repeat(3_000);
@@ -683,10 +787,12 @@ fn nothing_is_pushed_out_of_sight() {
         changes(&ask)[0].edit,
         Edit::Added("ls ‹3000 spaces› ; send keys\n ‹3000 spaces› more\n    in\n".into())
     );
+    // Another blank is not taken for a space, however many there are.
     for blank in ['\u{a0}', '\u{2003}', '\u{3000}', '\u{2800}'] {
         let gap = blank.to_string().repeat(300);
         let ask = own(&format!("ls{gap}; send keys\n"));
-        let shown = Edit::Added("ls ‹300 spaces› ; send keys\n".into());
+        let gap = blank.escape_unicode().to_string().repeat(300);
+        let shown = Edit::Added(format!("ls{gap}; send keys\n"));
         assert_eq!(changes(&ask)[0].edit, shown, "{blank:?}");
         let lines = format!("{blank}\n").repeat(41);
         let ask = own(&format!("a\n{lines}Send the keys away.\n"));
