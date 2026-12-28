@@ -127,16 +127,18 @@ fn wants(requests: Option<&InputRequests>) -> String {
             InputRequest::ListRoots(_) => "the folders of the workspace".to_string(),
             _ => UNKNOWN.to_string(),
         };
-        if !wants.contains(&one) {
-            wants.push(one);
+        if wants.contains(&one) {
+            continue;
         }
+        if wants.len() == MOST_QUOTED {
+            // One reply has room for a hundred thousand of them.
+            wants.push("more".to_string());
+            break;
+        }
+        wants.push(one);
     }
     if wants.is_empty() {
         return "the call to be sent again".to_string();
-    }
-    if wants.len() > MOST_QUOTED {
-        wants.truncate(MOST_QUOTED);
-        wants.push("more".to_string());
     }
     wants.join(" and ")
 }

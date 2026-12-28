@@ -1516,13 +1516,15 @@ pub(crate) fn mcp_initialize_request_params(
     .with_protocol_version(ProtocolVersion::V_2025_06_18)
 }
 
-/// What such a host says of itself: its name, and that it offers a server nothing.
+/// What such a host says of itself: its name, and that it offers a server nothing. The version is
+/// for `initialize`, which the newest protocol does not have.
 fn tools_only_request_params() -> InitializeRequestParams {
     let name = codex_login::default_client::originator().value;
     InitializeRequestParams::new(
         ClientCapabilities::default(),
         Implementation::new(name, env!("CARGO_PKG_VERSION")),
     )
+    .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
 }
 
 fn mcp_server_info_from_implementation(
@@ -1867,6 +1869,13 @@ mod tests {
         let error = StartupOutcomeError::from(error);
 
         assert!(error.is_authentication_required());
+    }
+
+    #[test]
+    fn a_host_that_only_calls_tools_offers_a_server_nothing() {
+        let params = serde_json::to_value(tools_only_request_params()).expect("params");
+        assert_eq!(params["capabilities"], serde_json::json!({}));
+        assert_eq!(params["protocolVersion"], "2025-11-25");
     }
 
     #[test]
