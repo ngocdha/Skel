@@ -319,30 +319,14 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
                 ..
             } => {
                 previous_message = item.id().map(ResponseItemId::as_str);
-                let content = content
-                    .iter()
-                    .map(|part| match part {
-                        ContentItem::InputText { text } | ContentItem::OutputText { text, .. } => {
-                            Ok(text.as_str())
-                        }
-                        _ => Err(invalid("only text messages are supported")),
-                    })
-                    .collect::<Result<Vec<_>>>()?
-                    .join("\n");
-                messages.push(match role.as_str() {
-                    "developer" | "system" => ChatMessage::System { content },
-                    "user" => ChatMessage::User { content },
-                    "assistant" => ChatMessage::Assistant {
-                        content: Some(content),
-                        tool_calls: vec![],
-                    },
-                    _ => return Err(invalid("unsupported message role")),
-                });
+                messages.push(chat_message(role, content)?);
             }
             ResponseItem::FunctionCall { .. } | ResponseItem::CustomToolCall { .. } => {
                 let (group, count) = group_start(item)?;
                 let mut calls = Vec::new();
                 let mut results = BTreeMap::new();
+                // What was said, or a stop, between the calls and the results that a resume wrote.
+                let mut held = Vec::new();
                 // Core may persist a result before the next call in the same
                 // batch. Collect by ID, then emit replies in original call order.
                 let mut next = Some(item);
@@ -389,6 +373,16 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
                             };
                             continue;
                         }
+                        ResponseItem::Message {
+                            role,
+                            content,
+                            encrypted_content: None,
+                            ..
+                        } if role != "assistant" && results.len() < calls.len() => {
+                            held.push(chat_message(role, content)?);
+                            next = items.next();
+                            continue;
+                        }
                         _ => return Err(invalid("interrupted or unsupported tool group")),
                     };
                     let expected = format!("fc_chat_{group}_{}_{count}", calls.len());
@@ -433,6 +427,7 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
                     tool_calls: calls,
                 });
                 messages.extend(replies);
+                messages.extend(held);
             }
             // A thought that Claude Code or a Chat server showed. It is the person's
             // to read, and goes to no model. The text before it still belongs to its
@@ -445,6 +440,28 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
         }
     }
     Ok(messages)
+}
+
+fn chat_message(role: &str, content: &[ContentItem]) -> Result<ChatMessage> {
+    let content = content
+        .iter()
+        .map(|part| match part {
+            ContentItem::InputText { text } | ContentItem::OutputText { text, .. } => {
+                Ok(text.as_str())
+            }
+            _ => Err(invalid("only text messages are supported")),
+        })
+        .collect::<Result<Vec<_>>>()?
+        .join("\n");
+    Ok(match role {
+        "developer" | "system" => ChatMessage::System { content },
+        "user" => ChatMessage::User { content },
+        "assistant" => ChatMessage::Assistant {
+            content: Some(content),
+            tool_calls: vec![],
+        },
+        _ => return Err(invalid("unsupported message role")),
+    })
 }
 
 /// Whether an item after answered calls belongs to their step: a reply, or a call that opens none.

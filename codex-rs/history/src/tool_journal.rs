@@ -1,10 +1,12 @@
 //! Direct tool groups. The enclosing session supplies the thread key. Each step
 //! has one ordered run of intents followed by the same number of results.
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::protocol::EventMsg;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
@@ -392,11 +394,38 @@ pub struct ToolJournalScan {
     results: usize,
     /// The call that a resume had to call unknown, until something is said after it.
     unknown: Option<ResponseItem>,
+    /// A resume wrote a result of `group` already, and with it which call may have run.
+    recovering: bool,
+    /// The commands that still ran by the last word on them, by the ID that `wait_command` names
+    /// them with.
+    running: BTreeMap<String, Running>,
+    /// The latest turn has no end.
+    in_turn: bool,
+}
+
+#[derive(Debug)]
+struct Running {
+    command: ResponseItem,
+    /// The latest turn started it or waited for it.
+    in_turn: bool,
 }
 
 impl ToolJournalScan {
     pub fn observe(&mut self, item: &RolloutItem) -> Result<(), &'static str> {
         match item {
+            RolloutItem::EventMsg { event, .. } => {
+                match event {
+                    EventMsg::TurnStarted(_) => {
+                        self.in_turn = true;
+                        for command in self.running.values_mut() {
+                            command.in_turn = false;
+                        }
+                    }
+                    EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_) => self.in_turn = false,
+                    _ => {}
+                }
+                Ok(())
+            }
             RolloutItem::ResponseItem(envelope) => {
                 if matches!(&envelope.item, ResponseItem::Message { role, .. } if role == "user") {
                     self.unknown = None;
@@ -490,10 +519,14 @@ impl ToolJournalScan {
             if &expected != entry || !whole && entry.after_crash != Some(AfterCrash::NothingDone) {
                 return Err("tool outcome does not match its group");
             }
-            if entry.after_crash == Some(AfterCrash::Unknown) {
-                self.unknown = self.calls.get(self.results).map(|call| call.item.clone());
+            let call = self.calls.get(self.results).map(|call| call.item.clone());
+            match entry.after_crash {
+                Some(AfterCrash::Unknown) => self.unknown = call,
+                Some(AfterCrash::NothingDone) => {}
+                None => self.keep_running(call, &envelope.item),
             }
             self.results += 1;
+            self.recovering = entry.after_crash.is_some() && self.results != self.group.len();
             if self.results == self.group.len() {
                 let key = (entry.turn.clone(), entry.step.clone());
                 let intents =
@@ -574,16 +607,54 @@ impl ToolJournalScan {
             .collect()
     }
 
-    /// The command or patch that a crash cut off, if nothing was said since: whoever goes on should
-    /// look at what it did first. A resume that recorded it as unknown does not change this.
-    pub fn cut_off(&self) -> Option<CutOff<'_>> {
-        self.pending_cut_off().or(self.unknown.as_ref()).map(CutOff)
+    /// What a crash cut off, if nothing was said since: whoever goes on should look at what it did
+    /// first. A resume that recorded it as unknown does not change this. A command that went on
+    /// behind a turn is cut off with the turn, though its call has a result.
+    pub fn cut_off(&self) -> Option<CutOff> {
+        let lost = self.pending_cut_off().or(self.unknown.as_ref());
+        // A wait is for a command, and that is what was cut off.
+        let lost = lost.map(|call| match waited_for(call) {
+            Some(id) => self.running.get(&id).map_or(call, |own| &own.command),
+            None => call,
+        });
+        let running = self
+            .running
+            .values()
+            .filter(|own| self.in_turn && own.in_turn);
+        let mut calls: Vec<ResponseItem> = lost.into_iter().cloned().collect();
+        for own in running {
+            if !calls.contains(&own.command) {
+                calls.push(own.command.clone());
+            }
+        }
+        (!calls.is_empty()).then_some(CutOff(calls))
     }
 
     fn pending_cut_off(&self) -> Option<&ResponseItem> {
         let whole = self.group.first()?.count == self.group.len();
         let first = &self.calls.get(self.results)?.item;
-        (whole && !changes_nothing(first)).then_some(first)
+        (whole && !self.recovering && !changes_nothing(first)).then_some(first)
+    }
+
+    /// Takes from the result of a call which commands still run.
+    fn keep_running(&mut self, call: Option<ResponseItem>, result: &ResponseItem) {
+        let Some(call) = call else {
+            return;
+        };
+        let waited = waited_for(&call);
+        match (still_runs(result), waited) {
+            (Some(id), Some(waited)) if id == waited => {
+                if let Some(own) = self.running.get_mut(&id) {
+                    own.in_turn = true;
+                }
+            }
+            (Some(id), None) => {
+                let (command, in_turn) = (call, true);
+                self.running.insert(id, Running { command, in_turn });
+            }
+            (_, Some(waited)) => drop(self.running.remove(&waited)),
+            (None, None) => {}
+        }
     }
 
     fn entry_with(
@@ -607,7 +678,11 @@ fn changes_nothing(call: &ResponseItem) -> bool {
             name,
             namespace: None,
             ..
-        } => matches!(name.as_str(), "read" | "checkpoint"),
+        } => matches!(
+            name.as_str(),
+            // A permission holds for its turn, which is over.
+            "read" | "checkpoint" | "request_permissions"
+        ),
         ResponseItem::ToolSearchCall { .. } => true,
         _ => false,
     }
@@ -659,35 +734,71 @@ const UNKNOWN: &str = "outcome unknown: Skel ended while this call ran, and its 
 const READ_FILES: &str = " Read the files it names before you patch them again.";
 const LOOK_FIRST: &str = " Check what it changed before you repeat any of it.";
 
-/// A call that a crash cut off, for a person.
-#[derive(Clone, Copy, Debug)]
-pub struct CutOff<'a>(&'a ResponseItem);
-
-impl CutOff<'_> {
-    pub fn is_patch(&self) -> bool {
-        is_patch(self.0)
+/// The ID of the command that a call waits for or writes to.
+fn waited_for(call: &ResponseItem) -> Option<String> {
+    let ResponseItem::FunctionCall {
+        name, arguments, ..
+    } = call
+    else {
+        return None;
+    };
+    if !matches!(name.as_str(), "wait_command" | "write_stdin") {
+        return None;
     }
-
-    /// The whole command, or the tool of another call and, for a patch, its files. A command is as the
-    /// model wrote it.
-    pub fn what(&self) -> String {
-        let command = match self.0 {
-            ResponseItem::FunctionCall {
-                name, arguments, ..
-            } if name == "exec_command" => {
-                serde_json::from_str::<serde_json::Value>(arguments).ok()
-            }
-            _ => None,
-        };
-        let command = command.and_then(|own| Some(own.get("cmd")?.as_str()?.to_owned()));
-        command.unwrap_or_else(|| describe_call(self.0))
+    let args: serde_json::Value = serde_json::from_str(arguments).ok()?;
+    match args.get("session_id")? {
+        serde_json::Value::String(id) => Some(id.clone()),
+        id => Some(id.to_string()),
     }
 }
 
-/// In one short line that is safe to print, whatever the call holds.
-impl std::fmt::Display for CutOff<'_> {
+/// The ID of the command that goes on after this result, by the header above its output.
+fn still_runs(result: &ResponseItem) -> Option<String> {
+    let ResponseItem::FunctionCallOutput { output, .. } = result else {
+        return None;
+    };
+    let text = output.body.to_text()?;
+    let (header, _) = text.split_once("\nOutput:")?;
+    let mut lines = header.lines();
+    let id = lines.find_map(|line| line.strip_prefix("Process running with session ID "))?;
+    Some(id.trim().to_owned())
+}
+
+/// What a crash cut off, for a person: at least one call.
+#[derive(Clone, Debug)]
+pub struct CutOff(Vec<ResponseItem>);
+
+impl CutOff {
+    pub fn is_patch(&self) -> bool {
+        self.0.iter().any(is_patch)
+    }
+
+    /// The whole commands and the files of a patch, as the model wrote them, each on lines of its
+    /// own.
+    pub fn what(&self) -> String {
+        let calls = self.0.iter().map(|call| match call {
+            ResponseItem::FunctionCall {
+                name, arguments, ..
+            } if name == "exec_command" => {
+                let args = serde_json::from_str::<serde_json::Value>(arguments).ok();
+                let command = args.and_then(|own| Some(own.get("cmd")?.as_str()?.to_owned()));
+                command.unwrap_or_else(|| describe_call(call))
+            }
+            ResponseItem::CustomToolCall { input, .. } if is_patch(call) => {
+                let files = std::iter::once(PATCH_TOOL).chain(patched_files(input));
+                files.collect::<Vec<_>>().join("\n")
+            }
+            _ => describe_call(call),
+        });
+        calls.collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// In one short line that is safe to print, whatever the calls hold.
+impl std::fmt::Display for CutOff {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&describe_call(self.0))
+        let calls: Vec<_> = self.0.iter().map(describe_call).collect();
+        f.write_str(&listed(&calls, MAX_CALLS))
     }
 }
 
@@ -696,6 +807,7 @@ fn is_patch(call: &ResponseItem) -> bool {
 }
 
 const PATCH_TOOL: &str = "apply_patch";
+const MAX_CALLS: usize = 3;
 const MAX_FILES: usize = 5;
 const MAX_NAME_CHARS: usize = 60;
 
@@ -867,7 +979,7 @@ mod tests {
             output("function_call_output", "s"),
         ];
         let entries = ToolJournalEntry::group("turn", "step", calls.iter()).unwrap();
-        let cut_off = [None, Some("make"), Some("apply_patch (a.rs)"), None];
+        let cut_off = [None, Some("make"), Some("apply_patch\na.rs"), None];
         for (done, cut_off) in cut_off.into_iter().enumerate() {
             let scan = scan_of(&records);
             assert!(scan.finish().is_err());
@@ -916,6 +1028,107 @@ mod tests {
         let scan = scan_of(&records);
         assert_eq!(scan.finish(), Ok(()));
         assert!(scan.cut_off().is_none() && scan.lost_results().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_resume_that_stopped_halfway_does_not_blame_the_next_call() {
+        let first = |name: &str| {
+            let mut call = call("a", r#"{"cmd":"1"}"#);
+            let ResponseItem::FunctionCall { name: own, .. } = &mut call else {
+                unreachable!()
+            };
+            *own = name.to_owned();
+            call
+        };
+        let others = ["b", "c"].map(|id| call(id, r#"{"cmd":"2"}"#));
+        for (name, cut_off) in [("exec_command", Some("1")), ("read", None)] {
+            let records = step(&[&[first(name)], &others[..]].concat());
+            let (lost, said) = recovered(&records);
+            for wrote in 0..=lost.len() {
+                let again = [records.clone(), lost[..wrote].to_vec()].concat();
+                assert_eq!(recovered(&again).1, said[wrote..], "{name} {wrote}");
+                let cut = scan_of(&again).cut_off().map(|own| own.what());
+                assert_eq!(cut.as_deref(), cut_off, "{name} {wrote}");
+            }
+        }
+    }
+
+    fn turn(event: serde_json::Value) -> RolloutItem {
+        RolloutItem::EventMsg(serde_json::from_value(event).unwrap())
+    }
+
+    #[test]
+    fn a_command_that_went_on_behind_the_turn_is_cut_off_with_it() {
+        let began = || turn(json!({"type": "task_started", "turn_id": "t"}));
+        let ended = || turn(json!({"type": "task_complete", "turn_id": "t"}));
+        let mut steps = 0;
+        let mut did = |name: &str, arguments: &str, header: Option<&str>| {
+            steps += 1;
+            let mut call = call("a", arguments);
+            let ResponseItem::FunctionCall { name: own, .. } = &mut call else {
+                unreachable!()
+            };
+            *own = name.to_owned();
+            let entry = ToolJournalEntry::group("t", &steps.to_string(), [&call].into_iter());
+            let entry = entry.unwrap().remove(0);
+            let mut records = vec![record(call, entry.clone())];
+            if let Some(header) = header {
+                // What a command prints is no word on it.
+                let text = format!(
+                    "Chunk ID: c\nWall time: 1.0 seconds\n{header}\nOutput:\n\
+                     Process running with session ID 9\n"
+                );
+                let result = serde_json::from_value(json!({
+                    "type": "function_call_output", "call_id": "a", "output": text
+                }));
+                let result: ResponseItem = result.unwrap();
+                let outcome = entry.into_outcome(&result).unwrap();
+                records.push(record(result, outcome));
+            }
+            records
+        };
+        let runs = Some("Process running with session ID 7");
+        let exits = Some("Process exited with code 0");
+        let make = did("exec_command", r#"{"cmd":"make all"}"#, runs);
+        let serve = did(
+            "exec_command",
+            r#"{"cmd":"serve"}"#,
+            Some("Process running with session ID 8"),
+        );
+        let done = did("exec_command", r#"{"cmd":"ls"}"#, exits);
+        let left = did(
+            "exec_command",
+            r#"{"cmd":"x &"}"#,
+            Some(
+                "Process exited with code 0\nBackground processes still running with session ID 5",
+            ),
+        );
+        let waits = did("wait_command", r#"{"session_id":7}"#, runs);
+        let over = did("wait_command", r#"{"session_id":"7"}"#, exits);
+        let lost_wait = did("wait_command", r#"{"session_id":7}"#, None);
+        let lost_read = did("read", "{}", None);
+        let cut =
+            |parts: &[&[RolloutItem]]| scan_of(&parts.concat()).cut_off().map(|own| own.what());
+        let (began, ended) = (&[began()][..], &[ended()][..]);
+        let (make, serve) = (&make[..], &serve[..]);
+        let make_all = Some("make all".to_owned());
+        assert_eq!(cut(&[began, make]), make_all);
+        assert_eq!(cut(&[began, make, &done, &left, &waits]), make_all);
+        assert_eq!(cut(&[began, make, &lost_read]), make_all);
+        assert_eq!(
+            cut(&[began, make, serve]),
+            Some("make all\nserve".to_owned())
+        );
+        // A wait is named by its command, whichever turn began that.
+        assert_eq!(cut(&[began, make, &lost_wait]), make_all);
+        assert_eq!(cut(&[began, make, ended, began, &lost_wait]), make_all);
+        assert_eq!(cut(&[began, make, ended, began, &waits]), make_all);
+        assert_eq!(cut(&[began, &lost_wait]), Some("wait_command".to_owned()));
+        // It ended, its turn did, or something was said since.
+        assert_eq!(cut(&[began, make, &over]), None);
+        assert_eq!(cut(&[began, &done, &left]), None);
+        assert_eq!(cut(&[began, make, ended]), None);
+        assert_eq!(cut(&[began, make, began, &[user("go on")]]), None);
     }
 
     #[test]
@@ -969,6 +1182,13 @@ mod tests {
         let patch: String = (0..9)
             .map(|file| format!("*** Add File: {long}file{file}.rs\n+x\n"))
             .collect();
+        // For whoever is asked, all of them are there and whole.
+        let whole = scan_of(&step(&[patch_call("p", &patch)]))
+            .cut_off()
+            .unwrap()
+            .what();
+        assert_eq!(whole.lines().count(), 10);
+        assert!(whole.ends_with(&format!("\n{long}file8.rs")));
         let text = named(patch_call("p", &patch));
         let tail = &long[long.len() - 52..];
         assert!(text.starts_with(&format!("apply_patch (…{tail}file0.rs, ")));

@@ -235,10 +235,12 @@ missing, the resume records one in its place:
   The model may send it again.
 
 **You are asked first if a command or a patch was cut off**, in the terminal, in the
-window and at the plain prompt. The question names it. Look at the working tree, at what
-still runs and at anything the command changes elsewhere, then say yes. Until then the
-model gets no request, and what you type waits. Words in place of a yes go to the model
-first. After a no the session stays as it is and asks again the next time.
+window and at the plain prompt. That includes a command that still ran in the background
+of an unfinished turn. The question names it. Look at the working tree, at what still runs
+and at anything the command changes elsewhere, then say yes. Until then the model gets no
+request, and what you type waits. Words in place of a yes go to the model instead, and
+what you typed before comes back to you. After a no the session stays as it is and asks
+again the next time.
 
 An unattended resume has nobody to ask, so it ends with exit code 2 and changes nothing.
 Once you looked, add the option:
@@ -248,8 +250,8 @@ skel resume --profile NAME --confirm-cut-off THREAD_ID "Go on."
 ```
 
 A shell command can have effects outside the checkout, and a recorded result cannot
-keep a later model step from asking for the same action. A damaged record, which a crash
-does not leave, still ends the resume.
+keep a later model step from asking for the same action. A damaged record still ends the
+resume. A power loss can leave one, the end of a process cannot.
 
 On Linux `apply_patch` replaces a file as a whole. It writes the new text to a
 temporary file beside the file, syncs it, gives it the file's name and syncs the

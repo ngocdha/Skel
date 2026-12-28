@@ -170,8 +170,8 @@ pub(super) struct Bridge {
     commands: BTreeMap<String, String>,
     /// What was said and Core has not told as read yet, oldest first.
     unread: Vec<Told>,
-    /// What the person wants of the model while they are asked whether to go on after a crash.
-    kept_back: Option<Vec<Request>>,
+    /// What the person said while they are asked whether to go on after a crash.
+    kept_back: Option<Vec<String>>,
     /// They said no to that.
     stays: bool,
     /// The questions that wait, each with whether a yes until the session ends was offered.
@@ -287,12 +287,17 @@ impl Bridge {
     }
 
     pub(super) fn request(&mut self, request: Request) {
-        if let Some(kept_back) = &mut self.kept_back
-            && matches!(request, Request::Say(_) | Request::Compact)
-        {
-            kept_back.push(request);
-            return;
-        }
+        let request = match (request, &mut self.kept_back) {
+            (Request::Say(text), Some(kept_back)) => return kept_back.push(text),
+            // That asks the model too, and would stop what is said beside it.
+            (Request::Compact, Some(_)) => {
+                return self.show(Event::Error {
+                    text: "nothing is compacted before you said whether to go on".into(),
+                    cause: Cause::default(),
+                });
+            }
+            (request, _) => request,
+        };
         match request {
             Request::Say(text) => self.steps.push_back(Step::Say(text)),
             Request::Interrupt => self.steps.push_back(Step::Interrupt),
@@ -338,15 +343,23 @@ impl Bridge {
         }
     }
 
-    /// The answer to [`Self::cut_off`]. Words in place of a yes are what the model is to do first.
+    /// The answer to [`Self::cut_off`]. Words in place of a yes are what the model is to do instead,
+    /// so what was said before them goes back to the person.
     fn goes_on(&mut self, allow: bool, instead: Option<String>) {
         if !allow && instead.is_none() {
             self.stays = true;
             return;
         }
         let kept_back = self.kept_back.take().into_iter().flatten();
-        for request in instead.map(Request::Say).into_iter().chain(kept_back) {
-            self.request(request);
+        if let Some(instead) = instead {
+            let why = "not sent, as you said what to do instead";
+            for text in kept_back {
+                let why = why.into();
+                self.show(Event::Refused { text, why });
+            }
+            self.steps.push_back(Step::Say(instead));
+        } else {
+            self.steps.extend(kept_back.map(Step::Say));
         }
     }
 
@@ -2108,7 +2121,9 @@ mod tests {
             for request in [say("one"), Request::Compact, say("two")] {
                 bridge.request(request);
             }
-            assert!(bridge.steps.is_empty());
+            // The interfaces take the error for the end of the compaction they asked for.
+            let shown = shown(&mut bridge);
+            assert!(matches!(&shown[..], [Event::Error { .. }]), "{shown:?}");
             // What asks nothing of the model goes on, and an answer to another question is none.
             bridge.request(Request::Interrupt);
             assert!(matches!(bridge.steps.pop_front(), Some(Step::Interrupt)));
@@ -2133,21 +2148,21 @@ mod tests {
             let steps: Vec<_> = steps
                 .map(|step| match step {
                     Step::Say(text) => text,
-                    Step::Compact => "/compact".into(),
+                    Step::Show(Event::Refused { text, .. }) => format!("back: {text}"),
                     other => panic!("{other:?}"),
                 })
                 .collect();
             (steps, bridge)
         };
         let (steps, mut bridge) = answered(true, false, None);
-        assert_eq!(steps, ["one", "/compact", "two"]);
+        assert_eq!(steps, ["one", "two"]);
         assert!(!bridge.stays_cut_off());
         bridge.request(say("three"));
         assert!(matches!(bridge.steps.pop_front(), Some(Step::Say(text)) if text == "three"));
 
-        // Words in place of a yes come first.
+        // Words in place of a yes are all that is sent.
         let (steps, bridge) = answered(false, false, Some("look at it"));
-        assert_eq!(steps, ["look at it", "one", "/compact", "two"]);
+        assert_eq!(steps, ["back: one", "back: two", "look at it"]);
         assert!(!bridge.stays_cut_off());
 
         // A no, or a yes that was not offered.

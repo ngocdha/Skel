@@ -435,8 +435,8 @@ fn invalid(message: &str) -> ThreadStoreError {
     }
 }
 
-/// Reads the journal of a rollout. Its last step may lack results.
-pub(super) async fn scan_tool_journal(
+/// Reads the journal of a rollout by the rules of a resume. Its last step may lack results.
+pub async fn scan_tool_journal(
     path: &std::path::Path,
 ) -> ThreadStoreResult<codex_rollout::ToolJournalScan> {
     let mut reader = codex_rollout::open_rollout_line_reader(path)

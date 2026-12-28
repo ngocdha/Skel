@@ -484,6 +484,21 @@ fn a_step_that_a_crash_cut_short_keeps_the_calls_that_were_saved() {
     for later in [vec![], vec![message("user", None, "Go on.")]] {
         assert_eq!(answers(&wire(later)), ["a", "b"]);
     }
+    // A stop, or what was typed, can be on record before the resume writes the replies.
+    let mut between = short.clone();
+    between.insert(3, message("user", None, "Stopped."));
+    between.insert(5, message("developer", None, "Note."));
+    let between = wire_history(between).unwrap();
+    let roles: Vec<_> = between
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|own| &own["role"])
+        .collect();
+    assert_eq!(
+        roles[roles.len() - 5..],
+        ["assistant", "tool", "tool", "user", "system"]
+    );
     // The next step has calls of its own.
     let wire = wire(vec![call("fc_chat_h_0_1", "c"), reply("c", "ok")]);
     assert_eq!(answers(&wire), ["a", "b", "c"]);

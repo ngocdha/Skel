@@ -3,8 +3,7 @@
 
 use std::path::Path;
 
-use codex_history::ToolJournalScan;
-use codex_rollout::RolloutRecorder;
+use codex_thread_store::scan_tool_journal;
 use skel_tui::Subject;
 
 /// What a crash cut off.
@@ -34,8 +33,7 @@ impl CutOff {
             facts: [
                 (
                     "outcome",
-                    "unknown: it ran in whole, in part or not at all. Skel does not run it again and \
-                     tells the model so",
+                    "unknown: it ran in whole, in part or not at all. Skel does not run it again",
                 ),
                 ("look at", look),
             ],
@@ -44,14 +42,9 @@ impl CutOff {
 
     /// In the session's file, unless something was said since.
     pub async fn in_file(path: &Path) -> anyhow::Result<Option<Self>> {
-        let (items, ..) = RolloutRecorder::load_rollout_items(path).await?;
-        let mut journal = ToolJournalScan::default();
-        for item in &items {
-            // The store has checked the file by now.
-            journal.observe(item).map_err(anyhow::Error::msg)?;
-        }
-        let cut_off = journal.cut_off();
-        Ok(cut_off.map(|call| Self::new(call.what(), call.is_patch())))
+        // By the store's own rules, which take a record that was written twice.
+        let cut_off = scan_tool_journal(path).await?.cut_off();
+        Ok(cut_off.map(|own| Self::new(own.what(), own.is_patch())))
     }
 
     pub fn subject(&self) -> Subject {

@@ -533,7 +533,7 @@ async fn show(
         Left::Taken => bail!("the session is open in another terminal now"),
         Left::Vanished => bail!(
             "the session's process ended without a word. What it said last is in {}. \
-             `skel resume` goes on from what it saved, unless a command was running",
+             `skel resume` goes on from what it saved, and asks first if a command was running",
             log(home, thread).display()
         ),
     }

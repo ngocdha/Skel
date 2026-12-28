@@ -117,6 +117,7 @@ const NOT_STALE: &str = "no candidate is installed after other growth";
 const REBUILDS: &str = "a cold resume rebuilds the live view";
 const CAN_RESUME: &str = "a thread between steps can always resume";
 const NEVER_REFUSED: &str = "a crash never keeps a thread from going on";
+const ONLY_FIRST: &str = "only the first lost result of a step is unknown";
 const DURABLE: &str = "a thread between steps has its journal on disk";
 const INSTALLED: &str = "a checkpoint is installed";
 const DROPPED: &str = "a stale candidate is dropped";
@@ -763,6 +764,10 @@ enum Action {
         lost: usize,
     },
     Resume,
+    /// The process dies while it writes the results of a resume, after `wrote` of them.
+    ResumeCut {
+        wrote: usize,
+    },
 }
 
 /// A deliberate bug in the modeled turn loop. Each must break its property, or
@@ -1043,7 +1048,13 @@ impl Model for Thread {
                     actions.extend((0..=unsynced).map(|lost| Action::Crash { lost }));
                 }
             }
-            Session::Down => actions.push(Action::Resume),
+            Session::Down => {
+                actions.push(Action::Resume);
+                if self.bug.is_none() && state.crashes < self.bound.crashes {
+                    let lost = lost_items(&state.rollout).map_or(0, |lost| lost.len());
+                    actions.extend((1..=lost).map(|wrote| Action::ResumeCut { wrote }));
+                }
+            }
             Session::Refused { .. } => {}
         }
     }
@@ -1267,6 +1278,13 @@ impl Model for Thread {
                 state.crashes += 1;
                 state.session = Session::Down;
             }
+            Action::ResumeCut { wrote } => {
+                let lost = lost_items(&state.rollout).ok()?;
+                state
+                    .rollout
+                    .extend(lost.into_iter().take(wrote).map(Record::Item));
+                state.crashes += 1;
+            }
             Action::Resume => {
                 let lost = match self.has(Bug::ResumeWithoutScan) {
                     true => Ok(vec![]),
@@ -1411,6 +1429,22 @@ impl Model for Thread {
             Property::always(DURABLE, |_, state: &State| {
                 let is_journal = |record: &Record| matches!(record, Record::Item(item) if step_id(item).is_some());
                 !state.is_between_steps() || !state.rollout[state.synced..].iter().any(is_journal)
+            }),
+            Property::always(ONLY_FIRST, |_, state: &State| {
+                let results: Vec<_> = state
+                    .rollout
+                    .iter()
+                    .filter_map(|record| match record {
+                        Record::Item(Item::Result { id, output, .. }) => Some((*id, *output)),
+                        _ => None,
+                    })
+                    .collect();
+                results.iter().enumerate().all(|(at, (id, output))| {
+                    *output != Output::Unknown
+                        || !results[..at].iter().any(|(own, before)| {
+                            own == id && matches!(before, Output::Unknown | Output::NothingDone)
+                        })
+                })
             }),
             Property::sometimes(INSTALLED, |_, state: &State| {
                 state.rollout.iter().any(|record| {

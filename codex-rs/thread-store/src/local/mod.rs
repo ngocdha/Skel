@@ -5,6 +5,7 @@ mod helpers;
 mod history_revision;
 mod list_threads;
 mod live_writer;
+pub use live_writer::scan_tool_journal;
 mod model_context;
 mod move_thread_to_section;
 mod original_history;

@@ -961,7 +961,7 @@ async fn session(
             mode: mode.clone(),
             read_only: args.read_only,
             // The plain prompt asks too, where somebody is there to answer.
-            goes_on: interface || !batch || confirm_cut_off,
+            goes_on: interface || confirm_cut_off || !batch && std::io::stderr().is_terminal(),
             budget: budget.clone(),
         },
     );

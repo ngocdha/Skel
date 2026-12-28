@@ -345,19 +345,13 @@ impl Terminal {
 
     /// Whether the person goes on with a session after a crash. Nothing is sent before that.
     async fn goes_on(&self, cut_off: &CutOff) -> anyhow::Result<bool> {
-        if self.unattended || !std::io::stderr().is_terminal() {
-            return Ok(false);
-        }
         let facts = cut_off
             .facts
             .map(|(name, value)| format!("{name}: {value}"));
-        yes_to(&format!(
-            "{}\n{}\n{}",
-            cut_off.title,
-            cut_off.what,
-            facts.join("\n")
-        ))
-        .await
+        // Set in, so that no line of it can pass for one of Skel's.
+        let what = cut_off.what.replace('\n', "\n    ");
+        let facts = facts.join("\n");
+        yes_to(&format!("{}\n    {what}\n{facts}", cut_off.title)).await
     }
 
     #[allow(clippy::too_many_arguments)]

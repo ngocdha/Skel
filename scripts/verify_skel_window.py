@@ -479,7 +479,8 @@ def crashed(start):
     require(not other.server.requests, "the model was asked before the person")
     for crashes, why in enumerate((None, "look at ran.txt first"), 1):
         other, ask = again()
-        other.do({"say": "go on"})
+        if why is None:
+            other.do({"say": "go on"})
         other.pump(0.5)
         require(not other.server.requests, "the model was asked before the person")
         other.answer(ask["id"], why is None, why=why)
@@ -507,6 +508,38 @@ def crashed(start):
             again_.process.wait()
 
 
+def crashed_behind(start):
+    """The same with a command that went on in the background while the model answered."""
+
+    def slowly(_request):
+        time.sleep(20)
+        return "Never."
+
+    e = start([run("echo ran >> ran.txt; sleep 30", "call_1", yield_time_ms=300), slowly])
+    e.open()
+    e.do({"say": "work"})
+    while len(e.server.requests) < 2:
+        e.pump(0.05)
+    e.process.kill()
+    e.process.wait()
+    other = start(["Going on.", "Unused."])
+    other.say({"look": {"folder": None, "most": 1}})
+    [listed] = other.until("home")["sessions"]
+    other.open(resume=listed["id"])
+    ask = other.until("ask")
+    require(ask["subject"] == {"command": "echo ran >> ran.txt; sleep 30"}, ask)
+    require(ask["facts"][0][0] == "outcome" and ask["lasting"] is None, ask)
+    # Words in place of a yes are all that is sent. What was typed before comes back.
+    other.do({"say": "delete it"})
+    other.answer(ask["id"], False, why="look first")
+    require(other.until("refused")["text"] == "delete it", other.seen)
+    other.until("turn_ended")
+    require(len(other.server.requests) == 1, "more was sent than the words")
+    require("delete it" not in json.dumps(other.server.requests[0]), "it was sent after all")
+    other.do("quit")
+    other.ends(0)
+
+
 CASES = {
     "hello": said_hello,
     "looks": looks,
@@ -520,6 +553,7 @@ CASES = {
     "stuck": stuck,
     "killed": killed,
     "crashed": crashed,
+    "crashed_behind": crashed_behind,
 }
 
 # What each state of the fixture's account is told as, and in which words.
