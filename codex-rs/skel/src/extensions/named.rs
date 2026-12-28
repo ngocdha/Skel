@@ -418,8 +418,9 @@ const INTERPRETERS: [(&[&str], &str, &str); 9] = [
 ];
 /// The same options as words.
 const TAKE_CODE: [&str; 4] = ["--command", "--eval", "--init-command", "--print"];
-const TAKE_NEXT: [&str; 7] = [
+const TAKE_NEXT: [&str; 8] = [
     "--conditions",
+    "--env-file",
     "--experimental-loader",
     "--import",
     "--init-file",
@@ -481,8 +482,11 @@ pub(crate) fn script(words: &[String]) -> anyhow::Result<Option<&str>> {
             }
             continue;
         }
-        // These two have commands of their own.
-        match matches!(name, "bun" | "deno") && !word.contains(['/', '.']) {
+        // These two have commands of their own, and fetch what has a scheme, as in `npm:` or `https:`.
+        let scheme = word.split_once(':').map_or("", |(scheme, _)| scheme);
+        let fetched = !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphabetic());
+        let no_file = fetched || !word.contains(['/', '.']);
+        match matches!(name, "bun" | "deno") && no_file {
             true if word == "run" => {}
             true if word == "eval" => return code(),
             true => return Ok(None),

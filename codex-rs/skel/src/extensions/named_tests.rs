@@ -276,6 +276,8 @@ fn an_interpreter_gets_a_script_and_no_code() {
         ("/usr/bin/python3 -Wonce ./a.py", Some("./a.py")),
         ("/bin/bash -euo pipefail ./run.sh -c", Some("./run.sh")),
         ("/usr/bin/deno run --allow-read ./a.ts", Some("./a.ts")),
+        ("/usr/bin/deno run ./a:b.ts", Some("./a:b.ts")),
+        ("/usr/bin/node --env-file .env ./a.js", Some("./a.js")),
         ("/usr/bin/php8.3 -d a=e -f ./a.php", Some("./a.php")),
         ("/usr/bin/perl -Mre -I lib ./a.pl", Some("./a.pl")),
         ("/usr/bin/ruby -rset ./a.rb", Some("./a.rb")),
@@ -283,6 +285,9 @@ fn an_interpreter_gets_a_script_and_no_code() {
         ("/usr/bin/python3 -m tracker -c x", None),
         ("/usr/bin/python3 -Imcalendar", None),
         ("/usr/bin/bun x tracker", None),
+        ("/usr/bin/deno run -A jsr:@scope/server", None),
+        ("/usr/bin/deno run npm:@scope/server@1.2/bin x.ts", None),
+        ("/usr/bin/bun https://a.example/server.ts", None),
         ("/opt/server -c x -e y", None),
         ("/usr/bin/node", None),
     ] {
