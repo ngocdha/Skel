@@ -64,6 +64,9 @@ pub(crate) type Files = BTreeMap<String, Elsewhere>;
 pub struct Elsewhere {
     /// It was found by its name, and another time another one can be. So it does nothing if that is so.
     pub found: bool,
+    /// Where the person's own links lead, if only root can change what is there, as in a virtual
+    /// environment of Python. Then that counts and no bytes do: an update of the system changes those.
+    pub leads: Option<String>,
     pub size: u64,
     pub digest: [u8; 32],
 }
@@ -228,15 +231,26 @@ impl Place<'_> {
                 continue;
             }
             let path: PathBuf = named.path.components().collect();
-            let name = path.to_str();
-            let name = name.with_context(|| format!("{}: not UTF-8", path.display()))?;
+            let text = |path: &Path| {
+                let text = path.to_str().map(str::to_string);
+                text.with_context(|| format!("{}: not UTF-8", path.display()))
+            };
+            let name = text(&path)?;
             let found = named.how == How::Found;
-            if let Some(own) = all.get_mut(name) {
+            if let Some(own) = all.get_mut(&name) {
                 own.found &= found;
                 continue;
             }
-            let now = Elsewhere::read(&path, found).with_context(|| name.to_string())?;
-            all.insert(name.to_string(), now);
+            let now = match roots_end(&path) {
+                Some(end) => Elsewhere {
+                    found,
+                    leads: Some(text(&end)?),
+                    size: 0,
+                    digest: [0; 32],
+                },
+                None => Elsewhere::read(&path, found).with_context(|| name.clone())?,
+            };
+            all.insert(name, now);
         }
         Ok(all)
     }
@@ -276,6 +290,7 @@ impl Elsewhere {
         );
         Ok(Self {
             found,
+            leads: None,
             size,
             digest: digest.finalize().into(),
         })
@@ -334,6 +349,22 @@ fn is_roots(path: &Path) -> bool {
 #[cfg(not(unix))]
 fn is_roots(_path: &Path) -> bool {
     false
+}
+
+/// Where the links at `path` that are not root's alone lead, if that [is root's](is_roots).
+fn roots_end(path: &Path) -> Option<PathBuf> {
+    let mut path = path.to_path_buf();
+    // As many as the system follows.
+    for _ in 0..40 {
+        // The folder can be behind a link too, or be told by two dots.
+        let folder = path.parent()?.canonicalize().ok()?;
+        let own = folder.join(path.file_name()?);
+        if is_roots(&own) {
+            return Some(own);
+        }
+        path = folder.join(std::fs::read_link(&own).ok()?);
+    }
+    None
 }
 
 /// Whether the file at `path` is marked as a program.

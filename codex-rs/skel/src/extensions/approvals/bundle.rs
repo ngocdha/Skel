@@ -582,6 +582,10 @@ impl Extension {
         for (path, own) in &self.elsewhere {
             put(&mut out, path.as_bytes());
             put(&mut out, &[u8::from(own.found)]);
+            put(
+                &mut out,
+                own.leads.as_deref().unwrap_or_default().as_bytes(),
+            );
             put(&mut out, &own.size.to_le_bytes());
             put(&mut out, &own.digest);
         }
@@ -615,6 +619,7 @@ impl Extension {
                 let path = text(&mut rest)?.to_string();
                 let own = Elsewhere {
                     found: take(&mut rest)? == [1],
+                    leads: Some(text(&mut rest)?.to_string()).filter(|own| !own.is_empty()),
                     size: u64::from_le_bytes(take(&mut rest)?.try_into().ok()?),
                     digest: take(&mut rest)?.try_into().ok()?,
                 };

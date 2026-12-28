@@ -1179,6 +1179,20 @@ fn a_server_asks_again_when_a_file_elsewhere_changes() {
     let (ask, _) = approve();
     assert_eq!(says(&ask, "look closely"), format!("{config} is gone"));
     assert_eq!(waits(), "");
+    // A link to a program of the system is shown by where it leads, but to root, who can change it.
+    symlink("/bin/cat", other("a.json")).unwrap();
+    let (ask, _) = approve();
+    let rows = says(&ask, "elsewhere");
+    // SAFETY: it only reads who this is.
+    if unsafe { libc::geteuid() } != 0 {
+        let row = rows.lines().next().unwrap();
+        let begins = format!("{config}, which leads to /");
+        assert!(
+            row.starts_with(&begins) && row.ends_with("/cat, new"),
+            "{row}"
+        );
+    }
+    assert_eq!(waits(), "");
 }
 
 #[test]

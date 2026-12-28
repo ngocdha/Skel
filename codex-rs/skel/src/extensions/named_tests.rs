@@ -230,6 +230,35 @@ fn a_file_that_only_root_can_change_is_left_out() {
 }
 
 #[test]
+fn a_link_to_a_program_of_the_system_counts_by_where_it_leads() {
+    let disk = Disk::new();
+    if !is_roots(Path::new("/bin/sh")) {
+        // A test that is root itself has no such file.
+        return;
+    }
+    // As a virtual environment has them, in a folder that is behind a link as well.
+    std::fs::create_dir(disk.other.join("venv")).unwrap();
+    symlink("venv", disk.other.join("work")).unwrap();
+    symlink("/bin/sh", disk.other.join("venv/python3")).unwrap();
+    symlink("python3", disk.other.join("venv/python")).unwrap();
+    let python = disk.other.join("work/python").display().to_string();
+    let was = disk.files(&python);
+    let own = &was[&python];
+    // An update of the system changes the bytes there, and nobody is asked for that.
+    assert_eq!((own.size, own.digest), (0, [0; 32]));
+    let end = own.leads.clone().unwrap();
+    assert!(end.ends_with("/sh") && is_roots(Path::new(&end)), "{end}");
+    assert_eq!(news(&was, &disk.files(&python)), None);
+    let changed = Some(format!("{python} changed"));
+    std::fs::write(disk.other.join("tool"), "x").unwrap();
+    for other in ["/bin/cat", "../tool"] {
+        std::fs::remove_file(disk.other.join("venv/python3")).unwrap();
+        symlink(other, disk.other.join("venv/python3")).unwrap();
+        assert_eq!(news(&was, &disk.files(&python)), changed, "{other}");
+    }
+}
+
+#[test]
 fn an_interpreter_gets_a_script_and_no_code() {
     let of = |line: &str| {
         let words: Vec<_> = line.split(' ').map(String::from).collect();

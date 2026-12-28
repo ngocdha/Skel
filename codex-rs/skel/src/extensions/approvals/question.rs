@@ -799,15 +799,23 @@ impl Proposal {
         for (path, own) in now {
             let was = before.map(|all| all.get(path));
             let path = unseen::written_out(path);
+            let leads = own.leads.as_deref().map(unseen::written_out);
             let news = match was {
                 Some(None) => ", new",
                 Some(Some(was)) if was != own => {
-                    remarks.push(format!("{path} changed, and Skel cannot show how"));
+                    remarks.push(match &leads {
+                        Some(end) => format!("{path} leads to {end} now"),
+                        None => format!("{path} changed, and Skel cannot show how"),
+                    });
                     ", changed"
                 }
                 _ => "",
             };
-            rows.push(format!("{path}, {}{news}", bytes(own.size)));
+            let what = match leads {
+                Some(end) => format!("which leads to {end}"),
+                None => bytes(own.size),
+            };
+            rows.push(format!("{path}, {what}{news}"));
         }
         let gone = before.into_iter().flat_map(|was| named::gone(was, now));
         remarks.extend(gone.map(|path| format!("{} is gone", unseen::written_out(path))));
