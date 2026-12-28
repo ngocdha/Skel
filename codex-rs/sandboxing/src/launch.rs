@@ -322,7 +322,7 @@ impl PreparedLaunchPolicy {
         request: &crate::SandboxTransformRequest<'_>,
         operation: &SandboxOperation,
         runtime_readable_paths: &[AbsolutePathBuf],
-        kept: &crate::private::Kept<'_>,
+        kept: &crate::private::Kept,
     ) -> io::Result<Self> {
         let is_file_system_helper = matches!(operation, SandboxOperation::FileSystemHelper(_));
         let policy_cwd = request.sandbox_policy_cwd;

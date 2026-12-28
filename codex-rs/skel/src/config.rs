@@ -55,6 +55,7 @@ use codex_protocol::config_types::EnvironmentVariablePattern;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
+use codex_sandboxing::How;
 use serde::Deserialize;
 use serde::Serialize;
 use skel_events::window::Confirms;
@@ -154,6 +155,22 @@ const PRIVATE: [&str; 15] = [
     // What the person approved. No command needs it.
     crate::extensions::APPROVALS,
 ];
+/// What else Skel reads in the home by itself, beside each `NAME.config.toml`: what a command may do,
+/// and what the model is told.
+const SETTINGS: [&str; 4] = ["AGENTS.md", "AGENTS.override.md", "config.toml", "rules"];
+/// Folders of the home that Skel alone fills, some with a file for each session. Nothing in them is a
+/// link that Skel follows, and `tmp` has links to Skel itself.
+const FILLED: [&str; 9] = [
+    "archived_sessions",
+    "detached",
+    "extension-files",
+    "log",
+    "sessions",
+    "shell_snapshots",
+    "skel-output",
+    "thread-writer-locks",
+    "tmp",
+];
 /// Claude Code's login, from the user's own home. The `claude` profile runs on it.
 const CLAUDE_LOGIN: [&str; 2] = [".claude/.credentials.json", ".claude.json"];
 
@@ -163,16 +180,11 @@ pub(crate) fn private_paths(homes: &[PathBuf], user: Option<&Path>) -> Vec<PathB
     let mut paths = Vec::new();
     for home in homes {
         paths.extend(PRIVATE.iter().map(|name| home.join(name)));
-        // The names of databases change with the version, and each has files beside it. An editor
-        // or a person leaves copies such as `.env~` and `.env.old`.
+        paths.extend(elsewhere(&home.join("secrets")));
         let others = std::fs::read_dir(home).into_iter().flatten().flatten();
         paths.extend(
             others
-                .filter(|entry| {
-                    let name = entry.file_name();
-                    let name = name.to_string_lossy();
-                    name.contains(".sqlite") || (name.starts_with(".env") && name != ".env")
-                })
+                .filter(|entry| is_private_too(&entry.file_name().to_string_lossy()))
                 .map(|entry| entry.path()),
         );
     }
@@ -184,6 +196,62 @@ pub(crate) fn private_paths(homes: &[PathBuf], user: Option<&Path>) -> Vec<PathB
         paths.extend([".credentials.json", ".claude.json"].map(|name| dir.join(name)));
     }
     paths
+}
+
+/// The names of databases change with the version, and each has files beside it. An editor or a person
+/// leaves copies such as `.env~` and `.env.old`.
+fn is_private_too(name: &str) -> bool {
+    name.contains(".sqlite") || (name.starts_with(".env") && name != ".env")
+}
+
+/// What is in `folder` by a link, or has a second name somewhere, which is a hard link.
+fn elsewhere(folder: &Path) -> impl Iterator<Item = PathBuf> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| {
+            entry.metadata().is_ok_and(|own| {
+                #[cfg(unix)]
+                let twice = own.is_file() && std::os::unix::fs::MetadataExt::nlink(&own) > 1;
+                #[cfg(not(unix))]
+                let twice = false;
+                own.is_symlink() || twice
+            })
+        })
+        .map(|entry| entry.path())
+}
+
+/// What Skel reads in the homes and has [`elsewhere`], as it is now. People keep their profiles among
+/// other dotfiles, link them from here and work on the dotfiles. That is no more for commands to change
+/// than the home is.
+///
+/// A link to a file counts under any name, as a profile can name it. One to a folder that Skel does not
+/// know is the person's own business, and can lead to where they work. An extension that is a link is
+/// not loaded.
+fn linked(homes: &[PathBuf]) -> Vec<PathBuf> {
+    let mut real: Vec<PathBuf> = vec![];
+    for home in homes.iter().filter_map(|home| home.canonicalize().ok()) {
+        if !real.contains(&home) {
+            real.push(home);
+        }
+    }
+    let to_file = |own: &PathBuf| own.is_symlink() && own.is_file();
+    let mut found = vec![];
+    for home in real {
+        found.extend(elsewhere(&home).filter(|own| {
+            let name = own.file_name().unwrap_or_default().to_string_lossy();
+            let mut known = PRIVATE.iter().chain(&SETTINGS).chain(&FILLED);
+            known.any(|known| *known == name)
+                || name.ends_with(".config.toml")
+                || is_private_too(&name)
+                || to_file(own)
+        }));
+        for entry in std::fs::read_dir(&home).into_iter().flatten().flatten() {
+            if !FILLED.iter().any(|name| entry.file_name() == *name) {
+                found.extend(elsewhere(&entry.path()).filter(to_file));
+            }
+        }
+    }
+    found
 }
 
 const STATELESS_DISABLED: &[Feature] = &[
@@ -399,7 +467,8 @@ pub fn isolate_home() -> anyhow::Result<()> {
     // Every sandbox this process starts hides what is private in them, and none writes in them, on
     // any profile and after any grant.
     let homes = homes(&home, given, &user);
-    codex_sandboxing::keep_read_only(homes.clone());
+    let own = homes.clone();
+    codex_sandboxing::keep_read_only(homes.clone(), move || linked(&own));
     codex_sandboxing::keep_private(move || private_paths(&homes, Some(&user)));
     // SAFETY: main is still single-threaded. Child helpers inherit both paths.
     unsafe {
@@ -2061,11 +2130,11 @@ fn protect_home(
         let mut held = own.clone();
         let homes = [own_home.to_path_buf()];
         let cwd = config.cwd.as_path();
-        codex_sandboxing::hold_read_only(&mut held, cwd, &homes).map_err(|link| {
+        codex_sandboxing::hold_read_only(&mut held, cwd, &homes).map_err(|loose| {
             anyhow::anyhow!(
-                "{link}. Remove the link and set SKEL_HOME={}, or work in a folder further down, as \
-                 a project's",
-                link.folder.display()
+                "{loose}. That is the Skel home. Remove the link and set SKEL_HOME={}, or work in a \
+                 folder further down, as a project's",
+                loose.real.display()
             )
         })?;
         // A folder above the home got a rule beside it. One in the home had to give way.
@@ -2079,6 +2148,30 @@ fn protect_home(
     };
     for other in homes {
         held(other)?;
+    }
+    // Links come and go, so they are no part of the record, by which a session is resumed.
+    let mut paths = homes.to_vec();
+    for link in linked(homes) {
+        // With those before it, as at a launch: one of them can be the folder that this one is in.
+        paths.push(link.clone());
+        let mut rules = own.clone();
+        let cwd = config.cwd.as_path();
+        codex_sandboxing::hold_read_only(&mut rules, cwd, &paths).map_err(|loose| {
+            let elsewhere = match loose.how {
+                How::Link(_) | How::Missing => ", or work in another folder",
+                How::SecondName => "",
+            };
+            anyhow::anyhow!("{loose}{elsewhere}. Skel goes by what is there")
+        })?;
+        ensure!(
+            rules.entries.starts_with(&own.entries),
+            "{} leads to {}, where the filesystem policy lets commands write, and Skel goes by what is \
+             there. Run from a folder outside it, or remove it from writable_roots",
+            link.display(),
+            link.canonicalize()
+                .unwrap_or_else(|_| link.clone())
+                .display()
+        );
     }
     let held = held(home.as_path())?;
     if held == own {
@@ -3113,6 +3206,80 @@ base_url = "http://127.0.0.1:9999/v1"
         let named = format!("Remove the link and set SKEL_HOME={}", home.display());
         assert!(error.contains(&named), "{error}");
         super::protect_home(&mut config, &home, &homes[..1])?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn settings_that_are_links_are_kept_from_commands() -> anyhow::Result<()> {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let (home, dots) = (root.join("home"), root.join("dots"));
+        for folder in ["rules", "sub"] {
+            std::fs::create_dir_all(dots.join(folder))?;
+        }
+        std::fs::write(dots.join("p.toml"), "")?;
+        let here = "[sandbox_workspace_write]\nexclude_slash_tmp = true\n\
+                    exclude_tmpdir_env_var = true\n";
+        let mut config = load_workspace_write(&home, dots.as_path(), here).await?;
+        let homes = [home.to_path_buf(), root.join("usual").to_path_buf()];
+        symlink(&home, &homes[1])?;
+        let link = |to: AbsolutePathBuf, name: &str| {
+            let _ = std::fs::remove_file(home.join(name));
+            symlink(to, home.join(name))
+        };
+        // Whatever is a file, and the folders that Skel reads, once for all names of the home.
+        std::fs::create_dir(home.join("mine"))?;
+        link(dots.join("p.toml"), "other.config.toml")?;
+        link(dots.join("p.toml"), "mine/prompt.md")?;
+        link(dots.join("rules"), "rules")?;
+        link(dots.join("p.toml"), "rules/more.rules")?;
+        link(dots.join("sub"), "sessions")?;
+        // A folder of the person's own can be the one they work in, and what is not there is theirs too.
+        link(dots.clone(), "projects")?;
+        link(dots.join("gone"), "notes")?;
+        std::fs::write(dots.join("twice"), "")?;
+        std::fs::hard_link(dots.join("twice"), home.join("twice"))?;
+        for folder in ["tmp/x", "extensions/skill"] {
+            std::fs::create_dir_all(home.join(folder))?;
+            link(dots.join("sub"), &format!("{folder}/link"))?;
+            link(
+                dots.join("sub"),
+                &format!("{}/link", folder.split_once('/').unwrap().0),
+            )?;
+        }
+        let mut found = super::linked(&homes);
+        found.sort();
+        let named = [
+            "mine/prompt.md",
+            "other.config.toml",
+            "rules",
+            "rules/more.rules",
+            "sessions",
+        ];
+        assert_eq!(found, named.map(|name| home.join(name).to_path_buf()));
+
+        // They are held at each launch. The record, by which a session is resumed, says nothing of them.
+        let before = config.permissions.file_system_sandbox_policy();
+        super::protect_home(&mut config, &home, &homes)?;
+        assert_eq!(config.permissions.file_system_sandbox_policy(), before);
+
+        // What no launch could hold stops the start, and so does what the session is there to write.
+        symlink(dots.join("p.toml"), dots.join("second"))?;
+        let own = dots.join("p.toml");
+        for (to, said) in [
+            (
+                "second",
+                format!("Let it lead to {} itself, or work in", own.display()),
+            ),
+            ("gone", "Make it, or remove the link, or work in".into()),
+            ("", "Run from a folder outside it".into()),
+        ] {
+            link(dots.join(to), "rules")?;
+            let error = super::protect_home(&mut config, &home, &homes).expect_err(to);
+            assert!(error.to_string().contains(&said), "{error}");
+        }
         Ok(())
     }
 

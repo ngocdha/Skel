@@ -537,12 +537,18 @@ impl SandboxManager {
             request.permissions,
             command.additional_permissions.as_ref(),
         );
+        // Skel only: nothing is kept from a command outside the sandbox. The user can have allowed it to put
+        // right what no sandbox could hold.
+        let kept = match request.selection {
+            SandboxSelection::Explicit(SandboxType::None) => Default::default(),
+            _ => crate::private::Kept::now(),
+        };
         let policy = PreparedLaunchPolicy::resolve(
             permissions,
             &request,
             &self.operation,
             &runtime_readable_paths,
-            &crate::private::Kept::now(),
+            &kept,
         )
         .map_err(SandboxTransformError::InvalidPolicy)?;
         let linux_binding = policy.linux_binding;

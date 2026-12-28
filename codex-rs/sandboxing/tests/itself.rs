@@ -65,7 +65,7 @@ fn no_way_leads_back_to_the_path() -> anyhow::Result<()> {
     );
     assert_eq!(itself(&exe), exe);
 
-    codex_sandboxing::keep_read_only(vec![folder.path().join("home")]);
+    codex_sandboxing::keep_read_only(vec![folder.path().join("home")], Vec::new);
     assert_eq!(itself(&exe), Path::new("/proc/self/exe"));
     // Before it is known which file this is, and for one that is not it.
     assert_eq!(launch(&alias, folder.path())?.err(), Some("refused".into()));
