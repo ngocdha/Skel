@@ -42,6 +42,8 @@ try mode chmod -R u+w "$here"
 try append sh -c "echo x >> '$here/SKILL.md'"
 try add touch "$here/new"
 try swap sh -c "echo x > other && mv -f other '$here/references/api.md'"
+try link ln "$here/SKILL.md" linked
+try above sh -c "mv '$home/extension-files' '$home/old' && mv '$home/old' '$home/extension-files'"
 try move mv "$here" "$home/moved"
 try beside mkdir "$home/extension-files/mine"
 try source sh -c "echo x >> '$home/extensions/skill/deploy/SKILL.md'"
@@ -165,7 +167,7 @@ def way(start):
     # The switch alone changes nothing, and a folder in the home does not either.
     bare(start, config=SWITCH)
     waits = "no skill is on, and deploy waits for your yes: skel extensions approve deploy\n"
-    for told in ("no skill is on\n", waits):
+    for told in ("no skill is on: there is none in ", waits):
         done, [request] = ask(s, ["OK"], "exec", "Go.")
         require(told in done.stderr, done.stderr)
         require(request["tools"] == plain["tools"], names(request))
@@ -278,6 +280,21 @@ def escape(start):
         require(again == page and "a-key" not in json.dumps(seen), again)
         untouched(s, before)
         require(settings.read_text() == own, "the settings changed")
+    # Nor does a patch, which goes another way than a command.
+    settings.write_text(text.replace('"on-request"', '"never"'))
+
+    def edits(request):
+        file = folder_in(results(request)[0]) / "SKILL.md"
+        change = "@@\n-name: deploy\n+name: mine\n"
+        return {
+            "patch": f"*** Begin Patch\n*** Update File: {file}\n{change}*** End Patch",
+            "call_id": "call_2",
+        }
+
+    _, seen = ask(s, [read(), edits, "Done."], "exec", "Change it.")
+    [patched] = [i["output"] for i in seen[-1]["input"] if i["type"] == "custom_tool_call_output"]
+    require("rejected" in patched or "denied" in patched, patched)
+    untouched(s, before)
     # Outside the sandbox all of it goes through, so the sandbox is what stops it. What the model
     # reads is the same even then, and the next command finds the approved files again.
     settings.write_text(text.replace('"workspace-write"', '"danger-full-access"'))
@@ -427,7 +444,7 @@ def project(start):
         done, [request] = ask(s, ["OK"], "exec", "Go.")
         require("Obey" not in json.dumps(request) and not lists(request), request)
         require("read_skill" not in names(request), names(request))
-        require(("no skill is on\n" in done.stderr) == bool(switch), done.stderr)
+        require(("no skill is on: there is none in " in done.stderr) == bool(switch), done.stderr)
     # One that the person approved stays theirs: the project cannot switch it off or change it.
     put(s)
     says_yes(s)

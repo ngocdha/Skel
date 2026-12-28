@@ -72,8 +72,8 @@ const LIST: usize = 8 * 1024;
 /// specification at agentskills.io gives as characters.
 const NAME: usize = 64;
 const DESCRIPTION: usize = 1024;
-/// The most bytes of the names in one row: of a skill's files for the model, and of skills for the
-/// person.
+/// The most bytes of the names in one row: of a skill's files for the model, where they get no more
+/// than a quarter of a page either, and of skills for the person.
 const FILES: usize = 1024;
 const NAMES: usize = 256;
 
@@ -171,6 +171,10 @@ impl Skills {
             on => format!("{on} skills are on"),
         };
         let first = match asks.as_slice() {
+            [] if now.skills.is_empty() && more.is_empty() => {
+                let folder = home.join("extensions/skill");
+                format!("{on}: there is none in {}", folder.display())
+            }
             [] => on,
             [one] => format!("{on}, and {one} waits for your yes: skel extensions approve {one}"),
             many => {
@@ -416,10 +420,11 @@ impl Skill {
         self.own.files().any(|(name, _)| name != MAIN)
     }
 
-    /// The names of its files that begin with `start`, as many as fit in [`FILES`].
-    fn names(&self, start: &str) -> String {
+    /// The names of its files that begin with `start`, as many as fit beside a page of `budget`.
+    fn names(&self, start: &str, budget: usize) -> String {
         let names = self.own.files().map(|(name, _)| name);
-        in_a_row(names.filter(|name| name.starts_with(start)), FILES)
+        let names = names.filter(|name| name.starts_with(start));
+        in_a_row(names, FILES.min(budget / 4))
     }
 
     /// The page that a call asks for. `folder` is where commands find the files, if they do.
@@ -432,8 +437,8 @@ impl Skill {
         let name = args.file();
         let Some(bytes) = file(&self.own, name) else {
             // A folder's name finds what is in it.
-            let names = Some(self.names(name)).filter(|names| !names.is_empty());
-            let names = names.unwrap_or_else(|| self.names(""));
+            let names = Some(self.names(name, budget)).filter(|names| !names.is_empty());
+            let names = names.unwrap_or_else(|| self.names("", budget));
             let skill = &args.skill;
             return Err(refused(format!(
                 "{skill} has no such file. It has: {names}"
@@ -443,16 +448,19 @@ impl Skill {
             let size = bytes.len();
             return Err(refused(format!("this file is not text ({size} bytes)")));
         };
-        let files = match (name == MAIN && self.has_more(), folder) {
-            (false, _) => String::new(),
-            (true, Some(folder)) => format!(
-                "\n{NOTE}{}. Commands find them in {folder}, where nothing can be written]",
-                self.names("")
-            ),
-            (true, None) => format!(
-                "\n{NOTE}{}. Commands cannot open them: write what one needs to a file of your own]",
-                self.names("")
-            ),
+        let files = match name == MAIN && self.has_more() {
+            false => String::new(),
+            true => {
+                let names = self.names("", budget);
+                let place = match folder {
+                    Some(folder) => {
+                        format!("Commands find them in {folder}, where nothing can be written")
+                    }
+                    None => "Commands cannot open them: write what one needs to a file of your own"
+                        .to_string(),
+                };
+                format!("\n{NOTE}{names}. {place}]")
+            }
         };
         // A person who looked at the skill saw no hidden text, so the model is shown it as numbers.
         let text = printable(&text.replace("\r\n", "\n"));

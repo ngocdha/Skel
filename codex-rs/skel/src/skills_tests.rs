@@ -246,7 +246,11 @@ fn a_name_has_plain_characters_and_is_no_tools() {
 fn the_person_is_told_how_many_are_on_and_what_waits() {
     let home = Home::new();
     let told = |home: &Home| home.look().1;
-    assert_eq!(told(&home), ["no skill is on"]);
+    let none = |home: &Home| {
+        let folder = home.0.path().join("extensions/skill");
+        format!("no skill is on: there is none in {}", folder.display())
+    };
+    assert_eq!(told(&home), [none(&home)]);
     home.put("deploy", MAIN, main_file("deploy", "Use it to deploy."));
     let waits = "deploy waits for your yes: skel extensions approve deploy";
     assert_eq!(told(&home), [format!("no skill is on, and {waits}")]);
@@ -283,7 +287,7 @@ fn the_person_is_told_how_many_are_on_and_what_waits() {
     let folder = panel.0.path().join("extensions/panel/notes");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("panel.js"), "x").unwrap();
-    assert_eq!(told(&panel), ["no skill is on"]);
+    assert_eq!(told(&panel), [none(&panel)]);
 }
 
 #[test]
@@ -804,6 +808,12 @@ async fn the_names_of_many_files_are_bounded_and_a_folder_has_the_rest() {
     let args = json!({"skill": "deploy", "file": "z/"});
     let why = read(&own, args, ROOM).await.unwrap_err();
     assert!(why.ends_with("It has: z/last.md"), "{why}");
+    // On a small page they leave room for the text.
+    let page = read(&own, json!({"skill": "deploy"}), 1_024).await.unwrap();
+    assert!(
+        page.len() <= 1_024 && page.contains("Do it.\n[End of file]\n[Files"),
+        "{page}"
+    );
 }
 
 #[test]
