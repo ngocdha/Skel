@@ -289,10 +289,7 @@ fn what_commands_could_change_is_told_by_a_second_mount_too() -> anyhow::Result<
     );
     let mounts = Mounts::of(table.as_bytes());
     let others = |own: Vec<PathBuf>| own.iter().flat_map(|own| mounts.others(own)).collect();
-    let rules = Rules(vec![
-        (project.clone(), Write),
-        (second.join("bin/kept"), Read),
-    ]);
+    let rules = Rules(vec![(project, Write), (second.join("bin/kept"), Read)]);
     let changed = |path: &str| rules.changed(&tools.join(path), others);
 
     // One that is not there yet, a link and a folder count like a program.
