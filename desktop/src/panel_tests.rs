@@ -177,7 +177,7 @@ fn a_program_that_was_changed_since_the_window_began_runs_no_panel() {
     w.hears(sees("p", 2));
     w.waits(1.0);
     w.until(
-        |w| matches!(&w.panel("p").state, State::Out(why) if why.contains("restart the window")),
+        |w| matches!(&w.panel("p").state, State::Out(why) if why.contains("Restart the window")),
     );
     assert_eq!(saw.by("p"), ["1"]);
 }

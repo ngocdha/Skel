@@ -56,8 +56,7 @@ impl Program {
     pub fn command(&self) -> io::Result<Command> {
         let is = Mark::of(&self.path)?;
         if self.was != Some(is) {
-            let why = "it is not what it was when this window began. If you updated Skel, restart the \
-                       window";
+            let why = "it changed since this window began. Restart the window if you updated Skel";
             return Err(io::Error::other(why));
         }
         Ok(Command::new(&self.path))
@@ -99,7 +98,7 @@ mod tests {
         assert_eq!(command.get_program(), same.path());
         for own in changed {
             let why = own.command().unwrap_err().to_string();
-            assert!(why.contains("restart the window"), "{own:?}: {why}");
+            assert!(why.contains("Restart the window"), "{own:?}: {why}");
         }
         let why = gone.command().unwrap_err();
         assert_eq!(why.kind(), io::ErrorKind::NotFound);

@@ -90,7 +90,7 @@ fn view(p: &Pal, panel: &Panel) -> El {
             .font(style::UI_SMALL)
             .color(p.danger)
             .wrap_anywhere()
-            .max_lines(3);
+            .max_lines(4);
         own = own.child(why.w_full()).pb(8.0);
     }
     if !panel.lines.is_empty() {
