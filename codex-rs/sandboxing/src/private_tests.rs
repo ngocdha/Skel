@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use super::Kept;
 use super::LooseLink;
 #[cfg(target_os = "linux")]
 use super::Rules;
@@ -208,6 +210,45 @@ fn no_rule_lets_commands_write_in_a_folder_that_is_kept() -> anyhow::Result<()> 
         let before = policy.clone();
         hold_read_only(&mut policy, &work, &homes)?;
         assert_eq!(policy, before);
+    }
+    Ok(())
+}
+
+/// A process of Skel's that starts one program has a folder there for that one.
+#[cfg(unix)]
+#[test]
+fn one_folder_in_a_kept_one_can_be_opened() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let (home, work) = (root.join("home"), root.join("work"));
+    let folders = ["home/tmp/a", "home/tmp/b", "work"];
+    for folder in folders {
+        std::fs::create_dir_all(root.join(folder))?;
+    }
+    let homes = [home.clone()];
+    let open = home.join("tmp/a");
+    let writes = |profile: PermissionProfile, open: Option<&Path>| {
+        let (mut policy, _) = profile.to_runtime_permissions();
+        // One that has the home too: without the rest of this it would write in all of it.
+        policy
+            .entries
+            .push(rule(&root, FileSystemAccessMode::Write));
+        let kept = Kept {
+            private: vec![],
+            read_only: &homes,
+            open,
+        };
+        kept.hold(&mut policy, &work).unwrap();
+        let folders = folders.iter().map(|own| root.join(own).join("x"));
+        let can = |path: PathBuf| policy.can_write_local_path_with_cwd(&path, &work);
+        folders.map(can).collect::<Vec<_>>()
+    };
+    for profile in [
+        PermissionProfile::read_only(),
+        PermissionProfile::workspace_write(),
+    ] {
+        assert_eq!(writes(profile.clone(), None), [false, false, true]);
+        assert_eq!(writes(profile, Some(&open)), [true, false, true]);
     }
     Ok(())
 }

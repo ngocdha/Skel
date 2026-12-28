@@ -28,6 +28,7 @@ type Source = Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
 
 static SOURCE: OnceLock<Source> = OnceLock::new();
 static READ_ONLY: OnceLock<Vec<PathBuf>> = OnceLock::new();
+static OPEN: OnceLock<PathBuf> = OnceLock::new();
 
 /// Name the files and folders this process keeps private. `source` is asked before every
 /// sandboxed launch and guarded read, so it can list what exists now. The first call counts.
@@ -64,6 +65,13 @@ pub fn keep_read_only(folders: Vec<PathBuf>) {
     let _ = READ_ONLY.set(folders);
 }
 
+/// Let what this process starts write in `folder` all the same, which lies in one that
+/// [`keep_read_only`] named. This is for a process that starts one program and made the folder for it
+/// alone. The first call counts.
+pub fn let_write(folder: PathBuf) {
+    let _ = OPEN.set(folder);
+}
+
 /// What [`keep_read_only`] named.
 pub fn read_only_folders() -> &'static [PathBuf] {
     READ_ONLY.get().map_or(&[], Vec::as_slice)
@@ -74,6 +82,8 @@ pub fn read_only_folders() -> &'static [PathBuf] {
 pub(crate) struct Kept<'a> {
     private: Vec<PathBuf>,
     read_only: &'a [PathBuf],
+    /// See [`let_write`].
+    open: Option<&'a Path>,
 }
 
 impl Kept<'static> {
@@ -82,6 +92,7 @@ impl Kept<'static> {
         Self {
             private: private_paths(),
             read_only: read_only_folders(),
+            open: OPEN.get().map(PathBuf::as_path),
         }
     }
 }
@@ -94,6 +105,9 @@ impl Kept<'_> {
             hold_read_only(policy, cwd, self.read_only).map_err(io::Error::other)?;
         }
         deny_private(policy, cwd, &self.private);
+        if let Some(open) = self.open.filter(|_| !policy.has_full_disk_write_access()) {
+            push(policy, open.to_path_buf(), FileSystemAccessMode::Write);
+        }
         Ok(())
     }
 }

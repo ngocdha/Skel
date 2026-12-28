@@ -2,7 +2,7 @@
 
     python3 skel_fake_mcp.py LOG [WORD...]
 
-It writes one JSON line to LOG for its start, with its process, folder and the names of its
+It writes one JSON line to LOG for its start, with its process, folders and the names of its
 variables, one for each message that comes, and one for its end. So a fixture can count what
 ran and see what never came. Where SKEL_FAKE_MCP_LOG names a folder, LOG is the name of a file in it.
 
@@ -61,6 +61,8 @@ TOOLS = {
         {},
     ),
     "big": ("Returns many lines.", {"lines": {"type": "integer"}}, {}),
+    "parts": ("Returns a letter in each of 3,000 parts.", {}, {}),
+    "floods": ("Returns more than a client reads.", {}, {}),
     "image": ("Returns an image.", {}, {}),
     "asks": ("Asks the client for its own ends.", {}, {}),
     "again": ("Wants the call to be sent again.", {}, {}),
@@ -108,6 +110,16 @@ def append(path, text):
         file.write(text + "\n")
 
 
+def temporary():
+    """The folder for its temporary files, if it can write there."""
+    folder = os.environ.get("TMPDIR", "/gone")
+    try:
+        append(f"{folder}/mine", "mine")
+    except OSError:
+        return None
+    return folder
+
+
 def reach(address):
     host, _, port = address.rpartition(":")
     kind = socket.AF_INET if host else socket.AF_UNIX
@@ -140,6 +152,10 @@ def call(name, args):
         append(args["path"], "ended")
     elif name == "big":
         return "\n".join(f"line {number}" for number in range(1, args["lines"] + 1))
+    elif name == "parts":
+        return [{"type": "text", "text": "x"}] * 3_000
+    elif name == "floods":
+        return "x" * (17 << 20)
     elif name == "image":
         return [{"type": "image", "data": PIXEL, "mimeType": "image/png"}]
     elif name == "asks":
@@ -261,7 +277,8 @@ def answer(message):
 def main():
     if STAY:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    log("start", cwd=os.getcwd(), variables=sorted(os.environ), path=os.environ.get("PATH"))
+    own = {"cwd": os.getcwd(), "path": os.environ.get("PATH"), "temporary": temporary()}
+    log("start", variables=sorted(os.environ), **own)
     if "breaks" in WORDS:
         sys.exit("\x1b[2JNo key was given.\nLook for one.")
     sys.stderr.buffer.write(b"caf\xe9 \x1b]0;title\x07\n")

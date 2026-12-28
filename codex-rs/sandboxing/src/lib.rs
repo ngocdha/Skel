@@ -59,6 +59,7 @@ pub use private::hold_read_only;
 pub use private::is_private;
 pub use private::keep_private;
 pub use private::keep_read_only;
+pub use private::let_write;
 pub use private::private_paths;
 pub use private::read_only_folders;
 pub use private::settle_request;

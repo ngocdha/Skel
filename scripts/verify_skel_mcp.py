@@ -415,6 +415,48 @@ def refused(start):
         require(str(outside) in folders, f"it lost a folder of its PATH: {path}")
 
 
+def temporary(start):
+    """Each server has a folder for its temporary files. No command writes there, and it goes too."""
+    place = start.root / "home/tmp/mcp"
+    # As a Skel that was killed leaves it.
+    (place / "fake-left/more").mkdir(parents=True)
+    servers = {
+        "fake": Server(start),
+        "bare": Server(start, "bare", may=("unsandboxed",)),
+        "stays": Server(start, "stays", words=("stay",)),
+    }
+    for server in servers.values():
+        server.approve()
+    names(start, *(f"{name}/echo" for name in servers))
+    probe = f"for own in {place}/*; do echo x > $own/theirs && echo reached; done; ls {place}"
+    execute(start, [run(probe), "Done."], "exec")
+    got = results(start)["call_1"]
+    folders = [event["temporary"] for own in servers.values() for event in own.events("start")]
+    require(all(own and Path(own).parent == place for own in folders), folders)
+    require(len(set(folders)) == 3 and all(Path(own).name in got for own in folders), (folders, got))
+    require("reached" not in got and "fake-left" not in got, got)
+    require(not list(place.iterdir()), f"left behind: {list(place.iterdir())}")
+
+
+def large(start):
+    """What a tool returns is one text, and a reply that is too large is told of in Skel's words."""
+    tools = ("parts", "floods", "echo")
+    servers = {"old": Server(start, "old", words=("old",), tools=tools), "new": Server(start, "new", tools=tools)}
+    for server in servers.values():
+        server.approve()
+    names(start, *(f"{name}/{own}" for name in servers for own in tools))
+    steps = [tool(own, f"{name}-{own}", name) for name in servers for own in tools]
+    execute(start, [*steps, "Done."], "exec")
+    got = results(start)
+    for name in servers:
+        size = len(got[f"{name}-parts"])
+        require(3_000 < size < 12_000, f"{name}: {size} bytes")
+        why = got[f"{name}-floods"]
+        require("AsyncRwTransport" not in why, f"{name}: {why}")
+    require("exceeded 16 MiB and was discarded" in got["old-floods"], got["old-floods"])
+    require("echo is done" in got["old-echo"], got["old-echo"])
+
+
 def mounted(start):
     """A folder that the project shows a second time is one that a command of the session can write."""
     if sys.platform != "linux":
@@ -902,6 +944,8 @@ CASES = {
     "chat": chat,
     "changes": changes,
     "refused": refused,
+    "temporary": temporary,
+    "large": large,
     "mounted": mounted,
     "killed": killed,
     "revoked": revoked,

@@ -1,5 +1,3 @@
-use std::os::unix::fs::PermissionsExt as _;
-
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemSandboxEntry;
 
@@ -198,4 +196,27 @@ fn another_version_of_skel_or_a_person_starts_nothing_here() {
         let refused = run(home.path(), launch).unwrap_err();
         assert_eq!(refused.to_string(), "only Skel itself starts this");
     }
+}
+
+#[test]
+fn a_server_has_a_temporary_folder_of_its_own_as_long_as_it_runs() {
+    let home = tempfile::tempdir().unwrap();
+    let one = Temporary::new(home.path(), "docs").unwrap();
+    std::fs::write(one.path.join("a"), "x").unwrap();
+    let other = Temporary::new(home.path(), "docs").unwrap();
+    assert!(one.path.join("a").exists() && one.path != other.path);
+    let mode = one.path.metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let all = home.path().join("tmp/mcp");
+    assert!(one.path.starts_with(&all));
+    // One that was killed leaves its own behind, and the next one takes it away.
+    let left = all.join("docs-left");
+    std::fs::create_dir(&left).unwrap();
+    std::fs::write(left.join("a"), "x").unwrap();
+    drop(one);
+    assert_eq!(std::fs::read_dir(&all).unwrap().count(), 2);
+    drop(Temporary::new(home.path(), "docs").unwrap());
+    assert!(!left.exists() && other.path.exists());
+    drop(other);
+    assert_eq!(std::fs::read_dir(&all).unwrap().count(), 0);
 }

@@ -8,10 +8,12 @@
 
 use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::PipeReader;
 use std::io::Read as _;
 use std::io::Write as _;
 use std::os::fd::AsRawFd as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -78,14 +80,65 @@ pub(crate) fn run(home: &Path, launch: &str) -> anyhow::Result<()> {
     let extensions = Extensions::of(home);
     let own = extensions.again(Kind::Mcp, &launch.name, &launch.digest)?;
     let folder = extensions.unpack(&own)?;
-    let command = command(&own, folder, &launch)?;
-    let status = attend(command, || extensions.holds(&own))?;
+    let temporary = Temporary::new(home, &launch.name).context("make its temporary folder")?;
+    let command = command(&own, folder, &launch, &temporary.path)?;
+    let status = attend(command, || extensions.holds(&own), &temporary)?;
     // A signal has no code of its own. A shell says it this way.
     let code = status.code().or(status.signal().map(|signal| 128 + signal));
     let code = code.and_then(|code| u8::try_from(code).ok());
     match code.unwrap_or(crate::FAILED) {
         0 => Ok(()),
         code => Err(Exit { code, error: None }.into()),
+    }
+}
+
+/// The folder for the temporary files of one server. It lies in the Skel home, so no command of any
+/// session writes there, whatever else it was granted. It goes when the server ends.
+struct Temporary {
+    path: PathBuf,
+    /// The folder itself, which says that it is in use.
+    _lock: File,
+}
+
+impl Temporary {
+    fn new(home: &Path, name: &str) -> anyhow::Result<Self> {
+        let all = home.join("tmp/mcp");
+        std::fs::create_dir_all(&all)?;
+        let all = all.canonicalize()?;
+        // Whoever was killed left its own behind.
+        for left in std::fs::read_dir(&all)?.flatten() {
+            if left.file_type().is_ok_and(|own| own.is_dir())
+                && let Ok(own) = File::open(left.path())
+                && own.try_lock().is_ok()
+            {
+                let _ = std::fs::remove_dir_all(left.path());
+            }
+        }
+        for _ in 0..10 {
+            let own = tempfile::Builder::new()
+                .prefix(&format!("{name}-"))
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir_in(&all)?;
+            // Another one that starts now can take it for one that was left behind.
+            let Ok(lock) = File::open(own.path()) else {
+                continue;
+            };
+            if lock.try_lock().is_ok() && own.path().is_dir() {
+                let path = own.keep();
+                return Ok(Self { path, _lock: lock });
+            }
+        }
+        bail!("others took it away")
+    }
+
+    fn remove(&self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        self.remove();
     }
 }
 
@@ -116,7 +169,12 @@ impl<'a> Allowed<'a> {
 }
 
 /// The command that starts `own` in `folder`, with all that holds it.
-fn command(own: &Approved, folder: PathBuf, launch: &Launch) -> anyhow::Result<Command> {
+fn command(
+    own: &Approved,
+    folder: PathBuf,
+    launch: &Launch,
+    temporary: &Path,
+) -> anyhow::Result<Command> {
     let allowed = Allowed::of(own);
     let (program, arguments) = own
         .program(&folder)
@@ -133,9 +191,17 @@ fn command(own: &Approved, folder: PathBuf, launch: &Launch) -> anyhow::Result<C
     // As the person's shell has it, less where a command of the session could put a program.
     let search = place.search(&crate::detach::path().unwrap_or_default());
     environment.insert("PATH".into(), search.clone());
+    // Commands write in the one of the session.
+    environment.insert("TMPDIR".into(), temporary.into());
     let words = std::iter::once(program.as_os_str().to_owned());
     let words: Vec<_> = words.chain(arguments.iter().map(OsString::from)).collect();
     place.check(&words, &search, MOST_SCRIPTS)?;
+    // The home can have a link in the place of a folder.
+    ensure!(
+        place.changed(temporary).is_none(),
+        "commands of this session can write in its temporary folder {}",
+        temporary.display()
+    );
 
     if allowed.unsandboxed {
         let mut command = Command::new(&program);
@@ -160,6 +226,8 @@ fn command(own: &Approved, folder: PathBuf, launch: &Launch) -> anyhow::Result<C
         }
         own => own.file_system_sandbox_policy(),
     };
+    // It is in the Skel home, which every sandbox keeps from what runs in it.
+    codex_sandboxing::let_write(temporary.to_path_buf());
     let needs = [&folder, &program].map(AbsolutePathBuf::from_absolute_path);
     let needs = needs.into_iter().collect::<Result<Vec<_>, _>>()?;
     let files = files.with_additional_readable_roots(launch.cwd.as_path(), &needs);
@@ -344,7 +412,11 @@ fn first_line(program: &Path) -> Option<Vec<OsString>> {
 
 /// Runs `command` until it ends. It has to end when Skel closes its input or is gone, and when
 /// `holds` says no.
-fn attend(mut command: Command, holds: impl Fn() -> bool) -> anyhow::Result<ExitStatus> {
+fn attend(
+    mut command: Command,
+    holds: impl Fn() -> bool,
+    temporary: &Temporary,
+) -> anyhow::Result<ExitStatus> {
     // Skel tells the whole group to end, this process too, which has to see that the server does.
     let handler: extern "C" fn(libc::c_int) = nothing;
     // SAFETY: the handler does nothing, and a program that is started does not inherit it.
@@ -403,6 +475,7 @@ fn attend(mut command: Command, holds: impl Fn() -> bool) -> anyhow::Result<Exit
         tell(pid, libc::SIGTERM);
         if !matches!(wait(&ended, false, ENDS), Wake::Ended) {
             // The whole group again, and so the end of this process too.
+            temporary.remove();
             tell(pid, libc::SIGKILL);
         }
     } else {
