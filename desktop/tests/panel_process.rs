@@ -4,9 +4,11 @@
 use std::io::Read as _;
 use std::io::Write as _;
 use std::os::fd::AsRawFd as _;
+use std::os::unix::process::CommandExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::process::Child;
 use std::process::Command;
+use std::process::ExitStatus;
 use std::process::Stdio;
 use std::time::Duration;
 use std::time::Instant;
@@ -21,20 +23,26 @@ const USAGE: &str = include_str!("../panels/usage/panel.js");
 struct Ran {
     /// What the script returned, or why it did not. `None` where the process was ended.
     said: Option<Result<Value, String>>,
+    /// The signal that ended it.
+    signal: Option<i32>,
     took: Duration,
     /// The most memory it had at once, in megabytes.
     peak: i64,
 }
 
-/// Starts a run and hands it its input.
-fn start(script: &str, sees: &Value) -> Child {
-    let mut process = Command::new(env!("CARGO_BIN_EXE_skel-panel"))
-        .env_clear()
+/// The program as the window starts it.
+fn program() -> Command {
+    let mut own = Command::new(env!("CARGO_BIN_EXE_skel-panel"));
+    own.env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::null());
+    own
+}
+
+/// Starts a run and hands it its input.
+fn start(mut program: Command, script: &str, sees: &Value) -> Child {
+    let mut process = program.spawn().unwrap();
     let input = json!({ "script": script, "sees": sees }).to_string();
     let mut to = process.stdin.take().unwrap();
     to.write_all(input.as_bytes()).unwrap();
@@ -45,20 +53,21 @@ fn start(script: &str, sees: &Value) -> Child {
 #[allow(clippy::zombie_processes)]
 fn run(script: &str, sees: &Value) -> Ran {
     let began = Instant::now();
-    let mut process = start(script, sees);
+    let mut process = start(program(), script, sees);
     let mut said = String::new();
     let mut from = process.stdout.take().unwrap();
     from.read_to_string(&mut said).unwrap();
     // SAFETY: the process is this test's own child, which nothing else waits for, and both structs
     // are filled before they are read.
-    let used = unsafe {
+    let (used, status) = unsafe {
         let mut used: libc::rusage = std::mem::zeroed();
-        let pid = i32::try_from(process.id()).unwrap();
-        assert_eq!(libc::wait4(pid, &mut 0, 0, &mut used), pid);
-        used
+        let (pid, mut status) = (i32::try_from(process.id()).unwrap(), 0);
+        assert_eq!(libc::wait4(pid, &mut status, 0, &mut used), pid);
+        (used, ExitStatus::from_raw(status))
     };
     Ran {
         said: serde_json::from_str(&said).ok(),
+        signal: status.signal(),
         took: began.elapsed(),
         peak: used.ru_maxrss / 1024,
     }
@@ -96,6 +105,7 @@ fn the_panel_that_comes_with_skel_shows_the_session() {
         { "bar": 0.25 },
     ]);
     assert_eq!(own.said, Some(Ok(shown)));
+    assert_eq!(own.signal, None);
     // A session that began just now, in a profile without limits and for a model of which nobody knows
     // how much it reads.
     let sees = json!({
@@ -214,9 +224,16 @@ fn a_script_reaches_nothing_but_its_value() {
 #[test]
 fn a_run_keeps_nothing_open_that_the_window_had() {
     let (mut from, to) = std::io::pipe().unwrap();
-    // SAFETY: it takes numbers. From here on every program that is started has this open too.
-    assert_eq!(unsafe { libc::fcntl(to.as_raw_fd(), libc::F_SETFD, 0) }, 0);
-    let mut process = start("/^(a|a)*b$/.test('a'.repeat(60))", &json!(1));
+    let mut program = program();
+    let own = to.as_raw_fd();
+    // SAFETY: it takes numbers, in the new process alone. That one has this open too.
+    unsafe {
+        program.pre_exec(move || {
+            libc::fcntl(own, libc::F_SETFD, 0);
+            Ok(())
+        });
+    }
+    let mut process = start(program, "/^(a|a)*b$/.test('a'.repeat(60))", &json!(1));
     drop(to);
     // It ends once nobody has it open.
     assert_eq!(from.read(&mut [0]).unwrap(), 0);
@@ -226,6 +243,41 @@ fn a_run_keeps_nothing_open_that_the_window_had() {
     unsafe { libc::kill(pid, libc::SIGTERM) };
     let ended = process.wait().unwrap().signal();
     assert_eq!(ended, Some(libc::SIGTERM), "it had it open to its end");
+}
+
+#[test]
+fn a_run_ends_in_time_whatever_became_of_the_signal_for_that() {
+    // Whoever started the window ignored it, or blocked it. The input never comes, so that nothing
+    // else ends this.
+    let ignored = || {
+        // SAFETY: it takes numbers.
+        unsafe { libc::signal(libc::SIGALRM, libc::SIG_IGN) };
+        Ok(())
+    };
+    let blocked = || {
+        // SAFETY: the set is filled before it is used, and outlives the call that takes it.
+        unsafe {
+            let mut own: libc::sigset_t = std::mem::zeroed();
+            libc::sigfillset(&mut own);
+            libc::sigprocmask(libc::SIG_BLOCK, &own, std::ptr::null_mut());
+        }
+        Ok(())
+    };
+    let runs = [ignored as fn() -> _, blocked].map(|before| {
+        let mut program = program();
+        // SAFETY: both only change signals of the new process.
+        unsafe { program.pre_exec(before) };
+        program.spawn().unwrap()
+    });
+    for mut process in runs {
+        let end = Instant::now() + Duration::from_secs(10);
+        while process.try_wait().unwrap().is_none() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = process.kill();
+        let ended = process.wait().unwrap().signal();
+        assert_eq!(ended, Some(libc::SIGALRM));
+    }
 }
 
 /// PsychoScript looks at its limits only now and then, and ends none of these in time. In the window
@@ -263,4 +315,8 @@ fn whatever_a_script_does_ends_soon_and_stays_small() {
     for own in runs {
         own.join().unwrap();
     }
+    // Rust ends a program that gets no more memory by a signal to itself, which the window has words
+    // for.
+    let own = run(hostile[3], &json!(1));
+    assert_eq!(own.signal, Some(libc::SIGABRT), "{}", hostile[3]);
 }

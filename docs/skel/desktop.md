@@ -187,6 +187,12 @@ crates, unpatched, on the [Rune](https://github.com/anomalyco/rune) revision of 
 Those of PsychoScript itself [do not hold a script](../skel-plan.md#panels). The window has nothing of
 that engine in it, and costs without a panel what it cost before there were any.
 
+PsychoScript gives a script no way out of that process. For the day that it has a hole, the system
+refuses the process every call but 18: for its memory and its clock, to write its answer and to end.
+So it opens, changes and removes no file, starts and ends no other program, and has no network. This
+filter is for x86-64 and 64-bit ARM. **On ARM nobody has tried it yet**, and on any other processor no
+panel runs.
+
 OpenCode's `composer-input` is not used: it holds uploads and menus for its server, and no message
 box. That one is in `session-view`.
 
