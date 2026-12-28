@@ -1432,8 +1432,8 @@ failure it finds is an action sequence that becomes a fixture. Allow about
   [Bazel was expected to fail](skel/phase-6.md) until Phase 7 removed
   it. All four licenses are
   MIT or Apache-2.0, which [`deny.toml`](../codex-rs/deny.toml) allows.
-  None had a RustSec advisory on 22 December 2026. `cargo deny` itself has
-  not been run.
+  None had a RustSec advisory on 22 December 2026. CI has checked licenses
+  with `cargo deny` since 28 December 2026, and advisories are checked by hand.
 - **Pin.** Stateright's unreleased master replaces `Model::properties` and
   the checker builder. Port when 0.32 is released, not before.
 - **Later.** A second model in a Core unit test can call the real

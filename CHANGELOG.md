@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A crate under a license that Skel does not allow now fails CI**, in Skel and in the desktop
+  window. The [list](codex-rs/deny.toml) came from stock Codex and nothing checked it.
+  [check_licenses.py](scripts/check_licenses.py) does, for every platform and feature and for
+  tests, and first shows on planted crates that a GPL one is refused. No crate had to go. The list
+  gained the Open Font License for the crate with the window's fonts alone, and Skel's own license
+  for its own crates.
 - **`--read-only` makes a run change nothing, and Shift+Tab does it in the terminal interface.**
   Asked only to look, a small model sometimes edited files, and the advice was to switch profiles.
   Now [one option](docs/skel/exec.md#read-only) holds whatever the profile allows: commands have
