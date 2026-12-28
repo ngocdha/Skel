@@ -10,7 +10,6 @@ use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::PipeReader;
-use std::io::Read as _;
 use std::io::Write as _;
 use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -47,6 +46,8 @@ use crate::extensions::Approved;
 use crate::extensions::Extensions;
 use crate::extensions::Kind;
 use crate::extensions::Right;
+use crate::extensions::named;
+use crate::extensions::named::Place;
 
 /// The word on the command line that makes Skel this process.
 pub(super) const WORD: &str = "mcp-server";
@@ -56,8 +57,6 @@ const LOOKS: Duration = Duration::from_secs(2);
 /// How long a server may take to end once its input ended, and then after it was told to.
 const FINISHES: Duration = Duration::from_millis(500);
 const ENDS: Duration = Duration::from_secs(2);
-/// A script that starts another one, and so on.
-const MOST_SCRIPTS: usize = 5;
 
 /// Which server is started, and for which session.
 #[derive(Debug, Serialize, Deserialize)]
@@ -145,6 +144,7 @@ impl Drop for Temporary {
 /// What the person allowed this server.
 #[derive(Default)]
 struct Allowed<'a> {
+    words: &'a [String],
     network: bool,
     unsandboxed: bool,
     variables: Vec<&'a str>,
@@ -159,9 +159,9 @@ impl<'a> Allowed<'a> {
                 Right::Network => allowed.network = true,
                 Right::Unsandboxed => allowed.unsandboxed = true,
                 Right::Variable(name) => allowed.variables.push(name),
-                Right::Run(_) | Right::Tool(_) => {}
-                // It is a panel's.
-                Right::Session => {}
+                Right::Run(words) => allowed.words = words,
+                // Core offers no other tool. The last one is a panel's.
+                Right::Tool(_) | Right::Session => {}
             }
         }
         allowed
@@ -185,23 +185,29 @@ fn command(
     let place = Place {
         folder: &folder,
         user: environment.get(OsStr::new("HOME")).map(PathBuf::from),
-        commands: launch.commands.file_system_sandbox_policy(),
-        cwd: launch.cwd.as_path(),
+        search: search(&launch.commands, &launch.cwd),
+        every: false,
     };
-    // As the person's shell has it, less where a command of the session could put a program.
-    let search = place.search(&crate::detach::path().unwrap_or_default());
-    environment.insert("PATH".into(), search.clone());
+    environment.insert("PATH".into(), place.search.clone());
     // Commands write in the one of the session.
     environment.insert("TMPDIR".into(), temporary.into());
-    let words = std::iter::once(program.as_os_str().to_owned());
-    let words: Vec<_> = words.chain(arguments.iter().map(OsString::from)).collect();
-    place.check(&words, &search, MOST_SCRIPTS)?;
+    let words: Vec<_> = allowed.words.iter().map(OsString::from).collect();
+    let writes = Writes::of(&launch.commands, &launch.cwd);
+    writes.check(&words, &place)?;
     // The home can have a link in the place of a folder.
     ensure!(
-        place.changed(temporary).is_none(),
+        writes.changed(temporary).is_none(),
         "commands of this session can write in its temporary folder {}",
         temporary.display()
     );
+    // A command of another session can write there, or one of this session by another name of the file.
+    if let Some(news) = named::news(own.elsewhere(), &place.elsewhere(&words)?) {
+        bail!(
+            "{news} since you approved this server. Look at it, and then approve the server again \
+             with: skel extensions approve mcp/{}",
+            launch.name
+        );
+    }
 
     if allowed.unsandboxed {
         let mut command = Command::new(&program);
@@ -273,17 +279,25 @@ fn command(
         .context("make its sandbox")
 }
 
+/// The `PATH` of a server in a session with these `commands`: as the person's shell has it, less where
+/// one of them could put a program.
+pub(super) fn search(commands: &PermissionProfile, cwd: &Path) -> OsString {
+    let given = crate::detach::path().unwrap_or_default();
+    Writes::of(commands, cwd).search(&given)
+}
+
 /// What commands of the session may write, which must be nothing of a server.
-struct Place<'a> {
-    /// The approved copy, where the server starts.
-    folder: &'a Path,
-    /// What `~` is to a program that knows the sign.
-    user: Option<PathBuf>,
+struct Writes<'a> {
     commands: FileSystemSandboxPolicy,
     cwd: &'a Path,
 }
 
-impl Place<'_> {
+impl<'a> Writes<'a> {
+    fn of(commands: &PermissionProfile, cwd: &'a Path) -> Self {
+        let commands = commands.file_system_sandbox_policy();
+        Self { commands, cwd }
+    }
+
     /// Where a command could change what `path` leads to.
     fn changed(&self, path: &Path) -> Option<PathBuf> {
         // Such a command can approve a server as well. There is nothing left to keep from it.
@@ -301,113 +315,32 @@ impl Place<'_> {
         std::env::join_paths(kept).unwrap_or_default()
     }
 
-    /// Fails if one of `words`, a program and its arguments, leads to where a command could change
-    /// it: that would be another server than the approved one. A program such as `env` or `sh` looks
-    /// a bare name up in `search`. That and what a script names on its first line are looked at in the
-    /// same way.
-    fn check(&self, words: &[OsString], search: &OsStr, scripts: usize) -> anyhow::Result<()> {
-        ensure!(
-            scripts > 0,
-            "its program is a script of a script of a script"
-        );
-        for word in words {
-            for path in self.paths(word) {
-                if let Some(place) = self.changed(&path) {
-                    bail!(
-                        "{} leads to {}, where commands of this session can write. Put what the \
-                         server needs into its extension, or where they cannot",
-                        word.to_string_lossy(),
-                        place.display()
-                    );
-                }
-            }
-        }
-        let [program, arguments @ ..] = words else {
-            return Ok(());
-        };
-        let program = self.folder.join(program);
-        ensure!(
-            program.is_file(),
-            "there is no program {}",
-            program.display()
-        );
-        let bare = |word: &&OsString| Path::new(word).components().count() == 1;
-        let found = |word: &OsString| {
-            let mut folders = std::env::split_paths(search);
-            let own =
-                folders.find_map(|folder| Some(folder.join(word)).filter(|own| own.is_file()));
-            own.map(PathBuf::into_os_string)
-        };
-        for program in arguments.iter().filter(bare).filter_map(found) {
-            self.check(&[program], search, scripts - 1)?;
-        }
-        if program.file_name() == Some("env".as_ref()) {
-            // It would say that there is none, and not why.
-            let option = |word: &&OsString| {
-                let word = word.as_encoded_bytes();
-                word.starts_with(b"-") || word.contains(&b'=')
-            };
-            let name = arguments.iter().find(|word| !option(word));
-            if let Some(name) = name.filter(bare).filter(|name| found(name).is_none()) {
+    /// Fails if a program or argument of `words` leads to where a command could change it. If the
+    /// program is a script, so can its first line, and that of the interpreter there.
+    fn check(&self, words: &[OsString], place: &Place<'_>) -> anyhow::Result<()> {
+        for own in place.names(words)? {
+            if let Some(at) = self.changed(&own.path) {
                 bail!(
-                    "there is no {} in the folders of PATH where commands of this session cannot \
-                     write",
-                    name.to_string_lossy()
+                    "{} leads to {}, where commands of this session can write. Put what the server \
+                     needs into its extension, or where they cannot",
+                    own.word.to_string_lossy(),
+                    at.display()
                 );
             }
         }
-        match first_line(&program) {
-            Some(words) => self.check(&words, search, scripts - 1),
-            None => Ok(()),
-        }
-    }
-
-    /// Every path that `word` could name: it or a part of it, as in `--config=/a/b`, `-I/a/b`, `@/a/b`
-    /// or a list. Each part goes to the next sign and also to the end, as a folder can have such a
-    /// sign in its name.
-    fn paths(&self, word: &OsStr) -> Vec<PathBuf> {
-        const SIGNS: [char; 4] = ['=', ':', ',', ';'];
-        let Some(word) = word.to_str() else {
-            return vec![self.folder.join(word)];
+        let Some(program) = words.first() else {
+            return Ok(());
         };
-        let starts = word.match_indices(SIGNS).map(|(at, _)| at + 1);
-        let mut paths = vec![];
-        for rest in std::iter::once(0).chain(starts).map(|at| &word[at..]) {
-            for part in [rest.split(SIGNS).next().unwrap_or(rest), rest] {
-                let option = part.starts_with('-').then(|| part.find('/')).flatten();
-                let option = option.map(|at| &part[at..]);
-                let named = [Some(part), option, part.strip_prefix('@')];
-                let named = named.into_iter().flatten().filter(|own| !own.is_empty());
-                paths.extend(named.map(|own| self.whole(own)));
-            }
+        let there = place.folder.join(program);
+        ensure!(there.is_file(), "there is no program {}", there.display());
+        if let Some(name) = place.missing(program) {
+            bail!(
+                "there is no {} in the folders of PATH where commands of this session cannot write",
+                name.to_string_lossy()
+            );
         }
-        paths
+        Ok(())
     }
-
-    /// Where `path` leads from the folder in which the server starts.
-    fn whole(&self, path: &str) -> PathBuf {
-        match (path.strip_prefix('~'), &self.user) {
-            (Some(rest), Some(user)) if rest.is_empty() || rest.starts_with('/') => {
-                user.join(rest.trim_start_matches('/'))
-            }
-            _ => self.folder.join(path),
-        }
-    }
-}
-
-/// The program and the argument that the first line of a script names.
-fn first_line(program: &Path) -> Option<Vec<OsString>> {
-    let mut start = vec![];
-    let file = std::fs::File::open(program).ok()?;
-    // The system reads no more of it either.
-    file.take(256).read_to_end(&mut start).ok()?;
-    let line = start
-        .strip_prefix(b"#!")?
-        .split(|byte| *byte == b'\n')
-        .next()?;
-    let line = String::from_utf8_lossy(line);
-    let words: Vec<_> = line.split_ascii_whitespace().map(OsString::from).collect();
-    (!words.is_empty()).then_some(words)
 }
 
 /// Runs `command` until it ends. It has to end when Skel closes its input or is gone, and when

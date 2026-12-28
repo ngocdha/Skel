@@ -32,6 +32,7 @@ use super::bundle::Kind;
 use super::bundle::Right;
 use super::bundle::draws_nothing;
 use super::bundle::is_blank;
+use crate::extensions::named;
 use crate::prune::bytes;
 
 /// The most that is shown of the change of one file. A person does not read more of it here either.
@@ -706,6 +707,9 @@ impl Proposal {
             remarks.insert(0, format!("{late} of the files {all}"));
         }
 
+        let (elsewhere, changed) = self.elsewhere();
+        remarks.splice(0..0, changed);
+
         let mut facts = self.allowed(unshown.len());
         let mut fact = |name: &str, value: String| facts.push((name.to_string(), value));
         let mut list = |name: &str, rows: Vec<String>| {
@@ -716,6 +720,7 @@ impl Proposal {
         let hidden = unshown.len();
         list("not shown", unshown);
         list("look closely", remarks);
+        list("elsewhere", elsewhere);
         list("permissions", rows.iter().filter_map(Row::mode).collect());
         let gone = rows.iter().filter(|row| row.is.is_none());
         list("removed", gone.map(|row| row.path.to_string()).collect());
@@ -783,6 +788,34 @@ impl Proposal {
             }
         }
         facts
+    }
+
+    /// The files elsewhere that its command line names, each as it is now, and what is different in them.
+    /// Skel keeps no copy of those, so it cannot tell what changed in one.
+    fn elsewhere(&self) -> (Vec<String>, Vec<String>) {
+        let (mut rows, mut remarks) = (vec![], vec![]);
+        let now = self.extension.elsewhere();
+        let before = self.before.as_ref().map(Extension::elsewhere);
+        for (path, own) in now {
+            let was = before.map(|all| all.get(path));
+            let path = unseen::written_out(path);
+            let news = match was {
+                Some(None) => ", new",
+                Some(Some(was)) if was != own => {
+                    remarks.push(format!("{path} changed, and Skel cannot show how"));
+                    ", changed"
+                }
+                _ => "",
+            };
+            rows.push(format!("{path}, {}{news}", bytes(own.size)));
+        }
+        let gone = before.into_iter().flat_map(|was| named::gone(was, now));
+        remarks.extend(gone.map(|path| format!("{} is gone", unseen::written_out(path))));
+        if !rows.is_empty() {
+            let rest = "What is in these is not shown here. When one changes, Skel asks again";
+            rows.push(rest.to_string());
+        }
+        (rows, remarks)
     }
 }
 

@@ -10,6 +10,7 @@
 
 mod approvals;
 mod asks;
+pub(crate) mod named;
 
 use std::io::Write as _;
 use std::path::Path;

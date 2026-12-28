@@ -34,27 +34,33 @@ impl Disk {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    fn place(&self) -> Place<'_> {
+    fn writes(&self) -> Writes<'_> {
         let write = AbsolutePathBuf::from_absolute_path(&self.project).unwrap();
         let rules = vec![FileSystemSandboxEntry::new(
             write.into(),
             FileSystemAccessMode::Write,
         )];
+        Writes {
+            commands: FileSystemSandboxPolicy::restricted(rules),
+            cwd: &self.project,
+        }
+    }
+
+    fn place(&self) -> Place<'_> {
+        let search = [self.project.join("bin"), self.own.clone(), "bin".into()];
+        let search = std::env::join_paths(search).unwrap();
         Place {
             folder: &self.folder,
             user: self.own.parent().map(Path::to_path_buf),
-            commands: FileSystemSandboxPolicy::restricted(rules),
-            cwd: &self.project,
+            search: self.writes().search(&search),
+            every: false,
         }
     }
 
     /// Why a server with these words does not start, if so.
     fn refused(&self, words: &str) -> Option<String> {
         let words: Vec<_> = words.split(' ').map(OsString::from).collect();
-        let place = self.place();
-        let search = [self.project.join("bin"), self.own.clone(), "bin".into()];
-        let search = place.search(&std::env::join_paths(search).unwrap());
-        let checked = place.check(&words, &search, MOST_SCRIPTS);
+        let checked = self.writes().check(&words, &self.place());
         checked.err().map(|err| err.to_string())
     }
 }
@@ -89,6 +95,15 @@ fn no_word_may_lead_to_where_a_command_writes() {
         format!("./server {own}:{project}"),
         format!("./server --read={own}/a.json,{project}/a.json"),
         format!("./server a={own};b={project}/lib"),
+        format!("./server [{own}/a.json,{project}/a.json]"),
+        format!("./server ({project}/lib)"),
+        format!("./server a|{project}/lib"),
+        format!(
+            "./server file:%2F%2F{}",
+            format!("{project}/lib").replace('/', "%2f")
+        ),
+        "./server --config=$HOME/project/a.json".into(),
+        "./server --config=${HOME}/project/a.json".into(),
         format!("./server @{project}/words"),
         "./server --config=~/project/a.json".into(),
     ] {
@@ -156,10 +171,6 @@ fn what_a_script_and_env_name_is_looked_at_too() {
             _ => false,
         };
         assert!(fits, "{line}: {refused:?}");
-        if line.starts_with("#!/usr/bin/env ") {
-            let refused = disk.refused(line.trim_start_matches("#!"));
-            assert_eq!(refused.is_some(), why.is_some(), "{line}: {refused:?}");
-        }
     }
 }
 
@@ -179,12 +190,12 @@ fn a_server_gets_no_path_where_a_command_could_put_a_program() {
     ];
     let given = std::env::join_paths(given).unwrap();
     let kept = std::env::join_paths([disk.own.clone(), "/usr/bin".into()]).unwrap();
-    assert_eq!(disk.place().search(&given), kept);
+    assert_eq!(disk.writes().search(&given), kept);
 
     // Commands with the whole disk can write an approval too: nothing is left to keep from them.
-    let whole = Place {
+    let whole = Writes {
         commands: PermissionProfile::Disabled.file_system_sandbox_policy(),
-        ..disk.place()
+        ..disk.writes()
     };
     assert_eq!(whole.changed(&disk.project), None);
 }

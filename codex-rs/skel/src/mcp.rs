@@ -42,6 +42,7 @@ use skel_events::one_row;
 
 use crate::extensions::Approved;
 use crate::extensions::Extensions;
+use crate::extensions::Found;
 use crate::extensions::Kind;
 use crate::extensions::Right;
 use crate::extensions::for_later;
@@ -153,9 +154,9 @@ impl Servers {
     /// Puts the approved servers into `config`, which has none before, and says what is left out.
     /// Where there is none to load, `config` stays as it is.
     pub(crate) fn load(config: &mut Config, about: About) -> anyhow::Result<Self> {
-        let found = Extensions::of(&config.codex_home).look();
+        let found = found(config);
         let mut own = Self::default();
-        for waiting in found.waiting.iter().filter(|own| own.kind == Kind::Mcp) {
+        for waiting in &found.waiting {
             let name = &waiting.name;
             let next = match waiting.asks {
                 true => format!(". Look at it with: skel extensions approve mcp/{name}"),
@@ -166,8 +167,7 @@ impl Servers {
             let asks = waiting.asks && about.attended;
             own.waiting.extend(asks.then(|| name.clone()));
         }
-        let approved = found.approved.into_iter();
-        let approved: Vec<_> = approved.filter(|own| own.kind() == Kind::Mcp).collect();
+        let approved = found.approved;
         if approved.is_empty() && own.waiting.is_empty() {
             return Ok(own);
         }
@@ -415,6 +415,19 @@ impl Servers {
                 .then(|| format!("any call of {tool} of {server}")),
         })
     }
+}
+
+/// The servers there are, for a session with these settings.
+#[cfg(unix)]
+fn found(config: &Config) -> Found {
+    let commands = config.permissions.effective_permission_profile();
+    let search = || serve::search(&commands, &config.cwd);
+    Extensions::of(&config.codex_home).look_for_servers(search)
+}
+
+#[cfg(not(unix))]
+fn found(config: &Config) -> Found {
+    Extensions::of(&config.codex_home).look_for(Kind::Mcp)
 }
 
 fn nobody_asks(servers: &[&str]) -> String {

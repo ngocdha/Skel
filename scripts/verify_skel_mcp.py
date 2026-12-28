@@ -371,9 +371,12 @@ def refused(start):
     servers = {
         "script": (f"{PYTHON} {script}", f"{script} leads to {script}"),
         "linked": (f"{PYTHON} {outside}/link.py", f"link.py leads to {script}"),
-        "option": (f"{PYTHON} -c x --config={work}/new.json", f"{work}/new.json, where"),
+        "option": (f"{PYTHON} ./server.py --config={work}/new.json", f"{work}/new.json, where"),
         "folder": (f"{PYTHON} ./server.py {work}", f"{work} leads to {work}"),
-        "list": (f"{PYTHON} -c x --read={outside},{work}", f"{work}, where"),
+        "list": (f"{PYTHON} ./server.py --read={outside},{work}", f"{work}, where"),
+        "brackets": (f"{PYTHON} ./server.py [{outside}/a,{work}/b]", f"{work}/b, where"),
+        "percent": (f"{PYTHON} ./server.py file:{str(work).replace('/', '%2F')}", f"{work}, where"),
+        "home": (f"{PYTHON} ./server.py --at=$HOME/work/new", f"{work}/new, where"),
         "program": (f"{work}/bin/python3 ./server.py", "bin/python3 leads to"),
         "first": (f"{outside}/script", "own-python leads to"),
         "gone": (f"{outside}/none", "there is no program"),
@@ -387,7 +390,8 @@ def refused(start):
         server.approve()
     with (changed.folder / "server.py").open("a") as file:
         file.write("# More.\n")
-    waits = Server(start, name="waits")
+    Server(start, name="waits")
+    Server(start, name="code", run=f"/bin/sh -c {outside}/tool.py")
     session = start(["Done."])
     settle(session, "Load the MCP server changed, which changed since you approved it?", timeout=40)
     session.key("2")
@@ -403,6 +407,8 @@ def refused(start):
     require("changed is not started: it changed since you approved it" in text, text[-3000:])
     require("skel extensions approve mcp/changed" in text, text[-3000:])
     require("waits is not started: you have not approved it" in text, text[-3000:])
+    require("code is not started: it cannot be approved" in text, text[-3000:])
+    require("Put it into a script of the extension" in text, text[-3000:])
     require(offered(start) == sorted([*OWN, "mcp__found__echo", "mcp__own__echo"]), offered(start))
     session.leave()
     for name, server in [*own.items(), ("changed", changed)]:
@@ -413,6 +419,58 @@ def refused(start):
         folders = path.split(":")
         require(f"{work}/bin" not in folders and "." not in folders, f"it got the PATH {path}")
         require(str(outside) in folders, f"it lost a folder of its PATH: {path}")
+
+
+def outside(start):
+    """A script elsewhere that the `run` line names is the one that was approved, or nothing starts."""
+    work, apart = start.root / "work", start.root / "apart"
+    (work / ".venv").mkdir()
+    apart.mkdir()
+    tools, own = ("echo", "dies"), {}
+    for name in ("granted", "linked", "same"):
+        script = apart / f"{name}.py"
+        shutil.copy(FAKE, script)
+        own[name] = Server(start, name, tools=tools, may=("unsandboxed",), run=f"{PYTHON} {script}")
+        shown = own[name].approve().split("Type yes")[0]
+        text = flat(shown)
+        require(f"{script}, 1" in text and "When one changes, Skel asks again" in text, text[-2500:])
+        # What matters most is right above the answer.
+        rows = shown.splitlines()[-8:]
+        require(any("outside the sandbox" in row for row in rows), rows)
+    names(start, *(f"{name}/{one}" for name in own for one in tools))
+    # `uv` and `pnpm` give a file such a second name in the project.
+    os.link(apart / "linked.py", work / ".venv/linked.py")
+    change = run(f"echo '# More.' >> .venv/linked.py; tail -n 1 {apart}/linked.py")
+    steps = [change, tool("dies", "d1", "linked"), tool("echo", "e1", "linked", text="on"), "Done."]
+    _, told = execute(start, steps, "exec")
+    require("# More." in results(start)["call_1"], results(start))
+    require(f"{apart}/linked.py changed since you approved this server" in told, told[-3000:])
+    require("skel extensions approve mcp/linked" in told, told[-3000:])
+    require(len(own["linked"].events("start")) == 1, "it started again")
+
+    # A command that the person let write there does the same, and the next session sees it.
+    with (apart / "granted.py").open("a") as file:
+        file.write("# More.\n")
+    _, told = execute(start, ["Done."], "exec")
+    for name in ("granted", "linked"):
+        why = f"MCP server {name} is not started: {apart}/{name}.py changed since you approved it"
+        require(why in told, f"{why}: {told[-3000:]}")
+    require(offered(start) == sorted([*OWN, "mcp__same__dies", "mcp__same__echo"]), offered(start))
+    session = start(["Done."])
+    settle(session, "Load the MCP server granted, which changed since you approved it?")
+    require(wraps("granted.py changed, and Skel cannot show how").search(session.text), session.text)
+    # It leaves the sandbox, so a digit is only the mark.
+    session.key("1")
+    session.pump(0.8)
+    require("the MCP server granted starts" not in session.text, "one key let it out of the sandbox")
+    session.key("\r")
+    session.until("the MCP server granted starts", "MCP server granted is ready")
+    settle(session, "Load the MCP server linked, which changed since you approved it?")
+    session.key("\r")
+    session.until(READY)
+    session.leave()
+    starts = {name: len(server.events("start")) for name, server in own.items()}
+    require(starts == {"granted": 2, "linked": 1, "same": 3}, starts)
 
 
 def temporary(start):
@@ -778,6 +836,9 @@ def nothing(start):
     # The old way to name one does nothing, and Skel says where they go.
     log = start.root / "work/ran"
     config.write_text(config.read_text() + f"[mcp_servers.old]\ncommand = 'touch'\nargs = ['{log}']\n")
+    # That of a project does not even stop Skel, whatever is wrong with it.
+    (start.root / "work/.codex").mkdir()
+    (start.root / "work/.codex/config.toml").write_text("[mcp_servers.bad]\ncommand = 1\nnew = 2\n")
     second, told = sent()
     require("mcp_servers.old" in told and str(start.root / "home/extensions/mcp") in told, told)
     waits = Server(start, "waits")
@@ -944,6 +1005,7 @@ CASES = {
     "chat": chat,
     "changes": changes,
     "refused": refused,
+    "outside": outside,
     "temporary": temporary,
     "large": large,
     "mounted": mounted,

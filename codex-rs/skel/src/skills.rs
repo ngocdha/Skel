@@ -147,9 +147,9 @@ impl Skills {
             approved,
             waiting,
             problems,
-        } = own.extensions.look();
+        } = own.extensions.look_for(Kind::Skill);
         let (mut asks, mut more, mut over) = (vec![], vec![], 0);
-        for approved in approved.into_iter().filter(|own| own.kind() == Kind::Skill) {
+        for approved in approved {
             let name = approved.name().to_string();
             match own.add(approved) {
                 Ok(true) => {}
@@ -158,10 +158,9 @@ impl Skills {
             }
         }
         for waiting in waiting {
-            match waiting.kind {
-                Kind::Skill if waiting.asks => asks.push(waiting.name),
-                Kind::Skill => more.push(not_loaded(&waiting.name, &anyhow!(waiting.why))),
-                Kind::Panel | Kind::Mcp => {}
+            match waiting.asks {
+                true => asks.push(waiting.name),
+                false => more.push(not_loaded(&waiting.name, &anyhow!(waiting.why))),
             }
         }
         if over > 0 {

@@ -3,6 +3,7 @@ use std::path::Path;
 use skel_events::Ask;
 
 use super::super::bundle::TAG;
+use super::super::bundle::TAG_SERVER;
 use super::*;
 
 /// The extension `notes` of `kind` with these files, each with its mode.
@@ -74,8 +75,8 @@ fn diff(ask: &Ask) -> &str {
 }
 
 /// What a yes means is these words and what each kind and right does, which no digest holds. If a
-/// word here has to change, or what it allows, the tag takes the next number and every extension
-/// asks again. A right that is new needs no other tag: nobody said yes to it yet.
+/// word here has to change, or what it allows, the tag of the kind takes the next number and every one
+/// of its extensions asks again. A right that is new needs no other tag: nobody said yes to it yet.
 #[test]
 fn what_a_yes_means_goes_with_the_tag() {
     let begin = |tag: &[u8]| String::from_utf8(tag.to_vec()).unwrap();
@@ -90,13 +91,13 @@ fn what_a_yes_means_goes_with_the_tag() {
     meaning += &says(&[Right::Session]);
     assert_eq!(
         meaning,
-        "skel-extension-v2\0\n\
+        "skel-extension-v1\0\n\
          panel: draw a panel in the desktop window\n\
          skill: give the model instructions and files\n\
          see what the session used, and its limits"
     );
 
-    let mut meaning = begin(TAG);
+    let mut meaning = begin(TAG_SERVER);
     meaning += &format!("\nmcp: {}", Kind::Mcp.does());
     let run = Right::Run(["/bin/sh", "a"].map(String::from).into());
     let [a, b] = ["a", "b"].map(String::from);
