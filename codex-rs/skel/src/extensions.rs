@@ -27,7 +27,6 @@ pub use approvals::Approved;
 pub use approvals::Extensions;
 pub use approvals::Found;
 pub use approvals::Kind;
-#[cfg(unix)]
 pub use approvals::Right;
 pub use approvals::Waiting;
 

@@ -106,7 +106,7 @@ fn what_a_yes_means_goes_with_the_tag() {
          start as you and outside the sandbox instead. From then on it can do whatever you can: \
          read and change your files and keys, approve extensions, use the network\n\
          get the value of the environment variable A\n\
-         offer the model its tool a, and ask you at each call"
+         offer the model its tool a, and ask you before each call that you did not allow already"
     );
 }
 

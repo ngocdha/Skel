@@ -149,7 +149,7 @@ def answers(start):
     """Every call asks, with all that is sent. A yes is for once, or for that tool alone."""
     fake = Server(start, tools=("echo", "write", "gone"))
     shown = fake.approve()
-    require("offer the model its tool write, and ask you at each call" in shown, shown[-900:])
+    require(wraps("offer the model its tool write, and ask you before each call").search(shown), shown)
     require("in the sandbox" in shown and "without the network" in shown, shown[-900:])
     target = fake.work / "wrote.txt"
     write = {"path": str(target), "text": "mine"}

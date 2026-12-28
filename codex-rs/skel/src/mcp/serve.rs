@@ -12,7 +12,6 @@ use std::io::PipeReader;
 use std::io::Read as _;
 use std::io::Write as _;
 use std::os::fd::AsRawFd as _;
-use std::os::unix::process::CommandExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -336,6 +335,8 @@ fn attend(mut command: Command, holds: impl Fn() -> bool) -> anyhow::Result<Exit
     unsafe { libc::signal(libc::SIGTERM, handler as libc::sighandler_t) };
     #[cfg(target_os = "linux")]
     {
+        use std::os::unix::process::CommandExt as _;
+
         let me = std::process::id();
         let dies_too = move || {
             // SAFETY: they only take and give numbers.

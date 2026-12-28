@@ -89,12 +89,11 @@ impl std::fmt::Display for Right {
             Self::Variable(name) => {
                 write!(f, "get the value of the environment variable {name}")
             }
-            Self::Tool(name) => {
-                write!(
-                    f,
-                    "offer the model its tool {name}, and ask you at each call"
-                )
-            }
+            Self::Tool(name) => write!(
+                f,
+                "offer the model its tool {name}, and ask you before each call that you did not \
+                 allow already"
+            ),
         }
     }
 }
