@@ -779,6 +779,8 @@ impl ContextManager {
     }
 
     pub(crate) fn set_token_usage_full(&mut self, context_window: i64) {
+        // The refused request held every item, so none is counted on top of the full window.
+        self.last_server_reported_usage_item_count = self.items.len();
         match &mut self.token_info {
             Some(info) => info.fill_to_context_window(context_window),
             None => {

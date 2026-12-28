@@ -5418,7 +5418,8 @@ impl Session {
                 );
             }
             state.history.checkpoint_sampling(&mut items);
-            let replacement_history = items.clone();
+            let mut replacement_history = items.clone();
+            codex_history::ToolJournalEntry::seal_results(&mut replacement_history);
             state
                 .history
                 .extend_rejected_audio_file_ids(rejected_audio_file_ids);

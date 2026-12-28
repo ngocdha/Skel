@@ -27,6 +27,18 @@
   model then. Such a start exited with 1 before, which stays for what fails after the run began.
   3 is for an approval or an answer that nobody gave, and 4 for a ceiling. The
   [table](docs/skel/exec.md#exit-codes) has them all.
+- **Ceilings count what they missed.** After a context overflow that Skel could not recover from, the
+  saved session said it had used no input or output, so a resumed run could spend its whole
+  `--max-tokens` or `--max-spend` again. In a long session the context also read as nearly empty, so
+  the next turn did not compact first. Now the session's use stays and the context reads as full. An
+  answer that was cut off counts too, with the usage its server reports. A session saved after such
+  an overflow by an earlier build still counts from zero.
+- **`skel init --force` never overwrites an earlier backup.** If `NAME.config.toml.old` is there, the
+  profile it replaces becomes `.old2`, and so on.
+- **A tool result that changed inside a saved compacted view stops a resume.** Skel now stores a
+  digest of each result as it installs the view. This closes finding 6 of the
+  [code audit](docs/skel/code-audit.md). Core edits: `context_manager/history.rs`, `session/mod.rs`
+  and `session/guardian_checkpoint.rs`.
 - `skel init` writes a profile for a model server that runs on this device, with the model it has
   loaded and its context size. It replaces copying and editing `local.config.toml`.
 - `skel doctor` checks the settings files, the sandbox, your model servers and where keys are kept,

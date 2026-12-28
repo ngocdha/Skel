@@ -230,7 +230,21 @@ async fn a_replaced_profile_is_kept_beside_the_new_one() {
         Some(home.at.join("local.config.toml.old").to_path_buf())
     );
     assert_eq!(home.read("local.config.toml.old").as_deref(), Some("mine"));
-    assert_eq!(home.read("local.config.toml"), Some(text));
+    assert_eq!(home.read("local.config.toml").as_ref(), Some(&text));
+
+    // Another run keeps what it replaces too, and leaves the person's own alone.
+    let next = profile_text(&choice("b", None), Wire::Responses, None);
+    let old = home.write(&next).await.unwrap();
+    assert_eq!(
+        old,
+        Some(home.at.join("local.config.toml.old2").to_path_buf())
+    );
+    // So does one that fails, which puts back what was there.
+    assert!(home.write("model = 'a'\n").await.is_err());
+    assert_eq!(home.read("local.config.toml.old").as_deref(), Some("mine"));
+    assert_eq!(home.read("local.config.toml.old2"), Some(text));
+    assert_eq!(home.read("local.config.toml.old3"), None);
+    assert_eq!(home.read("local.config.toml"), Some(next));
 }
 
 #[tokio::test]

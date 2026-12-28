@@ -127,6 +127,21 @@ impl ToolJournalEntry {
         (same && outcome == built).then_some(recorded)
     }
 
+    /// Record what each journaled result of a view says, as the view is about to be stored. A
+    /// result can bring a digest from an earlier view and be masked since, so each is made anew.
+    pub fn seal_results(view: &mut [ResponseItemEnvelope]) {
+        for envelope in view {
+            let digest = result_digest(&envelope.item);
+            if let Some(metadata) = &mut envelope.metadata {
+                metadata.installed_result_digest = metadata
+                    .tool_journal
+                    .as_ref()
+                    .filter(|entry| entry.outcome)
+                    .and(digest);
+            }
+        }
+    }
+
     /// Whether a replacement starting at `at` would keep part of a journaled
     /// step and replace the rest. Only the step's own records count, so a
     /// boundary between two steps is never a split.
@@ -267,6 +282,21 @@ pub fn tool_call_digest(item: &ResponseItem) -> Result<String, &'static str> {
     identity(item).map(|(_, digest)| digest)
 }
 
+/// What a tool result says, with its kind and call ID. `None` for anything else.
+fn result_digest(item: &ResponseItem) -> Option<String> {
+    let (kind, id, output) = match item {
+        ResponseItem::FunctionCallOutput {
+            call_id, output, ..
+        } => ("function", call_id.as_deref()?, output),
+        ResponseItem::CustomToolCallOutput {
+            call_id, output, ..
+        } => ("custom", call_id.as_str(), output),
+        _ => return None,
+    };
+    let bytes = serde_json::to_vec(&(kind, id, output)).ok()?;
+    Some(format!("{:x}", Sha256::digest(bytes)))
+}
+
 fn identity(item: &ResponseItem) -> Result<(&str, String), &'static str> {
     let (id, bytes) = match item {
         ResponseItem::FunctionCall {
@@ -352,7 +382,24 @@ impl ToolJournalScan {
         match item {
             RolloutItem::ResponseItem(envelope) => self.observe_item(envelope),
             RolloutItem::Compacted(checkpoint) => {
-                self.check_checkpoint(checkpoint.replacement_history.iter().flatten())
+                let view = checkpoint
+                    .replacement_history
+                    .as_deref()
+                    .unwrap_or_default();
+                self.check_checkpoint(view)?;
+                // Only a stored view is compared. One that is about to be installed can hold
+                // digests of an earlier view.
+                let changed = view.iter().any(|envelope| {
+                    let sealed = envelope
+                        .metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.installed_result_digest.as_ref());
+                    sealed.is_some() && sealed != result_digest(&envelope.item).as_ref()
+                });
+                if changed {
+                    return Err("compacted tool result changed after it was stored");
+                }
+                Ok(())
             }
             _ => Ok(()),
         }
@@ -792,6 +839,68 @@ mod tests {
         assert!(scan.observe(&checkpoint(&pair("{}", "second"))).is_err());
         assert!(scan.observe(&checkpoint(&pair("{}", "unknown"))).is_err());
         scan.finish().unwrap();
+    }
+
+    #[test]
+    fn a_stored_result_is_compared_with_what_was_installed() {
+        const CHANGED: Result<(), &str> = Err("compacted tool result changed after it was stored");
+        let records = pair("{}", "step");
+        let say = |view: &mut [ResponseItemEnvelope], output: serde_json::Value| {
+            let ResponseItem::FunctionCallOutput { output: said, .. } = &mut view[1].item else {
+                unreachable!()
+            };
+            *said = serde_json::from_value(output).unwrap();
+        };
+        let stored = |view: &[ResponseItemEnvelope]| {
+            let items: Vec<_> = view
+                .iter()
+                .cloned()
+                .map(RolloutItem::ResponseItem)
+                .collect();
+            let mut scan = ToolJournalScan::default();
+            for item in &records {
+                scan.observe(item).unwrap();
+            }
+            scan.observe(&checkpoint(&items))
+        };
+        // Whatever a result holds reads back as it was installed, masked results too.
+        for output in [
+            json!("[result masked]"),
+            json!("caf\u{e9} \u{1f980}\n\u{0}"),
+            json!([
+                {"type": "input_text", "text": "a"},
+                {"type": "input_image", "image_url": "data:image/png;base64,AA==", "detail": "high"},
+                {"type": "input_image", "file_id": "file"},
+                {"type": "input_audio", "audio_url": "data:audio/wav;base64,AA=="},
+                {"type": "encrypted_content", "encrypted_content": "x"},
+            ]),
+        ] {
+            let mut view = envelopes(&records);
+            say(&mut view, output);
+            ToolJournalEntry::seal_results(&mut view);
+            assert_eq!(stored(&view), Ok(()));
+            say(&mut view, json!("RESULT_DIFFERENT"));
+            assert_eq!(stored(&view), CHANGED);
+
+            // A later pass may mask what an earlier view was stored with.
+            let history = envelopes(&records);
+            assert_eq!(ToolJournalScan::check_replacement(&history, &view), Ok(()));
+            ToolJournalEntry::seal_results(&mut view);
+            assert_eq!(stored(&view), Ok(()));
+        }
+        // A view of an older version has no digest, and a call never gets one.
+        let mut view = envelopes(&records);
+        assert_eq!(stored(&view), Ok(()));
+        ToolJournalEntry::seal_results(&mut view);
+        let sealed = |at: usize| {
+            view[at]
+                .metadata
+                .as_ref()
+                .unwrap()
+                .installed_result_digest
+                .is_some()
+        };
+        assert_eq!([sealed(0), sealed(1)], [false, true]);
     }
 
     #[test]
