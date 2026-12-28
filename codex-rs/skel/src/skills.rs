@@ -30,6 +30,7 @@ use codex_extension_api::WorldStateContributionInput;
 use codex_extension_api::WorldStateSectionContribution;
 use codex_extension_api::input_text;
 use codex_history::RolloutItem;
+use codex_mcp::unseen;
 use codex_protocol::models::ContentItemMetadata;
 use codex_skills::parse_skill_frontmatter_metadata;
 use codex_tools::FunctionCallError;
@@ -55,7 +56,6 @@ use crate::extensions::Found;
 use crate::extensions::Kind;
 use crate::read::ReadOutput;
 use crate::read::page_bytes;
-use crate::unseen;
 
 /// The tool that reads a skill. Claude Code has a `Skill` of its own, and shows Skel's tools under
 /// their own names.

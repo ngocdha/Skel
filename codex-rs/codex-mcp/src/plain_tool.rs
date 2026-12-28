@@ -14,6 +14,7 @@ use serde_json::json;
 use crate::McpServerKey;
 use crate::tools::ToolInfo;
 use crate::tools::sha1_hex;
+use crate::unseen;
 
 const PREFIX: &str = "mcp__";
 const BETWEEN: &str = "__";
@@ -67,10 +68,15 @@ pub(crate) fn plain_tool(server: &str, listed: Tool) -> ToolInfo {
     }
 }
 
-/// Leaves the text of what such a tool returns, written out in the same way, and a word in the place
-/// of anything else. Not every provider takes an image from a tool, and one that does not would
-/// refuse each request from then on.
-pub fn only_text(result: &mut CallToolResult) {
+/// Leaves the text of what such a tool returns, or of why it failed, written out in the same way, and
+/// a word in the place of anything else. Not every provider takes an image from a tool, and one that
+/// does not would refuse each request from then on.
+pub fn only_text(result: &mut Result<CallToolResult, String>) {
+    let result = match result {
+        Ok(result) => result,
+        // The server's own words are in it.
+        Err(why) => return *why = written_out(why),
+    };
     for part in &mut result.content {
         let kind = part["type"].as_str().unwrap_or("unknown");
         let text = match (kind, &part["text"], &part["resource"]["text"], &part["uri"]) {
@@ -100,9 +106,9 @@ fn write_out(value: &mut Value) {
 }
 
 /// `text` with the characters by their numbers that a person would not see and a model still reads.
-fn written_out(text: &str) -> String {
+pub(crate) fn written_out(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
+    for c in unseen::written_out(text).chars() {
         match is_hidden(c) {
             true => out.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
             false => out.push(c),
@@ -111,7 +117,8 @@ fn written_out(text: &str) -> String {
     out
 }
 
-/// Whether nothing shows of `c`. Skel holds its interfaces to the same list, and tests that.
+/// Whether nothing shows of `c`, whatever is beside it, or it could steer a terminal. Skel holds its
+/// interfaces to the same list, and tests that.
 pub fn is_hidden(c: char) -> bool {
     c.is_control() && !matches!(c, '\n' | '\t')
         || matches!(c,

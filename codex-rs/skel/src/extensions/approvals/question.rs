@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::time::Instant;
 
+use codex_mcp::unseen;
 use similar::Algorithm;
 use similar::DiffOp;
 use skel_events::Ask;
@@ -31,7 +32,6 @@ use super::bundle::Right;
 use super::bundle::draws_nothing;
 use super::bundle::is_blank;
 use crate::prune::bytes;
-use crate::unseen;
 
 /// The most that is shown of the change of one file. A person does not read more of it here either.
 pub(super) const MOST_SHOWN: usize = 64 * 1024;

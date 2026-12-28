@@ -7,6 +7,7 @@ use codex_protocol::mcp::McpServerConnectionStatus;
 use super::McpConnectionSet;
 use crate::McpServerKey;
 use crate::client_tool_catalog::ToolCatalogSnapshot;
+use crate::plain_tool::written_out;
 use crate::server::McpServerConnectionIdentity;
 
 /// The names of a server's own tools that a person is told, and the characters of each. A server can
@@ -56,7 +57,8 @@ impl McpConnectionSet {
             if let Some(Ok(own)) = view.connection.client.client.peek()
                 && own.client.is_closed().await
             {
-                ended.push((key.clone(), own.client.printed().await));
+                let printed = own.client.printed().await;
+                ended.push((key.clone(), printed.map(|own| written_out(&own))));
             }
         }
         ended.sort_by(|(left, _), (right, _)| left.name().cmp(right.name()));

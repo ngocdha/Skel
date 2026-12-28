@@ -55,6 +55,7 @@ use crate::mcp::ToolPluginContext;
 use crate::openai_docs_source_attribution::maybe_with_openai_docs_source_attribution;
 use crate::pagination::collect_paginated_with_limit;
 use crate::plain_tool::plain_tool;
+use crate::plain_tool::written_out;
 use crate::runtime::McpRuntimeContext;
 use crate::runtime::emit_duration;
 use crate::server::EffectiveMcpServer;
@@ -929,7 +930,7 @@ impl StartupOutcomeError {
     pub(crate) fn with_last_words(mut self, printed: Option<String>) -> Self {
         if let (Self::Failed { error, .. }, Some(printed)) = (&mut self, printed) {
             error.push_str(PRINTED);
-            error.push_str(&printed);
+            error.push_str(&written_out(&printed));
         }
         self
     }

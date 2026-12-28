@@ -3076,6 +3076,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry_sdk",
  "pretty_assertions",
+ "regex",
  "regex-lite",
  "rmcp",
  "serde",

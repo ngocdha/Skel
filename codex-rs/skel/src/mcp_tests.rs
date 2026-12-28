@@ -152,17 +152,15 @@ fn a_question_has_the_server_the_tool_and_all_that_is_sent() {
         Question {
             call_id: "c1".into(),
             title: "Use find of the MCP server docs?".into(),
-            arguments: "{\n  \"deep\": [\n    1\n  ],\n  \"text\": \"a\u{202e}b\"\n}".into(),
+            arguments: "{\n  \"deep\": [\n    1\n  ],\n  \"text\": \"a\\u{202e}b\"\n}".into(),
             facts: vec![],
             lasting: Some("any call of find of docs".into()),
         }
     );
+    let shown = &question.arguments;
     assert_eq!(
         question.details(),
-        json!({
-            "question": "Use find of the MCP server docs?",
-            "arguments": {"deep": [1], "text": "a\u{202e}b"},
-        })
+        format!("Use find of the MCP server docs?\n{shown}")
     );
 
     // A server without a sandbox, or one that nobody knows, says where it runs.
@@ -170,7 +168,13 @@ fn a_question_has_the_server_the_tool_and_all_that_is_sent() {
     bare.own.get_mut("docs").unwrap().unsandboxed = true;
     let runs = [("runs".to_string(), "outside the sandbox".to_string())];
     for own in [bare, Servers::default()] {
-        assert_eq!(own.question(&asked(&json!({}))).unwrap().facts, runs);
+        let question = own.question(&asked(&json!({}))).unwrap();
+        assert_eq!(question.facts, runs);
+        assert!(
+            question
+                .details()
+                .ends_with("\n}\nruns: outside the sandbox")
+        );
     }
     // Core keeps only what it offers to keep.
     for persist in [json!(null), json!("always"), json!(["session", "always"])] {
@@ -179,6 +183,21 @@ fn a_question_has_the_server_the_tool_and_all_that_is_sent() {
     }
     let none = asked(&json!({"/request/_meta/tool_params": null}));
     assert_eq!(own.question(&none).unwrap().arguments, "{}");
+}
+
+#[test]
+fn whatever_does_not_show_in_a_call_is_a_number() {
+    let own = servers(server(&["find"], &[]));
+    let sent = json!({"k\u{200d}": "a\u{fe0f}\u{fe0e}b \u{2764}\u{fe0f}"});
+    let question = own.question(&asked(&json!({"/request/_meta/tool_params": sent})));
+    let shown = "{\n  \"k\\u{200d}\": \"a\\u{fe0f}\\u{fe0e}b \u{2764}\u{fe0f}\"\n}";
+    assert_eq!(question.unwrap().arguments, shown);
+    assert_eq!(row("a\u{200d}\nb\u{202e}"), "a\\u{200d} b\\u{202e}");
+    // All else is on one list for the model and for the interfaces.
+    for c in char::MIN..=char::MAX {
+        let hidden = skel_events::unprintable(c) && !matches!(c, '\n' | '\t');
+        assert_eq!(codex_mcp::is_hidden(c), hidden, "{}", c.escape_unicode());
+    }
 }
 
 #[test]

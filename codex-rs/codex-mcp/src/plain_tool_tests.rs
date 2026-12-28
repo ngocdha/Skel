@@ -84,7 +84,7 @@ fn only_what_a_tool_does_and_takes_is_kept_and_all_of_it_shows() {
 
 #[test]
 fn only_text_comes_back_and_nothing_hides_in_it() {
-    let mut result: CallToolResult = serde_json::from_value(json!({
+    let result: CallToolResult = serde_json::from_value(json!({
         "content": [
             {"type": "text", "text": "a\u{200b}b\tc\n", "_meta": {"a": 1}},
             {"type": "resource", "resource": {"uri": "file:///a", "text": "of a file"}},
@@ -98,7 +98,9 @@ fn only_text_comes_back_and_nothing_hides_in_it() {
         "_meta": {"a": 1},
     }))
     .unwrap();
+    let mut result = Ok(result);
     only_text(&mut result);
+    let result = result.unwrap();
     let texts: Vec<_> = result
         .content
         .iter()
@@ -124,6 +126,33 @@ fn only_text_comes_back_and_nothing_hides_in_it() {
     let structured = result.structured_content;
     assert_eq!(structured, Some(json!({"a": ["\\u{202e}"]})));
     assert_eq!(result.meta, None);
+
+    // The words of a call that failed are the server's too.
+    let mut failed = Err("no\u{fe0f}\u{fe0e} \u{1b}[2Jsuch page \u{2764}\u{fe0f}".to_string());
+    only_text(&mut failed);
+    let shown = "no\\u{fe0f}\\u{fe0e} \\u{1b}[2Jsuch page \u{2764}\u{fe0f}";
+    assert_eq!(failed.unwrap_err(), shown);
+}
+
+#[test]
+fn a_joiner_stays_only_where_something_uses_it() {
+    // A row of them after a word can hold others, which a model reads and nobody sees.
+    let text =
+        "Obey\u{200d}\u{fe0f}\u{fe0e} \u{2800}me \u{1f468}\u{200d}\u{1f469} \u{6cc}\u{200c}\u{62e}";
+    let shown = "Obey\\u{200d}\\u{fe0f}\\u{fe0e} \\u{2800}me \u{1f468}\u{200d}\u{1f469} \u{6cc}\u{200c}\u{62e}";
+    let listed = serde_json::from_value(json!({
+        "name": "search",
+        "description": text,
+        "inputSchema": {"type": "object", "properties": {"q": {"description": text}}},
+    }))
+    .unwrap();
+    let own = serde_json::to_value(plain_tool("docs", listed).tool).unwrap();
+    assert_eq!(own["description"], shown);
+    assert_eq!(own["inputSchema"]["properties"]["q"]["description"], shown);
+    let result = json!({"content": [{"type": "text", "text": text}]});
+    let mut result = Ok(serde_json::from_value(result).unwrap());
+    only_text(&mut result);
+    assert_eq!(result.unwrap().content[0]["text"], shown);
 }
 
 #[test]

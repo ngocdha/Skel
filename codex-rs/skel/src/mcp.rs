@@ -19,6 +19,7 @@ use codex_core_api::Config;
 use codex_core_api::EventMsg;
 use codex_core_api::Op;
 use codex_mcp::plain_tool_name;
+use codex_mcp::unseen;
 use codex_protocol::approvals::ElicitationAction;
 use codex_protocol::approvals::ElicitationRequest;
 use codex_protocol::approvals::ElicitationRequestEvent;
@@ -152,7 +153,7 @@ impl Servers {
         let has = |tool: &&String| own.own.iter().any(|(name, own)| own.has(name, tool));
         let slips: Vec<_> = named.iter().flatten().filter(|tool| !has(tool)).collect();
         for tool in slips {
-            let tool = one_row(tool);
+            let tool = row(tool);
             let note =
                 format!("`mcp_unattended` names {tool}, which no server that starts here has");
             own.notes.push(note);
@@ -227,7 +228,7 @@ impl Servers {
     /// its tools are not offered.
     pub(crate) fn told(&mut self, msg: &EventMsg) -> Vec<Event> {
         let waits = |servers: Vec<&String>| {
-            let servers: Vec<_> = servers.into_iter().map(|own| one_row(own)).collect();
+            let servers: Vec<_> = servers.into_iter().map(|own| row(own)).collect();
             let named = match servers.len() {
                 1 => "the MCP server",
                 _ => "the MCP servers",
@@ -264,11 +265,11 @@ impl Servers {
     }
 
     fn started(&self, update: &McpStartupUpdateEvent) -> Vec<Event> {
-        let server = one_row(&update.server);
+        let server = row(&update.server);
         let version = match (&update.status, &update.protocol_version) {
-            (McpStartupStatus::Ready, Some(version)) => one_row(version),
+            (McpStartupStatus::Ready, Some(version)) => row(version),
             (McpStartupStatus::Failed { error, .. }, _) => {
-                let text = format!("MCP server {server} did not start: {}", one_row(error));
+                let text = format!("MCP server {server} did not start: {}", row(error));
                 return vec![Event::Warning(text)];
             }
             // One that is ready without a version was told of before.
@@ -321,8 +322,8 @@ impl Servers {
         if meta[approval::APPROVAL_KIND_KEY] != approval::APPROVAL_KIND_MCP_TOOL_CALL {
             return None;
         }
-        let server = one_row(&asked.server_name);
-        let tool = one_row(meta[approval::TOOL_NAME_KEY].as_str()?);
+        let server = row(&asked.server_name);
+        let tool = row(meta[approval::TOOL_NAME_KEY].as_str()?);
         let arguments = match &meta[approval::TOOL_PARAMS_KEY] {
             Value::Null => json!({}),
             own => own.clone(),
@@ -336,7 +337,7 @@ impl Servers {
         Some(Question {
             call_id: id.strip_prefix(QUESTION)?.to_string(),
             title: format!("Use {tool} of the MCP server {server}?"),
-            arguments: format!("{arguments:#}"),
+            arguments: unseen::written_out(&format!("{arguments:#}")).into_owned(),
             facts: facts.into_iter().collect(),
             // Core keeps it for this tool as long as the tool says the same of itself.
             lasting: (meta[approval::PERSIST_KEY] == approval::PERSIST_SESSION)
@@ -359,14 +360,11 @@ pub(crate) struct Question {
 
 impl Question {
     /// The same for the plain prompt.
-    pub(crate) fn details(&self) -> Value {
-        let mut details = json!({ "question": self.title });
-        // It is JSON, so it reads back.
-        details["arguments"] = serde_json::from_str(&self.arguments).unwrap_or_default();
-        for (name, value) in &self.facts {
-            details[name] = value.as_str().into();
-        }
-        details
+    pub(crate) fn details(&self) -> String {
+        let facts = self.facts.iter();
+        let facts = facts.map(|(name, value)| format!("\n{name}: {value}"));
+        let facts: String = facts.collect();
+        format!("{}\n{}{facts}", self.title, self.arguments)
     }
 }
 
@@ -395,13 +393,15 @@ pub(crate) fn answer(
     }
 }
 
+/// The words of a server or of a call on one row, with a number for whatever does not show. An
+/// interface leaves the joiners as they are, which can hold words.
+pub(crate) fn row(text: &str) -> String {
+    one_row(&unseen::written_out(text))
+}
+
 /// Some names in a row, and how many more there are.
 fn listed(names: &[&str]) -> String {
-    let shown: Vec<_> = names
-        .iter()
-        .take(MOST_NAMES)
-        .map(|own| one_row(own))
-        .collect();
+    let shown: Vec<_> = names.iter().take(MOST_NAMES).map(|own| row(own)).collect();
     match names.len().saturating_sub(MOST_NAMES) {
         0 => shown.join(", "),
         more => format!("{} and {more} more", shown.join(", ")),

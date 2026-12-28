@@ -599,7 +599,7 @@ async fn handle_approved_mcp_tool_call(
     let outcome_guard = McpCallSpanOutcomeGuard::new(span.clone());
     let result = async {
         let result = async {
-            let result = prepared_call
+            let mut result = prepared_call
                 .call_with_admission(/*requested_timeout*/ None, admit, || async {
                     let needs_search_metadata = crate::search_mcp::admit_model_call(
                         turn_context,
@@ -785,10 +785,10 @@ async fn handle_approved_mcp_tool_call(
                 call_id,
                 &result,
             );
-            let mut result = result?;
             if prepared_call.tool_info().is_plain() {
                 codex_mcp::only_text(&mut result);
             }
+            let mut result = result?;
             observe_server_result(&prepared_call, &result);
             crate::tools::record_confirmed_code_mode_send(
                 sess,

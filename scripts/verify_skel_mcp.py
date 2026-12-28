@@ -156,7 +156,7 @@ def answers(start):
     write = {"path": str(target), "text": "mine"}
     session = start(
         [
-            tool("echo", "c1", text="one \u202etwo"),
+            tool("echo", "c1", text="one \u202etw\u200do"),
             tool("echo", "c2", text="again"),
             "First.",
             tool("echo", "c3", text="and again"),
@@ -171,7 +171,7 @@ def answers(start):
     session.say("go")
     # All that is sent is there, and nothing hides in it.
     settle(session, "Use echo of the MCP server fake?")
-    require('"text": "one \\u{202e}two"' in session.text, session.text[-900:])
+    require('"text": "one \\u{202e}tw\\u{200d}o"' in session.text, session.text[-900:])
     require(not fake.calls(), "it was called before the answer")
     session.key("1")
     settle(session, '"text": "again"')
@@ -194,10 +194,12 @@ def answers(start):
     session.leave()
     session.clean()
     require(offered(start) == sorted([*OWN, "mcp__fake__echo", "mcp__fake__write"]), offered(start))
-    echoed = [("echo", {"text": own}) for own in ("one \u202etwo", "again", "and again")]
+    echoed = [("echo", {"text": own}) for own in ("one \u202etw\u200do", "again", "and again")]
     require(fake.calls() == echoed, fake.calls())
     got = results(start)
-    require("one \\\\u{202e}two" in got["c1"], got["c1"])
+    require("one \\\\u{202e}tw\\\\u{200d}o" in got["c1"], got["c1"])
+    [echo] = [own for own in start.server.requests[0]["tools"] if own["name"] == "mcp__fake__echo"]
+    require(echo["description"] == "Returns the text.\\u{fe0f}\\u{fe0e}", echo["description"])
     require("skel: denied" in got["c4"], got["c4"])
     require("The user said: use the other file" in got["c5"], got["c5"])
     require("unsupported call" in got["c6"], got["c6"])

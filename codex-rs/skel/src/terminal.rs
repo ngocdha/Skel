@@ -1,4 +1,5 @@
 use std::fmt;
+use std::fmt::Display;
 use std::io::IsTerminal;
 use std::io::Read;
 use std::io::Write;
@@ -320,7 +321,7 @@ impl Terminal {
         &self,
         kind: &str,
         call_id: &str,
-        details: Option<Value>,
+        details: Option<impl Display>,
         denied: &mut bool,
     ) -> anyhow::Result<bool> {
         let allow = match details {
@@ -334,7 +335,7 @@ impl Terminal {
         Ok(allow)
     }
 
-    async fn ask(&self, kind: &str, details: Value) -> anyhow::Result<bool> {
+    async fn ask(&self, kind: &str, details: impl Display) -> anyhow::Result<bool> {
         if self.unattended || !std::io::stderr().is_terminal() {
             eprintln!("Denied unattended {kind} request");
             return Ok(false);
@@ -591,7 +592,7 @@ impl Terminal {
                         let arguments = own.arguments.as_ref().map(Value::to_string);
                         let arguments = arguments.unwrap_or_default();
                         let call = format!("{}/{} {arguments}", own.server, own.tool);
-                        eprintln!("Calling {}", skel_events::one_row(&call));
+                        eprintln!("Calling {}", mcp::row(&call));
                     }
                     self.emit(
                         "tool.started",
@@ -607,7 +608,7 @@ impl Terminal {
                     let own = &e.invocation;
                     if !self.json && !e.is_success() {
                         let call = format!("{}/{}", own.server, own.tool);
-                        eprintln!("The call of {} failed", skel_events::one_row(&call));
+                        eprintln!("The call of {} failed", mcp::row(&call));
                     }
                     self.emit(
                         "tool.finished",

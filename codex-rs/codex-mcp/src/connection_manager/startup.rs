@@ -181,8 +181,8 @@ mod tests {
         let closed = "handshaking with MCP server failed: connection closed: initialize response";
         assert_eq!(failed(closed, None), "it ended before it was ready");
         assert_eq!(
-            failed(closed, Some("no key. timed out")),
-            "it ended before it was ready. It printed: no key. timed out"
+            failed(closed, Some("no\u{200d} key. timed out")),
+            "it ended before it was ready. It printed: no\\u{200d} key. timed out"
         );
         assert_eq!(
             failed("timed out handshaking with MCP server after 30s", Some("a")),

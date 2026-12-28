@@ -161,6 +161,7 @@ mod tool_catalog_cache;
 mod tool_request_meta;
 pub(crate) mod tools;
 mod trusted_access;
+pub mod unseen;
 pub use codex_rmcp_client::McpRequestEdits;
 pub use codex_rmcp_client::McpRequestHook;
 pub use codex_rmcp_client::McpRequestHookProvider;

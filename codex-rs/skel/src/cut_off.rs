@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use codex_mcp::unseen;
 use codex_thread_store::scan_tool_journal;
 use skel_tui::Subject;
 
@@ -63,7 +64,12 @@ impl CutOff {
                 (_, true) => Was::Tool,
                 _ => Was::Command,
             };
-            Self::new(own.what(), was)
+            let what = match was {
+                // The arguments, as its question has them.
+                Was::Tool => unseen::written_out(&own.what()).into_owned(),
+                Was::Command | Was::Patch => own.what(),
+            };
+            Self::new(what, was)
         }))
     }
 

@@ -711,7 +711,9 @@ impl Bridge {
                 let own = e.invocation;
                 let tool = Tool::Other {
                     name: format!("{}/{}", own.server, own.tool),
-                    detail: own.arguments.map_or(String::new(), |own| own.to_string()),
+                    detail: own
+                        .arguments
+                        .map_or(String::new(), |own| mcp::row(&own.to_string())),
                 };
                 let name = self.named(&turn, e.call_id);
                 self.reported(name.clone(), tool, None);
