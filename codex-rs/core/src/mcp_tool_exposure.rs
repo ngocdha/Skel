@@ -18,6 +18,7 @@ use codex_mcp::ToolInfo as McpToolInfo;
 use codex_mcp::tool_is_model_visible;
 use codex_tools::ToolExposure;
 use codex_tools::ToolName;
+use codex_utils_string::approx_bytes_for_tokens;
 use tracing::instrument;
 use tracing::warn;
 
@@ -31,6 +32,18 @@ use crate::tools::handlers::McpHandler;
 use crate::tools::handlers::McpHandlerDefinition;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolRegistry;
+
+/// What the tools of such servers may take together. A host with direct tools leaves a small model
+/// its window: they get a tenth of it at most.
+pub(crate) fn mcp_tool_budget(config: &Config, window: Option<i64>) -> usize {
+    let tenth = window.and_then(|tokens| usize::try_from(tokens / 10).ok());
+    match tenth {
+        Some(tokens) if config.direct_tools => {
+            approx_bytes_for_tokens(tokens).min(MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES)
+        }
+        _ => MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES,
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct McpHandlerCache {
@@ -115,6 +128,7 @@ impl McpHandlerCache {
         apps_enabled: bool,
         mcp_server_catalog: &codex_mcp::ResolvedMcpCatalog,
         search_tool_enabled: bool,
+        total_bytes: usize,
         shared_definitions: &SharedMcpDefinitions,
         registry: &mut ToolRegistry,
     ) -> HashSet<ToolName> {
@@ -128,6 +142,7 @@ impl McpHandlerCache {
             apps_enabled,
             mcp_server_catalog,
             search_tool_enabled,
+            total_bytes,
             &mut handlers,
             shared_definitions,
             registry,
@@ -143,6 +158,7 @@ fn append_mcp_tools(
     apps_enabled: bool,
     mcp_server_catalog: &codex_mcp::ResolvedMcpCatalog,
     search_tool_enabled: bool,
+    total_bytes: usize,
     handlers: &mut HashMap<ToolName, Arc<McpHandler>>,
     shared_definitions: &SharedMcpDefinitions,
     registry: &mut ToolRegistry,
@@ -225,7 +241,7 @@ fn append_mcp_tools(
         let tool_exposure = match handler.agent_plugin_spec_bytes() {
             None => exposure,
             Some(bytes) if bytes > MAX_AGENT_PLUGIN_MCP_SPEC_BYTES => ToolExposure::Hidden,
-            Some(bytes) if bytes <= MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES - agent_plugin_bytes => {
+            Some(bytes) if bytes <= total_bytes - agent_plugin_bytes => {
                 agent_plugin_bytes += bytes;
                 exposure
             }

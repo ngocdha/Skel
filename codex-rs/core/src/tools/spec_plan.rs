@@ -210,6 +210,10 @@ pub(crate) fn build_tool_router(
         apps_enabled,
         &mcp.config().mcp_server_catalog,
         can_defer_tools,
+        crate::mcp_tool_exposure::mcp_tool_budget(
+            &turn_context.config,
+            model_info.usable_context_window(),
+        ),
         session.services.mcp_manager.shared_definitions(),
         &mut registry,
     );

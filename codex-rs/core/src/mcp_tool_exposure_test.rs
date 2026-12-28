@@ -104,6 +104,7 @@ fn runtimes_by_name_with_catalog(
         apps_enabled,
         mcp_server_catalog,
         search_tool_enabled,
+        MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES,
         &mut handlers,
         &SharedMcpDefinitions::default(),
         &mut registry,
@@ -294,6 +295,22 @@ async fn a_host_with_direct_tools_bounds_what_every_server_says() {
     }
 }
 
+#[tokio::test]
+async fn a_small_model_keeps_nine_tenths_of_its_window() {
+    let mut config = test_config().await;
+    for (direct_tools, window, bytes) in [
+        (true, Some(8_000), 3_200),
+        (true, Some(32_000), 12_800),
+        (true, Some(200_000), MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES),
+        (true, None, MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES),
+        // Another host keeps the limit that it had.
+        (false, Some(8_000), MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES),
+    ] {
+        config.direct_tools = direct_tools;
+        assert_eq!(mcp_tool_budget(&config, window), bytes, "{window:?}");
+    }
+}
+
 fn with_visibility(mut tool: ToolInfo, visibility: &[&str]) -> ToolInfo {
     tool.tool.meta = Some(MetaObject(
         serde_json::json!({ "ui": { "visibility": visibility } })
@@ -350,6 +367,7 @@ async fn cached_app_handlers_still_obey_current_apps_enablement_and_tool_policy(
         /*apps_enabled*/ true,
         &catalog,
         /*search_tool_enabled*/ false,
+        MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES,
         &mut handlers,
         &SharedMcpDefinitions::default(),
         &mut allowed_registry,
@@ -367,6 +385,7 @@ async fn cached_app_handlers_still_obey_current_apps_enablement_and_tool_policy(
         /*apps_enabled*/ false,
         &catalog,
         /*search_tool_enabled*/ false,
+        MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES,
         &mut handlers,
         &SharedMcpDefinitions::default(),
         &mut disabled_registry,
@@ -378,6 +397,7 @@ async fn cached_app_handlers_still_obey_current_apps_enablement_and_tool_policy(
         /*apps_enabled*/ true,
         &catalog,
         /*search_tool_enabled*/ false,
+        MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES,
         &mut handlers,
         &SharedMcpDefinitions::default(),
         &mut restricted_registry,
@@ -389,6 +409,7 @@ async fn cached_app_handlers_still_obey_current_apps_enablement_and_tool_policy(
         /*apps_enabled*/ true,
         &catalog,
         /*search_tool_enabled*/ true,
+        MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES,
         &mut handlers,
         &SharedMcpDefinitions::default(),
         &mut restored_registry,
@@ -571,6 +592,7 @@ async fn app_tool_registration_uses_trusted_catalog_metadata_and_preserves_sourc
         /*apps_enabled*/ true,
         &ResolvedMcpCatalog::default(),
         /*search_tool_enabled*/ false,
+        MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES,
         &mut handlers,
         &SharedMcpDefinitions::default(),
         &mut registry,
