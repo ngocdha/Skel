@@ -16,6 +16,7 @@ This page has what you need to use it. In its examples `$agent` is the Skel you 
 | [ChatGPT](chatgpt.md), [Claude Code](claude-code.md), [Unsloth Studio](studio.md) | Setting up each one |
 | [Context](context.md) | What happens when the context fills, and checkpoints |
 | [Tools](tools.md) | Features, tools, Skel's prompt and Codex's, output limits |
+| [Extensions](extensions.md) | Approving panels, skills and MCP servers. Nothing loads one yet |
 | [Desktop window](desktop.md) | The same sessions in a window, on Linux |
 | [Build and install](release.md), [testing](testing.md), [benchmark runner](benchmark.md), [upstream Codex](upstream.md) | For work on Skel itself, with [how the interface is built](terminal-interface-design.md#how-the-interface-is-built) |
 | [DeepSeek](deepseek-verification.md), [Phase 4](phase-4.md), [Phase 6](phase-6.md), [Qwen](device-qwen.md), [Nanbeige](device-nanbeige.md) | Records of what was checked, when and how |
@@ -112,10 +113,11 @@ name of it:
 - what sessions said: `sessions`, `archived_sessions`, `session_index.jsonl`,
   `prompts.jsonl`, `history.jsonl`, `detached`, `log`, `memories` and the
   `*.sqlite*` databases
+- `extension-approvals`, the [extensions you approved](extensions.md)
 
 Claude Code's login in `~/.claude/.credentials.json` and `~/.claude.json` is
 kept the same way. Skel itself reads all of them as before, and commands still
-read the settings, `skel-output`, `shell_snapshots` and `tmp`.
+read the settings, `extensions`, `skel-output`, `shell_snapshots` and `tmp`.
 
 Skel reads a project's `AGENTS.md` files itself, outside the sandbox. One counts
 only if it really is inside the project, the folder that holds `.git`, or the

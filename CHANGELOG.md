@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **One approval for everything you can add to Skel.** Panels, skills and MCP servers will come one
+  at a time, and all of them through `skel extensions`, which lists, shows, approves and revokes
+  [extensions](docs/skel/extensions.md). **Nothing loads one yet.** A yes is typed at a terminal and
+  covers the kind, the name, what the extension may do and every file with its permission bits. Any
+  change asks again and shows what is different. Skel keeps a copy of what you approved, which is all
+  it will ever load. A project cannot add an extension, and a sandboxed command can write neither the
+  extensions nor the approvals.
 - **`--read-only` makes a run change nothing, and Shift+Tab does it in the terminal interface.**
   Asked only to look, a small model sometimes edited files, and the advice was to switch profiles.
   Now [one option](docs/skel/exec.md#read-only) holds whatever the profile allows: commands have
