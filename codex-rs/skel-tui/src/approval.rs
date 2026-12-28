@@ -120,8 +120,9 @@ pub(crate) fn body(ask: &Ask, cwd: &Path, width: usize) -> Vec<Line> {
     rows
 }
 
-/// All of `ask` in rows without colour, for a person at a terminal without the interface. The
-/// facts come last and the first of them at the very end, where they are not scrolled away.
+/// All of `ask` in rows without colour, for a person at a terminal without the interface. What comes
+/// first elsewhere comes last here, right above the question, where it is not scrolled away: the
+/// facts after the changes, and the first of each at the end.
 pub fn plainly(ask: &Ask) -> String {
     // Some terminals say that they have no columns.
     let size = crossterm::terminal::size().ok().filter(|size| size.0 > 0);
@@ -131,6 +132,9 @@ pub fn plainly(ask: &Ask) -> String {
 fn plainly_at(ask: &Ask, width: usize) -> String {
     let mut ask = ask.clone();
     ask.facts.reverse();
+    if let Subject::Changes(changes) = &mut ask.subject {
+        changes.reverse();
+    }
     let rows = body(&ask, Path::new(""), width).into_iter();
     rows.chain([Line::default(), title(&ask.title)])
         .map(|row| row.plain() + "\n")
@@ -578,6 +582,19 @@ mod tests {
             "{text}"
         );
         assert_eq!(rows.last(), Some(&"  Load the skill a?"));
+
+        let added = |path: &str| crate::Change {
+            path: path.into(),
+            moved_to: None,
+            edit: crate::Edit::Added("x\n".into()),
+        };
+        let subject = Subject::Changes(vec![added("/run.sh"), added("/notes.md")]);
+        let text = plainly_at(&Ask { subject, ..ask }, 30);
+        let at = |what: &str| text.find(what).expect(what);
+        assert!(
+            at("notes.md") < at("run.sh") && at("run.sh") < at("folder"),
+            "{text}"
+        );
     }
 
     #[test]
