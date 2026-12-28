@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Core's tests reach no other host on Linux.** 57 of the integration tests looked for `chatgpt.com` and
+  3 for `api.openai.com`, none for what it checks, and a slow answer failed CI. The test support now
+  finds no name of another host. Edit to a stock crate: `core_test_support`.
 - **A command's last output no longer goes missing.** The exit of a command and its last output reach
   Skel by different ways. When the time limit of a call or a poll fell on the exit, or a busy machine
   read the output more than 50 ms after it, the model got "exit code 0" without that output. Of a

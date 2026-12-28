@@ -59,6 +59,9 @@ wiremock = { workspace = true }
 shlex = { workspace = true }
 zstd = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }
+
 [dev-dependencies]
 codex-http-client = { workspace = true }
 pretty_assertions = { workspace = true }
