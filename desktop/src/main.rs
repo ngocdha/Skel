@@ -89,6 +89,7 @@ fn asked(words: Vec<String>) -> Asked {
 fn main() -> std::process::ExitCode {
     // glibc gives threads up to eight heaps a core, and each keeps what it once used.
     // SAFETY: it sets a number inside the allocator, before there is a second thread.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 4);
     }
@@ -174,6 +175,8 @@ fn window(state: App, looks: bool) -> rune::App<App> {
     }
     let handle = window.handle();
     signals(window.handle());
+    #[cfg(target_os = "macos")]
+    let window = window.on_quit_request_with_reason(app::on_quit_request);
     window
         .tab_visits_controls(true)
         .on_focus(app::on_focus)

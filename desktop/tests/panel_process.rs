@@ -69,7 +69,13 @@ fn run(script: &str, sees: &Value) -> Ran {
         said: serde_json::from_str(&said).ok(),
         signal: status.signal(),
         took: began.elapsed(),
-        peak: used.ru_maxrss / 1024,
+        // In kilobytes, and on macOS in bytes.
+        peak: used.ru_maxrss
+            / if cfg!(target_os = "macos") {
+                1 << 20
+            } else {
+                1024
+            },
     }
 }
 
@@ -338,7 +344,11 @@ fn whatever_a_script_does_ends_soon_and_stays_small() {
         own.join().unwrap();
     }
     // Rust ends a program that gets no more memory by a signal to itself, which the window has words
-    // for.
+    // for. On macOS that signal would leave a report behind, and another one stands for it.
     let own = run(hostile[3], &json!(1));
-    assert_eq!(own.signal, Some(libc::SIGABRT), "{}", hostile[3]);
+    let signal = match cfg!(target_os = "macos") {
+        true => libc::SIGUSR1,
+        false => libc::SIGABRT,
+    };
+    assert_eq!(own.signal, Some(signal), "{}", hostile[3]);
 }

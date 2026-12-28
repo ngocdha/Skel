@@ -21,6 +21,7 @@ use skel_events::window::Run;
 
 use crate::card::Card;
 use crate::feed::Feed;
+use crate::keys::shortcut;
 use crate::words;
 
 /// What the window has to do.
@@ -271,10 +272,12 @@ impl Talk {
             // once, in the terminal's words.
             Event::Permissions(may) => {
                 let said = match (self.session.read_only, may.read_only) {
-                    (false, true) => Some(
-                        "Read-only from here on: commands change no file and reach no network, \
-                         and nothing is asked. ctrl+shift+r turns it off.",
-                    ),
+                    (false, true) => Some(concat!(
+                        "Read-only from here on: commands change no file and reach no network, ",
+                        "and nothing is asked. ",
+                        shortcut!("shift+r"),
+                        " turns it off."
+                    )),
                     (true, false) => {
                         Some("Read-only is off: the session may do what its profile says again.")
                     }

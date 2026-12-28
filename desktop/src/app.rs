@@ -1792,6 +1792,16 @@ pub fn on_close(app: &mut App, tx: &mut Tx) -> rune::CloseResponse {
     rune::CloseResponse::Close
 }
 
+/// Quit in the menu or the Dock of a Mac, which close no window first. It asks as closing does. When
+/// the person logs out nothing waits for an answer, as with a signal.
+#[cfg(target_os = "macos")]
+pub fn on_quit_request(app: &mut App, why: rune::QuitReason, tx: &mut Tx) -> rune::QuitResponse {
+    if why.is_session_end() || matches!(on_close(app, tx), rune::CloseResponse::Close) {
+        return rune::QuitResponse::Quit;
+    }
+    rune::QuitResponse::Defer
+}
+
 /// The engines save their sessions and stop what they run before this process is gone.
 pub fn on_quit(app: &mut App, done: rune::QuitCleanup, _: &mut Tx) {
     app.quit();
@@ -1821,6 +1831,11 @@ impl PopupHost for App {
     }
     fn over_modal(&self) -> bool {
         self.dialog.is_some()
+    }
+    /// Drawn in the window on a Mac too: a question has to know what lies over it, and the menus of
+    /// the system are out of its sight.
+    fn native_menus(&self) -> bool {
+        false
     }
 }
 

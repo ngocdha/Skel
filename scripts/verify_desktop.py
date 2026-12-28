@@ -42,8 +42,9 @@ class Person:
         self.options, self.display, self.root, self.server = options, display, root, server
         self.cwd = cwd or root / "work"
         self.env = env or json.loads((root / "env.json").read_text())
-        for name in ("XDG_RUNTIME_DIR", "WAYLAND_DISPLAY"):
-            self.env[name] = display.env[name]
+        for name in ("XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", *desktop_display.BEHIND):
+            if name in display.env:
+                self.env[name] = display.env[name]
         self.env["XDG_CONFIG_HOME"] = str(root / "config")
         self.windows = []
         self.w = None
@@ -175,7 +176,7 @@ class Person:
     # What came of it.
     def engines(self):
         found = subprocess.run(
-            ["ps", "-o", "pid=", "--ppid", str(self.w.process.pid)],
+            ["pgrep", "-P", str(self.w.process.pid)],
             stdout=subprocess.PIPE, text=True, check=False,
         ).stdout
         return [int(pid) for pid in found.split()]
@@ -192,12 +193,11 @@ class Person:
 
     def scripts(self):
         """The processes that run a panel's script now."""
-        found = []
-        for pid in self.engines():
-            with contextlib.suppress(OSError):
-                if Path(f"/proc/{pid}/comm").read_text() == "skel-panel\n":
-                    found.append(pid)
-        return found
+        found = subprocess.run(
+            ["pgrep", "-x", "-P", str(self.w.process.pid), "skel-panel"],
+            stdout=subprocess.PIPE, text=True, check=False,
+        ).stdout
+        return [int(pid) for pid in found.split()]
 
     def allow_panel(self):
         """Reads the question to its end and says yes to it, by keys."""
@@ -814,6 +814,8 @@ def zoom(p):
             fits = left >= 0 and top >= 0 and left + wide <= across and top + high <= down
             require(fits, f"{key} at {own['rect']} in {across} by {down}")
     require(not p.made("one.txt"), "it ran before the answer")
+    # Another size can put the question before their eyes anew.
+    p.gone(text="answers count in a moment")
     p.tap("answer-2")
     p.sees("Left as it was.")
     p.gone(text="Working")

@@ -24,6 +24,7 @@ use super::parts;
 use crate::app::App;
 use crate::app::Next;
 use crate::app::Stage;
+use crate::keys::shortcut;
 use crate::talk::Talk;
 use crate::words;
 
@@ -107,7 +108,8 @@ pub fn waiting(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
 pub fn may(session: &Session) -> Vec<(String, bool)> {
     // A guard that the person put on, and how it comes off.
     if session.read_only {
-        return vec![("read-only · ctrl+shift+r turns it off".into(), false)];
+        let words = concat!("read-only · ", shortcut!("shift+r"), " turns it off");
+        return vec![(words.into(), false)];
     }
     let bare = session.sandbox == "danger-full-access";
     let mut said = vec![(terms::writes(&session.sandbox, &session.approvals).0, bare)];

@@ -30,6 +30,22 @@ impl Shortcut {
     }
 }
 
+/// A shortcut of the window, as it is written on this system. A Mac has them on Command, and leaves
+/// Control to the text that is being written.
+#[cfg(target_os = "macos")]
+macro_rules! shortcut {
+    ($keys:literal) => {
+        concat!("cmd+", $keys)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! shortcut {
+    ($keys:literal) => {
+        concat!("ctrl+", $keys)
+    };
+}
+pub(crate) use shortcut;
+
 pub const NEW: usize = 0;
 pub const SIDE: usize = 1;
 pub const CHANGES: usize = 2;
@@ -42,15 +58,21 @@ pub const TOLD: [(&str, &str); 15] = [
     ("↑ ↓", "earlier messages"),
     ("1 to 4", "answer a question"),
     ("tab", "go to the next part of the window"),
-    ("ctrl+l", "write a message"),
-    ("ctrl+o", "show thoughts, or fold them"),
-    ("ctrl+shift+r", "read-only on or off, between turns"),
-    ("ctrl+d", "changes: ↑ ↓ line, [ ] file, enter comments"),
-    ("ctrl+b", "list of sessions"),
-    ("ctrl+n", "new session"),
-    ("ctrl+= ctrl+-", "larger, smaller"),
-    ("ctrl+0", "normal size"),
-    ("ctrl+q", "quit"),
+    (shortcut!("l"), "write a message"),
+    (shortcut!("o"), "show thoughts, or fold them"),
+    (shortcut!("shift+r"), "read-only on or off, between turns"),
+    (
+        shortcut!("d"),
+        "changes: ↑ ↓ line, [ ] file, enter comments",
+    ),
+    (shortcut!("b"), "list of sessions"),
+    (shortcut!("n"), "new session"),
+    (
+        concat!(shortcut!("="), " ", shortcut!("-")),
+        "larger, smaller",
+    ),
+    (shortcut!("0"), "normal size"),
+    (shortcut!("q"), "quit"),
 ];
 
 pub static ALL: [Shortcut; 10] = [
@@ -114,11 +136,13 @@ mod tests {
     #[test]
     fn every_shortcut_is_told() {
         for own in &ALL {
-            let caps = own.caps().join("+").to_lowercase();
+            let chord = own.keys.chords().first();
             let told = TOLD
                 .iter()
-                .any(|(keys, _)| keys.split(' ').any(|key| key == caps));
-            assert!(told, "{} is on {caps}", own.name);
+                .flat_map(|(keys, _)| keys.split(' '))
+                .filter_map(|keys| keys.strip_prefix(shortcut!("")))
+                .any(|key| Keybind::new(&format!("mod+{key}")).chords().first() == chord);
+            assert!(told, "{} is on {:?}", own.name, own.caps());
         }
     }
 
