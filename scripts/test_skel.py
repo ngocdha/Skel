@@ -373,7 +373,9 @@ def integration_tests(suite, cargo, part, parts):
     for message in map(json.loads, proc.stdout.splitlines()):
         if message.get("executable"):
             env[f"CARGO_BIN_EXE_{message['target']['name']}"] = message["executable"]
-    # Threads are capped because many of these tests time real processes.
+    # Threads are capped because many of these tests time real processes. GitHub's Macs have three
+    # CPUs, where six tests at once kept some shells from starting in time.
+    threads = str(min(6, os.cpu_count() or 6))
     # The same packages, so that nothing is built again.
     test = ["cargo", "test", *cargo, *packages, "--test", "all", "--"]
     name, skipped = "core integration", []
@@ -397,7 +399,7 @@ def integration_tests(suite, cargo, part, parts):
             suite.results.append((name, 1, 0))
             return
         skipped = ["--exact", *(f"--skip={own}" for own in skip)]
-    suite.run(name, [*test, "--test-threads", "6", *skipped], cwd=WORKSPACE, env=env)
+    suite.run(name, [*test, "--test-threads", threads, *skipped], cwd=WORKSPACE, env=env)
 
 
 def build(suite, cargo, target, *features):
