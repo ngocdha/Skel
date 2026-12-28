@@ -118,8 +118,9 @@ Nobody has measured it with Skel yet. It takes your key and money, so nothing he
 The [macOS workflow](../../.github/workflows/skel-macos.yml) runs the fixtures, the changed crates,
 the Core library and Core's integration tests on GitHub's Apple silicon runners, by the same rule as
 the [Linux one](#linux-ci). It leaves out what no system changes: links, licenses, schemas and the
-build graph. **Require none of its checks before a merge.** GitHub has few Macs and cancels a job for
-which it finds none in 15 minutes. A cancelled job says nothing; run it again from the Actions tab.
+build graph. They have macOS 15: on 28 December 2026 jobs for GitHub's image of macOS 26 waited
+for hours, and most were cancelled. **Require none of its checks before a merge.** GitHub cancels a job
+for which it finds no Mac in 15 minutes. A cancelled job says nothing; run it again from the Actions tab.
 
 These are for one system by nature, and have no counterpart on the other: the tests of the Linux
 sandbox itself, a missing bubblewrap, [with_slow_shell.py](../../scripts/with_slow_shell.py), which

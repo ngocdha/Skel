@@ -56,7 +56,8 @@ jobs:
             runner: ubuntu-24.04
           - name: macOS arm64
             target: aarch64-apple-darwin
-            runner: macos-26
+            # See skel-macos.yml.
+            runner: macos-15
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 350
     env:
