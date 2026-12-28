@@ -55,7 +55,6 @@ use crate::extensions::Found;
 use crate::extensions::Kind;
 use crate::read::ReadOutput;
 use crate::read::page_bytes;
-use crate::read::skill_page;
 use crate::unseen;
 
 /// The tool that reads a skill. Claude Code has a `Skill` of its own, and shows Skel's tools under
@@ -81,6 +80,11 @@ const NAMES: usize = 256;
 /// How the last page of a file ends, and what follows it in a skill that has more files.
 const END: &str = "[End of file]";
 pub(crate) const NOTE: &str = "[Files of this skill: ";
+/// How any other page ends, after whole lines and after a part of one.
+const MORE: &str = "[More lines: ";
+pub(crate) const GOES_ON: &str = "[This line goes on: ";
+/// The bytes of such an end, at most.
+const ON: usize = GOES_ON.len() + "\ncontinue with offset=18446744073709551615]".len();
 
 /// The name of Core's record of the list, which it compares when the session goes on.
 const SECTION: &str = "skel_skills";
@@ -440,7 +444,7 @@ impl Skill {
     }
 
     /// The page that a call asks for. `folder` is where commands find the files, if they do.
-    async fn page(
+    fn page(
         &self,
         args: &Args,
         budget: usize,
@@ -476,13 +480,32 @@ impl Skill {
         };
         // The person who approved the skill saw no hidden text but its numbers, and so does the model.
         let text = printable(&unseen::written_out(&text.replace("\r\n", "\n")));
-        let budget = budget.saturating_sub(files.len());
-        let page = skill_page(&text, args.offset.unwrap_or(1), budget).await?;
-        Ok(match page.ends_with(END) {
-            true => page + &files,
-            false => page,
-        })
+        Ok(page_of(&text, args.offset.unwrap_or(1), budget, &files))
     }
+}
+
+/// `text` from the byte `offset` on, counted from 1, as far as a page of `budget` bytes goes: whole
+/// lines, or a part of one that is longer than that. The last page ends with `after`. No line has a
+/// number: the model edits no file of a skill, and what it copies from one must not bring any.
+fn page_of(text: &str, offset: usize, budget: usize, after: &str) -> String {
+    // However small a page is, the next one goes on after it.
+    let room = budget.saturating_sub(after.len() + ON).max(ON);
+    let from = text.floor_char_boundary(offset - 1);
+    let rest = &text[from..];
+    // The last page says less, so it has room for the end of a line that fills it.
+    if rest.len() <= room + 1 {
+        let whole = rest.is_empty() || rest.ends_with('\n');
+        return format!("{rest}{}{END}{after}", if whole { "" } else { "\n" });
+    }
+    let end = rest.floor_char_boundary(room);
+    let line = rest.as_bytes()[..=end]
+        .iter()
+        .rposition(|byte| *byte == b'\n');
+    let (page, next, says) = match line {
+        Some(end) => (&rest[..end], end + 1, MORE),
+        None => (&rest[..end], end, GOES_ON),
+    };
+    format!("{page}\n{says}continue with offset={}]", from + next + 1)
 }
 
 /// The bytes of the file `name`, which has to be its whole path in the skill.
@@ -664,7 +687,8 @@ impl ToolExecutor for ReadSkill {
                     (
                         "offset".into(),
                         JsonSchema::integer(Some(
-                            "First line to read, starting at 1 (default).".into(),
+                            "Where to go on, as the page before says. The default is 1, the start."
+                                .into(),
                         )),
                     ),
                 ]),
@@ -691,7 +715,7 @@ impl ToolExecutor for ReadSkill {
                 true => self.folder(&skill, &call).await,
                 false => None,
             };
-            let page = skill.page(&args, budget, folder.as_deref()).await?;
+            let page = skill.page(&args, budget, folder.as_deref())?;
             Ok(Box::new(ReadOutput::Text(page)) as Box<dyn ToolOutput>)
         })
     }

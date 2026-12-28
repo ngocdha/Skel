@@ -45,7 +45,7 @@ const MAX_LINES: usize = 200;
 const MAX_RESPONSE: usize = 16 * 1024;
 // Everything in a page except its content, with the longest possible offset.
 const ENVELOPE: usize = r#"{"content":"","next_offset":18446744073709551615}"#.len();
-pub(crate) const MAX_SCAN: usize = 8 * 1024 * 1024;
+const MAX_SCAN: usize = 8 * 1024 * 1024;
 // The bytes a shell result stops at by default (unified_exec
 // DEFAULT_MAX_OUTPUT_TOKENS, which Core keeps crate-private).
 const SHELL_OUTPUT: usize = 40_000;
@@ -456,6 +456,8 @@ async fn text_output(
     Ok(ReadOutput::Text(page))
 }
 
+/// Fit the page and its continuation note within `budget` bytes. Rows are
+/// counted as written, since the page is sent as plain text.
 async fn read_text_page(
     input: impl AsyncRead + Unpin,
     offset: usize,
@@ -463,28 +465,8 @@ async fn read_text_page(
     budget: usize,
     name: &str,
 ) -> Result<String, FunctionCallError> {
-    text_page(input, offset, limit, budget, Rows::Tab { name }).await
-}
-
-/// A page of a file that `read_skill` has in memory. It is at most [`MAX_SCAN`] long.
-pub(crate) async fn skill_page(
-    text: &str,
-    offset: usize,
-    budget: usize,
-) -> Result<String, FunctionCallError> {
-    text_page(text.as_bytes(), offset, usize::MAX, budget, Rows::Skill).await
-}
-
-/// Fit the page and its continuation note within `budget` bytes. Rows are
-/// counted as written, since the page is sent as plain text.
-async fn text_page(
-    input: impl AsyncRead + Unpin,
-    offset: usize,
-    limit: usize,
-    budget: usize,
-    rows: Rows<'_>,
-) -> Result<String, FunctionCallError> {
     let room = budget.saturating_sub(NOTE);
+    let rows = Rows::Tab { name };
     let (mut page, next) = scan_lines(input, offset, limit, budget, room, rows, str::len).await?;
     match next {
         Next::Line(next) => {
@@ -535,9 +517,6 @@ enum Rows<'a> {
     /// so the model can tell where the number ends. `name` is the file as the
     /// model named it, for the hint on a line too long for a page.
     Tab { name: &'a str },
-    /// The text alone. The model edits no file of a skill, and what it copies
-    /// from one must bring no numbers. The shell cannot open the file.
-    Skill,
 }
 
 impl Rows<'_> {
@@ -545,23 +524,17 @@ impl Rows<'_> {
         match self {
             Rows::Legacy => format!("{number}: {text}\n"),
             Rows::Tab { .. } => format!("{number}\t{text}\n"),
-            Rows::Skill => format!("{text}\n"),
         }
     }
 
     fn too_long(self, number: usize, budget: usize, room: usize) -> FunctionCallError {
-        let problem = format!("line {number} does not fit in a {budget}-byte page");
+        let problem = format!("read: line {number} does not fit in a {budget}-byte page");
         match self {
-            Rows::Legacy => RespondToModel(format!("read: {problem}")),
-            Rows::Skill => RespondToModel(format!(
-                "{}: {problem}. Go on after it with offset={}",
-                crate::skills::TOOL,
-                number + 1
-            )),
+            Rows::Legacy => RespondToModel(problem),
             // The shell prints it, so half of what a shell result holds,
             // which leaves room for the header.
             Rows::Tab { name } => RespondToModel(format!(
-                "read: {problem}. Print its start with: sed -n '{number}p' {} | head -c {}",
+                "{problem}. Print its start with: sed -n '{number}p' {} | head -c {}",
                 shell_quote(name),
                 room.min(SHELL_OUTPUT) / 2,
             )),

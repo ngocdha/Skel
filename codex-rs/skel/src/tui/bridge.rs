@@ -1228,7 +1228,7 @@ fn read_finish(text: &str) -> Finish {
     let lines = content
         .lines()
         .filter(|line| !line.starts_with("[More lines: ") && *line != "[End of file]")
-        .filter(|line| !line.starts_with(skills::NOTE))
+        .filter(|line| !line.starts_with(skills::NOTE) && !line.starts_with(skills::GOES_ON))
         .filter(|line| !is_meter(line))
         .count();
     Finish::Read(match lines {
@@ -2158,6 +2158,11 @@ mod tests {
         assert_eq!(
             read(r#"{"skill":"deploy"}"#, page, true),
             (skill("deploy"), Finish::Read("3 lines".into()))
+        );
+        let page = "Do\n[This line goes on: continue with offset=3]";
+        assert_eq!(
+            read(r#"{"skill":"deploy"}"#, page, true),
+            (skill("deploy"), Finish::Read("1 line".into()))
         );
         let why = "read_skill: deploy has no such file. It has: SKILL.md, a.md";
         assert_eq!(
