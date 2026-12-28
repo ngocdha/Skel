@@ -215,6 +215,11 @@ impl Extensions {
         let folder = self.folder(kind, name);
         let read = Extension::read(kind, name, &folder).and_then(|own| {
             self.keeps_keys(&own)?;
+            // Nobody is asked for a skill that no session would have.
+            if kind == Kind::Skill {
+                let main = own.files().get(crate::skills::MAIN);
+                crate::skills::says(name, main.map(|file| file.bytes.as_slice()))?;
+            }
             Ok(own)
         });
         let extension = match read {

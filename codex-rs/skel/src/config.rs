@@ -929,8 +929,8 @@ pub async fn load(
         Default::default()
     };
     let builder = |loader: LoaderOverrides, mut settings: Vec<(String, TomlValue)>| {
-        // Skel registers no skills extension, so the model never sees a
-        // skill. Do not copy the bundled ones into the home either.
+        // Skel has skills of its own kind alone, which the person approved: see `skills.rs`. Codex's
+        // are not shown to the model, so do not copy the bundled ones into the home either.
         settings.push(("skills.bundled.enabled".into(), TomlValue::Boolean(false)));
         // Nor any agents. Core then opens no role file, which a project could name or link to.
         settings.push(("agents.enabled".into(), TomlValue::Boolean(false)));
@@ -1292,16 +1292,16 @@ pub async fn load(
             feature.key()
         );
     }
-    // No extension here renders skills, so skip the scan of skill folders that
-    // Core otherwise runs at session start and before every turn. This is set
-    // after the check above because a profile cannot ask for it.
+    // Nothing here shows the model what is in Codex's skill folders, so skip the
+    // scan of them that Core otherwise runs at session start and before every
+    // turn. This is set after the check above because a profile cannot ask for it.
     config
         .features
         .set_enabled(Feature::SkipHostSkillDiscovery, true)?;
     ensure!(
         !config.bundled_skills_enabled()
             && config.features.enabled(Feature::SkipHostSkillDiscovery),
-        "managed policy requires skills, which Skel does not offer"
+        "managed policy requires Codex's skills, which Skel does not offer"
     );
     // `from_step` is an argument of the `checkpoint` tool and reads its step
     // numbers off the meter, so it has nothing to work with on its own.

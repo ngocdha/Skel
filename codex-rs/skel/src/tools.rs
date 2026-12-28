@@ -12,13 +12,15 @@ use codex_extension_api::ToolPolicy;
 use codex_extension_api::ToolRestriction;
 
 /// The policy for a session. While `read_only` is set the model is offered nothing that changes a
-/// file or asks for more than the sandbox gives. `skills` says whether the session has any.
-pub(crate) fn policy(read_only: Arc<AtomicBool>, skills: bool) -> Arc<HostToolPolicy<Config>> {
+/// file or asks for more than the sandbox gives.
+pub(crate) fn policy(read_only: Arc<AtomicBool>) -> Arc<HostToolPolicy<Config>> {
     let allowing = |poller: &str, checkpoint: bool, read_only: bool| {
         let mut allowed_tools = vec![
             ToolName::plain("exec_command"),
             ToolName::plain(poller),
             ToolName::plain("read"),
+            // Only a session with skills has it.
+            ToolName::plain(crate::skills::TOOL),
         ];
         if !read_only {
             allowed_tools.push(ToolName::plain("apply_patch"));
@@ -27,9 +29,6 @@ pub(crate) fn policy(read_only: Arc<AtomicBool>, skills: bool) -> Arc<HostToolPo
         // The `skel_checkpoint` setting adds Core's `checkpoint`.
         if checkpoint {
             allowed_tools.push(ToolName::plain("checkpoint"));
-        }
-        if skills {
-            allowed_tools.push(ToolName::plain(crate::skills::TOOL));
         }
         Arc::new(ToolPolicy {
             allowed_tools: Some(allowed_tools),
@@ -82,7 +81,7 @@ mod tests {
             .build()
             .await?;
         let read_only = Arc::new(AtomicBool::new(false));
-        let policy = policy(Arc::clone(&read_only), false);
+        let policy = policy(Arc::clone(&read_only));
         let allowed = |config: &_| {
             let Some(ToolRestriction::Remove(policy)) =
                 policy(config, &SessionSource::Exec, &ExtensionData::new("test"))
@@ -121,7 +120,7 @@ mod tests {
             .build()
             .await?;
         let read_only = Arc::new(AtomicBool::new(false));
-        let policy = policy(Arc::clone(&read_only), false);
+        let policy = policy(Arc::clone(&read_only));
         let now = || {
             let Some(ToolRestriction::Remove(policy)) =
                 policy(&config, &SessionSource::Exec, &ExtensionData::new("test"))
@@ -143,43 +142,18 @@ mod tests {
         let during = now();
         assert!(writes.iter().all(|tool| !during.allows(tool)));
         assert!(!during.expose_additional_permissions);
-        for tool in ["exec_command", "wait_command", "read", "checkpoint"] {
+        for tool in [
+            "exec_command",
+            "wait_command",
+            "read",
+            "read_skill",
+            "checkpoint",
+        ] {
             assert!(during.allows(&ToolName::plain(tool)), "{tool}");
         }
 
         read_only.store(false, Ordering::Relaxed);
         assert!(writes.iter().all(|tool| now().allows(tool)));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn skills_add_the_tool_that_reads_them_and_no_other() -> anyhow::Result<()> {
-        let home = tempfile::tempdir()?;
-        let mut config = ConfigBuilder::default()
-            .codex_home(home.path().to_path_buf())
-            .without_project_context()
-            .build()
-            .await?;
-        // It changes nothing, so read-only offers it too.
-        for read_only in [false, true] {
-            for checkpoint in [false, true] {
-                config
-                    .features
-                    .set_enabled(Feature::SkelCheckpoint, checkpoint)?;
-                let [without, with] = [false, true].map(|skills| {
-                    let policy = policy(Arc::new(AtomicBool::new(read_only)), skills);
-                    let Some(ToolRestriction::Remove(policy)) =
-                        policy(&config, &SessionSource::Exec, &ExtensionData::new("test"))
-                    else {
-                        panic!("Skel always restricts tools");
-                    };
-                    policy.allowed_tools.clone().unwrap_or_default()
-                });
-                let tool = ToolName::plain("read_skill");
-                assert!(!without.contains(&tool));
-                assert_eq!(with, [without, vec![tool]].concat());
-            }
-        }
         Ok(())
     }
 }

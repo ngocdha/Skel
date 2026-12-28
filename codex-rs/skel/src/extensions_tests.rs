@@ -1,5 +1,7 @@
 use super::*;
 
+const SKILL: &str = "---\ndescription: Notes\n---\nTake notes.\n";
+
 fn put(home: &Path, path: &str, text: &str) {
     let path = home.join("extensions").join(path);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -12,7 +14,7 @@ fn the_list_says_how_each_one_stands_and_what_to_do() {
     let all = Extensions::of(home.path());
     let shown = || listed(home.path(), &all.look());
     assert!(shown().starts_with("There are no extensions in "));
-    put(home.path(), "skill/notes/SKILL.md", "Take notes.\n");
+    put(home.path(), "skill/notes/SKILL.md", SKILL);
     put(home.path(), "panel/notes/main.rn", "x");
     put(home.path(), "mcp/Bad\u{1b}[2J/a", "x");
     let ask = all.ask(1, Kind::Skill, "notes").unwrap();
@@ -32,7 +34,7 @@ fn the_list_says_how_each_one_stands_and_what_to_do() {
 fn a_name_that_two_kinds_have_needs_its_kind() {
     let home = tempfile::tempdir().unwrap();
     let all = Extensions::of(home.path());
-    put(home.path(), "skill/notes/SKILL.md", "Take notes.\n");
+    put(home.path(), "skill/notes/SKILL.md", SKILL);
     let found = |wanted: &str| one(home.path(), all.look(), wanted);
     assert!(
         found("notes")

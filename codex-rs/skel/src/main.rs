@@ -902,12 +902,11 @@ async fn session(
         codex_sandboxing::allow_unix_sockets();
     }
     prompt::apply(&mut config, batch);
-    let folders = match settings.skills {
-        true => skills::approved(),
-        false => Default::default(),
+    let (skills, of_skills) = match settings.skills {
+        true => skills::Skills::look(&config.codex_home),
+        false => (skills::Skills::none(&config.codex_home), vec![]),
     };
-    let (skills, left_out) = skills::Skills::of(folders);
-    config.startup_warnings.extend(left_out);
+    let skills = Arc::new(skills);
     config.background_lifetime = background;
     let confirms = confirms(
         args.verified_credits_disabled,
@@ -961,6 +960,11 @@ async fn session(
             eprintln!("warning: {}", skel_events::printable(&warning));
         }
     }
+    if !interface {
+        for line in &of_skills {
+            eprintln!("{}", skel_events::printable(line));
+        }
+    }
     // It starts a process, so it goes beside the start.
     let sandbox = tokio::task::spawn_blocking({
         let permissions = match args.read_only {
@@ -991,7 +995,7 @@ async fn session(
             // The plain prompt asks too, where somebody is there to answer.
             goes_on: interface || confirm_cut_off || !batch && std::io::stderr().is_terminal(),
             budget: budget.clone(),
-            skills,
+            skills: Arc::clone(&skills),
         },
     );
     let started = match &mut window {
@@ -1069,6 +1073,8 @@ async fn session(
             described
                 .notes
                 .extend(model.began.as_deref().map(other_version));
+            described.notes.extend(of_skills);
+            described.notes.extend(model.skills);
             if let Some(place) = &model.away {
                 described.notes.push(format!(
                     "commands and files are on {place}, not on this machine"
@@ -1110,7 +1116,7 @@ async fn session(
                 session,
                 previews,
                 (settings, chosen, recall),
-                (mode.clone(), budget.clone(), cut_off),
+                (mode.clone(), budget.clone(), cut_off, skills),
                 &mut signals,
                 place,
             )
@@ -1464,7 +1470,7 @@ struct Guards {
     /// A session that a crash cut off may be opened: the person is asked there, or has said so.
     goes_on: bool,
     budget: Option<Arc<budget::Budget>>,
-    skills: skills::Skills,
+    skills: Arc<skills::Skills>,
 }
 
 /// A thread that runs, how its tool output is cut and what there is to say of its model.
@@ -1703,6 +1709,10 @@ async fn start(
                 eprintln!("{}", other_version(began));
             }
         }
+        model.skills = guards.skills.unlike(&history.items);
+        if !interface && let Some(unlike) = &model.skills {
+            eprintln!("{}", skel_events::printable(unlike));
+        }
         prompt::forget_custom(&mut history.items);
         Some(InitialHistory::Resumed(ResumedHistory {
             conversation_id: thread_id,
@@ -1728,7 +1738,7 @@ async fn start(
         images,
         beside_others,
     }));
-    let policy = tools::policy(guards.mode.flag(), !guards.skills.is_empty());
+    let policy = tools::policy(guards.mode.flag());
     // Also without skills: a session that goes on may have had some.
     let skills = Arc::new(skills::ReadSkill::new(guards.skills, page));
     extensions.tool_contributor(Arc::clone(&skills) as _);
