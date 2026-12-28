@@ -30,6 +30,8 @@ import verify_skel_window as engines
 from probe_agent_profile import HEADLESS, fixture_config, fixture_env
 from verify_skel_tui import ESCALATED, WAIT, alive, coming, require, run
 
+# One regular expression that is matched for longer than anybody lives.
+STUCK = "return [{ text: String(/^(a|a)*b$/.test('a'.repeat(99))) }];\n"
 PATCH = "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+two\n*** Add File: b.txt\n+new\n*** End Patch"
 
 
@@ -181,6 +183,31 @@ class Person:
     def made(self, name):
         return (self.cwd / name).exists()
 
+    def add_panel(self, name, script=None):
+        """Puts a panel into the home: the one that comes with the window, or one with this script."""
+        folder = Path(self.env["SKEL_HOME"]) / "extensions/panel" / name
+        shutil.copytree(engines.PANEL, folder)
+        if script:
+            (folder / "panel.js").write_text(script)
+
+    def scripts(self):
+        """The processes that run a panel's script now."""
+        found = []
+        for pid in self.engines():
+            with contextlib.suppress(OSError):
+                if Path(f"/proc/{pid}/comm").read_text() == "skel-panel\n":
+                    found.append(pid)
+        return found
+
+    def allow_panel(self):
+        """Reads the question to its end and says yes to it, by keys."""
+        self.there("ask-card")
+        self.until(lambda: self.shown(text="read to its end") or self.shown(text="or a number"), "a card")
+        while not self.shown(text="or a number"):
+            self.keys("PageDown")
+            time.sleep(0.1)
+        self.keys("1")
+
     def until(self, test, what, timeout=20):
         end = time.monotonic() + timeout
         while not test():
@@ -296,6 +323,151 @@ def approvals(p):
     p.keys("Escape")
     p.sees("Understood.")
     require(not p.made("five.txt"), "Escape allowed it")
+
+
+def panels(p):
+    """A panel is read and allowed, and then shows the session under the list."""
+    home = Path(p.env["SKEL_HOME"])
+    # A token costs a dollar here, so that there is something to see.
+    with open(home / "freehand.config.toml", "a") as profile:
+        profile.write("[skel]\nmax_tokens = 40\nmax_spend = 4.4\n[skel.price]\ninput = 1e6\noutput = 1e6\n")
+    p.add_panel("usage")
+    p.server.script = ["Hello.", "Again.", "Back."]
+    p.open()
+    p.start()
+    p.there("ask-card")
+    p.sees("Load the panel usage?")
+    p.sees("read to its end")
+    require(p.shown(label="1 Yes, until it changes"), "the words of the yes")
+    require(not p.shown(key="answer-3"), "an answer that is told to nobody")
+    p.pictures("panel-question")
+    # Nobody has read it yet, and a yes to that is none.
+    p.tap("ask-card")
+    p.keys("1")
+    time.sleep(0.8)
+    require(p.shown(key="ask-card") and not p.shown(key="panel-usage"), "a yes without reading")
+    p.allow_panel()
+    p.there("panel-usage")
+    p.sees("Your limits")
+    p.sees("$0.00 of $4.40")
+    p.say("hi")
+    p.sees("Hello.")
+    p.sees("$2.00 of $4.40")
+    p.say("and again")
+    p.sees("Again.")
+    p.sees("$4.00 of $4.40")
+    p.gone(text="Working")
+    p.pictures("panel")
+    if p.options.pictures:
+        # In a narrow window it lies over the session with the list.
+        for look in ("Dark", "Light"):
+            p.look(look)
+            p.w("window.resize", width=480, height=760)
+            time.sleep(0.4)
+            if not p.shown(key="side-over"):
+                p.keys("cmd+b")
+            p.there("side-over")
+            p.picture(f"panel-list-narrow-{look.lower()}")
+            p.w("window.resize", width=1100, height=400)
+            p.gone(key="side-over")
+            p.there("side")
+            p.picture(f"panel-low-{look.lower()}")
+            p.w("window.resize", width=1100, height=760)
+    p.until(lambda: not p.scripts(), "no process between two runs")
+    # Its button switches it off and on, also in the next session.
+    p.tap("panel-usage")
+    p.gone(text="Your limits")
+    p.picture("panel-off")
+    p.quits(lambda: p.keys("cmd+q"))
+    p.open()
+    p.start()
+    p.there("panel-usage")
+    require(not p.shown(key="ask-card"), "it was asked about again")
+    time.sleep(0.5)
+    require(not p.shown(text="Your limits"), "it was switched off")
+    p.tap("panel-usage")
+    p.sees("$0.00 of $4.40")
+    # The next session has its own, and the form for it has none.
+    p.tap("new-session")
+    p.there("start")
+    p.gone(key="panel-usage")
+    p.start()
+    p.there("panel-usage")
+    p.quits(lambda: p.keys("cmd+q"))
+    # One that changed asks again and shows what is different. Until the yes there is neither.
+    script = home / "extensions/panel/usage/panel.js"
+    script.write_text(script.read_text().replace("Your limits", "My limits"))
+    p.open()
+    p.start()
+    p.sees("which changed since you approved it")
+    p.sees("My limits")
+    p.picture("panel-changed")
+    require(not p.shown(key="panel-usage"), "a panel that changed was loaded")
+    p.sees("read to its end")
+    p.keys("Escape")
+    p.gone(key="ask-card")
+    require(not p.shown(key="panel-usage"), "a no loaded it")
+    p.quits(lambda: p.keys("cmd+q"))
+    p.open()
+    p.start()
+    p.allow_panel()
+    p.there("panel-usage")
+    p.sees("My limits")
+    # A yes that is taken back in a terminal takes it away, and the session goes on.
+    revoke = [p.options.binary, "extensions", "revoke", "usage"]
+    subprocess.run(revoke, env=p.env, check=True, stdout=subprocess.DEVNULL)
+    p.say("go on")
+    p.sees("Back.")
+    p.gone(key="panel-usage")
+    p.sees("your yes to it no longer counts")
+    p.picture("panel-revoked")
+    p.quits(lambda: p.keys("cmd+q"))
+
+
+def stuck_panel(p):
+    """A script that hangs holds nobody up, and is taken out. The session goes on beside it."""
+    p.add_panel("stuck", STUCK)
+    p.add_panel("usage")
+    p.server.script = [run("echo x > one.txt", "call_1", **ESCALATED), "Done all the same."]
+    p.open()
+    p.start()
+    p.sees("Load the panel stuck?")
+    p.sees("1 more after this")
+    p.allow_panel()
+    p.until(p.scripts, "the script to run")
+    begun, slowest = time.monotonic(), 0
+    # For as long as it hangs the window takes every key at once: those that answer a question too.
+    p.sees("Load the panel usage?")
+    p.tap("prompt")
+    while p.scripts():
+        before = time.monotonic()
+        p.w("input", paced=False, events=[{"t": 0, "type": "type", "text": "a"}])
+        require("a" in p.written(), "a letter that was typed is not there")
+        slowest = max(slowest, time.monotonic() - before)
+    require(time.monotonic() - begun < 5, "it was let run")
+    require(slowest < 0.5, f"a key took {slowest:.2f} seconds beside a script that hangs")
+    p.sees("Taken out: it took too long")
+    p.picture("panel-stuck")
+    p.keys("cmd+a", "Backspace")
+    p.until(lambda: not p.written(), "an empty box")
+    p.tap("ask-card")
+    p.allow_panel()
+    p.there("panel-usage")
+    p.say("do it")
+    p.asked()
+    p.keys("1")
+    p.sees("Done all the same.")
+    require(p.made("one.txt"), "what was allowed")
+    # It is not run again by itself, whatever there is to see. The person can.
+    require(p.shown(text="Taken out: it took too long"), "it ran once more")
+    p.tap("panel-stuck")
+    p.gone(text="Taken out: it took too long")
+    # The other panel takes a moment for each run.
+    time.sleep(0.3)
+    [script] = p.scripts()
+    # A window that is closed meanwhile does not wait for it and leaves nothing of it.
+    p.quits(lambda: p.keys("cmd+q"))
+    require(not alive(script), "the script outlived the window")
 
 
 def early_keys(p):
@@ -930,6 +1102,8 @@ CASES = {
     "keyboard": keyboard,
     "alerted": alerted,
     "approvals": approvals,
+    "panels": panels,
+    "stuck_panel": stuck_panel,
     "early_keys": early_keys,
     "interrupt": interrupt,
     "background": background,

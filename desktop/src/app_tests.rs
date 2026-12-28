@@ -20,6 +20,9 @@ use super::*;
 use crate::notes::Beside;
 use crate::notes::NOTE;
 
+#[path = "panel_tests.rs"]
+mod panels;
+
 /// A window without a screen, and the far ends of its session's pipe.
 struct Window {
     rt: Runtime<App>,
