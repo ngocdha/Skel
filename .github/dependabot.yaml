@@ -3,9 +3,9 @@
 version: 2
 updates:
   - package-ecosystem: cargo
+    # codex-rs covers its crates. Naming their folders too makes updating a group fail.
     directories:
       - codex-rs
-      - codex-rs/*
       - desktop
     schedule:
       interval: weekly
