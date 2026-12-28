@@ -129,6 +129,9 @@
       "type": "object"
     },
     "AppLinksConfig": {
+      "additionalProperties": {
+        "$ref": "#/definitions/AppLinkConfig"
+      },
       "description": "Account settings for a single app.",
       "type": "object"
     },
@@ -173,6 +176,9 @@
       "type": "object"
     },
     "AppToolsConfig": {
+      "additionalProperties": {
+        "$ref": "#/definitions/AppToolConfig"
+      },
       "type": "object"
     },
     "ApprovalsReviewer": {
@@ -185,6 +191,9 @@
       "type": "string"
     },
     "AppsConfig": {
+      "additionalProperties": {
+        "$ref": "#/definitions/AppConfig"
+      },
       "properties": {
         "_default": {
           "anyOf": [

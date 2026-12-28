@@ -5196,7 +5196,12 @@ fn codex_error_info_serializes_active_turn_not_steerable_turn_kind_in_camel_case
 
 #[test]
 fn dynamic_tool_native_wire_round_trip() {
-    let schema = serde_json::to_value(schemars::schema_for!(DynamicToolCallResult)).unwrap();
+    let schema = serde_json::to_value(
+        codex_protocol::json_schema::draft07()
+            .into_generator()
+            .into_root_schema_for::<DynamicToolCallResult>(),
+    )
+    .unwrap();
     for wire in [
         serde_json::json!({"success":true,"structuredContent":{"threads":[{"id":"🌿","text":"a\\n\\\"b"}]}}),
         serde_json::json!({"success":true,"structuredContent":[]}),

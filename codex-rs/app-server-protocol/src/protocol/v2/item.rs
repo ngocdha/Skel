@@ -156,6 +156,7 @@ pub enum CommandAction {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
 #[serde(from = "CoreAgentMessageModeration")]
+#[schemars(!from)]
 pub struct AgentMessageModeration {
     pub prompt_wellbeing_results: Option<Vec<PromptWellbeingResult>>,
     pub moderated: bool,
@@ -1961,15 +1962,8 @@ impl<'de> Deserialize<'de> for DynamicToolCallResult {
 }
 
 #[cfg(test)]
-fn dynamic_tool_error_success_schema(
-    _: &mut schemars::r#gen::SchemaGenerator,
-) -> schemars::schema::Schema {
-    schemars::schema::SchemaObject {
-        instance_type: Some(schemars::schema::InstanceType::Boolean.into()),
-        const_value: Some(JsonValue::Bool(false)),
-        ..Default::default()
-    }
-    .into()
+fn dynamic_tool_error_success_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    codex_protocol::json_schema::exact(schemars::json_schema!({"type": "boolean", "const": false}))
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]

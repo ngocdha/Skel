@@ -31,6 +31,7 @@ use codex_extension_items::image_generation::ImageGenerationInputImage;
 use codex_extension_items::image_generation::ImageGenerationItem;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
+use codex_protocol::json_schema::draft2019_09;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::DEFAULT_IMAGE_DETAIL;
 use codex_protocol::models::FunctionCallOutputBody;
@@ -54,7 +55,6 @@ use codex_utils_image::load_for_prompt_bytes;
 use codex_utils_path_uri::LegacyAppPathString;
 use codex_utils_path_uri::PathUri;
 use schemars::JsonSchema;
-use schemars::r#gen::SchemaSettings;
 use serde::Deserialize;
 use serde_json::Map;
 use serde_json::Value;
@@ -766,7 +766,7 @@ async fn load_input_image(
 
 /// Builds the namespace function schema exposed to the model.
 fn imagegen_tool_spec(gif_enabled: bool, per_environment_context: bool) -> ToolSpec {
-    let generator = SchemaSettings::draft2019_09()
+    let generator = draft2019_09()
         .with(|settings| settings.inline_subschemas = true)
         .into_generator();
     let mut schema_value = serde_json::to_value(if per_environment_context {

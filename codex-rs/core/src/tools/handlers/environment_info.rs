@@ -14,12 +14,13 @@ use crate::tools::context::boxed_tool_output;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
 use codex_environment_id::RegisteredEnvironmentId;
+use codex_protocol::json_schema::draft2019_09;
+use codex_protocol::json_schema::without_optional_nulls;
 use codex_tools::JsonSchema;
 use codex_tools::JsonToolOutput;
 use codex_tools::ResponsesApiTool;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
-use schemars::r#gen::SchemaSettings;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
@@ -64,8 +65,7 @@ impl ToolExecutor<ToolInvocation> for EnvironmentInfoHandler {
     }
 
     fn spec(&self) -> ToolSpec {
-        let schema = SchemaSettings::draft2019_09()
-            .with(|settings| settings.option_add_null_type = false)
+        let schema = without_optional_nulls(draft2019_09())
             .into_generator()
             .into_root_schema_for::<EnvironmentInfo>();
         ToolSpec::Function(ResponsesApiTool {

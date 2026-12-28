@@ -92,8 +92,12 @@
       "$schema": "http://json-schema.org/draft-07/schema#",
       "properties": {
         "token": {
-          "description": "Opaque client attestation token.",
-          "type": "string"
+          "allOf": [
+            {
+              "$ref": "#/definitions/v2/RedactedString"
+            }
+          ],
+          "description": "Opaque client attestation token."
         }
       },
       "required": [
@@ -3285,6 +3289,13 @@
       "title": "ExecCommandApprovalResponse",
       "type": "object"
     },
+    "ExecPolicyAmendment": {
+      "description": "Proposed execpolicy change to allow commands starting with this prefix.\n\nThe `command` tokens form the prefix that would be added as an execpolicy `prefix_rule(..., decision=\"allow\")`, letting the agent bypass approval for commands that start with this token sequence.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "FileChange": {
       "oneOf": [
         {
@@ -3499,7 +3510,7 @@
         "indices": {
           "items": {
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           },
           "type": [
@@ -3518,7 +3529,7 @@
         },
         "score": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         }
       },
@@ -4090,7 +4101,7 @@
         },
         "maxLength": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -4098,7 +4109,7 @@
         },
         "minLength": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -4163,7 +4174,7 @@
         },
         "maxItems": {
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -4171,7 +4182,7 @@
         },
         "minItems": {
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -4272,7 +4283,7 @@
         },
         "maxItems": {
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -4280,7 +4291,7 @@
         },
         "minItems": {
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -4752,10 +4763,7 @@
             "approved_execpolicy_amendment": {
               "properties": {
                 "proposed_execpolicy_amendment": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
+                  "$ref": "#/definitions/ExecPolicyAmendment"
                 }
               },
               "required": [
@@ -6921,7 +6929,7 @@
           "default": null,
           "description": "@deprecated Use `isBlocking` to decide whether the request should block.",
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -7555,7 +7563,7 @@
           },
           "globScanMaxDepth": {
             "format": "uint",
-            "minimum": 1.0,
+            "minimum": 1,
             "type": [
               "integer",
               "null"
@@ -7655,7 +7663,8 @@
                   1
                 ],
                 "format": "uint8",
-                "minimum": 0.0,
+                "maximum": 255,
+                "minimum": 0,
                 "type": "integer"
               }
             },
@@ -7682,7 +7691,8 @@
                   1
                 ],
                 "format": "uint8",
-                "minimum": 0.0,
+                "maximum": 255,
+                "minimum": 0,
                 "type": "integer"
               }
             },
@@ -7709,7 +7719,8 @@
                   1
                 ],
                 "format": "uint8",
-                "minimum": 0.0,
+                "maximum": 255,
+                "minimum": 0,
                 "type": "integer"
               }
             },
@@ -7795,9 +7806,6 @@
           "moderated"
         ],
         "type": "object"
-      },
-      "AgentPath": {
-        "type": "string"
       },
       "AllowDenyRequirement": {
         "enum": [
@@ -8115,6 +8123,9 @@
         "type": "object"
       },
       "AppLinksConfig": {
+        "additionalProperties": {
+          "$ref": "#/definitions/v2/AppLinkConfig"
+        },
         "description": "Account settings for a single app.",
         "type": "object"
       },
@@ -8433,6 +8444,9 @@
         "type": "object"
       },
       "AppToolsConfig": {
+        "additionalProperties": {
+          "$ref": "#/definitions/v2/AppToolConfig"
+        },
         "type": "object"
       },
       "ApplicationNetworkRequirements": {
@@ -8515,6 +8529,9 @@
         "type": "string"
       },
       "AppsConfig": {
+        "additionalProperties": {
+          "$ref": "#/definitions/v2/AppConfig"
+        },
         "properties": {
           "_default": {
             "anyOf": [
@@ -8621,7 +8638,7 @@
           "limit": {
             "description": "Optional page size; defaults to a reasonable server-side value.",
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -9029,7 +9046,7 @@
           },
           "id": {
             "format": "uint64",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           },
           "title": {
@@ -9275,16 +9292,79 @@
         },
         "type": "object"
       },
+      "BrowserUseSurface": {
+        "properties": {
+          "backend": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "browserFamily": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "browserId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "extensionInstanceId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "history": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/BrowserHistory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "openTabs": {
+            "items": {
+              "$ref": "#/definitions/v2/BrowserTab"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "sessionEnded": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "webMcpCalls": {
+            "items": {
+              "$ref": "#/definitions/v2/WebMcpCall"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "ByteRange": {
         "properties": {
           "end": {
             "format": "uint",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           },
           "start": {
             "format": "uint",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           }
         },
@@ -9410,7 +9490,8 @@
                 "properties": {
                   "httpStatusCode": {
                     "format": "uint16",
-                    "minimum": 0.0,
+                    "maximum": 65535,
+                    "minimum": 0,
                     "type": [
                       "integer",
                       "null"
@@ -9434,7 +9515,8 @@
                 "properties": {
                   "httpStatusCode": {
                     "format": "uint16",
-                    "minimum": 0.0,
+                    "maximum": 65535,
+                    "minimum": 0,
                     "type": [
                       "integer",
                       "null"
@@ -9458,7 +9540,8 @@
                 "properties": {
                   "httpStatusCode": {
                     "format": "uint16",
-                    "minimum": 0.0,
+                    "maximum": 65535,
+                    "minimum": 0,
                     "type": [
                       "integer",
                       "null"
@@ -9482,7 +9565,8 @@
                 "properties": {
                   "httpStatusCode": {
                     "format": "uint16",
-                    "minimum": 0.0,
+                    "maximum": 65535,
+                    "minimum": 0,
                     "type": [
                       "integer",
                       "null"
@@ -9630,14 +9714,7 @@
           "reasoning_effort": {
             "anyOf": [
               {
-                "anyOf": [
-                  {
-                    "$ref": "#/definitions/v2/ReasoningEffort"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
+                "$ref": "#/definitions/v2/ReasoningEffort"
               },
               {
                 "type": "null"
@@ -9855,7 +9932,7 @@
           "outputBytesCap": {
             "description": "Optional per-stream stdout/stderr capture cap in bytes.\n\nWhen omitted, the server default applies. Cannot be combined with `disableOutputCap`.",
             "format": "uint",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -9979,13 +10056,15 @@
           "cols": {
             "description": "Terminal width in character cells.",
             "format": "uint16",
-            "minimum": 0.0,
+            "maximum": 65535,
+            "minimum": 0,
             "type": "integer"
           },
           "rows": {
             "description": "Terminal height in character cells.",
             "format": "uint16",
-            "minimum": 0.0,
+            "maximum": 65535,
+            "minimum": 0,
             "type": "integer"
           }
         },
@@ -11338,7 +11417,7 @@
               "additionalContextLimit": {
                 "description": "Approximate token threshold for spilling this hook's `additionalContext` to disk. `null` uses 2,500 tokens; `0` disables spilling for this hook. The threshold is evaluated against the original context; a spilled preview also includes recovery metadata.",
                 "format": "uint",
-                "minimum": 0.0,
+                "minimum": 0,
                 "type": [
                   "integer",
                   "null"
@@ -11378,7 +11457,7 @@
               },
               "timeoutSec": {
                 "format": "uint64",
-                "minimum": 0.0,
+                "minimum": 0,
                 "type": [
                   "integer",
                   "null"
@@ -11405,7 +11484,7 @@
               "additionalContextLimit": {
                 "description": "Approximate token threshold for spilling plaintext `additionalContext` to disk. Defaults to 2,500. For MCP hooks, `0` and values above 10,000 trigger a warning and use 10,000. Command hooks can disable spilling with `0` or set a higher threshold. The MCP ceiling mirrors the current default tool-output budget and may change in the future. Encrypted hook output has a separate byte limit.",
                 "format": "uint",
-                "minimum": 0.0,
+                "minimum": 0,
                 "type": [
                   "integer",
                   "null"
@@ -11440,7 +11519,7 @@
               },
               "timeoutSec": {
                 "format": "uint64",
-                "minimum": 0.0,
+                "minimum": 0,
                 "type": [
                   "integer",
                   "null"
@@ -11966,23 +12045,60 @@
         ],
         "type": "string"
       },
+      "DynamicToolFunctionSpec": {
+        "properties": {
+          "deferLoading": {
+            "type": "boolean"
+          },
+          "description": {
+            "type": "string"
+          },
+          "inputSchema": true,
+          "name": {
+            "type": "string"
+          },
+          "outputSchema": {
+            "description": "JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode."
+          }
+        },
+        "required": [
+          "description",
+          "inputSchema",
+          "name"
+        ],
+        "type": "object"
+      },
+      "DynamicToolNamespaceSpec": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/definitions/v2/DynamicToolNamespaceTool"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "description",
+          "name",
+          "tools"
+        ],
+        "type": "object"
+      },
       "DynamicToolNamespaceTool": {
         "oneOf": [
           {
+            "allOf": [
+              {
+                "$ref": "#/definitions/v2/DynamicToolFunctionSpec"
+              }
+            ],
             "properties": {
-              "deferLoading": {
-                "type": "boolean"
-              },
-              "description": {
-                "type": "string"
-              },
-              "inputSchema": true,
-              "name": {
-                "type": "string"
-              },
-              "outputSchema": {
-                "description": "JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode."
-              },
               "type": {
                 "enum": [
                   "function"
@@ -11992,9 +12108,6 @@
               }
             },
             "required": [
-              "description",
-              "inputSchema",
-              "name",
               "type"
             ],
             "title": "FunctionDynamicToolNamespaceTool",
@@ -12005,20 +12118,12 @@
       "DynamicToolSpec": {
         "oneOf": [
           {
+            "allOf": [
+              {
+                "$ref": "#/definitions/v2/DynamicToolFunctionSpec"
+              }
+            ],
             "properties": {
-              "deferLoading": {
-                "type": "boolean"
-              },
-              "description": {
-                "type": "string"
-              },
-              "inputSchema": true,
-              "name": {
-                "type": "string"
-              },
-              "outputSchema": {
-                "description": "JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode."
-              },
               "type": {
                 "enum": [
                   "function"
@@ -12028,28 +12133,18 @@
               }
             },
             "required": [
-              "description",
-              "inputSchema",
-              "name",
               "type"
             ],
             "title": "FunctionDynamicToolSpec",
             "type": "object"
           },
           {
+            "allOf": [
+              {
+                "$ref": "#/definitions/v2/DynamicToolNamespaceSpec"
+              }
+            ],
             "properties": {
-              "description": {
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              },
-              "tools": {
-                "items": {
-                  "$ref": "#/definitions/v2/DynamicToolNamespaceTool"
-                },
-                "type": "array"
-              },
               "type": {
                 "enum": [
                   "namespace"
@@ -12059,9 +12154,6 @@
               }
             },
             "required": [
-              "description",
-              "name",
-              "tools",
               "type"
             ],
             "title": "NamespaceDynamicToolSpec",
@@ -12225,7 +12317,7 @@
           "limit": {
             "description": "Optional page size; defaults to a reasonable server-side value.",
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -12324,7 +12416,7 @@
           "maxSessionAgeDays": {
             "description": "Maximum age in days for detected sessions. Missing values use the default limit.",
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -12333,7 +12425,7 @@
           "maxSessions": {
             "description": "Maximum number of sessions to detect. Missing values use the default limit.",
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -12785,7 +12877,7 @@
           },
           "sessionCount": {
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           },
           "source": {
@@ -12813,7 +12905,7 @@
           },
           "sessionCount": {
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           },
           "source": {
@@ -13429,7 +13521,7 @@
           "sizeBytes": {
             "description": "Size in bytes if the path resolves to a regular file, otherwise null. Older servers omit this field.",
             "format": "uint64",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -14483,7 +14575,8 @@
               },
               "port": {
                 "format": "uint16",
-                "minimum": 0.0,
+                "maximum": 65535,
+                "minimum": 0,
                 "type": "integer"
               },
               "protocol": {
@@ -14798,7 +14891,7 @@
           "additionalContextLimit": {
             "description": "Configured `additionalContext` spill threshold. `null` uses 2,500 approximate tokens. Only command hooks support `0` (no spill) or values above 10,000.",
             "format": "uint",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -14856,7 +14949,7 @@
           },
           "timeoutSec": {
             "format": "uint64",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           },
           "trustStatus": {
@@ -15199,6 +15292,102 @@
         ],
         "type": "object"
       },
+      "ImageGenerationItem": {
+        "anyOf": [
+          {
+            "properties": {
+              "fileId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "fileId"
+            ],
+            "title": "FileIdImageGenerationItem",
+            "type": "object"
+          },
+          {
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "title": "ResultImageGenerationItem",
+            "type": "object"
+          }
+        ],
+        "description": "Either inline generated-image data or its durable attachment-store identity.\n\n`File` must remain first so rollouts written during the migration, which contain both an empty `result` and a `fileId`, retain the file reference when deserialized.",
+        "properties": {
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/ImageGenerationFailure"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "generationId": {
+            "default": null,
+            "description": "Image generation identifier for the generated image, when provided by the image backend.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "imageMetadata": {
+            "additionalProperties": true,
+            "description": "Per-image metadata selected by the backend for the receiving surface.",
+            "type": "object"
+          },
+          "inputImages": {
+            "description": "Observed file inputs for a completed generation, absent on older items.",
+            "items": {
+              "$ref": "#/definitions/v2/ImageGenerationInputImage"
+            },
+            "type": "array"
+          },
+          "revisedPrompt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "savedPath": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/AbsolutePathBuf"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "transparentBackground": {
+            "default": null,
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "type": "object"
+      },
       "InAppBrowserRequirements": {
         "properties": {
           "allowExternalBrowserSettingsImport": {
@@ -15289,7 +15478,7 @@
             "default": null,
             "description": "Native content tokens for the completed assistant message, including a sampled footer. Null when unavailable. Completion telemetry is not part of the stored thread item.",
             "format": "uint64",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -15342,7 +15531,7 @@
             "type": "integer"
           },
           "targetItemId": {
-            "description": "Identifier for the reviewed item or tool call when one exists.\n\nIn most cases, one review maps to one target item. The exceptions are - execve reviews, where a single command may contain multiple execve calls to review (only possible when using the shell_zsh_fork feature) - stdin reviews, which refer to the existing parent command item and have a separate approval ID in the action payload - network policy reviews, where there is no target item\n\nA network call is triggered by a CommandExecution item, so having a target_item_id set to the CommandExecution item would be misleading because the review is about the network call, not the command execution. Therefore, target_item_id is set to None for network policy reviews.",
+            "description": "Identifier for the reviewed item or tool call when one exists.\n\nIn most cases, one review maps to one target item. The exceptions are - execve reviews, where a single command may contain multiple execve   calls to review (only possible when using the shell_zsh_fork feature) - stdin reviews, which refer to the existing parent command item and   have a separate approval ID in the action payload - network policy reviews, where there is no target item\n\nA network call is triggered by a CommandExecution item, so having a target_item_id set to the CommandExecution item would be misleading because the review is about the network call, not the command execution. Therefore, target_item_id is set to None for network policy reviews.",
             "type": [
               "string",
               "null"
@@ -15388,7 +15577,7 @@
             "type": "integer"
           },
           "targetItemId": {
-            "description": "Identifier for the reviewed item or tool call when one exists.\n\nIn most cases, one review maps to one target item. The exceptions are - execve reviews, where a single command may contain multiple execve calls to review (only possible when using the shell_zsh_fork feature) - stdin reviews, which refer to the existing parent command item and have a separate approval ID in the action payload - network policy reviews, where there is no target item\n\nA network call is triggered by a CommandExecution item, so having a target_item_id set to the CommandExecution item would be misleading because the review is about the network call, not the command execution. Therefore, target_item_id is set to None for network policy reviews.",
+            "description": "Identifier for the reviewed item or tool call when one exists.\n\nIn most cases, one review maps to one target item. The exceptions are - execve reviews, where a single command may contain multiple execve   calls to review (only possible when using the shell_zsh_fork feature) - stdin reviews, which refer to the existing parent command item and   have a separate approval ID in the action payload - network policy reviews, where there is no target item\n\nA network call is triggered by a CommandExecution item, so having a target_item_id set to the CommandExecution item would be misleading because the review is about the network call, not the command execution. Therefore, target_item_id is set to None for network policy reviews.",
             "type": [
               "string",
               "null"
@@ -15480,7 +15669,7 @@
           "limit": {
             "description": "Optional page size; defaults to a server-defined value.",
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -15529,58 +15718,70 @@
       "LocalShellAction": {
         "oneOf": [
           {
+            "allOf": [
+              {
+                "$ref": "#/definitions/v2/LocalShellExecAction"
+              }
+            ],
             "properties": {
-              "command": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "env": {
-                "additionalProperties": {
-                  "type": "string"
-                },
-                "type": [
-                  "object",
-                  "null"
-                ]
-              },
-              "timeout_ms": {
-                "format": "uint64",
-                "minimum": 0.0,
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
               "type": {
                 "enum": [
                   "exec"
                 ],
                 "title": "ExecLocalShellActionType",
                 "type": "string"
-              },
-              "user": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "working_directory": {
-                "type": [
-                  "string",
-                  "null"
-                ]
               }
             },
             "required": [
-              "command",
               "type"
             ],
             "title": "ExecLocalShellAction",
             "type": "object"
           }
         ]
+      },
+      "LocalShellExecAction": {
+        "properties": {
+          "command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "timeout_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "working_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "command"
+        ],
+        "type": "object"
       },
       "LocalShellStatus": {
         "enum": [
@@ -16577,11 +16778,15 @@
             ]
           },
           "httpUrl": {
-            "description": "Full configured HTTP endpoint URL, including any path and query. Null for stdio. Older servers omit this field.",
-            "type": [
-              "string",
-              "null"
-            ]
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/RedactedString"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Full configured HTTP endpoint URL, including any path and query. Null for stdio. Older servers omit this field."
           },
           "name": {
             "type": "string"
@@ -16667,7 +16872,7 @@
           "durationMs": {
             "description": "Elapsed startup time for a measured attempt. Older servers omit this field.",
             "format": "uint64",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -16886,12 +17091,12 @@
         "properties": {
           "lineEnd": {
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           },
           "lineStart": {
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           },
           "note": {
@@ -17250,7 +17455,7 @@
           "limit": {
             "description": "Optional page size; defaults to a reasonable server-side value.",
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -17800,7 +18005,8 @@
           },
           "httpPort": {
             "format": "uint16",
-            "minimum": 0.0,
+            "maximum": 65535,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -17825,7 +18031,8 @@
           },
           "socksPort": {
             "format": "uint16",
-            "minimum": 0.0,
+            "maximum": 65535,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -17932,6 +18139,13 @@
           }
         ],
         "title": "Nullable_GetAccountTokenUsageParams"
+      },
+      "OptionalWireItemId": {
+        "description": "Responses and raw item events exchange optional string IDs.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "OtelExporter": {
         "oneOf": [
@@ -18066,7 +18280,7 @@
           },
           "headers_helper_refresh_interval_ms": {
             "format": "uint64",
-            "minimum": 1.0,
+            "minimum": 1,
             "type": [
               "integer",
               "null"
@@ -18177,7 +18391,7 @@
         "properties": {
           "max_bytes": {
             "format": "uint",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           }
         },
@@ -18293,7 +18507,7 @@
           "limit": {
             "description": "Optional page size; defaults to the full result set.",
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -19882,13 +20096,15 @@
           "cols": {
             "description": "Terminal width in character cells.",
             "format": "uint16",
-            "minimum": 0.0,
+            "maximum": 65535,
+            "minimum": 0,
             "type": "integer"
           },
           "rows": {
             "description": "Terminal height in character cells.",
             "format": "uint16",
-            "minimum": 0.0,
+            "maximum": 65535,
+            "minimum": 0,
             "type": "integer"
           }
         },
@@ -20829,6 +21045,10 @@
         "title": "ReasoningTextDeltaNotification",
         "type": "object"
       },
+      "RedactedString": {
+        "description": "A string whose `Debug` output is redacted.",
+        "type": "string"
+      },
       "RemoteControlConnectionStatus": {
         "enum": [
           "disabled",
@@ -21081,10 +21301,7 @@
           {
             "properties": {
               "id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "$ref": "#/definitions/v2/OptionalWireItemId"
               },
               "role": {
                 "type": "string"
@@ -21124,10 +21341,7 @@
                 ]
               },
               "id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "$ref": "#/definitions/v2/OptionalWireItemId"
               },
               "internal_chat_message_metadata_passthrough": {
                 "anyOf": [
@@ -21186,10 +21400,7 @@
                 "type": "array"
               },
               "id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "$ref": "#/definitions/v2/OptionalWireItemId"
               },
               "internal_chat_message_metadata_passthrough": {
                 "anyOf": [
@@ -21240,10 +21451,7 @@
                 ]
               },
               "id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "$ref": "#/definitions/v2/OptionalWireItemId"
               },
               "internal_chat_message_metadata_passthrough": {
                 "anyOf": [
@@ -21295,11 +21503,12 @@
                 ]
               },
               "id": {
-                "description": "Legacy id field retained for compatibility with older payloads.",
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "allOf": [
+                  {
+                    "$ref": "#/definitions/v2/OptionalWireItemId"
+                  }
+                ],
+                "description": "Legacy id field retained for compatibility with older payloads."
               },
               "internal_chat_message_metadata_passthrough": {
                 "anyOf": [
@@ -21354,10 +21563,7 @@
                 ]
               },
               "id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "$ref": "#/definitions/v2/OptionalWireItemId"
               },
               "internal_chat_message_metadata_passthrough": {
                 "anyOf": [
@@ -21420,10 +21626,7 @@
                 "type": "string"
               },
               "id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "$ref": "#/definitions/v2/OptionalWireItemId"
               },
               "internal_chat_message_metadata_passthrough": {
                 "anyOf": [
@@ -21466,10 +21669,7 @@
                 ]
               },
               "id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "$ref": "#/definitions/v2/OptionalWireItemId"
               },
               "internal_chat_message_metadata_passthrough": {
                 "anyOf": [
@@ -21523,10 +21723,7 @@
                 ]
               },
               "id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "$ref": "#/definitions/v2/OptionalWireItemId"
               },
               "input": {
                 "type": "string"
@@ -21579,10 +21776,7 @@
                 "type": "string"
               },
               "id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "$ref": "#/definitions/v2/OptionalWireItemId"
               },
               "internal_chat_message_metadata_passthrough": {
                 "anyOf": [
@@ -21631,10 +21825,7 @@
                 "type": "string"
               },
               "id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "$ref": "#/definitions/v2/OptionalWireItemId"
               },
               "internal_chat_message_metadata_passthrough": {
                 "anyOf": [
@@ -21689,10 +21880,7 @@
                 ]
               },
               "id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "$ref": "#/definitions/v2/OptionalWireItemId"
               },
               "internal_chat_message_metadata_passthrough": {
                 "anyOf": [
@@ -21733,10 +21921,7 @@
                 ]
               },
               "id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "$ref": "#/definitions/v2/OptionalWireItemId"
               },
               "internal_chat_message_metadata_passthrough": {
                 "anyOf": [
@@ -21782,10 +21967,7 @@
                 "type": "string"
               },
               "id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "$ref": "#/definitions/v2/OptionalWireItemId"
               },
               "internal_chat_message_metadata_passthrough": {
                 "anyOf": [
@@ -21858,10 +22040,7 @@
                 ]
               },
               "id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "$ref": "#/definitions/v2/OptionalWireItemId"
               },
               "internal_chat_message_metadata_passthrough": {
                 "anyOf": [
@@ -22309,7 +22488,7 @@
               },
               "intervalHours": {
                 "format": "uint32",
-                "minimum": 0.0,
+                "minimum": 0,
                 "type": "integer"
               },
               "type": {
@@ -22486,7 +22665,7 @@
           },
           "value": {
             "format": "uint64",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           }
         },
@@ -22500,12 +22679,12 @@
         "properties": {
           "id": {
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           },
           "physicalFootprintBytes": {
             "format": "uint64",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -22513,7 +22692,7 @@
           },
           "residentMemoryBytes": {
             "format": "uint64",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -22878,14 +23057,7 @@
           "schedule_suggestion": {
             "anyOf": [
               {
-                "anyOf": [
-                  {
-                    "$ref": "#/definitions/v2/SiteScheduleSuggestion"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
+                "$ref": "#/definitions/v2/SiteScheduleSuggestion"
               },
               {
                 "type": "null"
@@ -23342,6 +23514,24 @@
         "title": "SkillsListResponse",
         "type": "object"
       },
+      "SleepItem": {
+        "description": "Display item emitted by the interruptible `clock.sleep` tool.",
+        "properties": {
+          "durationMs": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "durationMs",
+          "id"
+        ],
+        "type": "object"
+      },
       "SortDirection": {
         "enum": [
           "asc",
@@ -23469,15 +23659,11 @@
                     ]
                   },
                   "agent_path": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/definitions/v2/AgentPath"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ],
-                    "default": null
+                    "default": null,
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "agent_role": {
                     "default": null,
@@ -23590,13 +23776,13 @@
           "column": {
             "description": "1-based column number (in Unicode scalar values).",
             "format": "uint",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           },
           "line": {
             "description": "1-based line number.",
             "format": "uint",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           }
         },
@@ -23989,7 +24175,7 @@
           },
           "limit": {
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -24078,7 +24264,7 @@
           },
           "limit": {
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -25386,32 +25572,12 @@
             "type": "object"
           },
           {
+            "allOf": [
+              {
+                "$ref": "#/definitions/v2/WebSearchItem"
+              }
+            ],
             "properties": {
-              "action": {
-                "anyOf": [
-                  {
-                    "$ref": "#/definitions/v2/WebSearchAction"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "id": {
-                "type": "string"
-              },
-              "query": {
-                "type": "string"
-              },
-              "results": {
-                "default": null,
-                "description": "Structured search results returned out-of-band by standalone web search.\n\nThese stay as opaque JSON at the extension/app-server boundary so new result fields and result types can pass through without a Codex release.",
-                "items": true,
-                "type": [
-                  "array",
-                  "null"
-                ]
-              },
               "type": {
                 "enum": [
                   "webSearch"
@@ -25421,8 +25587,6 @@
               }
             },
             "required": [
-              "id",
-              "query",
               "type"
             ],
             "title": "WebSearchThreadItem",
@@ -25453,16 +25617,12 @@
             "type": "object"
           },
           {
-            "description": "Display item emitted by the interruptible `clock.sleep` tool.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/v2/SleepItem"
+              }
+            ],
             "properties": {
-              "durationMs": {
-                "format": "uint64",
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              "id": {
-                "type": "string"
-              },
               "type": {
                 "enum": [
                   "sleep"
@@ -25472,102 +25632,18 @@
               }
             },
             "required": [
-              "durationMs",
-              "id",
               "type"
             ],
             "title": "SleepThreadItem",
             "type": "object"
           },
           {
-            "anyOf": [
+            "allOf": [
               {
-                "properties": {
-                  "fileId": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "fileId"
-                ],
-                "title": "FileIdThreadItem",
-                "type": "object"
-              },
-              {
-                "properties": {
-                  "result": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "result"
-                ],
-                "title": "ResultThreadItem",
-                "type": "object"
+                "$ref": "#/definitions/v2/ImageGenerationItem"
               }
             ],
-            "description": "Either inline generated-image data or its durable attachment-store identity.\n\n`File` must remain first so rollouts written during the migration, which contain both an empty `result` and a `fileId`, retain the file reference when deserialized.",
             "properties": {
-              "failure": {
-                "anyOf": [
-                  {
-                    "$ref": "#/definitions/v2/ImageGenerationFailure"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null
-              },
-              "generationId": {
-                "default": null,
-                "description": "Image generation identifier for the generated image, when provided by the image backend.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "id": {
-                "type": "string"
-              },
-              "imageMetadata": {
-                "additionalProperties": true,
-                "description": "Per-image metadata selected by the backend for the receiving surface.",
-                "type": "object"
-              },
-              "inputImages": {
-                "description": "Observed file inputs for a completed generation, absent on older items.",
-                "items": {
-                  "$ref": "#/definitions/v2/ImageGenerationInputImage"
-                },
-                "type": "array"
-              },
-              "revisedPrompt": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "savedPath": {
-                "anyOf": [
-                  {
-                    "$ref": "#/definitions/v2/AbsolutePathBuf"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "status": {
-                "type": "string"
-              },
-              "transparentBackground": {
-                "default": null,
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
               "type": {
                 "enum": [
                   "imageGeneration"
@@ -25577,8 +25653,6 @@
               }
             },
             "required": [
-              "id",
-              "status",
               "type"
             ],
             "title": "ImageGenerationThreadItem",
@@ -25775,7 +25849,7 @@
           "limit": {
             "description": "Optional item page size.",
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -25907,7 +25981,7 @@
           "limit": {
             "description": "Optional page size; defaults to a reasonable server-side value.",
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -26030,7 +26104,7 @@
           "limit": {
             "description": "Optional page size; defaults to no limit.",
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -26396,17 +26470,18 @@
           },
           "numChannels": {
             "format": "uint16",
-            "minimum": 0.0,
+            "maximum": 65535,
+            "minimum": 0,
             "type": "integer"
           },
           "sampleRate": {
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           },
           "samplesPerChannel": {
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -26459,7 +26534,7 @@
             "properties": {
               "index": {
                 "format": "uint32",
-                "minimum": 0.0,
+                "minimum": 0,
                 "type": "integer"
               },
               "type": {
@@ -26514,7 +26589,7 @@
           },
           "position": {
             "format": "uint64",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           }
         },
@@ -26642,13 +26717,13 @@
           },
           {
             "properties": {
-              "item_id": {
+              "itemId": {
                 "type": "string"
               },
               "presentation": {
                 "$ref": "#/definitions/v2/ThreadRealtimeBemItemPresentation"
               },
-              "turn_id": {
+              "turnId": {
                 "type": "string"
               },
               "type": {
@@ -26660,9 +26735,9 @@
               }
             },
             "required": [
-              "item_id",
+              "itemId",
               "presentation",
-              "turn_id",
+              "turnId",
               "type"
             ],
             "title": "BemItemPromotedThreadRealtimeItem",
@@ -26690,25 +26765,25 @@
           },
           {
             "properties": {
-              "handoff_id": {
+              "handoffId": {
                 "type": "string"
               },
               "input": {
                 "type": "string"
               },
-              "input_item_id": {
+              "inputItemId": {
                 "type": "string"
               },
               "mode": {
                 "$ref": "#/definitions/v2/ThreadRealtimeHandoffMode"
               },
-              "source_event_ids": {
+              "sourceEventIds": {
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
               },
-              "turn_id": {
+              "turnId": {
                 "type": "string"
               },
               "type": {
@@ -26720,12 +26795,12 @@
               }
             },
             "required": [
-              "handoff_id",
+              "handoffId",
               "input",
-              "input_item_id",
+              "inputItemId",
               "mode",
-              "source_event_ids",
-              "turn_id",
+              "sourceEventIds",
+              "turnId",
               "type"
             ],
             "title": "TurnInputAcceptedThreadRealtimeItem",
@@ -26736,13 +26811,13 @@
               "input": {
                 "type": "string"
               },
-              "input_item_id": {
+              "inputItemId": {
                 "type": "string"
               },
               "reason": {
                 "$ref": "#/definitions/v2/ThreadRealtimeSessionInputReason"
               },
-              "source_event_ids": {
+              "sourceEventIds": {
                 "items": {
                   "type": "string"
                 },
@@ -26758,9 +26833,9 @@
             },
             "required": [
               "input",
-              "input_item_id",
+              "inputItemId",
               "reason",
-              "source_event_ids",
+              "sourceEventIds",
               "type"
             ],
             "title": "SessionInputSavedThreadRealtimeItem",
@@ -27102,7 +27177,7 @@
           "limit": {
             "description": "Optional turn page size.",
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -27616,7 +27691,7 @@
           "limit": {
             "description": "Maximum number of sections to return.",
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -28243,7 +28318,7 @@
               },
               "position": {
                 "format": "uint64",
-                "minimum": 0.0,
+                "minimum": 0,
                 "type": "integer"
               },
               "turnId": {
@@ -28273,7 +28348,7 @@
               },
               "position": {
                 "format": "uint64",
-                "minimum": 0.0,
+                "minimum": 0,
                 "type": "integer"
               },
               "type": {
@@ -28296,17 +28371,17 @@
             "properties": {
               "position": {
                 "format": "uint64",
-                "minimum": 0.0,
+                "minimum": 0,
                 "type": "integer"
               },
-              "started_at": {
+              "startedAt": {
                 "format": "int64",
                 "type": [
                   "integer",
                   "null"
                 ]
               },
-              "turn_id": {
+              "turnId": {
                 "type": "string"
               },
               "type": {
@@ -28319,7 +28394,7 @@
             },
             "required": [
               "position",
-              "turn_id",
+              "turnId",
               "type"
             ],
             "title": "TurnStartedThreadTimelineEntry",
@@ -28327,14 +28402,14 @@
           },
           {
             "properties": {
-              "completed_at": {
+              "completedAt": {
                 "format": "int64",
                 "type": [
                   "integer",
                   "null"
                 ]
               },
-              "duration_ms": {
+              "durationMs": {
                 "format": "int64",
                 "type": [
                   "integer",
@@ -28353,10 +28428,10 @@
               },
               "position": {
                 "format": "uint64",
-                "minimum": 0.0,
+                "minimum": 0,
                 "type": "integer"
               },
-              "started_at": {
+              "startedAt": {
                 "format": "int64",
                 "type": [
                   "integer",
@@ -28366,7 +28441,7 @@
               "status": {
                 "$ref": "#/definitions/v2/TurnStatus"
               },
-              "turn_id": {
+              "turnId": {
                 "type": "string"
               },
               "type": {
@@ -28380,7 +28455,7 @@
             "required": [
               "position",
               "status",
-              "turn_id",
+              "turnId",
               "type"
             ],
             "title": "TurnCompletedThreadTimelineEntry",
@@ -28517,7 +28592,7 @@
             "properties": {
               "receiverIndex": {
                 "format": "uint32",
-                "minimum": 0.0,
+                "minimum": 0,
                 "type": [
                   "integer",
                   "null"
@@ -28552,6 +28627,28 @@
             "type": "object"
           }
         ]
+      },
+      "ThreadTurnMetadataAgent": {
+        "properties": {
+          "activity": {
+            "$ref": "#/definitions/v2/ThreadTurnAgentActivity"
+          }
+        },
+        "required": [
+          "activity"
+        ],
+        "type": "object"
+      },
+      "ThreadTurnMetadataAttachment": {
+        "properties": {
+          "path": {
+            "$ref": "#/definitions/v2/LegacyAppPathString"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
       },
       "ThreadTurnMetadataExternalResource": {
         "properties": {
@@ -28593,7 +28690,7 @@
         "properties": {
           "added": {
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -28604,7 +28701,7 @@
           },
           "removed": {
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -28623,6 +28720,130 @@
         },
         "required": [
           "path"
+        ],
+        "type": "object"
+      },
+      "ThreadTurnMetadataGeneratedImage": {
+        "properties": {
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/ImageGenerationFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fileId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hasPanoramaPrompt": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "savedPath": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/LegacyAppPathString"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "transparentBackground": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "ThreadTurnMetadataMcpToolCall": {
+        "properties": {
+          "appContext": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/McpToolCallAppContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "card": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/ThreadTurnToolCard"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hasExplicitResourceActivities": {
+            "description": "Use only declared resources when true, even if the declaration is empty.",
+            "type": "boolean"
+          },
+          "pluginId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "providers": {
+            "description": "Null uses the tool's default attribution. An empty list explicitly suppresses it.",
+            "items": {
+              "$ref": "#/definitions/v2/ThreadTurnProviderCredit"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "requiresFullItem": {
+            "description": "Widgets and errors need the original item for display. Sources remain available.",
+            "type": "boolean"
+          },
+          "resourceUri": {
+            "description": "When absent, use the URI from appContext.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resources": {
+            "description": "Occurrences in source order, including repeated references to the same resource.",
+            "items": {
+              "$ref": "#/definitions/v2/ThreadTurnMetadataExternalResource"
+            },
+            "type": "array"
+          },
+          "server": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "hasExplicitResourceActivities",
+          "resources",
+          "server",
+          "tool"
         ],
         "type": "object"
       },
@@ -28705,71 +28926,12 @@
             "type": "object"
           },
           {
+            "allOf": [
+              {
+                "$ref": "#/definitions/v2/ThreadTurnMetadataMcpToolCall"
+              }
+            ],
             "properties": {
-              "appContext": {
-                "anyOf": [
-                  {
-                    "$ref": "#/definitions/v2/McpToolCallAppContext"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "card": {
-                "anyOf": [
-                  {
-                    "$ref": "#/definitions/v2/ThreadTurnToolCard"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "hasExplicitResourceActivities": {
-                "description": "Use only declared resources when true, even if the declaration is empty.",
-                "type": "boolean"
-              },
-              "pluginId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "providers": {
-                "description": "Null uses the tool's default attribution. An empty list explicitly suppresses it.",
-                "items": {
-                  "$ref": "#/definitions/v2/ThreadTurnProviderCredit"
-                },
-                "type": [
-                  "array",
-                  "null"
-                ]
-              },
-              "requiresFullItem": {
-                "description": "Widgets and errors need the original item for display. Sources remain available.",
-                "type": "boolean"
-              },
-              "resourceUri": {
-                "description": "When absent, use the URI from appContext.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "resources": {
-                "description": "Occurrences in source order, including repeated references to the same resource.",
-                "items": {
-                  "$ref": "#/definitions/v2/ThreadTurnMetadataExternalResource"
-                },
-                "type": "array"
-              },
-              "server": {
-                "type": "string"
-              },
-              "tool": {
-                "type": "string"
-              },
               "type": {
                 "enum": [
                   "mcpToolCall"
@@ -28779,20 +28941,18 @@
               }
             },
             "required": [
-              "hasExplicitResourceActivities",
-              "resources",
-              "server",
-              "tool",
               "type"
             ],
             "title": "McpToolCallThreadTurnMetadataRecord",
             "type": "object"
           },
           {
+            "allOf": [
+              {
+                "$ref": "#/definitions/v2/ThreadTurnMetadataAgent"
+              }
+            ],
             "properties": {
-              "activity": {
-                "$ref": "#/definitions/v2/ThreadTurnAgentActivity"
-              },
               "type": {
                 "enum": [
                   "agent"
@@ -28802,7 +28962,6 @@
               }
             },
             "required": [
-              "activity",
               "type"
             ],
             "title": "AgentThreadTurnMetadataRecord",
@@ -28857,22 +29016,12 @@
             "type": "object"
           },
           {
+            "allOf": [
+              {
+                "$ref": "#/definitions/v2/ThreadTurnMetadataSteer"
+              }
+            ],
             "properties": {
-              "clientId": {
-                "description": "Original message ID supplied by the client, only at content index zero.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "contentIndex": {
-                "format": "uint32",
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              "input": {
-                "$ref": "#/definitions/v2/UserInput"
-              },
               "type": {
                 "enum": [
                   "steer"
@@ -28882,8 +29031,6 @@
               }
             },
             "required": [
-              "contentIndex",
-              "input",
               "type"
             ],
             "title": "SteerThreadTurnMetadataRecord",
@@ -28901,7 +29048,7 @@
               },
               "contentIndex": {
                 "format": "uint32",
-                "minimum": 0.0,
+                "minimum": 0,
                 "type": "integer"
               },
               "type": {
@@ -28920,10 +29067,12 @@
             "type": "object"
           },
           {
+            "allOf": [
+              {
+                "$ref": "#/definitions/v2/ThreadTurnMetadataAttachment"
+              }
+            ],
             "properties": {
-              "path": {
-                "$ref": "#/definitions/v2/LegacyAppPathString"
-              },
               "type": {
                 "enum": [
                   "attachment"
@@ -28933,55 +29082,18 @@
               }
             },
             "required": [
-              "path",
               "type"
             ],
             "title": "AttachmentThreadTurnMetadataRecord",
             "type": "object"
           },
           {
+            "allOf": [
+              {
+                "$ref": "#/definitions/v2/ThreadTurnMetadataGeneratedImage"
+              }
+            ],
             "properties": {
-              "failure": {
-                "anyOf": [
-                  {
-                    "$ref": "#/definitions/v2/ImageGenerationFailure"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "fileId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "hasPanoramaPrompt": {
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
-              "savedPath": {
-                "anyOf": [
-                  {
-                    "$ref": "#/definitions/v2/LegacyAppPathString"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "status": {
-                "type": "string"
-              },
-              "transparentBackground": {
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
               "type": {
                 "enum": [
                   "generatedImage"
@@ -28991,51 +29103,27 @@
               }
             },
             "required": [
-              "status",
               "type"
             ],
             "title": "GeneratedImageThreadTurnMetadataRecord",
             "type": "object"
           },
           {
-            "description": "Search occurrences and result links can span multiple entries for the same item.",
+            "allOf": [
+              {
+                "$ref": "#/definitions/v2/ThreadTurnMetadataWebSearch"
+              }
+            ],
             "properties": {
-              "links": {
-                "items": {
-                  "$ref": "#/definitions/v2/ThreadTurnSearchLink"
-                },
-                "type": "array"
-              },
-              "queries": {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "query": {
-                "description": "The search action's singular query, carried only on the item's first record.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "type": {
                 "enum": [
                   "webSearch"
                 ],
                 "title": "WebSearchThreadTurnMetadataRecordType",
                 "type": "string"
-              },
-              "viewedUrl": {
-                "type": [
-                  "string",
-                  "null"
-                ]
               }
             },
             "required": [
-              "links",
-              "queries",
               "type"
             ],
             "title": "WebSearchThreadTurnMetadataRecord",
@@ -29051,6 +29139,65 @@
         ],
         "type": "string"
       },
+      "ThreadTurnMetadataSteer": {
+        "properties": {
+          "clientId": {
+            "description": "Original message ID supplied by the client, only at content index zero.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contentIndex": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input": {
+            "$ref": "#/definitions/v2/UserInput"
+          }
+        },
+        "required": [
+          "contentIndex",
+          "input"
+        ],
+        "type": "object"
+      },
+      "ThreadTurnMetadataWebSearch": {
+        "description": "Search occurrences and result links can span multiple entries for the same item.",
+        "properties": {
+          "links": {
+            "items": {
+              "$ref": "#/definitions/v2/ThreadTurnSearchLink"
+            },
+            "type": "array"
+          },
+          "queries": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "query": {
+            "description": "The search action's singular query, carried only on the item's first record.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "viewedUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "links",
+          "queries"
+        ],
+        "type": "object"
+      },
       "ThreadTurnProviderCredit": {
         "properties": {
           "accessMode": {
@@ -29061,7 +29208,7 @@
           },
           "delayMinutes": {
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -29482,7 +29629,7 @@
           "limit": {
             "description": "Optional turn page size.",
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -29949,70 +30096,17 @@
       "ToolSurface": {
         "oneOf": [
           {
+            "allOf": [
+              {
+                "$ref": "#/definitions/v2/BrowserUseSurface"
+              }
+            ],
             "properties": {
-              "backend": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "browserFamily": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "browserId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "extensionInstanceId": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "history": {
-                "anyOf": [
-                  {
-                    "$ref": "#/definitions/v2/BrowserHistory"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
               "kind": {
                 "enum": [
                   "browserUse"
                 ],
                 "type": "string"
-              },
-              "openTabs": {
-                "items": {
-                  "$ref": "#/definitions/v2/BrowserTab"
-                },
-                "type": [
-                  "array",
-                  "null"
-                ]
-              },
-              "sessionEnded": {
-                "type": [
-                  "boolean",
-                  "null"
-                ]
-              },
-              "webMcpCalls": {
-                "items": {
-                  "$ref": "#/definitions/v2/WebMcpCall"
-                },
-                "type": [
-                  "array",
-                  "null"
-                ]
               }
             },
             "required": [
@@ -31075,6 +31169,40 @@
         ],
         "type": "string"
       },
+      "WebSearchItem": {
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/WebSearchAction"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "query": {
+            "type": "string"
+          },
+          "results": {
+            "default": null,
+            "description": "Structured search results returned out-of-band by standalone web search.\n\nThese stay as opaque JSON at the extension/app-server boundary so new result fields and result types can pass through without a Codex release.",
+            "items": true,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "query"
+        ],
+        "type": "object"
+      },
       "WebSearchLocation": {
         "additionalProperties": false,
         "properties": {
@@ -31249,7 +31377,7 @@
         "properties": {
           "extraCount": {
             "format": "uint",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           },
           "failedScan": {

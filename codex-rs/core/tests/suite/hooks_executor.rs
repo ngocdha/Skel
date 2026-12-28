@@ -17,6 +17,7 @@ use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::models::PermissionProfileSnapshot;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::HookCompletedEvent;
 use codex_protocol::protocol::HookRunStatus;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SessionSource;
@@ -54,6 +55,7 @@ use core_test_support::test_codex::environment_config_for_selection;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_event_match;
+use core_test_support::wait_for_event_with_timeout;
 use core_test_support::wait_for_mcp_server;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
@@ -338,11 +340,16 @@ async fn environment_hook_receives_prompt_and_reports_exit_status(
             text_elements: Vec::new(),
         }]))
         .await?;
-    let run = wait_for_event_match(thread, |event| match event {
-        EventMsg::HookCompleted(event) => Some(event.run.clone()),
-        _ => None,
-    })
+    // The first start of PowerShell on a busy CI runner takes over ten seconds.
+    let completed = wait_for_event_with_timeout(
+        thread,
+        |event| matches!(event, EventMsg::HookCompleted(_)),
+        Duration::from_secs(60),
+    )
     .await;
+    let EventMsg::HookCompleted(HookCompletedEvent { run, .. }) = completed else {
+        unreachable!("waited for a completed hook");
+    };
     let entries: Vec<_> = run
         .entries
         .iter()

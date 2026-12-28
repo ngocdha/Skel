@@ -38,6 +38,7 @@ pub mod error;
 pub mod exec_output;
 pub mod hooks;
 pub mod items;
+pub mod json_schema;
 mod legacy_events;
 pub mod mcp;
 pub mod mcp_approval_meta;
