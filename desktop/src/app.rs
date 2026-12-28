@@ -64,6 +64,7 @@ use crate::panel::Panel;
 use crate::panel::State;
 use crate::prefs::Look;
 use crate::prefs::Prefs;
+use crate::program::Program;
 use crate::talk::Act;
 use crate::talk::Talk;
 use crate::words;
@@ -150,7 +151,7 @@ pub struct App {
     prefs_file: Option<PathBuf>,
     pub home_folder: Option<PathBuf>,
     /// Where the engine's program is, or why there is none.
-    pub program: Result<PathBuf, String>,
+    pub program: Result<Program, String>,
     wake: Option<Waker>,
 
     /// Answers questions, while there are any.
@@ -168,7 +169,7 @@ pub struct App {
     pub talk: Option<Talk>,
     /// The panels of the session that is open, and the program that runs their scripts.
     pub panels: Vec<Panel>,
-    panel_program: PathBuf,
+    panel_program: Program,
     /// What was asked to be opened, to open it again.
     opened: Option<Open>,
     /// What a session that goes on was called in the list.
@@ -229,7 +230,7 @@ pub fn now_ms() -> i64 {
 }
 
 impl App {
-    pub fn new(program: Result<PathBuf, String>, folder: Option<PathBuf>) -> Self {
+    pub fn new(program: Result<Program, String>, folder: Option<PathBuf>) -> Self {
         let home_folder = std::env::var_os("HOME").map(PathBuf::from);
         let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
         let prefs_file = crate::prefs::file(config, home_folder.as_deref());
@@ -495,7 +496,7 @@ impl App {
         let program = self.program.as_ref().map_err(Clone::clone)?;
         let wake = self.wake.clone().ok_or("The window is not there yet")?;
         Engine::start(program, wake)
-            .map_err(|err| format!("{} does not start: {err}", program.display()))
+            .map_err(|err| format!("{} does not start: {err}", program.path().display()))
     }
 
     fn question(&mut self, up: Up) -> Result<(), String> {
@@ -1058,7 +1059,7 @@ impl App {
             return false;
         };
         let shown = self.stage == Stage::Live && self.side_open();
-        let host = (self.panel_program.as_path(), &wake);
+        let host = (&self.panel_program, &wake);
         let mut changed = false;
         for own in &mut self.panels {
             if own.poll(self.clock, shown, host, tx) {

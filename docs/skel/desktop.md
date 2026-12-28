@@ -193,6 +193,12 @@ So it opens, changes and removes no file, starts and ends no other program, and 
 filter is for x86-64 and 64-bit ARM. **On ARM nobody has tried it yet**, and on any other processor no
 panel runs.
 
+**The window starts `skel` and `skel-panel` only as they were when it began.** Both run outside the
+sandbox, and a command of a session can write their folder if that is in the project or was granted. So
+the window looks at the file right before each start. One that was replaced or written to since is
+refused, with words that say to restart the window, which an update of Skel needs too. That does not
+cover a change in the moment between the look and the start, or one from before the window began.
+
 OpenCode's `composer-input` is not used: it holds uploads and menus for its server, and no message
 box. That one is in `session-view`.
 

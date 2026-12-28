@@ -49,7 +49,7 @@ fn texts(own: &[&str]) -> Vec<Line> {
 impl Window {
     fn with_panels() -> Self {
         let mut own = Self::opened((1100.0, 760.0), session());
-        own.rt.state.panel_program = FAKE.into();
+        own.rt.state.panel_program = Program::now(FAKE.into());
         own
     }
 
@@ -155,9 +155,31 @@ fn a_panel_that_fails_is_out_until_the_person_switches_it_on() {
         assert_eq!(saw.by(does), ["1", "2"]);
     }
     // The program that would run it is not there.
-    w.rt.state.panel_program = "/nowhere/skel-desktop".into();
+    w.rt.state.panel_program = Program::now("/nowhere/skel-panel".into());
     w.hears(saw.panel("p", "show", 1));
     w.until(|w| matches!(&w.panel("p").state, State::Out(why) if why.contains("does not start")));
+}
+
+#[test]
+fn a_program_that_was_changed_since_the_window_began_runs_no_panel() {
+    let saw = Saw::new();
+    let mut w = Window::with_panels();
+    // A file that was written just now can still be open in the child of another test.
+    let program = saw.0.path().join("skel-panel");
+    std::os::unix::fs::symlink(FAKE, &program).unwrap();
+    w.rt.state.panel_program = Program::now(program.clone());
+    w.hears(saw.panel("p", "show", 1));
+    w.panel_says("p", "1");
+    // As a command of the session would put it there, between one run and the next.
+    let other = saw.0.path().join("other");
+    std::fs::copy(FAKE, &other).unwrap();
+    std::fs::rename(&other, &program).unwrap();
+    w.hears(sees("p", 2));
+    w.waits(1.0);
+    w.until(
+        |w| matches!(&w.panel("p").state, State::Out(why) if why.contains("restart the window")),
+    );
+    assert_eq!(saw.by("p"), ["1"]);
 }
 
 #[test]
@@ -355,7 +377,7 @@ fn what_a_panel_returns_stays_in_its_place_and_is_only_shown() {
         ((1100.0, 760.0), 200),
     ] {
         let mut w = Window::opened(size, session());
-        w.rt.state.panel_program = FAKE.into();
+        w.rt.state.panel_program = Program::now(FAKE.into());
         lists(&mut w.rt, SAVED.len(), true);
         w.hears(saw.panel("p", "hang", 1));
         w.hears(saw.panel("q", "fail", 1));
