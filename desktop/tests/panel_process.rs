@@ -273,6 +273,22 @@ fn a_run_keeps_nothing_open_that_the_window_had() {
     assert_eq!(ended, Some(libc::SIGTERM), "it had it open to its end");
 }
 
+/// A program that started at the same moment can have inherited the other end of its input.
+#[test]
+fn a_run_does_not_wait_for_the_end_of_its_input() {
+    let mut process = program().spawn().unwrap();
+    let mut to = process.stdin.take().unwrap();
+    let input = json!({ "script": "return session + 1", "sees": 1 }).to_string();
+    to.write_all(input.as_bytes()).unwrap();
+    let mut said = String::new();
+    let mut from = process.stdout.take().unwrap();
+    from.read_to_string(&mut said).unwrap();
+    let said: Result<Value, String> = serde_json::from_str(&said).unwrap();
+    assert_eq!(said, Ok(json!(2)));
+    assert!(process.wait().unwrap().success());
+    drop(to);
+}
+
 #[test]
 fn a_run_ends_in_time_whatever_became_of_the_signal_for_that() {
     // Whoever started the window ignored it, or blocked it. The input never comes, so that nothing

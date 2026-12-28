@@ -40,8 +40,15 @@ const MEMORY: u64 = 64 << 20;
 
 fn main() -> io::Result<()> {
     end_in_time();
-    let input = serde_json::from_reader(io::stdin().lock())?;
-    let outcome = match confine() {
+    // First of all, for the sake of others: macOS has no way to open a pipe that no program inherits
+    // which starts at that moment. So this one can have that of another run, which it would keep open.
+    let closed = close_the_rest();
+    // For the same reason the end of the input may not come. The value itself says where it ends.
+    let input = serde_json::Deserializer::from_reader(io::stdin().lock());
+    let Some(input) = input.into_iter().next().transpose()? else {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    };
+    let outcome = match closed.and_then(|()| confine()) {
         Ok(()) => run(input),
         Err(err) => Err(format!("its process cannot be limited: {err}")),
     };
@@ -221,7 +228,6 @@ mod heap {
 
 /// Takes from this process what no script needs.
 fn confine() -> io::Result<()> {
-    close_the_rest()?;
     end_quietly()?;
     let limits = [
         (libc::RLIMIT_CPU, BUSY),
