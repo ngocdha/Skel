@@ -39,6 +39,9 @@ use crate::shell_snapshot::ShellSnapshotFile;
 
 const EARLY_EXIT_GRACE_PERIOD: Duration = Duration::from_millis(150);
 const REMOTE_OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(5);
+/// The longest wait for output that was written before an exit. It is there for a reader that never
+/// answers: the wait ends as soon as the output is read.
+const LAST_OUTPUT_WAIT: Duration = Duration::from_secs(5);
 
 /// Output pending model polling and the retained completion transcript.
 /// Append both under the same lock so cancellation cannot split an update.
@@ -62,10 +65,27 @@ pub(crate) struct OutputHandles<const MAX_BYTES: usize = UNIFIED_EXEC_OUTPUT_MAX
     pub(crate) output_notify: Arc<Notify>,
     /// Cancelled once the producer can no longer append or broadcast output.
     pub(crate) output_closed: CancellationToken,
+    /// Cancelled once all that the command wrote before it exited is in the buffer, while something
+    /// it left running can still hold the output open. Where nobody can tell, the exit cancels it.
+    pub(crate) exit_drained: CancellationToken,
     pub(crate) cancellation_token: CancellationToken,
     pub(super) drain_policy: OutputDrainPolicy,
     /// The initial exec call returned or was cancelled, so background draining may begin.
     pub(crate) collection_finished: CancellationToken,
+}
+
+impl<const MAX_BYTES: usize> OutputHandles<MAX_BYTES> {
+    /// Waits until the last output of a command that exited is in the buffer. That takes no time but
+    /// on a busy machine, where the exit can be told first.
+    pub(super) async fn last_output(&self) {
+        let _ = tokio::time::timeout(LAST_OUTPUT_WAIT, async {
+            tokio::select! {
+                () = self.exit_drained.cancelled() => {}
+                () = self.output_closed.cancelled() => {}
+            }
+        })
+        .await;
+    }
 }
 
 /// Controls whether process exit can start the collectors' bounded output drain.
@@ -140,6 +160,7 @@ impl UnifiedExecProcess {
             output_buffer: Arc::new(Mutex::new(OutputBuffers::default())),
             output_notify: Arc::new(Notify::new()),
             output_closed: CancellationToken::new(),
+            exit_drained: CancellationToken::new(),
             cancellation_token: CancellationToken::new(),
             drain_policy,
             collection_finished: CancellationToken::new(),
@@ -506,6 +527,19 @@ impl UnifiedExecProcess {
         self.terminate();
     }
 
+    /// Adds to `collected` what the command wrote before it exited and no collection got yet. Call it
+    /// for a command that exited, before its exit is told. Returns whether there was any.
+    pub(super) async fn collect_last_output(
+        &self,
+        collected: &mut HeadTailBuffer<UNIFIED_EXEC_OUTPUT_MAX_BYTES>,
+    ) -> bool {
+        self.output.last_output().await;
+        let last = std::mem::take(&mut self.output.output_buffer.lock().await.pending);
+        let is_new = last.total_bytes() > 0;
+        collected.push_buffer(last);
+        is_new
+    }
+
     async fn snapshot_output(&self) -> Vec<u8> {
         let guard = self.output.output_buffer.lock().await;
         guard.pending.to_bytes()
@@ -592,6 +626,7 @@ impl UnifiedExecProcess {
             stderr_rx,
             exit_rx,
         } = spawned;
+        let output_marks = process_handle.output_marks();
         let mut managed = Self::new(
             ProcessHandle::Local(Box::new(process_handle)),
             Some(sandbox_type),
@@ -607,10 +642,15 @@ impl UnifiedExecProcess {
         tokio::spawn({
             let state_tx = managed.state_tx.clone();
             let cancellation_token = managed.output.cancellation_token.clone();
+            let exit_drained = managed.output.exit_drained.clone();
             async move {
                 let exit_code = exit_rx.await.ok();
                 state_tx.send_modify(|state| state.exited(exit_code));
                 cancellation_token.cancel();
+                // The marks come after all that was written until now.
+                if !output_marks.request() {
+                    exit_drained.cancel();
+                }
             }
         });
 
@@ -627,6 +667,8 @@ impl UnifiedExecProcess {
         let sandbox_type = started.sandbox_type;
         let mut managed = Self::new(process_handle, sandbox_type, output_drain_policy);
         let output_handles = managed.output_handles().clone();
+        // The server orders its events, and the drain policy says how long to wait for them.
+        output_handles.exit_drained.cancel();
         managed.output_task = Some(Self::spawn_exec_server_output_task(
             started,
             output_drain_policy,
@@ -829,6 +871,7 @@ impl UnifiedExecProcess {
             output_buffer,
             output_notify,
             output_closed,
+            exit_drained,
             ..
         } = output_handles;
         let close_output = output_closed.drop_guard();
@@ -836,19 +879,28 @@ impl UnifiedExecProcess {
             let _close_output = close_output;
             let mut stdout_open = true;
             let mut stderr_open = true;
+            let (mut stdout_marked, mut stderr_marked) = (false, false);
             while stdout_open || stderr_open {
                 let (stream, chunk) = tokio::select! {
                     chunk = stdout.recv(), if stdout_open => (ExecOutputStream::Stdout, chunk),
                     chunk = stderr.recv(), if stderr_open => (ExecOutputStream::Stderr, chunk),
                 };
-                if let Some(chunk) = chunk {
-                    output_buffer.lock().await.push_chunk(stream, &chunk);
-                    let _ = output_tx.send(chunk);
-                    output_notify.notify_waiters();
-                } else if stream == ExecOutputStream::Stdout {
-                    stdout_open = false;
-                } else {
-                    stderr_open = false;
+                match (chunk, stream) {
+                    // A mark, which is asked for at the exit.
+                    (Some(chunk), ExecOutputStream::Stdout) if chunk.is_empty() => {
+                        stdout_marked = true;
+                    }
+                    (Some(chunk), _) if chunk.is_empty() => stderr_marked = true,
+                    (Some(chunk), _) => {
+                        output_buffer.lock().await.push_chunk(stream, &chunk);
+                        let _ = output_tx.send(chunk);
+                        output_notify.notify_waiters();
+                    }
+                    (None, ExecOutputStream::Stdout) => stdout_open = false,
+                    (None, _) => stderr_open = false,
+                }
+                if (stdout_marked || !stdout_open) && (stderr_marked || !stderr_open) {
+                    exit_drained.cancel();
                 }
             }
         })

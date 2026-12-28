@@ -80,13 +80,15 @@ pub(crate) fn respond_to_terminal_queries(mut spawned: SpawnedProcess) -> Spawne
     tokio::spawn(async move {
         let mut responder = TerminalQueryResponder::default();
         while let Some(bytes) = raw_output_rx.recv().await {
+            // An empty chunk is a mark, which says that all output before it was handed on.
+            let is_mark = bytes.is_empty();
             let (output, responses) = responder.process(bytes);
             if !responses.is_empty()
                 && let Some(writer) = response_tx.upgrade()
             {
                 let _ = writer.send(responses).await;
             }
-            if !output.is_empty() {
+            if is_mark || !output.is_empty() {
                 let _ = output_tx.send(output).await;
             }
         }

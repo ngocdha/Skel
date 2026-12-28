@@ -459,3 +459,58 @@ async fn open_output_preserves_denial_context_timeout() {
         .expect("running process is not a sandbox denial");
     assert_eq!(start.elapsed(), std::time::Duration::from_millis(20));
 }
+
+/// Starts `script` with something on the way of its output that holds back each chunk.
+#[cfg(unix)]
+async fn with_late_output(script: &str, late: std::time::Duration) -> UnifiedExecProcess {
+    let args = ["-c".to_string(), script.to_string()];
+    let mut spawned = codex_utils_pty::spawn_pipe_process_no_stdin(
+        "/bin/sh",
+        &args,
+        std::path::Path::new("/"),
+        &std::collections::HashMap::new(),
+        /*arg0*/ &None,
+        /*inherited_fds*/ &[],
+    )
+    .await
+    .expect("start the shell");
+    let (late_tx, late_rx) = mpsc::channel(8);
+    let mut on_time = std::mem::replace(&mut spawned.stdout_rx, late_rx);
+    tokio::spawn(async move {
+        while let Some(chunk) = on_time.recv().await {
+            tokio::time::sleep(late).await;
+            let _ = late_tx.send(chunk).await;
+        }
+    });
+    UnifiedExecProcess::from_spawned(spawned, codex_sandboxing::SandboxType::None)
+}
+
+/// As on a busy machine, where the exit of a command is known before its last output was read.
+#[cfg(unix)]
+#[tokio::test]
+async fn output_that_comes_after_the_exit_is_told_was_not_lost() {
+    use crate::unified_exec::UnifiedExecProcessManager;
+
+    let late = std::time::Duration::from_millis(200);
+    for (script, held_open) in [("echo early", false), ("sleep 5 & echo early", true)] {
+        let process = with_late_output(script, late).await;
+        let mut collected = UnifiedExecProcessManager::collect_output_until_deadline(
+            process.output_handles(),
+            /*pause_state*/ None,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        )
+        .await;
+        assert!(process.has_exited(), "{script}");
+        assert_eq!(collected.to_bytes(), b"", "{script}: it was not late");
+        assert!(process.collect_last_output(&mut collected).await);
+        assert_eq!(collected.to_bytes(), b"early\n", "{script}");
+        assert_eq!(
+            process.output_handles().output_closed.is_cancelled(),
+            !held_open
+        );
+        // There is no more, and nobody waits for it.
+        let begun = tokio::time::Instant::now();
+        assert!(!process.collect_last_output(&mut collected).await);
+        assert!(begun.elapsed() < late, "{script}");
+    }
+}
