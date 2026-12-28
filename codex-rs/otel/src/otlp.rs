@@ -6,6 +6,7 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use http::Uri;
 use opentelemetry_otlp::OTEL_EXPORTER_OTLP_TIMEOUT;
 use opentelemetry_otlp::OTEL_EXPORTER_OTLP_TIMEOUT_DEFAULT;
+use opentelemetry_otlp::RetryPolicy;
 use opentelemetry_otlp::WithHttpConfig;
 use opentelemetry_otlp::tonic_types::transport::Certificate as TonicCertificate;
 use opentelemetry_otlp::tonic_types::transport::ClientTlsConfig;
@@ -155,6 +156,18 @@ pub(crate) enum HttpExporterTransport {
     Async,
 }
 
+/// Export with Skel's blocking client, and once: a retry could hold up the exit.
+pub(crate) fn with_blocking_http_client<B: WithHttpConfig>(
+    builder: B,
+    tls: &OtelTlsConfig,
+    timeout_var: &str,
+) -> Result<B, Box<dyn Error>> {
+    let client = build_http_client(tls, timeout_var)?;
+    Ok(builder
+        .with_retry_policy(RetryPolicy::disabled())
+        .with_http_client(crate::network_policy::BlockingHttpClient(client)))
+}
+
 /// Install the HTTP transport and return the outer guard, if the SDK still needs one.
 pub(crate) fn configure_http_exporter<B: WithHttpConfig>(
     mut builder: B,
@@ -182,15 +195,18 @@ pub(crate) fn configure_http_exporter<B: WithHttpConfig>(
         || account_factory.is_some()
         || matches!(transport, HttpExporterTransport::Async)
     {
-        builder = builder.with_http_client(build_async_http_client(
-            account_factory.as_ref().unwrap_or(factory),
-            tls,
-            timeout_var,
-            headers_helper,
-            auth,
-        )?);
-    } else if let Some(tls) = tls {
-        builder = builder.with_http_client(build_http_client(tls, timeout_var)?);
+        builder = builder
+            .with_retry_policy(RetryPolicy::disabled())
+            .with_http_client(build_async_http_client(
+                account_factory.as_ref().unwrap_or(factory),
+                tls,
+                timeout_var,
+                headers_helper,
+                auth,
+            )?);
+    } else {
+        let tls = tls.cloned().unwrap_or_default();
+        builder = with_blocking_http_client(builder, &tls, timeout_var)?;
     }
 
     // Only the managed HTTP client can enforce the live policy on each request and redirect.

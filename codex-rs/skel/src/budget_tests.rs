@@ -1,3 +1,4 @@
+use codex_protocol::error::ResponseIncompleteError;
 use futures::stream;
 
 use super::*;
@@ -26,16 +27,7 @@ fn usage(input: i64, cached: i64, output: i64) -> TokenUsage {
 
 /// One request that is sent and answers with `usage`, as Core does it.
 async fn send(budget: &Budget, usage: Option<TokenUsage>) -> bool {
-    if budget.budget_exhausted("t").await {
-        return false;
-    }
-    let response = budget.request(ModelRequestInput {
-        kind: ModelRequestKind::Generation,
-        thread_id: "t",
-        client_metadata: &mut None,
-        model: "m",
-    });
-    let events: Vec<Result<ResponseEvent, _>> = match usage {
+    let events = match usage {
         Some(usage) => vec![Ok(ResponseEvent::Completed {
             response_id: "r".into(),
             engine_timing: None,
@@ -47,6 +39,19 @@ async fn send(budget: &Budget, usage: Option<TokenUsage>) -> bool {
         // The stream broke before the server said what it used.
         None => vec![],
     };
+    answer(budget, events).await
+}
+
+async fn answer(budget: &Budget, events: Vec<Result<ResponseEvent, ModelResponseError>>) -> bool {
+    if budget.budget_exhausted("t").await {
+        return false;
+    }
+    let response = budget.request(ModelRequestInput {
+        kind: ModelRequestKind::Generation,
+        thread_id: "t",
+        client_metadata: &mut None,
+        model: "m",
+    });
     let seen = response.unwrap().intercept(stream::iter(events).boxed());
     seen.count().await;
     true
@@ -91,6 +96,31 @@ async fn tokens_count_input_and_output_and_the_crossing_request_completes() {
             .unwrap()
             .contains("1600 tokens of at most 1000")
     );
+}
+
+#[tokio::test]
+async fn an_answer_that_was_cut_off_counts_as_what_the_server_says_it_used() {
+    let asked = Asked {
+        tokens: Some(1_000),
+        ..Asked::default()
+    };
+    let budget = budget(asked, None);
+    let cut = |token_usage| {
+        vec![Err(ModelResponseError::ResponseIncomplete(Box::new(
+            ResponseIncompleteError {
+                partial_output: vec![],
+                reason: "max_output_tokens".into(),
+                response_id: None,
+                token_usage,
+            },
+        )))]
+    };
+    // One that names no usage has nothing to count.
+    assert!(answer(&budget, cut(None)).await);
+    assert!(answer(&budget, cut(Some(usage(900, 0, 100)))).await);
+    assert_eq!(budget.used(), json!({"requests": 2, "tokens": 1_000}));
+    assert!(!send(&budget, None).await);
+    assert_eq!(budget.hit(), Some(Ceiling::Tokens));
 }
 
 #[tokio::test]

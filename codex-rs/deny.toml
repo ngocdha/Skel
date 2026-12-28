@@ -283,8 +283,6 @@ deny = [
         # Third-party crates that own their reqwest integration. These are not part of the
         # first-party migration count above.
         "oauth2",
-        "opentelemetry-http",
-        "opentelemetry-otlp",
         "rmcp",
         "sentry",
         "webrtc-sys-build",

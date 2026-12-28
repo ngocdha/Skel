@@ -90,6 +90,12 @@ pub struct CodexHarnessMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_journal: Option<Box<ToolJournalEntry>>,
 
+    /// Digest of this tool result as a compacted view was installed with it. A view may mask or
+    /// cut a result on purpose, so a resume compares with this and not with the original.
+    /// Meaningful only in a stored view. Absent in views of older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_result_digest: Option<String>,
+
     /// Skel's number for the journaled step this record belongs to, on every
     /// call and result of the step. The context meter shows it, and a
     /// `checkpoint` call names it in `from_step`. Absent unless

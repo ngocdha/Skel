@@ -360,9 +360,7 @@ async fn write(
 ) -> anyhow::Result<Option<PathBuf>> {
     let mut old = None;
     if path.exists() || path.is_symlink() {
-        let mut kept = path.as_os_str().to_owned();
-        kept.push(".old");
-        let kept = PathBuf::from(kept);
+        let kept = unused(path);
         std::fs::rename(path, &kept).with_context(|| format!("move {} away", path.display()))?;
         old = Some(kept);
     }
@@ -381,6 +379,23 @@ async fn write(
     // A mistake can be in another file of the home, and be quoted.
     let why = Secrets::of(home).hide(&format!("{err:#}"));
     bail!("Skel would refuse the new profile, so nothing was written: {why}")
+}
+
+/// Where the profile at `path` can be kept: `NAME.config.toml.old`, or with a number after it once
+/// that is there. An earlier one can be the person's own, which nothing else has.
+fn unused(path: &Path) -> PathBuf {
+    let named = |end: String| {
+        let mut kept = path.as_os_str().to_owned();
+        kept.push(end);
+        PathBuf::from(kept)
+    };
+    let mut kept = named(".old".into());
+    let mut nth = 2;
+    while kept.exists() || kept.is_symlink() {
+        kept = named(format!(".old{nth}"));
+        nth += 1;
+    }
+    kept
 }
 
 fn create(path: &Path, text: &str) -> std::io::Result<()> {

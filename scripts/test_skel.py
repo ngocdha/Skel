@@ -71,6 +71,8 @@ CRATES = [
     "codex-web-search-extension",
     "core_test_support",
 ]
+# Their tests change metrics that belong to the whole process, so they run one at a time.
+SERIAL_CRATES = ["codex-otel"]
 # These start the stock Code Mode host, a separate binary that Skel never runs.
 CORE_SKIP = "code_mode_host::"
 # Four `codex-exec-server` tests that run a shell snapshot under the Linux
@@ -267,7 +269,7 @@ def crate_tests(suite, cargo):
     packages = list(CRATES)
     if sys.platform == "linux":
         packages.append("codex-linux-sandbox")
-    extra = modified_crates(set(packages))
+    extra = modified_crates({*packages, *SERIAL_CRATES})
     if extra:
         print(
             f"\n== modified crates not in CRATES: {', '.join(extra)}. "
@@ -281,6 +283,14 @@ def crate_tests(suite, cargo):
     if sys.platform == "linux":
         skip = ["--", *(f"--skip={name}" for name in EXEC_SERVER_LINUX_SKIP)]
     suite.run("changed crates", [*test, *skip], cwd=WORKSPACE, env=cargo_env())
+    serial = ["cargo", "test", *cargo, "--no-fail-fast"]
+    serial += [flag for name in SERIAL_CRATES for flag in ("-p", name)]
+    suite.run(
+        "crates tested serially",
+        [*serial, "--", "--test-threads=1"],
+        cwd=WORKSPACE,
+        env=cargo_env(),
+    )
     models(suite, test)
 
 
