@@ -1640,7 +1640,12 @@ impl RmcpClient {
 
     /// Stop the MCP transport and any stdio server process owned by this client.
     pub async fn shutdown(&self) {
-        if let Err(error) = self.shutdown_for(StdioTermination::Shutdown).await {
+        let reason = if self.tools_only {
+            StdioTermination::Finish
+        } else {
+            StdioTermination::Shutdown
+        };
+        if let Err(error) = self.shutdown_for(reason).await {
             warn!("failed to terminate MCP stdio server process: {error}");
         }
     }

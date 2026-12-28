@@ -322,3 +322,26 @@ async fn a_call_that_takes_too_long_is_cancelled_and_not_repeated() -> Result<()
     server.client.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_server_may_end_by_itself_before_it_is_stopped() -> Result<()> {
+    for (words, ends, limit) in [
+        (&["new"][..], 1, Duration::from_millis(500)),
+        // It has ended its work, and stays all the same, also when it is asked to go.
+        (&["new", "stay"], 1, Duration::from_secs(4)),
+    ] {
+        let (server, version) = Server::start(words, LONG).await?;
+        version?;
+        let begun = Instant::now();
+        server.client.shutdown().await;
+        assert!(begun.elapsed() < limit, "{words:?}: {:?}", begun.elapsed());
+        assert_eq!(server.events("end")?.len(), ends, "{words:?}");
+        let pid = server.events("start")?[0]["pid"].as_i64().context("pid")?;
+        assert_eq!(
+            unsafe { libc::kill(pid as libc::pid_t, 0) },
+            -1,
+            "{words:?}"
+        );
+    }
+    Ok(())
+}

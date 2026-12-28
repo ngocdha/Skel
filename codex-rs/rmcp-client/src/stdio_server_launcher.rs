@@ -379,6 +379,9 @@ const PROCESS_GROUP_TERM_GRACE_PERIOD: Duration = Duration::from_secs(2);
 #[cfg(unix)]
 const RESTART_DRAIN_GRACE_PERIOD: Duration = Duration::from_millis(250);
 
+#[cfg(unix)]
+const FINISH_GRACE_PERIOD: Duration = Duration::from_millis(500);
+
 // Keep queued stderr diagnostics before closing the reader, even when an
 // escaped descendant prevents the pipe from reaching EOF.
 const STDERR_READER_DRAIN_GRACE_PERIOD: Duration = Duration::from_millis(250);
@@ -452,6 +455,9 @@ enum StdioServerProcessKind {
 #[derive(Clone, Copy)]
 pub(super) enum StdioTermination {
     Shutdown,
+    /// As the protocol has it: a server first gets the time to end by itself at the end of its
+    /// input, so that it can save what it has.
+    Finish,
     Restart,
 }
 
@@ -646,6 +652,28 @@ impl LocalStdioServerLauncher {
     }
 }
 
+/// Wait until `child` has ended, and do not reap it: its group keeps its number for the signals
+/// that go to what it leaves behind.
+#[cfg(unix)]
+fn wait_for_end(child: &Child, grace: Duration) {
+    let Some(pid) = child.id() else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + grace;
+    while std::time::Instant::now() < deadline {
+        // SAFETY: siginfo_t holds plain numbers, for which zero is a value.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        // SAFETY: `info` lives through the call, which only writes to it.
+        let failed = unsafe { libc::waitid(libc::P_PID, pid, &mut info, flags) } != 0;
+        // SAFETY: waitid filled it in, or left the zero that says nothing ended.
+        if failed || unsafe { info.si_pid() } != 0 {
+            return;
+        }
+        sleep(Duration::from_millis(10));
+    }
+}
+
 impl LocalProcessTerminator {
     #[cfg(unix)]
     fn take_leader(&self) -> Option<Box<Child>> {
@@ -665,6 +693,10 @@ impl LocalProcessTerminator {
                 // Give the failed server time to release its endpoint on stdin EOF.
                 sleep(RESTART_DRAIN_GRACE_PERIOD);
                 RESTART_DRAIN_GRACE_PERIOD
+            }
+            StdioTermination::Finish => {
+                wait_for_end(&child, FINISH_GRACE_PERIOD);
+                PROCESS_GROUP_TERM_GRACE_PERIOD
             }
             StdioTermination::Shutdown => PROCESS_GROUP_TERM_GRACE_PERIOD,
         };

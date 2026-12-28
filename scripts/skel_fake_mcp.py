@@ -249,6 +249,8 @@ def main():
             kind = {"resultType": "complete"} if is_new(message) and not lies else {}
             reply["result"] = {**kind, "unknown": ["field"], **reply["result"]}
         send({"id": message["id"], **reply})
+    # One that saves something at the end of its input needs a moment.
+    time.sleep(0.1)
     log("end")
     while STAY:
         time.sleep(1)
