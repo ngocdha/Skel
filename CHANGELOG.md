@@ -30,7 +30,8 @@
     in.
   - **Each server is asked for 2026-07-28 first.** One that does not know it is offered 2025-11-25
     and may name an older one. The session says which it speaks. No setting of yours or of a project
-    changes this. Codex has it behind a feature that is off, and offers 2025-06-18.
+    changes this. Codex asks so only a server that it may share between sessions, and offers
+    2025-06-18.
   - **No call is sent twice.** In 2026-07-28 a server can answer a call with a request for input, for
     which a client sends the call again. Skel approves and records a call once, so the call ends
     there, and its result says what the server wanted. What a server asks by itself, as older
