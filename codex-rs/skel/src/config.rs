@@ -243,21 +243,32 @@ fn linked(homes: &[PathBuf]) -> Vec<PathBuf> {
             || name.ends_with(".config.toml")
             || is_private_too(name)
     };
+    // A link that leads to a file, which a profile can name under any name. A hard link is left to where
+    // it is read: in the `rules` below, and in the extensions' own check.
+    let to_file = |own: &Path| own.is_symlink() && own.is_file();
     let mut found = vec![];
     for home in real {
-        // The home itself. A file counts under any name, as a profile can name one. An unknown folder
-        // that the person links is their own, and may lead to where they work.
+        // The home itself: a link to a file under any name, and a settings file by any name, a hard link
+        // to one of these included.
         found.extend(elsewhere(&home).filter(|own| {
             let name = own.file_name().unwrap_or_default().to_string_lossy();
-            own.is_file() || known(&name)
+            to_file(own) || known(&name)
         }));
-        // The `rules`, the one folder Skel reads files from, even when it is itself a link. A rule file
-        // with a second name a command can write would let it change what the next session allows. The
-        // extensions and their skills are left to their own link check, which skips a link, and a folder
-        // of the person's own is not read here.
-        for folder in SETTINGS.iter().map(|folder| home.join(folder)) {
-            if folder.is_dir() {
-                found.extend(elsewhere(&folder));
+        // One level down. A link to a file in a real folder of the home's own, such as an instruction a
+        // profile named; and, for the `rules` that Skel reads whole, a second name of a rule file as
+        // well, which a command could rewrite. A folder the person links out is not read here, and a
+        // skill with a second name is left to the extensions' own check, which skips a link.
+        for entry in std::fs::read_dir(&home).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let path = entry.path();
+            if FILLED.iter().any(|f| name == *f) {
+                continue;
+            }
+            if SETTINGS.iter().any(|s| name == *s) && path.is_dir() {
+                found.extend(elsewhere(&path));
+            } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                found.extend(elsewhere(&path).filter(|own| to_file(own)));
             }
         }
     }
@@ -3243,21 +3254,21 @@ base_url = "http://127.0.0.1:9999/v1"
             let _ = std::fs::remove_file(home.join(name));
             symlink(to, home.join(name))
         };
-        // Whatever is a file, by any name, and the one folder of rules that Skel reads.
+        // A file by a link, by any name, at the home and one level down in a real folder of its own,
+        // such as a prompt a profile names; and the one folder of rules that Skel reads.
+        std::fs::create_dir(home.join("mine"))?;
         link(dots.join("p.toml"), "other.config.toml")?;
+        link(dots.join("p.toml"), "mine/prompt.md")?;
         link(dots.join("rules"), "rules")?;
         link(dots.join("p.toml"), "rules/more.rules")?;
         link(dots.join("sub"), "sessions")?;
         // A folder of the person's own can be the one they work in, and what is not there is theirs too.
-        // A skill a command could change is left to the extensions' own link check, not read here.
+        // A skill with a second name, a hard link, is left to the extensions' own check, so a hard link
+        // in a real folder one level down is read nowhere but `rules`.
         link(dots.clone(), "projects")?;
         link(dots.join("gone"), "notes")?;
-        std::fs::create_dir_all(home.join("extensions/skill/mine"))?;
         std::fs::write(dots.join("skillfile"), "")?;
-        std::fs::hard_link(
-            dots.join("skillfile"),
-            home.join("extensions/skill/mine/SKILL.md"),
-        )?;
+        std::fs::hard_link(dots.join("skillfile"), home.join("mine/SKILL.md"))?;
         for folder in ["tmp/x", "extensions/skill"] {
             std::fs::create_dir_all(home.join(folder))?;
             link(dots.join("sub"), &format!("{folder}/link"))?;
@@ -3268,7 +3279,13 @@ base_url = "http://127.0.0.1:9999/v1"
         }
         let mut found = super::linked(&homes);
         found.sort();
-        let named = ["other.config.toml", "rules", "rules/more.rules", "sessions"];
+        let named = [
+            "mine/prompt.md",
+            "other.config.toml",
+            "rules",
+            "rules/more.rules",
+            "sessions",
+        ];
         assert_eq!(found, named.map(|name| home.join(name).to_path_buf()));
 
         // They are held at each launch. The record, by which a session is resumed, says nothing of them.
