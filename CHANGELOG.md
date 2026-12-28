@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **A session goes on after a crash.** If Skel was killed while a call ran, the session could not be
+  resumed any more. Now the resume records the missing result, as "outcome unknown" for a command or
+  a patch that may have run and as "not finished" for a call that changed nothing, and nothing runs
+  twice. [You are asked first](docs/skel/sessions.md#after-an-interrupted-command) if a command or a
+  patch was cut off, also one that still ran behind an unfinished turn, in the terminal, in the window
+  and at the plain prompt, and the model gets no request before a yes. An unattended resume ends with
+  exit code 2 unless it has `--confirm-cut-off`. The rule and its test cases come from Pi. Two edits to Core: the store can be
+  told that its host asks, and a Chat history may hold fewer calls of a step than it was sent with,
+  as long as each has its answer.
 - **The settings of another machine no longer start MCP servers.** With
   [commands on another machine](docs/skel/routes.md#run-commands-on-another-machine), Skel left out
   the MCP servers in your own files but not those over HTTP in the files there. At each start it

@@ -371,6 +371,8 @@ impl Args {
                 .map(|thread_id| Command::Resume {
                     take_over: false,
                     confirm_legacy_route: false,
+                    // The window asks this itself.
+                    confirm_cut_off: false,
                     thread_id: Some(thread_id),
                     prompt: None,
                 })

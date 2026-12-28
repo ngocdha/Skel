@@ -40,6 +40,9 @@ static ssize_t fixture_write(int fd, const void *buf, size_t len) {
             errno = EIO;
             return -1;
         }
+        // The first call is done, and nothing of its result reaches the file.
+        if (!strcmp(fault, "crash-before") && result && first)
+            _exit(86);
         // The result of an accepted checkpoint is durable. Its view is not installed.
         int accepted = !strcmp(fault, "checkpoint-crash") && contains("checkpoint accepted");
         if (result && (accepted || (!strcmp(fault, "crash-between") && first) ||
