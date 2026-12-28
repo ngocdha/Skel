@@ -639,7 +639,7 @@ impl Ask {
         match self.subject {
             // The next session asks again.
             Subject::Extension { .. } => "No, not now",
-            Subject::Command(_) | Subject::Changes(_) | Subject::Facts => "No",
+            Subject::Command(_) | Subject::Call(_) | Subject::Changes(_) | Subject::Facts => "No",
         }
     }
 }
