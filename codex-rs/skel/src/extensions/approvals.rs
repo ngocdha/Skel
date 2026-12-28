@@ -28,6 +28,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::Instant;
@@ -80,6 +81,8 @@ struct Record {
 pub struct Approved {
     extension: Extension,
     digest: String,
+    /// Where [`Extensions::unpack`] put its files, once it did.
+    unpacked: OnceLock<PathBuf>,
 }
 
 impl Approved {
@@ -109,13 +112,26 @@ impl Approved {
     }
 
     /// The program that it may start and its arguments, as [`Right::Run`] has it. `folder` is the one
-    /// from [`Extensions::unpack`], where it has to start.
+    /// from [`Extensions::unpack`] of this very one, where it has to start. For another folder there
+    /// is no program.
+    ///
+    /// The approval covers the words and the files of the copy. Before each start whoever loads it
+    /// still has to look at what lies elsewhere, as it runs without a sandbox: refuse it if commands
+    /// of the session could write
+    ///
+    /// - the program, or whatever another word names by a path, also after a `=` or in a list: a
+    ///   script there is as good as the program,
+    /// - a folder in the `PATH` that it gets, or one that is not there yet: a script of the copy can
+    ///   begin with `#!/usr/bin/env node`.
+    ///
+    /// Look at where each path leads, and at the folders above it.
     pub fn program(&self, folder: &Path) -> Option<(PathBuf, &[String])> {
         let words = self.rights().iter().find_map(|own| match own {
             Right::Run(words) => Some(words),
             Right::Session | Right::Variable(_) => None,
         })?;
         let (program, arguments) = words.split_first()?;
+        let folder = self.unpacked.get().filter(|own| *own == folder)?;
         // An absolute one stays what it is.
         Some((folder.join(program.trim_start_matches("./")), arguments))
     }
@@ -159,8 +175,8 @@ pub struct Found {
 /// seen before: ask [`Extensions::holds`] before each use that matters.
 pub struct Extensions {
     home: PathBuf,
-    /// The questions that wait for an answer, by the number of their [`Ask`].
-    asked: Mutex<BTreeMap<u64, Proposal>>,
+    /// The questions by the number of their [`Ask`]. One that was answered leaves its number.
+    asked: Mutex<BTreeMap<u64, Option<Proposal>>>,
 }
 
 impl Extensions {
@@ -254,8 +270,10 @@ impl Extensions {
     }
 
     /// Reads the extension once, and gives the question for a person about exactly those bytes. It
-    /// is kept under `id` until [`Self::answer`] or [`Self::forget`]. Whoever shows it, here or in
-    /// another process, sends back that number and the digest that was on the screen.
+    /// is kept under `id` until [`Self::answer`], [`Self::forget`] or the end of the session. Whoever
+    /// shows it, here or in another process, sends back that number and the digest that was on the
+    /// screen. Another question with the same number takes its place, but not that of one that was
+    /// answered: a second answer to that would be one to this.
     ///
     /// Only a person may be asked, on a screen where they see all of it. No automatic reviewer, no
     /// policy that answers for them, no input that is not a terminal and no run that nobody attends
@@ -266,11 +284,11 @@ impl Extensions {
             Err(waiting) => waiting,
         };
         let proposal = proposal.with_context(|| one_row(&why))?;
-        // Without it a yes could not be kept, so nobody is asked for one.
-        place()?;
         let ask = proposal.ask(id);
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        asked.insert(id, proposal);
+        let spent = matches!(asked.get(&id), Some(None));
+        ensure!(!spent, "the question {id} was answered already");
+        asked.insert(id, Some(proposal));
         Ok(ask)
     }
 
@@ -292,9 +310,16 @@ impl Extensions {
         self.take(id);
     }
 
+    /// Drops every question, as the session that asked them is over. The next one can count from the
+    /// start.
+    pub fn forget_all(&self) {
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.clear();
+    }
+
     fn take(&self, id: u64) -> Option<Proposal> {
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        asked.remove(&id)
+        asked.get_mut(&id)?.take()
     }
 
     fn approve(&self, proposal: &Proposal) -> anyhow::Result<Approved> {
@@ -309,7 +334,7 @@ impl Extensions {
         }
         let record = serde_json::to_vec(&Record {
             version: VERSION,
-            place: place()?,
+            place: place(),
             kind,
             name: name.to_string(),
             digest,
@@ -348,9 +373,13 @@ impl Extensions {
     }
 
     /// Puts the files of `own` on the disk, for a program that reads them there, and gives their
-    /// folder. Its name is the digest, and nobody is to write in it: programs can be run, the rest
-    /// can be read, both by the person alone. Call it at each start. It compares every file with the
-    /// approved one, and writes all of them again if one differs or another came in.
+    /// folder. Its name is the digest. Programs can be run and the rest can be read, both by the
+    /// person alone. Call it at each start: it compares every file with the approved one, writes those
+    /// that differ or are gone, and takes away whatever else there is.
+    ///
+    /// No command writes there, since the sandbox holds the home. A program without one can, as Python
+    /// does with `__pycache__`. That is gone at the next start of any session. What is right stays
+    /// where it is, so a program of another session that runs from there goes on.
     ///
     /// The folder goes when the yes is taken back or given to another version. Stop what runs from
     /// it once [`Self::holds`] says no.
@@ -360,29 +389,25 @@ impl Extensions {
         let files = self.home.join(FILES);
         make_folder(&files)?;
         let folder = files.join(own.digest());
-        let own = own.extension.reduced();
-        let there = Extension::read(own.kind(), own.name(), &folder);
-        if there.ok().as_ref() == Some(&own) {
-            return Ok(folder);
+        let approved = own.extension.reduced();
+        if folder.symlink_metadata().is_ok_and(|own| !own.is_dir()) {
+            std::fs::remove_file(&folder)?;
         }
-        remove_all(&folder)?;
-        let mut new = tempfile::Builder::new();
-        let new = new.prefix(HALF_WRITTEN).tempdir_in(&files)?;
-        let mut folders = BTreeSet::from([PathBuf::new()]);
-        for (path, file) in own.files() {
-            let around = Path::new(path).parent().unwrap_or(Path::new(""));
-            std::fs::create_dir_all(new.path().join(around))?;
-            folders.extend(around.ancestors().map(Path::to_path_buf));
-            let path = new.path().join(path);
-            std::fs::write(&path, &file.bytes)?;
+        make_folder(&folder)?;
+        tidy(&folder, "", approved.files(), &files)?;
+        for (path, file) in approved.files() {
+            let path = folder.join(path);
+            if file.is_at(&path) {
+                continue;
+            }
+            let around = path.parent().unwrap_or(&folder);
+            own_folder().recursive(true).create(around)?;
+            remove_all(&path)?;
+            File::create_new(&path)?.write_all(&file.bytes)?;
             set_mode(&path, file.mode)?;
         }
-        std::fs::rename(new.path(), &folder)?;
-        // Nothing is left where it was made.
-        let _ = new.keep();
-        for own in folders.iter().rev() {
-            set_mode(&folder.join(own), 0o500)?;
-        }
+        // The same each time: its name is the digest.
+        let _ = own.unpacked.set(folder.clone());
         Ok(folder)
     }
 
@@ -449,7 +474,7 @@ impl Extensions {
             "its record is of another version of Skel"
         );
         ensure!(
-            own.place == place()?,
+            own.place == place(),
             "the yes was given on another machine or by another user"
         );
         ensure!(
@@ -476,7 +501,11 @@ impl Extensions {
             extension.kind() == kind && extension.name() == name,
             "the approved copy is that of another extension"
         );
-        Ok(Some(Approved { extension, digest }))
+        Ok(Some(Approved {
+            extension,
+            digest,
+            unpacked: OnceLock::new(),
+        }))
     }
 
     /// Fails if another user of this machine could have put an approval here, or if this is a copy
@@ -649,21 +678,22 @@ fn me() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-/// Names this user of this machine. A yes counts nowhere else, so a home that was copied, cloned or
-/// handed on brings no approvals along. The machine's own ID is nobody's business, so what is kept
-/// is a digest.
-#[cfg(unix)]
-fn place() -> anyhow::Result<String> {
-    let machine = machine().context(
-        "this machine has no ID to tell it from others, which is in /etc/machine-id on Linux",
-    )?;
-    let place = format!("skel-approval\0{machine}\0{}", me());
-    Ok(bundle::digest(place.as_bytes()))
+#[cfg(not(unix))]
+fn me() -> u32 {
+    0
 }
 
-#[cfg(not(unix))]
-fn place() -> anyhow::Result<String> {
-    bail!("extensions are not supported on this system")
+/// Names this user of this machine. A yes counts nowhere else, so a home that was copied, cloned or
+/// handed on brings no approvals along.
+fn place() -> String {
+    place_of(machine().as_deref(), me())
+}
+
+/// The machine's own ID is nobody's business, so what is kept is a digest. Without one, as in many
+/// containers, that is what it says, and no machine with an ID takes it for its own.
+fn place_of(machine: Option<&str>, user: u32) -> String {
+    let machine = machine.unwrap_or("no ID");
+    bundle::digest(format!("skel-approval\0{machine}\0{user}").as_bytes())
 }
 
 #[cfg(target_vendor = "apple")]
@@ -678,7 +708,7 @@ fn machine() -> Option<String> {
     (read == 0 && id != [0; 16]).then(|| id.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-#[cfg(all(unix, not(target_vendor = "apple")))]
+#[cfg(not(target_vendor = "apple"))]
 fn machine() -> Option<String> {
     let files = ["/etc/machine-id", "/var/lib/dbus/machine-id"];
     let ids = files
@@ -697,10 +727,18 @@ fn is_digest(text: &str) -> bool {
     text.len() == 64 && text.chars().all(hex)
 }
 
+/// Makes a folder for this user alone.
+fn own_folder() -> std::fs::DirBuilder {
+    let mut own = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut own, FOLDER);
+    own
+}
+
 /// Makes `folder` for this user alone. One that is there gets the same permission bits: a yes
 /// mends what a copy of the home lost.
 fn make_folder(folder: &Path) -> anyhow::Result<()> {
-    match std::fs::create_dir(folder) {
+    match own_folder().create(folder) {
         Ok(()) => sync_folder(folder)?,
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
             let own = folder.symlink_metadata()?;
@@ -711,8 +749,53 @@ fn make_folder(folder: &Path) -> anyhow::Result<()> {
     Ok(set_mode(folder, FOLDER)?)
 }
 
-/// Removes what is at `path`, if anything. In the folders that [`Extensions::unpack`] made nobody
-/// may write, which comes off first. A link is removed and not followed.
+/// Takes whatever has not the name of one of `files` out of `folder`, where their paths begin with
+/// `at`. It goes to `aside` in one step and is removed there, since the program that wrote it can
+/// still be writing. What is left there goes with the next [`Extensions::sweep`].
+fn tidy(
+    folder: &Path,
+    at: &str,
+    files: &BTreeMap<String, bundle::File>,
+    aside: &Path,
+) -> anyhow::Result<()> {
+    set_mode(folder, FOLDER)?;
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let path = entry.path();
+        let is_dir = path.symlink_metadata().is_ok_and(|own| own.is_dir());
+        if let Some(name) = entry.file_name().to_str() {
+            let name = format!("{at}{name}");
+            let below = format!("{name}/");
+            let mut inside = files.range(below.clone()..);
+            let holds = inside
+                .next()
+                .is_some_and(|(own, _)| own.starts_with(&below));
+            if is_dir && holds {
+                tidy(&path, &below, files, aside)?;
+                continue;
+            }
+            if !is_dir && files.contains_key(&name) {
+                continue;
+            }
+        }
+        if is_dir {
+            // Moving a folder writes in it. If this fails, the next step does.
+            let _ = set_mode(&path, FOLDER);
+        }
+        let mut out = tempfile::Builder::new();
+        let out = out.prefix(HALF_WRITTEN).tempdir_in(aside)?.keep();
+        let moved = std::fs::rename(&path, out.join("out"));
+        let _ = remove_all(&out);
+        match moved {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Removes what is at `path`, if anything. A program can have made a folder that nobody may write in,
+/// so that is allowed first. A link is removed and not followed.
 fn remove_all(path: &Path) -> io::Result<()> {
     let own = match path.symlink_metadata() {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
