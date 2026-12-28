@@ -151,8 +151,9 @@ fn refuse_private_path(path: &Path, private: &[PathBuf]) -> io::Result<()> {
 }
 
 /// Refuse a private file by what was opened. A link can change between the check of the name
-/// and the open, and Linux tells where an open file is.
-#[cfg(target_os = "linux")]
+/// and the open, and macOS has names for a file that no link gives: `/System/Volumes/Data` before
+/// the usual one, or its number under `/.vol`. Both systems tell where an open file is.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn refuse_private_file(
     file: &impl std::os::fd::AsRawFd,
     private: &[PathBuf],
@@ -160,14 +161,34 @@ pub(crate) fn refuse_private_file(
     if private.is_empty() {
         return Ok(());
     }
-    let opened = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()));
+    let opened = place_of(file.as_raw_fd());
     if opened.is_ok_and(|opened| codex_sandboxing::is_private(&opened, private)) {
         return Err(private_file_error());
     }
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "linux")]
+fn place_of(file: std::os::fd::RawFd) -> io::Result<PathBuf> {
+    std::fs::read_link(format!("/proc/self/fd/{file}"))
+}
+
+#[cfg(target_os = "macos")]
+fn place_of(file: std::os::fd::RawFd) -> io::Result<PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut path = [0_u8; libc::PATH_MAX as usize];
+    // SAFETY: the system writes a path and the zero after it, no longer than `PATH_MAX` in all.
+    if unsafe { libc::fcntl(file, libc::F_GETPATH, path.as_mut_ptr()) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let end = path
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(path.len());
+    Ok(Path::new(OsStr::from_bytes(&path[..end])).to_path_buf())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn refuse_private_file<F>(_file: &F, _private: &[PathBuf]) -> io::Result<()> {
     Ok(())
 }
