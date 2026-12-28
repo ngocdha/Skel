@@ -224,6 +224,7 @@ wrote or copied, which sees the numbers of the session and shows them under the 
 | That process can make 18 system calls. Any other is refused, and without this filter no script runs. | The limits stop no call that needs no new file, such as one that removes a file or ends a program. It is for the day that PsychoScript has a hole. |
 | The engine looks the panels up, asks, and hands over the approved copy. The window never reads one from disk. | Trust is decided in one place. |
 | An answer about an extension is a request of its own. It names the digest that was shown. | No answer about a command, no policy and no late click can load one. |
+| A question about an extension waits beside a turn, in either interface. What the turn asks comes before it. | Nobody has to answer it, so it must hide nothing that somebody has to. |
 | The engine asks `holds` before each value that it hands over. | A panel that was revoked goes in the middle of a session. |
 | A right that a panel would not get, or a file that nothing would use, refuses it. | A yes must not seem to say more than it does. |
 | The panel that comes with the window is shipped as source, and asks like any other. | No tier skips consent. |

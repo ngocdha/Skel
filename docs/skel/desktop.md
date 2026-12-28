@@ -97,7 +97,9 @@ cp -r ~/.local/share/doc/skel-desktop/panels/usage ~/.skel/extensions/panel/
 In this repository it is in [`desktop/panels`](../../desktop/panels/usage/panel.js). The next session
 asks whether to load it, and shows what it may do and all of its files. A yes counts once you read to
 the end, and holds until the panel changes. After a no the next session asks again, until you delete
-the folder. The button with its name switches a panel off and on, and the window remembers that.
+the folder. You can also leave the question and work: what the session asks of itself comes before it,
+and Escape in the message box stops the turn and answers nothing. The button with its name switches a
+panel off and on, and the window remembers that.
 `skel extensions` approves and revokes panels in a terminal, also while a window shows one, and
 [Extensions](extensions.md) has the rules.
 

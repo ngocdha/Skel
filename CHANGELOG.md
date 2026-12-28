@@ -8,7 +8,12 @@
   the next session asks. A script gets one value and returns lines. It runs in a process of its own,
   with no files or network, and one that hangs is ended after a second and taken out while the window
   goes on. The window protocol is now 4, so `skel` and `skel-desktop` have to be of the same build.
-  A question about an extension offers "Yes, until it changes" and no, in the terminal interface too.
+  A question about an extension offers "Yes, until it changes" and "No, not now", in the terminal
+  interface too. It can wait: a turn goes on beside it, and what the turn asks comes first.
+- **The desktop window starts no other program in the place of its own.** It starts `skel` for each
+  session, outside the sandbox, and a command that could write the folder of `skel` could put another
+  file there. One that changed since the window began is now refused, so **restart the window after an
+  update of Skel**.
 - **One approval for everything you can add to Skel.** Panels, skills and MCP servers come one
   at a time, and all of them through `skel extensions`, which lists, shows, approves and revokes
   [extensions](docs/skel/extensions.md). **So far only panels are loaded.** A yes covers the kind, the
