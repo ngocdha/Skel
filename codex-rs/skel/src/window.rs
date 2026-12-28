@@ -481,6 +481,7 @@ fn wanted(up: Up, own: &Run) -> Wanted {
             | Request::Effort(_)
             | Request::ReadOnly(_)
             | Request::Answer { .. }
+            | Request::Extension { .. }
             | Request::Quit => Wanted::Request(request),
             // A window starts another engine for another session, and alerts the person itself.
             Request::Alert(_) | Request::Resting(_) | Request::Anew | Request::Lost => {

@@ -343,9 +343,10 @@ impl Talk {
 
     fn ended(&mut self, end: End, unread: &[String]) -> Vec<Act> {
         let mut acts = vec![];
-        if !self.cards.is_empty() {
-            // No answer to them counts any more.
-            self.cards.clear();
+        let front = self.front();
+        // No answer to the turn's own counts any more.
+        self.cards.retain(|card| card.ask.of_extension());
+        if self.front() != front {
             acts.push(Act::Asked);
         }
         self.turn = None;

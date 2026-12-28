@@ -294,7 +294,10 @@ impl Bridge {
                     self.answer(waiting, allow, lasting, why);
                 }
             }
-            Request::Alert(_)
+            // An answer about an extension comes here from both interfaces. Nothing here asks about
+            // one yet.
+            Request::Extension { .. }
+            | Request::Alert(_)
             | Request::Resting(_)
             | Request::Anew
             | Request::Quit

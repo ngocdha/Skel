@@ -49,9 +49,6 @@ const VERY_LONG: usize = 2_000;
 /// The blanks in a row that are still drawn as they are, and the empty lines.
 const GAP: usize = 40;
 
-/// The name of the fact that has the digest.
-const DIGEST: &str = "digest";
-
 impl Kind {
     fn called(self) -> &'static str {
         match self {
@@ -92,9 +89,10 @@ impl std::fmt::Display for Right {
 /// The digest that an [`Ask`] of [`Extensions::ask`](super::Extensions::ask) shows. A yes goes back
 /// with it.
 pub fn shown_digest(ask: &Ask) -> Option<&str> {
-    let mut facts = ask.facts.iter();
-    let own = facts.find(|(name, _)| name == DIGEST);
-    own.map(|(_, digest)| digest.as_str())
+    match &ask.subject {
+        Subject::Extension { digest, .. } => Some(digest),
+        _ => None,
+    }
 }
 
 /// Why a change is not shown.
@@ -587,7 +585,8 @@ impl Proposal {
         }
         fact("files", counted(&rows, before.is_some(), now));
         fact("folder", self.folder.display().to_string());
-        fact(DIGEST, now.digest());
+        let digest = now.digest();
+        fact("digest", digest.clone());
         let but = match hidden {
             0 => String::new(),
             1 => ", though one of its files is not shown here".to_string(),
@@ -599,10 +598,7 @@ impl Proposal {
                 None => format!("Load {what}{but}?"),
                 Some(_) => format!("Load {what}, which changed since you approved it{but}?"),
             },
-            subject: match changes.is_empty() {
-                true => Subject::Facts,
-                false => Subject::Changes(changes),
-            },
+            subject: Subject::Extension { digest, changes },
             facts,
             lasting: None,
         }

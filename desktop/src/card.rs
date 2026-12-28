@@ -91,7 +91,8 @@ fn gaps(line: &str) -> String {
     out + rest
 }
 
-/// All that `ask` says, in lines. Nothing is left out: what a person allows has to be there.
+/// All that `ask` says, in lines. Nothing is left out: what a person allows has to be there. What an
+/// extension may do comes before its files, which can be long.
 pub fn lines(ask: &Ask, cwd: &Path) -> Vec<Line> {
     let mut out = vec![];
     match &ask.subject {
@@ -102,7 +103,7 @@ pub fn lines(ask: &Ask, cwd: &Path) -> Vec<Line> {
                     .map(|line| Line::Command(printable(line))),
             );
         }
-        Subject::Changes(changes) => {
+        Subject::Changes(changes) | Subject::Extension { changes, .. } => {
             for change in changes {
                 changed(change, cwd, &mut out);
             }
@@ -113,12 +114,15 @@ pub fn lines(ask: &Ask, cwd: &Path) -> Vec<Line> {
     let own = cwd.to_string_lossy();
     let facts = ask.facts.iter();
     let facts = facts.filter(|(name, value)| name != "in" || *value != own);
-    out.extend(facts.map(|(name, value)| Line::Fact {
+    let facts = facts.map(|(name, value)| Line::Fact {
         name: one_row(name),
         value: printable(value),
         loud: guards(name) || ask.subject == Subject::Facts && name != "reason",
-    }));
-    out
+    });
+    match ask.of_extension() {
+        true => facts.chain(out).collect(),
+        false => out.into_iter().chain(facts).collect(),
+    }
 }
 
 fn changed(change: &Change, cwd: &Path, out: &mut Vec<Line>) {
@@ -216,6 +220,8 @@ impl Card {
     /// The answers that this one has.
     pub fn offered(&self) -> &'static [Choice] {
         match self.ask.lasting {
+            // No turn waits for what to do instead.
+            _ if self.ask.of_extension() => &CHOICES[..2],
             Some(_) => &CHOICES,
             None => &CHOICES[..3],
         }
@@ -223,9 +229,7 @@ impl Card {
 
     pub fn words(&self, choice: Choice) -> String {
         match choice {
-            // Only a request for permissions says all in its facts, and it asks for the turn.
-            Choice::Yes if self.ask.subject == Subject::Facts => "Yes, for this turn".into(),
-            Choice::Yes => "Yes, this once".into(),
+            Choice::Yes => self.ask.yes().into(),
             Choice::No => "No".into(),
             Choice::Instead => "No, and say what to do instead".into(),
             Choice::Lasting => {
@@ -314,9 +318,9 @@ impl Card {
         match choice {
             // What a person allows must have been before their eyes.
             Choice::Yes | Choice::Lasting if !self.seen => Took::Moved,
-            Choice::Yes => Took::Answers(vec![self.answer(true, false, None)]),
-            Choice::Lasting => Took::Answers(vec![self.answer(true, true, None)]),
-            Choice::No => Took::Answers(vec![self.answer(false, false, None)]),
+            Choice::Yes => Took::Answers(vec![self.ask.answer(true, false, None)]),
+            Choice::Lasting => Took::Answers(vec![self.ask.answer(true, true, None)]),
+            Choice::No => Took::Answers(vec![self.ask.answer(false, false, None)]),
             Choice::Instead => {
                 self.saying = true;
                 Took::Asks
@@ -328,22 +332,13 @@ impl Card {
     pub fn refuse(&self, why: &str) -> Vec<Request> {
         let why = why.trim();
         if why.is_empty() {
-            return vec![self.answer(false, false, None)];
+            return vec![self.ask.answer(false, false, None)];
         }
         if self.ask.subject == Subject::Facts {
             let said = Request::Say(why.into());
-            return vec![said, self.answer(false, false, None)];
+            return vec![said, self.ask.answer(false, false, None)];
         }
-        vec![self.answer(false, false, Some(why.into()))]
-    }
-
-    fn answer(&self, allow: bool, lasting: bool, why: Option<String>) -> Request {
-        Request::Answer {
-            id: self.ask.id,
-            allow,
-            lasting,
-            why,
-        }
+        vec![self.ask.answer(false, false, Some(why.into()))]
     }
 }
 
@@ -485,6 +480,52 @@ mod tests {
         }
         assert_eq!(card.at, 2);
         assert_eq!(card.key(Key::Other, 1.0), Took::Nothing);
+    }
+
+    #[test]
+    fn an_extension_is_allowed_until_it_changes_or_not_at_all() {
+        let file = Change {
+            path: "panel.js".into(),
+            moved_to: None,
+            edit: Edit::Added("return []".into()),
+        };
+        let ask = Ask {
+            id: 7,
+            title: "Load the panel p?".into(),
+            subject: Subject::Extension {
+                digest: "abc".into(),
+                changes: vec![file],
+            },
+            facts: vec![("allows".into(), "draw a panel".into())],
+            lasting: None,
+        };
+        let mut card = Card::new(ask, Path::new("/w"));
+        assert_eq!(card.offered(), [Choice::Yes, Choice::No]);
+        assert_eq!(card.words(Choice::Yes), "Yes, until it changes");
+        // What it may do comes before its files, and stands out.
+        let first = Line::Fact {
+            name: "allows".into(),
+            value: "draw a panel".into(),
+            loud: true,
+        };
+        let file = Line::File("panel.js · new · +1 −0".into());
+        let script = Line::Added("return []".into());
+        assert_eq!(card.lines, [first, file, script]);
+        // The mark is on the no, and the yes waits until all of the script was seen.
+        assert_eq!(card.at, 1);
+        card.drawn(0.0);
+        assert_eq!(card.key(Key::Digit(1), 1.0), Took::Moved);
+        card.scrolled(true);
+        for none in [Key::Digit(3), Key::Digit(4)] {
+            assert_eq!(card.key(none, 1.0), Took::Nothing);
+        }
+        // The answer names what was shown.
+        let yes = Request::Extension {
+            id: 7,
+            digest: "abc".into(),
+            allow: true,
+        };
+        assert_eq!(card.key(Key::Digit(1), 1.0), Took::Answers(vec![yes]));
     }
 
     #[test]
