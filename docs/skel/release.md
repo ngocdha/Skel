@@ -163,7 +163,9 @@ install -m 755 skel-*/skel ~/.local/bin/skel
 Skel is one executable with no companion files. It stores profiles and
 sessions in `~/.skel`, or in `SKEL_HOME`. Installing does not touch a stock
 `codex` or its sessions. To remove Skel, delete the binary, and `~/.skel` if
-you also want the sessions gone.
+you also want the sessions gone. If you used a [skill](skills.md), run
+`chmod -R u+w ~/.skel/extension-files` first: the copies there are read-only,
+for you too.
 
 The release link is heavy, because it optimizes the whole program at once for
 size. On Linux x86-64 it needs about 9 GB of memory and gives a binary of about
