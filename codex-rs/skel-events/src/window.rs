@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use crate::Event;
 use crate::Request;
@@ -85,6 +86,17 @@ pub enum Down {
         session: Box<Session>,
     },
     Event(Event),
+    /// A panel to run beside the session.
+    Panel(Panel),
+    /// All that this panel sees now, in the place of what it saw before.
+    Sees {
+        panel: String,
+        value: Value,
+    },
+    /// The person's yes to this panel no longer counts. It does not run again.
+    Revoked {
+        panel: String,
+    },
     /// The engine is done: the session is saved and what it ran is stopped. Nothing follows.
     Over {
         code: u8,
@@ -176,6 +188,15 @@ pub struct Listed {
     pub used: u64,
     /// Another process has it now, so it cannot be opened here.
     pub busy: bool,
+}
+
+/// A panel as the person approved it. The window looks for none itself and decides on none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Panel {
+    pub name: String,
+    pub script: String,
+    /// All that it sees as it begins: nothing, where it may see nothing.
+    pub sees: Value,
 }
 
 /// How an account stands. It names nobody: which account it is stays with the engine.
@@ -329,9 +350,28 @@ mod tests {
             said(&Up::Hello(Hello::new("0.1"))),
             r#"{"hello":{"window":4,"version":"0.1"}}"#
         );
+        let said = |down: &Down| serde_json::to_string(down).unwrap();
         let down = Down::Event(Event::Withdrawn { id: 7 });
-        let said = serde_json::to_string(&down).unwrap();
-        assert_eq!(said, r#"{"event":{"withdrawn":{"id":7}}}"#);
+        assert_eq!(said(&down), r#"{"event":{"withdrawn":{"id":7}}}"#);
+        let panel = Panel {
+            name: "p".into(),
+            script: "return []".into(),
+            sees: Value::Null,
+        };
+        assert_eq!(
+            said(&Down::Panel(panel)),
+            r#"{"panel":{"name":"p","script":"return []","sees":null}}"#
+        );
+        let (panel, value) = ("p".into(), 1.into());
+        assert_eq!(
+            said(&Down::Sees { panel, value }),
+            r#"{"sees":{"panel":"p","value":1}}"#
+        );
+        let panel = "p".into();
+        assert_eq!(
+            said(&Down::Revoked { panel }),
+            r#"{"revoked":{"panel":"p"}}"#
+        );
     }
 
     #[test]

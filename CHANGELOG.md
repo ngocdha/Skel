@@ -9,21 +9,31 @@
   the approved copy in memory. Commands can run what a skill brings, in the sandbox and with your
   approvals, from a folder that none of them can write. What you revoke is gone at the next request.
   Without the switch nothing changes, and a project can do nothing here. **Whether skills help your models
-  is not measured**, and the guide says [how to find out](docs/skel/testing.md#do-skills-help). The window
-  protocol is now 4, so `skel` and `skel-desktop` have to be of the same build. Core is not edited. In
-  `codex-history` a call of `read_skill` counts as one that changed nothing when a crash cuts it off.
-  - **A question about an extension** offers "Yes, until it changes" and no. It holds up neither a turn nor
-    the end of a session that nobody watches.
+  is not measured**, and the guide says [how to find out](docs/skel/testing.md#do-skills-help). Core is
+  not edited. In `codex-history` a call of `read_skill` counts as one that changed nothing when a crash
+  cuts it off.
   - **Backported from Codex**, in the scanner of its own skills. Skel never runs that, but links it, and
     the fixes were cheap: a scan can no longer put back what a cleared cache had
     ([#69866](https://github.com/openai/codex/pull/69866)), and a file system that hangs no longer stops
     the scan ([#70175](https://github.com/openai/codex/pull/70175),
     [#70337](https://github.com/openai/codex/pull/70337)). Both leave out what is for the hosted
     `review-agent` plugin, which Skel does not have.
-- **One approval for everything you can add to Skel.** Panels, skills and MCP servers will come one
+- **Panels in the desktop window.** A [panel](docs/skel/desktop.md#panels) is a script of yours that
+  shows the numbers of the session under the list of sessions. One comes with the window, with tokens,
+  context and money against your ceilings. It is loaded like any other: you copy it into your home, and
+  the next session asks. A script gets one value and returns lines. It runs in a process of its own,
+  with no files or network, and one that hangs is ended after a second and taken out while the window
+  goes on. The window protocol is now 4, so `skel` and `skel-desktop` have to be of the same build.
+  A question about an extension offers "Yes, until it changes" and "No, not now", in the terminal
+  interface too. It can wait: a turn goes on beside it, and what the turn asks comes first.
+- **The desktop window starts no other program in the place of its own.** It starts `skel` for each
+  session, outside the sandbox, and a command that could write the folder of `skel` could put another
+  file there. One that changed since the window began is now refused, so **restart the window after an
+  update of Skel**.
+- **One approval for everything you can add to Skel.** Panels, skills and MCP servers come one
   at a time, and all of them through `skel extensions`, which lists, shows, approves and revokes
-  [extensions](docs/skel/extensions.md). **So far only skills are loaded.** A yes covers the kind, the name,
-  what the extension may do and every file with its permission bits, for you on this machine. Any
+  [extensions](docs/skel/extensions.md). **So far panels and skills are loaded.** A yes covers the kind, the
+  name, what the extension may do and every file with its permission bits, for you on this machine. Any
   change asks again and shows what is different, what is easily missed in it and how much is not
   shown. Skel keeps a copy of what you approved, which is all it will ever load. A project cannot add
   an extension.
@@ -31,11 +41,13 @@
   `exec_permission_approvals`, a yes to write access in the home, in `~` or on the whole disk let a
   command change your profiles, make a `.env` and forge the approval of an extension. A yes to the
   whole disk also showed it your keys. Every launch now asks again what is kept, with all grants in,
-  by where each folder leads. That also covers a writable folder that is a link, and the usual
-  `~/.skel` beside another `SKEL_HOME`. A request for the home, your keys or logins is refused before
-  you are asked, and one for a link names the folder it leads to. **A session does not start if its
-  commands could replace a link that leads to the Skel home**, such as `~/.skel` in a session that
-  works in `~`. The message says what to do.
+  by where each folder leads. That also covers a writable folder that is a link, the usual `~/.skel`
+  beside another `SKEL_HOME` and, on Linux, a second mount of the same files. WSL has one of the whole
+  disk, and there the `read` tool could still show your keys. A request for the home, your keys or
+  logins is refused before you are asked, and one for a link names the folder it leads to. **A session
+  does not start if its commands could replace a link that leads to the Skel home**, such as `~/.skel`
+  in a session that works in `~`, also if `SKEL_HOME` names the folder itself. The message says what
+  to do.
 - **No link leads a command out of its sandbox on Linux.** If `TMPDIR` named a folder that was not
   there, in one that commands write, a command could put a link in its place, and the next one had
   write access to whatever it led to. A grant for a folder in the workspace had the same fault. Such

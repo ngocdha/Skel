@@ -434,14 +434,14 @@ macro_rules! client_request_definitions {
 
         #[cfg(test)]
         pub fn export_client_responses(
-            out_dir: &::std::path::Path,
+            ts: &::ts_rs::Config,
             experimental_api: bool,
         ) -> ::std::result::Result<(), ::ts_rs::ExportError> {
             $(
                 $(if !experimental_api {
-                    <$stable_schema as ::ts_rs::TS>::export_all_to(out_dir)?;
+                    <$stable_schema as ::ts_rs::TS>::export_all(ts)?;
                 } else)? {
-                    <client_request_definitions!(@schema $response $(, $experimental_schema)?) as ::ts_rs::TS>::export_all_to(out_dir)?;
+                    <client_request_definitions!(@schema $response $(, $experimental_schema)?) as ::ts_rs::TS>::export_all(ts)?;
                 }
             )*
             Ok(())
@@ -1864,10 +1864,10 @@ macro_rules! server_request_definitions {
 
         #[cfg(test)]
         pub fn export_server_responses(
-            out_dir: &::std::path::Path,
+            ts: &::ts_rs::Config,
         ) -> ::std::result::Result<(), ::ts_rs::ExportError> {
             $(
-                <$response as ::ts_rs::TS>::export_all_to(out_dir)?;
+                <$response as ::ts_rs::TS>::export_all(ts)?;
             )*
             Ok(())
         }

@@ -28,6 +28,7 @@ use skel_events::one_row;
 use skel_events::window::Listed;
 
 use super::folder;
+use super::panel;
 use super::parts;
 use crate::app::App;
 use crate::app::Known;
@@ -95,6 +96,7 @@ pub fn list(app: &App, p: &Pal) -> El {
         .child(row().w_full().px(12.0).pb(8.0).child(new))
         .children(filter(app, p))
         .child(body(app, p))
+        .children(panel::all(app, p))
         .child(foot)
 }
 

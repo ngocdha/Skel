@@ -20,7 +20,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-HEAVY = re.compile(r"rune|opencode|session-view|wezterm", re.I)
+HEAVY = re.compile(r"rune|opencode|psychoscript|session-view|wezterm", re.I)
 
 
 def problem(package, locked, root):
@@ -111,6 +111,7 @@ def self_check():
         ("desktop window", graph("rune", git, outside)),
         ("desktop window", graph("rune-kit-core", git, outside, kind="build")),
         ("desktop window", graph("opencode-ui", git, outside)),
+        ("desktop window", graph("psychoscript", git, outside)),
         ("desktop window", graph("session-view", git, outside)),
         ("WezTerm", graph("wezterm-term", registry, outside)),
     ):

@@ -14,6 +14,8 @@ mod extensions;
 mod failure;
 mod hygiene;
 mod init;
+#[cfg(unix)]
+mod panels;
 mod preview;
 mod profile;
 mod prompt;

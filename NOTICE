@@ -27,8 +27,11 @@ Copyright (c) 2026 Enzo Lombardi
 What Skel records for a call that a crash cut off (codex-rs/history/src/tool_journal.rs) follows the rules and the recovery tests of [Pi](https://github.com/earendil-works/pi), packages/durable at revision d5c6ac060b, licensed under the MIT license.
 Copyright (c) 2026 Earendil Inc.
 
-Skel's desktop window (desktop) is built with crates of [OpenCode](https://github.com/anomalyco/opencode) at revision 749499592f and with [Rune](https://github.com/anomalyco/rune) at revision 591bc516d5, both licensed under the MIT license. It contains the fonts Inter and IBM Plex Mono, licensed under the SIL Open Font License 1.1. A package of the window has their license texts.
+Skel's desktop window (desktop) is built with crates of [OpenCode](https://github.com/anomalyco/opencode) at revision 749499592f, with [Rune](https://github.com/anomalyco/rune) at revision 591bc516d5 and with [PsychoScript](https://github.com/anomalyco/psychoscript) at revision 8e22e3f360, all licensed under the MIT license. It contains the fonts Inter and IBM Plex Mono, licensed under the SIL Open Font License 1.1. A package of the window has their license texts.
 Copyright (c) 2026 Anomaly
+
+The tests of how the window lets a panel go (desktop/src/panel_tests.rs) follow those of [Cordis](https://github.com/cordiverse/cordis), packages/core/tests, at revision 5bca8c6027, licensed under the MIT license.
+Copyright (c) 2021-present Shigma
 
   Permission is hereby granted, free of charge, to any person obtaining a copy
   of this software and associated documentation files (the "Software"), to deal

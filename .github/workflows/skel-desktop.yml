@@ -55,7 +55,7 @@ jobs:
       - name: Download locked crates
         run: cargo fetch --locked --target x86_64-unknown-linux-gnu
       - name: Check the formatting
-        run: rustfmt --check --config-path ../codex-rs/rustfmt.toml --edition 2024 src/main.rs
+        run: rustfmt --check --config-path ../codex-rs/rustfmt.toml --edition 2024 src/main.rs src/bin/skel-panel.rs tests/panel_process.rs
       - name: Run Clippy
         run: cargo clippy --locked --offline --all-targets -- -D warnings
       # They draw into memory, and need neither a screen nor a graphics card.

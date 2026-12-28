@@ -159,13 +159,14 @@ JSON over the engine's stdin and stdout.
 - **What is reused.** `session-view`, `opencode-code-view` and `opencode-ui` of
   [OpenCode](https://github.com/anomalyco/opencode) at `749499592f`, with the Rune
   revision that commit names. Its server, terminal, browser, office engine, plugins,
-  updater and telemetry are left out.
+  updater and telemetry are left out. Since 28 December 2026 the window has [panels](#panels),
+  which take nothing from OpenCode's plugins but PsychoScript, the engine that runs their scripts.
 - **One engine, one session.** An engine first answers questions about profiles, saved
   sessions and accounts. `open` makes it the engine of one session, and it ends with that
   session. The window asks such questions of a second, short-lived engine while a session runs.
   This keeps the [background rule](#background-sessions): nothing outlives the window.
 
-**The protocol** is [`window.rs`](../codex-rs/skel-events/src/window.rs), version 1.
+**The protocol** is [`window.rs`](../codex-rs/skel-events/src/window.rs), which has its number.
 
 | Rule | Why |
 | --- | --- |
@@ -200,7 +201,8 @@ and check it, and what it leaves out.
 **Decided on 28 December 2026.** This reverses "Defer a plugin API" and the choice to leave out
 plugins, skills and MCP. A person can add panels, skills and MCP servers to Skel, only through one
 approval. This entry decides the approval and nothing else. Panels, skills and MCP follow one at a
-time, each with an entry of its own here, and until then nothing loads an extension.
+time, each with an entry of its own here. [Panels](#panels) are the first. Until the others are there,
+nothing loads one.
 
 | Rule | Why |
 | --- | --- |
@@ -211,7 +213,7 @@ time, each with an entry of its own here, and until then nothing loads an extens
 | The question itself says how much of the extension it does not show. | The model will write extensions too, and can hide things in one. |
 | Nothing is loaded before the yes is on disk. A damaged or unknown record is no yes, and neither is one from another machine or user. | A crash, a bad disk or a cloned home must not widen anything. |
 | The sandbox hides the approvals and keeps the home read-only, at every launch and after any grant. | **This is the control:** a sandboxed command cannot approve or change an extension. |
-| A yes is asked for on a terminal, or in the interface, and no option gives it. | It stops a mistake and a script. It proves no person, so no later step may rely on it. |
+| A yes is asked for on a terminal, or in the [desktop window](#panels), and no option gives it. | It stops a mistake and a script. It proves no person, so no later step may rely on it. |
 | No automatic reviewer, no `never` policy, no piped input and no unattended run answers. | Each would be a yes that nobody gave. |
 | A right exists only where something enforces it: `session` for a panel, none for a skill, `run` and `variable` for an MCP server. | A right that nothing holds to is a promise the person relies on. |
 | The words that a person reads for a kind or right, and what these allow, go with the tag of the digest. A change to either takes the next tag. | An old yes must not cover a new meaning. |
@@ -219,12 +221,51 @@ time, each with an entry of its own here, and until then nothing loads an extens
 
 A step that loads a kind takes an `Approved` and nothing else, sees to every right it has, and asks
 `holds` before a use that a revoke should stop. A program gets its files from `unpack`, which
-compares them with the approved ones at each start, runs in that folder, and is refused if commands
-of the session could write it.
+compares them with the approved ones at each start, and runs in that folder. It is refused if
+commands of the session could write it, a script that it is given or a folder of its `PATH`.
 
 The settings for plugins, hooks, skills and `[mcp_servers]` inherited from Codex still do nothing.
 The code is [extensions.rs](../codex-rs/skel/src/extensions.rs), and
 [Extensions](skel/extensions.md) says how to use it and what it does not protect against.
+
+### Panels
+
+**Decided on 28 December 2026**, as the first use of the [approval](#extensions). It reverses the choice
+to leave plugins out of the [desktop window](#desktop-window), for one small kind: a script that a person
+wrote or copied, which sees the numbers of the session and shows them under the list of sessions.
+
+| Rule | Why |
+| --- | --- |
+| One value goes in and one list of lines comes out: titles, texts, rows and bars. The value is a whole snapshot each time. | The script cannot leave its place, cover anything, look like a question or be pressed. If it falls behind it misses nothing. |
+| Each run is a process of its own, with limits that the system holds. | Nothing holds a script inside the window's process, as measured below. |
+| That process can make 18 system calls. Any other is refused, and without this filter no script runs. | The limits stop no call that needs no new file, such as one that removes a file or ends a program. It is for the day that PsychoScript has a hole. |
+| The engine looks the panels up, asks, and hands over the approved copy. The window never reads one from disk. | Trust is decided in one place. |
+| An answer about an extension is a request of its own. It names the digest that was shown. | No answer about a command, no policy and no late click can load one. |
+| A question about an extension waits beside a turn, in either interface. What the turn asks comes before it. | Nobody has to answer it, so it must hide nothing that somebody has to. |
+| The engine asks `holds` before each value that it hands over. | A panel that was revoked goes in the middle of a session. |
+| A right that a panel would not get, or a file that nothing would use, refuses it. | A yes must not seem to say more than it does. |
+| The panel that comes with the window is shipped as source, and asks like any other. | No tier skips consent. |
+| One that fails is taken out with one line that says why, and is not started again by itself. | What failed once would most likely fail at every new value. |
+
+**Why not in the window.** The first design ran the script there, without regular expressions and
+timers, and with a second thread that watches it. That does not hold. PsychoScript looks at its limits
+once in 20,000 steps, which can be 400 calls that copy megabytes each. With both limits set, 8 MiB and
+50 ms, a loop of `repeat` passed 6 GB and a loop of `sort` kept the thread for 15 seconds. The second
+thread could then only end the window. In a process of its own the worst of 60 hostile scripts ended
+after one second with 75 MB, while the window took every key. A run takes about a millisecond, and
+the two ends of the process are about 160 lines. The window has no script engine in it: it grew by
+0.2 MB, and without a panel it uses as much memory as before. The price is that a script draws nothing
+but the four kinds of line, and gets no pointer or key.
+
+**Where panels end.** Two more were sketched and not built: the files that the session changed, and
+the commands that it ran with their results. Neither needs a new call or another kind of line. Each
+needs a right and a part of the value of its own, since a yes to "what the session used" is none to
+file names or command lines, and the window shows both already. The rule was to stop if two more panels
+each need something new, so **panels end here** until somebody has a panel that they miss.
+
+[The window's page](skel/desktop.md#panels) says how to add and write one. The code is
+[panels.rs](../codex-rs/skel/src/panels.rs) in the engine and
+[panel.rs](../desktop/src/panel.rs) in the window.
 
 ### Skills
 

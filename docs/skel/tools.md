@@ -15,8 +15,9 @@ warning. For `notify`, see `alert_command` under `[skel]`.
 
 Automatic approval review and required unsupported integrations fail closed.
 
-[Skills](skills.md) come as [extensions](extensions.md) that you approve, and panels and MCP
-servers are to follow. Those of these settings stay off.
+[Skills](skills.md) and [panels](desktop.md#panels) of the desktop window come as
+[extensions](extensions.md) that you approve, and MCP servers are to follow. Those of these settings
+stay off.
 
 Skel shows the model none of Codex's skills. It does not copy the bundled ones into its home or
 scan the skill folders, whatever `[skills]` says. The

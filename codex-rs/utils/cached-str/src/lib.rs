@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::ops::Deref;
 use string_cache::DefaultAtom;
+use ts_rs::Config;
 use ts_rs::TS;
 
 /// Stores short strings inline and shares reference-counted storage for longer strings.
@@ -69,24 +70,24 @@ impl TS for CodexCachedStr {
     type WithoutGenerics = Self;
     type OptionInnerType = Self;
 
-    fn name() -> String {
-        String::name()
+    fn name(config: &Config) -> String {
+        String::name(config)
     }
 
-    fn inline() -> String {
-        String::inline()
+    fn inline(config: &Config) -> String {
+        String::inline(config)
     }
 
-    fn inline_flattened() -> String {
-        String::inline_flattened()
+    fn inline_flattened(config: &Config) -> String {
+        String::inline_flattened(config)
     }
 
-    fn decl() -> String {
-        String::decl()
+    fn decl(config: &Config) -> String {
+        String::decl(config)
     }
 
-    fn decl_concrete() -> String {
-        String::decl_concrete()
+    fn decl_concrete(config: &Config) -> String {
+        String::decl_concrete(config)
     }
 }
 

@@ -47,9 +47,12 @@ use tokio::sync::mpsc;
 use crate::Args;
 use crate::Command;
 use crate::Exit;
+use crate::budget::Budget;
 use crate::chatgpt;
 use crate::claude;
 use crate::config;
+use crate::panels;
+use crate::panels::Panels;
 use crate::sessions;
 use crate::terminal::complain;
 
@@ -210,7 +213,8 @@ pub async fn serve(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         Ok(None) => return Ok(()),
         Ok(Some(open)) => match Args::of_window(&open) {
             Ok(args) => {
-                let front = Front::new(ups, downs.clone(), &open.profile);
+                let mut front = Front::new(ups, downs.clone(), &open.profile);
+                front.home = find_codex_home().ok();
                 Box::pin(crate::session(args, paths, Some(front))).await
             }
             Err(err) => Err(err),
@@ -398,6 +402,10 @@ pub struct Front {
     profile: String,
     /// Whether Claude Code answers in it.
     claude: bool,
+    /// Where the person's panels are. Without it there are none.
+    home: Option<AbsolutePathBuf>,
+    /// The panels, once the session is there.
+    panels: Option<Arc<Mutex<Panels>>>,
 }
 
 impl Front {
@@ -408,6 +416,8 @@ impl Front {
             run: Run(uuid::Uuid::new_v4().to_string()),
             profile: profile.into(),
             claude: false,
+            home: None,
+            panels: None,
         }
     }
 
@@ -425,18 +435,36 @@ impl Front {
         }
     }
 
-    /// The session is there. From now on `send` gets what the window wants.
-    pub fn open(&mut self, session: Session, send: impl Fn(Request) + Send + 'static) {
+    /// The session is there. From now on `send` gets what the window wants, but for the answers
+    /// about panels, which no turn waits for.
+    pub fn open(
+        &mut self,
+        mut session: Session,
+        budget: Option<Arc<Budget>>,
+        send: impl Fn(Request) + Send + 'static,
+    ) {
+        let home = self.home.as_ref();
+        let found = home.map(|home| Panels::look(home, &mut session, budget));
         self.downs.say(Down::Opened {
             run: self.run.clone(),
             session: Box::new(session),
         });
+        if let Some((panels, told)) = found {
+            told.into_iter().for_each(|down| self.downs.say(down));
+            self.panels = Some(Arc::new(Mutex::new(panels)));
+        }
+        let (panels, downs) = (self.panels.clone(), self.downs.clone());
         let (ups, run) = (self.ups.take(), self.run.clone());
         tokio::spawn(async move {
             if let Some(mut ups) = ups {
                 while let Some(up) = ups.recv().await {
                     match wanted(up, &run) {
-                        Wanted::Request(request) => send(request),
+                        Wanted::Request(request) => {
+                            let panels = panels.as_ref();
+                            if !panels.is_some_and(|own| about_a_panel(own, &downs, &request)) {
+                                send(request);
+                            }
+                        }
                         Wanted::Stale => {}
                         Wanted::Nonsense => {
                             fault("the window said something out of turn".into());
@@ -454,12 +482,42 @@ impl Front {
             Event::Error { text, .. } if self.claude => claude::told(text),
             _ => None,
         };
+        let usage = match &event {
+            Event::Usage(usage) => Some(*usage),
+            _ => None,
+        };
         self.downs.say(Down::Event(event));
         if let Some(standing) = account {
             let profile = self.profile.clone();
             self.downs.say(Down::Standing { profile, standing });
         }
+        if let (Some(usage), Some(panels)) = (usage, &self.panels) {
+            // Locked until it is said, so that a panel sees one after the other.
+            let mut panels = panels::lock(panels);
+            let told = panels.used(usage).into_iter();
+            told.for_each(|down| self.downs.say(down));
+        }
     }
+}
+
+/// Takes `request` if it is the person's answer about a panel, and says whether it was. Anything
+/// else is for the session, an answer about another extension too.
+fn about_a_panel(panels: &Arc<Mutex<Panels>>, downs: &Downs, request: &Request) -> bool {
+    let Request::Extension { id, digest, allow } = request else {
+        return false;
+    };
+    let (id, allow) = (*id, *allow);
+    let Some(name) = panels::lock(panels).answered(id, allow) else {
+        return false;
+    };
+    if allow {
+        let (panels, downs, digest) = (Arc::clone(panels), downs.clone(), digest.clone());
+        // Nothing else that the person wants waits for the disk.
+        tokio::task::spawn_blocking(move || {
+            Panels::approve(&panels, &name, (id, &digest), |down| downs.say(down));
+        });
+    }
+    true
 }
 
 #[derive(Debug, PartialEq, Eq)]

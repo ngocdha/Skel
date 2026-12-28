@@ -17,8 +17,8 @@ This page has what you need to use it. In its examples `$agent` is the Skel you 
 | [Context](context.md) | What happens when the context fills, and checkpoints |
 | [Tools](tools.md) | Features, tools, Skel's prompt and Codex's, output limits |
 | [Skills](skills.md) | Instructions for one kind of task, which the model reads when it needs them |
-| [Extensions](extensions.md) | Approving panels, skills and MCP servers. So far only skills are loaded |
-| [Desktop window](desktop.md) | The same sessions in a window, on Linux |
+| [Extensions](extensions.md) | Approving panels, skills and MCP servers. So far panels and skills are loaded |
+| [Desktop window](desktop.md) | The same sessions in a window, on Linux, and [panels](desktop.md#panels) beside them |
 | [Build and install](release.md), [testing](testing.md), [benchmark runner](benchmark.md), [upstream Codex](upstream.md) | For work on Skel itself, with [how the interface is built](terminal-interface-design.md#how-the-interface-is-built) |
 | [DeepSeek](deepseek-verification.md), [Phase 4](phase-4.md), [Phase 6](phase-6.md), [Qwen](device-qwen.md), [Nanbeige](device-nanbeige.md) | Records of what was checked, when and how |
 
@@ -48,8 +48,11 @@ before 20 December 2026 no longer match their recorded route.
 **It stays read-only whatever you grant.** If you let a command write in `~` or on the whole
 disk, the home in it is left out, and so is the usual `~/.skel` beside another `SKEL_HOME`. A
 request for the home itself, or for the keys and logins below, is refused before you are asked.
-If `~/.skel` is a link, a command that may write in `~` could put another one in its place. So
-such a session does not start, and says what to do. In a project's folder nothing changes.
+On Linux this holds under every name that a second mount gives them, but for the
+[few that Skel does not find](extensions.md#what-it-does-not-protect-against).
+If `~/.skel` is a link, even one to the folder that `SKEL_HOME` names, a command that may write in
+`~` could put another one in its place. So such a session does not start, and says what to do. In a
+project's folder nothing changes.
 
 For DeepSeek, see [Use DeepSeek](routes.md#use-deepseek). To use a running local Responses server
 with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.

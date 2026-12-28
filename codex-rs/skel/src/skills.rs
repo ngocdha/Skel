@@ -94,9 +94,6 @@ const INTRODUCED: &str = "The user installed these skills. Each has instructions
 const GONE: &str = "The skills listed earlier are no longer available. Do not follow what you read \
      of them, and do not call `read_skill`.";
 
-/// The number of the first question about a skill. Those of a turn count from one.
-const FIRST: u64 = 1 << 63;
-
 /// The skills of one session.
 pub(crate) struct Skills {
     /// Where they come from, and what the person is asked about them.
@@ -111,9 +108,10 @@ struct Now {
     /// The model was told of them, or is about to be. What the person approves from then on is for
     /// the next session, so that the model's tools and the start of its context stay as they are.
     begun: bool,
-    /// The names of those that wait for a yes and were not asked about, each with the number of its
-    /// question.
-    waiting: VecDeque<(u64, String)>,
+    /// The names of those that wait for a yes and were not asked about.
+    waiting: VecDeque<String>,
+    /// The question that waits for an answer, by its number, and the skill that it is about.
+    asked: Option<(u64, String)>,
 }
 
 struct Skill {
@@ -140,21 +138,19 @@ impl Skills {
             waiting,
             problems,
         } = own.extensions.look();
-        let (mut asks, mut more, mut over) = (vec![], vec![], 0);
+        let (mut asks, mut more, mut over) = (VecDeque::new(), vec![], 0);
         for approved in approved.into_iter().filter(|own| own.kind() == Kind::Skill) {
+            let name = approved.name().to_string();
             match own.add(approved) {
                 Ok(true) => {}
                 Ok(false) => over += 1,
-                Err(why) => more.push(format!("{why:#}")),
+                Err(why) => more.push(not_loaded(&name, &why)),
             }
         }
         for waiting in waiting {
             match waiting.kind {
-                Kind::Skill if waiting.asks => asks.push(waiting.name),
-                Kind::Skill => more.push(format!(
-                    "the skill {} is not loaded: {}",
-                    waiting.name, waiting.why
-                )),
+                Kind::Skill if waiting.asks => asks.push_back(waiting.name),
+                Kind::Skill => more.push(not_loaded(&waiting.name, &anyhow!(waiting.why))),
                 Kind::Panel | Kind::Mcp => {}
             }
         }
@@ -170,7 +166,7 @@ impl Skills {
             1 => "1 skill is on".to_string(),
             on => format!("{on} skills are on"),
         };
-        let first = match asks.as_slice() {
+        let first = match &*asks.make_contiguous() {
             [] if now.skills.is_empty() && more.is_empty() => {
                 let folder = home.join("extensions/skill");
                 format!("{on}: there is none in {}", folder.display())
@@ -182,7 +178,7 @@ impl Skills {
                 format!("{on}, and {names} wait for your yes: skel extensions approve NAME")
             }
         };
-        now.waiting = (FIRST..).zip(asks).collect();
+        now.waiting = asks;
         drop(now);
         (own, std::iter::once(first).chain(more).collect())
     }
@@ -194,8 +190,7 @@ impl Skills {
     /// Takes a skill that the person approved. Says whether this session has it.
     fn add(&self, own: Approved) -> anyhow::Result<bool> {
         let name = own.name().to_string();
-        let main = file(&own, MAIN);
-        let says = says(&name, main).with_context(|| format!("the skill {name} is not loaded"))?;
+        let says = says(&name, file(&own, MAIN))?;
         let mut now = self.lock();
         let room = !now.begun && now.skills.len() < MOST;
         if room {
@@ -210,43 +205,43 @@ impl Skills {
         let mut told = vec![];
         loop {
             let next = self.lock().waiting.pop_front();
-            let Some((id, name)) = next else {
+            let Some(name) = next else {
                 return told;
             };
-            match self.extensions.ask(id, Kind::Skill, &name) {
+            match self.extensions.ask(Kind::Skill, &name) {
                 Ok(ask) => {
+                    self.lock().asked = Some((ask.id, name));
                     told.push(Event::Ask(ask));
                     return told;
                 }
                 // Its folder changed since, or the person approved it elsewhere.
-                Err(err) => {
-                    let why = format!("the skill {name} is not loaded: {err:#}");
-                    told.push(Event::Warning(why));
-                }
+                Err(why) => told.push(Event::Warning(not_loaded(&name, &why))),
             }
         }
     }
 
     /// Takes the person's answer to the question `id`, which showed them `digest`. Returns what there
-    /// is to tell and to ask them next.
+    /// is to tell and to ask them next: nothing if the question is about something else, or over.
     pub(crate) fn answer(&self, id: u64, digest: &str, allow: bool) -> Vec<Event> {
+        let asked = self.lock().asked.take_if(|(own, _)| *own == id);
+        let Some((_, name)) = asked else {
+            return vec![];
+        };
         if !allow {
             self.extensions.forget(id);
             return vec![];
         }
         let kept = self.extensions.answer(id, digest);
-        let kept = kept.and_then(|own| Ok((own.name().to_string(), self.add(own)?)));
-        let told = match kept {
-            Ok((name, true)) => Event::Note(format!("the skill {name} is on")),
-            Ok((name, false)) => Event::Note(format!(
-                "the skill {name} is approved, for the sessions that begin after this"
-            )),
-            Err(err) => {
-                let why = format!("the skill is not approved: {err:#}");
-                return vec![Event::Warning(why)];
+        let told = match kept.and_then(|own| self.add(own)) {
+            Ok(true) => format!("the skill {name} is on"),
+            Ok(false) => {
+                format!("the skill {name} is approved, for the sessions that begin after this")
             }
+            Err(why) => return vec![Event::Warning(not_loaded(&name, &why))],
         };
-        std::iter::once(told).chain(self.ask()).collect()
+        std::iter::once(Event::Note(told))
+            .chain(self.ask())
+            .collect()
     }
 
     /// The model is about to be told. Says whether the session has skills, which stays as it is from
@@ -309,6 +304,10 @@ impl Skills {
         (known && !news.is_empty())
             .then(|| format!("the skills are not those that this session had.{news}"))
     }
+}
+
+fn not_loaded(name: &str, why: &anyhow::Error) -> String {
+    format!("the skill {name} is not loaded: {why:#}")
 }
 
 /// What a skill says of itself in the list, by its SKILL.md, or why the folder `name` is no skill. The

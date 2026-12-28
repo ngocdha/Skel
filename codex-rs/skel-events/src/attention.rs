@@ -83,6 +83,9 @@ impl Watch {
 
     /// The session is at `state` now. What was to be told of an earlier one is let go.
     pub fn at(&mut self, state: Attention, card: Option<u64>, now: Instant) {
+        // One about an extension can wait beside a turn, and be in front or not. That is no news of
+        // how the turn ended.
+        let card = card.filter(|_| state == Attention::Asked);
         if (self.state, self.card) == (state, card) {
             return;
         }

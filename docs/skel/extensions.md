@@ -2,9 +2,9 @@
 
 Part of [Skel's guide](README.md).
 
-An extension is something you add to Skel: a panel for the window, a [skill](skills.md) or an MCP
-server. **So far only skills are loaded.** For the other two there is the approval, and nothing that
-uses it yet.
+An extension is something you add to Skel: a [panel](desktop.md#panels) for the window, a
+[skill](skills.md) or an MCP server. **So far panels and skills are loaded.** For servers there is the
+approval, and nothing that uses it yet.
 
 Skel loads an extension only if you approved it, byte for byte. Any change asks again.
 
@@ -61,8 +61,9 @@ you are not shown. If you approved an earlier version, you see what is different
   ends, a very long line, text behind many empty lines, and letters of another alphabet in a word or
   a name.
 
-The terminal interface and the desktop window ask the same about a skill that waits, once the session is
-there. A yes there counts as one at a terminal does.
+The [desktop window](desktop.md#panels) asks the same about a panel or a skill that waits, once the
+session is there. What matters most is at the top there, and a yes counts as one at a terminal does. The
+terminal interface asks about a skill.
 
 ## What a yes covers
 
@@ -70,18 +71,23 @@ there. A yes there counts as one at a terminal does.
   No file is skipped, hidden ones included. Empty folders are not part of an extension.
 - **A copy.** Skel reads the folder once, shows you that, and keeps those bytes in
   `~/.skel/extension-approvals`. It loads this copy, checked against its SHA-256, and never the folder.
+  A program finds its files in `~/.skel/extension-files`. Skel puts them right at each start, and
+  whatever was written beside them is gone then.
 - **Until something changes.** A changed extension is not loaded, in its old version either, until you
   approve the new one. One whose folder is gone is not loaded. A damaged approval is none. A session
   looks at the folder once, as it starts, so a change counts from the next one on. What you revoke
-  goes sooner: a skill with the next request to the model.
+  goes sooner: a panel with the next numbers that it would get, a skill with the next request to the
+  model.
 - **You, on this machine.** A home that you clone, or copy to another machine, brings no approvals
-  along. Approve them again there.
+  along. Approve them again there. Many containers have no machine ID: a yes that you give in one
+  counts in every other place without an ID.
 
-Skel refuses a skill [without a proper `SKILL.md`](skills.md#add-one), and any extension with a link, a hard link, a socket or another special file, a set-user or
-set-group bit, a file that others can write to, or a name that is not UTF-8, has invisible characters
-or differs from another only in case or accents. It also refuses more than 2,000 files and folders, a
-file over 8 MB or 32 MB in all. Approvals do not count if others on the machine can write to the Skel
-home.
+Skel refuses a skill [without a proper `SKILL.md`](skills.md#add-one), and any extension with a link, a
+hard link, a socket or another special file, a set-user or set-group bit, a file that others can write
+to, or a name that is not UTF-8, has invisible characters or differs from another only in case or
+accents. It also refuses more than 2,000 files and folders, a file over 8 MB or 32 MB in all, and `run`
+with `..` or with a program such as `env`, which only starts another one. Your group may write to the
+files, but not to the Skel home: approvals do not count if anyone else on the machine can write there.
 
 **A project has no say.** Skel looks for extensions in your home only.
 
@@ -98,3 +104,6 @@ home.
   none in a folder where commands write, such as a project. What either downloads can change too.
 - **A `~/.skel` that is not there.** If you set `SKEL_HOME`, a session that works in `~` can make one,
   and a Skel that you start without the variable takes it. Work in a folder below `~`.
+- **A name of the home that Skel does not find.** It follows links and, on Linux, other mounts of the
+  same file system. An overlay, or a file system that a program or a server offers, such as `bindfs`,
+  can show the same files as files of its own. Nothing keeps commands from them there.

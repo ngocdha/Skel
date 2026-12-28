@@ -43,7 +43,7 @@ impl Home {
 
     fn approve(&self, skill: &str) {
         let all = Extensions::of(self.0.path());
-        let ask = all.ask(1, Kind::Skill, skill).unwrap();
+        let ask = all.ask(Kind::Skill, skill).unwrap();
         let Request::Extension { id, digest, .. } = ask.answer(true, false, None) else {
             panic!("{ask:?}");
         };
@@ -301,12 +301,12 @@ fn a_yes_counts_at_once_until_the_model_was_told() {
     let (skills, _) = home.look();
     let ask = asked(&skills);
     assert!(ask.title == "Load the skill deploy?" && ask.of_extension());
-    // The next question comes with a yes. Those of a turn count from one, and never get there.
+    // The next question comes with a yes.
     let [on, Event::Ask(next)] = &says_to(&skills, &ask, true)[..] else {
         panic!("no other question");
     };
     assert_eq!(on, &note("the skill deploy is on"));
-    assert_eq!((ask.id, next.id), (FIRST, FIRST + 1));
+    assert_ne!(ask.id, next.id);
     assert_eq!(names(&skills), ["deploy", "pdf"]);
     // From here on the list is what it is.
     assert!(offered(&skills));
@@ -331,12 +331,6 @@ fn a_yes_counts_at_once_until_the_model_was_told() {
 
 #[test]
 fn only_a_yes_to_what_was_shown_is_one() {
-    let refused = |told: Vec<Event>| {
-        let [Event::Warning(why)] = &told[..] else {
-            panic!("{told:?}");
-        };
-        assert!(why.starts_with("the skill is not approved: "), "{why}");
-    };
     let home = Home::new();
     home.put("deploy", MAIN, main_file("deploy", "Use it to deploy."));
     // A no is not turned into a yes, and it ends the questions. The next session asks again.
@@ -344,12 +338,24 @@ fn only_a_yes_to_what_was_shown_is_one() {
     let (skills, _) = home.look();
     let ask = asked(&skills);
     assert_eq!(says_to(&skills, &ask, false), []);
-    refused(says_to(&skills, &ask, true));
+    assert_eq!(says_to(&skills, &ask, true), []);
     // Another digest is another skill, and there is no second try.
     let (skills, _) = home.look();
     let ask = asked(&skills);
-    refused(skills.answer(ask.id, &"0".repeat(64), true));
-    refused(says_to(&skills, &ask, true));
+    let [Event::Warning(why)] = &skills.answer(ask.id, &"0".repeat(64), true)[..] else {
+        panic!("another version was approved");
+    };
+    assert!(
+        why.starts_with("the skill deploy is not loaded: the yes is for another version"),
+        "{why}"
+    );
+    assert_eq!(says_to(&skills, &ask, true), []);
+    // Nor is an answer to a question that is about something else, such as a panel.
+    let (skills, _) = home.look();
+    let ask = asked(&skills);
+    let digest = "0".repeat(64);
+    assert_eq!(skills.answer(ask.id + 1, &digest, true), []);
+    assert_eq!(skills.answer(ask.id - 1, &digest, false), []);
     assert!(!offered(&skills) && !offered(&home.look().0));
     // What counts is what was shown, whatever the folder holds by then.
     let (skills, _) = home.look();

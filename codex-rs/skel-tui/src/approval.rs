@@ -277,7 +277,7 @@ fn choices(ask: &Ask, at: usize, width: usize) -> Vec<(usize, Line)> {
     let rows = offered(ask).iter().enumerate().flat_map(|(own, choice)| {
         let choice = match choice {
             Choice::Yes => ask.yes().to_string(),
-            Choice::No => "No".to_string(),
+            Choice::No => ask.no().to_string(),
             Choice::Instead => "No, and say what to do instead".to_string(),
             Choice::Lasting => {
                 let what = ask.lasting.as_deref().unwrap_or_default();
@@ -591,7 +591,10 @@ mod tests {
             moved_to: None,
             edit: crate::Edit::Added("x\n".into()),
         };
-        let subject = Subject::Changes(vec![added("/run.sh"), added("/notes.md")]);
+        let subject = Subject::Extension {
+            digest: "d".into(),
+            changes: vec![added("/run.sh"), added("/notes.md")],
+        };
         let text = plainly_at(&Ask { subject, ..ask }, 30);
         let at = |what: &str| text.find(what).expect(what);
         assert!(
