@@ -2077,12 +2077,14 @@ async fn output_before_the_marks(tty: bool, script: &str) -> anyhow::Result<(Vec
 #[tokio::test]
 async fn a_mark_comes_after_all_that_was_written_before_the_exit() -> anyhow::Result<()> {
     // Something that goes on running keeps the output open, so its end would tell nothing. It ignores
-    // the hangup that a terminal gives it.
+    // the hangup that a terminal gives it. macOS takes the terminal from it all the same.
     let script = "trap '' HUP; (sleep 0.6; echo later; sleep 5) & echo early";
     for tty in [false, true] {
         let (before, after) = output_before_the_marks(tty, script).await?;
         assert_eq!(String::from_utf8(before)?.trim_end(), "early", "tty={tty}");
-        assert_eq!(String::from_utf8(after)?.trim_end(), "later", "tty={tty}");
+        if !tty || cfg!(target_os = "linux") {
+            assert_eq!(String::from_utf8(after)?.trim_end(), "later", "tty={tty}");
+        }
     }
     // Without anyone else the outputs end by themselves, and that says the same.
     for tty in [false, true] {
@@ -2099,7 +2101,7 @@ async fn a_mark_comes_also_where_the_output_never_stops() -> anyhow::Result<()> 
     let marked = output_before_the_marks(/*tty*/ false, "yes & echo early");
     let (before, _) = tokio::time::timeout(std::time::Duration::from_secs(20), marked).await??;
     assert!(before.starts_with(b"early") || before.starts_with(b"y"));
-    // What the pipe can hold, and what one read brings on top.
+    // What is read for the mark at most, and what waited in the channel before.
     assert!(before.len() <= (1 << 20) + 128 * 8_192, "{}", before.len());
     Ok(())
 }

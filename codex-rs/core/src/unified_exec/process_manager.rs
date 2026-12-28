@@ -1302,7 +1302,7 @@ impl UnifiedExecProcessManager {
             }
         };
 
-        if process_id.is_none() {
+        if process_id.is_none() || exit_code.is_some() {
             process.collect_last_output(&mut collected_output).await;
         }
         let (collected, original_token_count, _) = measured(&collected_output);

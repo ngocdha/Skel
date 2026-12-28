@@ -107,7 +107,7 @@ pub(crate) fn start_streaming_output(process: &UnifiedExecProcess, context: &Uni
         }
 
         // What was written before the exit can still be on its way when the grace is over.
-        output_handles.last_output().await;
+        output_handles.written_so_far().await;
         // Closure can win the select while the receiver still has queued chunks. An output that is
         // still open has those queued by now, and what comes later is not waited for.
         let mut queued = receiver.len();

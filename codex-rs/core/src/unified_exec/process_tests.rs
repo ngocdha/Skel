@@ -512,10 +512,9 @@ async fn output_that_comes_after_the_exit_is_told_was_not_lost() {
             process.output_handles().output_closed.is_cancelled(),
             !held_open
         );
-        // There is no more, and nobody waits for it.
-        let begun = tokio::time::Instant::now();
+        // There is no more, and the next question is answered as well.
         assert!(!process.collect_last_output(&mut collected).await);
-        assert!(begun.elapsed() < late, "{script}");
+        assert_eq!(collected.to_bytes(), b"early\n", "{script}");
     }
 }
 
@@ -529,6 +528,7 @@ async fn a_denied_command_is_told_of_with_all_of_its_output() {
         codex_sandboxing::SandboxType::LinuxSeccomp,
     )
     .await;
+    process.wait_for_exit().await;
     let denied = process.check_for_early_sandbox_denial().await;
     let Err(UnifiedExecError::SandboxDenied { output, .. }) = denied else {
         panic!("not taken for a denial: {denied:?}");
@@ -536,4 +536,69 @@ async fn a_denied_command_is_told_of_with_all_of_its_output() {
     let text = output.aggregated_output.text;
     assert!(text.contains("Permission denied"), "{text}");
     assert!(text.contains("allowed\n"), "{text}");
+}
+
+/// A poll that tells an exit has the last output with it, also while something that the command left
+/// is kept running, and so has the poll that tells the end of that.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_poll_tells_an_exit_with_the_last_output() -> anyhow::Result<()> {
+    let late = std::time::Duration::from_millis(600);
+    let kept = "(sleep 2; echo last) & echo early";
+    for (script, is_kept) in [("echo early", false), (kept, true)] {
+        let (session, turn) = crate::session::tests::make_session_and_context().await;
+        let (session, turn) = (Arc::new(session), Arc::new(turn));
+        let manager = &session.services.unified_exec_manager;
+        let id = manager.reserve_process_id().await.id;
+        let process = with_late_output(script, late, codex_sandboxing::SandboxType::None).await;
+        let process = Arc::new(process);
+        if is_kept {
+            process.retain_background();
+        }
+        process.wait_for_exit().await;
+        #[allow(deprecated)]
+        let cwd = turn.cwd.clone();
+        let entry = super::ProcessEntry {
+            process: Arc::clone(&process),
+            plugin_metrics_sidecar: None,
+            call_id: "call".to_string(),
+            process_id: id,
+            cwd: cwd.into(),
+            initial_exec_command_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            hook_command: script.to_string(),
+            tty: true,
+            environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
+            permissions: super::TerminalPermissions::for_launch(
+                turn.initial_environments
+                    .resolve_env(/*target*/ None)
+                    .expect("turn environment"),
+                &turn,
+                super::TerminalSandboxSource::Native,
+                crate::sandboxing::SandboxPermissions::UseDefault,
+                /*additional_permissions*/ None,
+                /*internal_permissions*/ None,
+            ),
+            network_approval: None,
+            session: Arc::downgrade(&session),
+            last_used: tokio::time::Instant::now(),
+        };
+        manager
+            .process_store
+            .lock()
+            .await
+            .processes
+            .insert(id, entry);
+
+        // With some input a poll is as short as it was asked to be.
+        let told = super::tests::write_stdin(&session, &turn, id, "x", 250).await?;
+        assert_eq!(told.exit_code, Some(0), "{script}");
+        assert_eq!(told.raw_output.text, "early\n", "{script}");
+        assert_eq!(told.process_id.is_some(), is_kept, "{script}");
+        if is_kept {
+            let told = super::tests::write_stdin(&session, &turn, id, "", 250).await?;
+            assert_eq!((told.process_id, told.exit_code), (None, Some(0)));
+            assert_eq!(told.raw_output.text, "last\n");
+        }
+    }
+    Ok(())
 }

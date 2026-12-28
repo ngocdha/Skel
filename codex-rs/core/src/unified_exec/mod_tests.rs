@@ -337,7 +337,7 @@ async fn blocking_terminate_unified_process(
     ))
 }
 
-async fn write_stdin(
+pub(super) async fn write_stdin(
     session: &Arc<Session>,
     turn: &Arc<TurnContext>,
     process_id: i32,
