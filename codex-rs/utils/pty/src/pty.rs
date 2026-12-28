@@ -421,7 +421,13 @@ async fn spawn_process_unix(
     let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>(128);
     let (stdout_tx, stdout_rx) = mpsc::channel::<Vec<u8>>(128);
     let (_stderr_tx, stderr_rx) = mpsc::channel::<Vec<u8>>(1);
-    let (reader_handle, writer_handle) = io.spawn(stdout_tx, writer_rx, stdin_close_behavior);
+    let output_mark = Arc::new(tokio::sync::Notify::new());
+    let (reader_handle, writer_handle) = io.spawn(
+        stdout_tx,
+        writer_rx,
+        stdin_close_behavior,
+        Arc::clone(&output_mark),
+    );
 
     let (exit_tx, exit_rx) = oneshot::channel::<i32>();
     let exit_code = Arc::new(OnceLock::new());
@@ -457,7 +463,8 @@ async fn spawn_process_unix(
         exit_code,
         Some(handles),
         /*resizer*/ None,
-    );
+    )
+    .with_output_marks(vec![output_mark]);
 
     Ok(SpawnedProcess {
         session: handle,

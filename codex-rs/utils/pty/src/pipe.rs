@@ -5,7 +5,11 @@ use std::ffi::OsStr;
 use std::io;
 use std::io::ErrorKind;
 #[cfg(unix)]
+use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
+#[cfg(unix)]
+use std::os::fd::RawFd;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -18,10 +22,14 @@ use crate::DescriptorPolicy;
 use crate::ProcessMode;
 use crate::child_command::ChildDropPolicy;
 use anyhow::Result;
+#[cfg(unix)]
+use tokio::io::AsyncBufReadExt;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 use tokio::io::BufReader;
+#[cfg(unix)]
+use tokio::sync::Notify;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -166,6 +174,44 @@ where
     }
 }
 
+/// Like `forward_output_chunk`, or forward what is there and a mark if one was requested.
+#[cfg(unix)]
+async fn forward_output_chunk_or_mark<R>(
+    reader: &mut BufReader<R>,
+    buf: &mut [u8],
+    output_tx: &mpsc::Sender<Vec<u8>>,
+    mark: &Notify,
+) -> bool
+where
+    R: AsyncRead + AsRawFd + Unpin,
+{
+    let requested = tokio::select! {
+        biased;
+        () = mark.notified() => true,
+        // This waits and takes nothing out, so what it finds is there for the next step.
+        _ = reader.fill_buf() => false,
+    };
+    if !requested {
+        return forward_output_chunk(reader, buf, output_tx).await;
+    }
+    let taken = reader.buffer().to_vec();
+    if !taken.is_empty() {
+        reader.consume(taken.len());
+        let _ = output_tx.send(taken).await;
+    }
+    let fd = reader.get_ref().as_raw_fd();
+    crate::unix_io::forward_then_mark(|buf| read_now(fd, buf), output_tx).await;
+    true
+}
+
+/// Read what a pipe has. Tokio made it one that does not block.
+#[cfg(unix)]
+fn read_now(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
+    // SAFETY: `buf` is valid for `buf.len()` bytes, and its caller holds the reader of `fd`.
+    let read = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+    usize::try_from(read).map_err(|_| io::Error::last_os_error())
+}
+
 /// Like `read_output_stream`, but a handover request stops reading and sends
 /// back the pipe's read end, still open, instead of closing it.
 #[cfg(unix)]
@@ -174,8 +220,9 @@ async fn read_output_stream_until_handover<R>(
     output_tx: mpsc::Sender<Vec<u8>>,
     mut handover: oneshot::Receiver<oneshot::Sender<OwnedFd>>,
     into_fd: fn(R) -> io::Result<OwnedFd>,
+    mark: Arc<Notify>,
 ) where
-    R: AsyncRead + Unpin,
+    R: AsyncRead + AsRawFd + Unpin,
 {
     let mut buf = vec![0u8; 8_192];
     loop {
@@ -193,7 +240,7 @@ async fn read_output_stream_until_handover<R>(
                 }
                 return;
             }
-            more = forward_output_chunk(&mut reader, &mut buf, &output_tx) => {
+            more = forward_output_chunk_or_mark(&mut reader, &mut buf, &output_tx, &mark) => {
                 if !more {
                     return;
                 }
@@ -318,17 +365,22 @@ async fn spawn_process_with_stdin_mode(
 
     #[cfg(unix)]
     let mut output_handovers = Vec::new();
+    #[cfg(unix)]
+    let mut output_marks = Vec::new();
     let stdout_handle = stdout.map(|stdout| {
         let stdout_tx = stdout_tx.clone();
         #[cfg(unix)]
         {
             let (handover_tx, handover_rx) = oneshot::channel();
             output_handovers.push(handover_tx);
+            let mark = Arc::new(Notify::new());
+            output_marks.push(Arc::clone(&mark));
             tokio::spawn(read_output_stream_until_handover(
                 BufReader::new(stdout),
                 stdout_tx,
                 handover_rx,
                 tokio::process::ChildStdout::into_owned_fd,
+                mark,
             ))
         }
         #[cfg(not(unix))]
@@ -342,11 +394,14 @@ async fn spawn_process_with_stdin_mode(
         {
             let (handover_tx, handover_rx) = oneshot::channel();
             output_handovers.push(handover_tx);
+            let mark = Arc::new(Notify::new());
+            output_marks.push(Arc::clone(&mark));
             tokio::spawn(read_output_stream_until_handover(
                 BufReader::new(stderr),
                 stderr_tx,
                 handover_rx,
                 tokio::process::ChildStderr::into_owned_fd,
+                mark,
             ))
         }
         #[cfg(not(unix))]
@@ -403,7 +458,9 @@ async fn spawn_process_with_stdin_mode(
         /*resizer*/ None,
     );
     #[cfg(unix)]
-    let handle = handle.with_output_handovers(output_handovers);
+    let handle = handle
+        .with_output_handovers(output_handovers)
+        .with_output_marks(output_marks);
 
     Ok(SpawnedProcess {
         session: handle,

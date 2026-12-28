@@ -18,6 +18,7 @@ use portable_pty::MasterPty;
 use portable_pty::PtySize;
 #[cfg(windows)]
 use portable_pty::SlavePty;
+use tokio::sync::Notify;
 use tokio::sync::Semaphore;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc;
@@ -133,6 +134,24 @@ impl fmt::Debug for PtyHandles {
 /// there is no local `PtyHandles` instance to resize directly.
 type ResizeFn = Box<dyn FnMut(TerminalSize) -> anyhow::Result<()> + Send>;
 
+/// Asks the readers of a process to mark how far they are.
+///
+/// The exit of a process and its last output arrive by different ways, and on a busy machine the
+/// output can be the later one. Each output that is still open gets an empty chunk as its mark, after
+/// everything that was written before the request. No other chunk is empty.
+#[derive(Clone, Debug, Default)]
+pub struct OutputMarks(Vec<Arc<Notify>>);
+
+impl OutputMarks {
+    /// Returns whether marks will come. Readers of another kind, as on Windows, give none.
+    pub fn request(&self) -> bool {
+        for reader in &self.0 {
+            reader.notify_one();
+        }
+        !self.0.is_empty()
+    }
+}
+
 /// Asks a pipe reader task to stop reading and send back its read end.
 #[cfg(unix)]
 pub(crate) type OutputHandover = oneshot::Sender<oneshot::Sender<OwnedFd>>;
@@ -147,6 +166,7 @@ pub struct ProcessHandle {
     /// Pipe readers that can hand back their read ends. Empty for other backends.
     #[cfg(unix)]
     output_handovers: StdMutex<Vec<OutputHandover>>,
+    output_marks: OutputMarks,
     writer_handle: StdMutex<Option<JoinHandle<()>>>,
     wait_handle: StdMutex<Option<JoinHandle<()>>>,
     exit_code: Arc<OnceLock<i32>>,
@@ -193,6 +213,7 @@ impl ProcessHandle {
             stderr_reader,
             #[cfg(unix)]
             output_handovers: StdMutex::new(Vec::new()),
+            output_marks: OutputMarks::default(),
             writer_handle: StdMutex::new(Some(writer_handle)),
             wait_handle: StdMutex::new(Some(wait_handle)),
             exit_code,
@@ -209,6 +230,17 @@ impl ProcessHandle {
     pub(crate) fn with_output_handovers(mut self, handovers: Vec<OutputHandover>) -> Self {
         self.output_handovers = StdMutex::new(handovers);
         self
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn with_output_marks(mut self, readers: Vec<Arc<Notify>>) -> Self {
+        self.output_marks = OutputMarks(readers);
+        self
+    }
+
+    /// What asks the readers of this process for a mark in its output.
+    pub fn output_marks(&self) -> OutputMarks {
+        self.output_marks.clone()
     }
 
     #[cfg(unix)]

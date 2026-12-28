@@ -103,3 +103,32 @@ async fn direct_terminal_queries_are_answered() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn a_mark_is_handed_on_after_the_output_before_it() -> anyhow::Result<()> {
+    let (writer_tx, _writer_rx) = mpsc::channel(8);
+    let (stdout_tx, stdout_rx) = broadcast::channel(8);
+    let (_exit_tx, exit_rx) = oneshot::channel();
+    let mut spawned = respond_to_terminal_queries(spawn_from_driver(ProcessDriver {
+        writer_tx,
+        stdout_rx,
+        stderr_rx: None,
+        exit_rx,
+        terminator: None,
+        writer_handle: None,
+        resizer: None,
+        #[cfg(windows)]
+        tty: true,
+    }));
+    // A query alone is answered and leaves nothing to hand on, which is no mark.
+    for chunk in ["early", "\x1b[5n", "", "later"] {
+        stdout_tx.send(chunk.as_bytes().to_vec())?;
+    }
+    let mut chunks = vec![];
+    for _ in 0..3 {
+        chunks.push(timeout(Duration::from_secs(1), spawned.stdout_rx.recv()).await?);
+    }
+    let own = |text: &str| Some(text.as_bytes().to_vec());
+    assert_eq!(chunks, [own("early"), own(""), own("later")]);
+    Ok(())
+}
