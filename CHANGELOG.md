@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **Another program in the place of `skel` no longer runs outside the sandbox.** On Linux, Skel starts
+  its own file again for the sandbox of each command, for a patch, for a command on a terminal that you
+  let out of the sandbox, for `/new` and for what an unattended run leaves behind. It went by the path.
+  A command that could write the folder of `skel`, as in the repository of Skel itself or after a
+  grant, could put another program there, and **the next command ran that one with your own rights**.
+  In an approved patch it could write something else than you saw. Skel now starts the file that it
+  runs, and refuses where only the path is left. That costs nothing that can be measured, and a session
+  goes on through an update of Skel, which used to break it when the file was gone. The
+  [next `skel` you start](docs/skel/README.md) is still whatever is at the path. Codex has the first
+  part of this behind a switch on its servers. Edits to its code: `linux.rs` in `codex-sandboxing`,
+  `inner_exe.rs` and `linux_run_main.rs` in `codex-linux-sandbox`, `fs_sandbox.rs` and
+  `process_sandbox.rs` in `codex-exec-server`, and the aliases of `apply_patch` in `codex-arg0`.
+- **Commands no longer change settings that are links.** If `config.toml`, a profile, `AGENTS.md` or the
+  folder `rules` in the Skel home was a link into a folder that commands write, as for people who keep
+  their dotfiles in a repository and work there, a command could change what it led to. **The next
+  session could then have `danger-full-access`.** Each launch now asks where these links lead and keeps
+  that read-only like the home itself, whatever was granted. The rest of the folder is as before, and a
+  patch to such a file asks you. A session does not start if nothing could hold a file: behind a second
+  link that commands could replace, where the link leads to nothing yet, or with a hard link. The
+  message says what to do. A command that you let out of the sandbox runs all the same, so it can put
+  that right. Edits to code from Codex, all in `codex-sandboxing`: `launch.rs`, `manager.rs` and
+  `bwrap.rs`.
 - **A command's last output no longer goes missing.** The exit of a command and its last output reach
   Skel by different ways. When the time limit of a call or a poll fell on the exit, or a busy machine
   read the output more than 50 ms after it, the model got "exit code 0" without that output. Of a

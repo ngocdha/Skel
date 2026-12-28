@@ -2099,7 +2099,7 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   [that decision](#keep-core-whole) only if one subsystem has a measured cost in
   build time, startup or maintenance that matters to a user. List **all** of its
   incoming edges with `cargo tree -i` and the graph script before proposing a cut.
-  Preserve [Linux helper pinning](../codex-rs/sandboxing/src/linux.rs#L254) and the
+  Preserve [Linux helper pinning](../codex-rs/sandboxing/src/linux.rs), which Skel always has on, and the
   [Linux integration tests](../codex-rs/linux-sandbox/Cargo.toml#L45).
   **One cut with a measured cost, 27 December 2026.** The stores for goals, logs, memories and the
   message queue are gone from `codex-rs/state`, as nothing in Skel wrote to them. The crate went

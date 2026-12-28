@@ -1,4 +1,5 @@
-use super::LooseLink;
+use super::How;
+use super::Loose;
 use super::deny_private;
 use super::hold_read_only;
 use super::is_private;
@@ -265,22 +266,34 @@ fn a_link_that_commands_could_replace_is_told() -> anyhow::Result<()> {
         let held = hold_read_only(&mut policy, &project, &[home.clone(), given.to_path_buf()]);
         held.map(|()| policy)
     };
-    let loose = |link: &Path| LooseLink {
-        link: link.to_path_buf(),
-        folder: home.clone(),
+    let loose = |path: &Path, link: &Path| Loose {
+        path: path.to_path_buf(),
+        real: home.clone(),
+        how: How::Link(link.to_path_buf()),
     };
     for writable in [&user, &root] {
         assert_eq!(
             hold(&named, vec![rule(writable, Write)]),
-            Err(loose(&named))
+            Err(loose(&named, &named))
         );
     }
     let twice = user.join("kept/twice");
     let rules = vec![rule(&user.join("kept"), Write)];
-    assert_eq!(hold(&twice, rules), Err(loose(&twice)));
+    assert_eq!(hold(&twice, rules), Err(loose(&twice, &twice)));
     // Its folder is out of reach, by a rule that is narrower than the one around it.
     let rules = vec![rule(&user, Write), rule(&user.join("kept"), Read)];
-    assert_eq!(hold(&twice, rules), Err(loose(&named)));
+    let error = hold(&twice, rules).unwrap_err();
+    assert_eq!(error, loose(&twice, &named));
+    let said = format!(
+        "{} leads to {} by the link {}, and a command that may write in {} could put another link \
+         in its place. Let it lead to {} itself",
+        twice.display(),
+        home.display(),
+        named.display(),
+        user.display(),
+        home.display()
+    );
+    assert_eq!(error.to_string(), said);
 
     // Who works further down notices nothing, and who names the folder itself does not either.
     for (given, writable) in [(&named, &project), (&twice, &project), (&home, &user)] {
@@ -290,6 +303,111 @@ fn a_link_that_commands_could_replace_is_told() -> anyhow::Result<()> {
     // What it leads to is kept all the same.
     let held = hold(&named, vec![rule(&root.join("data"), Write)])?;
     assert_eq!(held.entries.last(), Some(&rule(&home, Read)));
+    Ok(())
+}
+
+/// WSLg mounts the whole disk a second time at `/mnt/wslg/distro`. The sandbox hides it, so this crate
+/// drops a name of the home there, only when it is a second root. Elsewhere a mount of the home's parent
+/// could sit there, which the sandbox leaves, so the name is kept and the home held through it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_under_wslg_is_kept_unless_that_folder_is_a_second_root() {
+    use super::second_root;
+    // A second root is the same folder as /, device and inode.
+    assert!(second_root(Path::new("/"), Path::new("/")));
+    let dir = TempDir::new().unwrap();
+    assert!(!second_root(dir.path(), Path::new("/")));
+    assert!(!second_root(
+        Path::new("/mnt/wslg/distro/does/not/exist"),
+        Path::new("/")
+    ));
+    // Here /mnt/wslg/distro is not a second root, so a name of the home there would be kept.
+    assert!(!super::wslg_distro_is_a_second_root());
+}
+
+/// People keep their settings among other dotfiles, link them from the home, and work on the dotfiles.
+#[cfg(unix)]
+#[test]
+fn what_a_link_in_a_kept_folder_leads_to_is_kept_too() -> anyhow::Result<()> {
+    use FileSystemAccessMode::Read;
+    use FileSystemAccessMode::Write;
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    // The home is in what commands write, too.
+    let (home, dots) = (root.join("home"), root.join("dots"));
+    std::fs::create_dir_all(dots.join("skel/rules"))?;
+    std::fs::create_dir_all(&home)?;
+    std::fs::write(dots.join("skel/p.toml"), "")?;
+    std::fs::write(home.join("own"), "")?;
+    symlink("../dots/skel/p.toml", home.join("p"))?;
+    symlink(dots.join("skel/rules"), home.join("rules"))?;
+    symlink("own", home.join("inside"))?;
+    let hold = |writable: &Path, name: &str| {
+        let (mut policy, _) = PermissionProfile::read_only().to_runtime_permissions();
+        policy.entries.push(rule(writable, Write));
+        let paths = [home.clone(), home.join(name)];
+        let held = hold_read_only(&mut policy, &dots, &paths);
+        held.map(|()| policy.entries.split_off(2))
+    };
+    assert_eq!(
+        PermissionProfile::read_only()
+            .to_runtime_permissions()
+            .0
+            .entries
+            .len(),
+        1
+    );
+    for (name, real) in [("p", "skel/p.toml"), ("rules", "skel/rules")] {
+        assert_eq!(hold(&dots, name), Ok(vec![rule(&dots.join(real), Read)]));
+        let both = vec![rule(&home, Read), rule(&dots.join(real), Read)];
+        assert_eq!(hold(&root, name), Ok(both));
+        // Nobody writes there, so nothing is held.
+        std::fs::create_dir_all(root.join("work"))?;
+        assert_eq!(hold(&root.join("work"), name), Ok(vec![]));
+    }
+    assert_eq!(hold(&dots, "inside"), Ok(vec![]));
+
+    // A second link on the way is one that a command could replace, wherever the file itself is.
+    std::fs::write(root.join("far"), "")?;
+    symlink(dots.join("skel/p.toml"), dots.join("near"))?;
+    symlink(root.join("far"), dots.join("away"))?;
+    symlink(dots.join("near"), home.join("chain"))?;
+    symlink(dots.join("away"), home.join("chain-out"))?;
+    // And so is what is not there, or has another name that nothing tells.
+    symlink(dots.join("new/one"), home.join("missing"))?;
+    std::fs::hard_link(home.join("own"), dots.join("second"))?;
+    let loose = |name: &str, real: PathBuf, how: How| {
+        let path = home.join(name);
+        Err(Loose { path, real, how })
+    };
+    let near = How::Link(dots.join("near"));
+    assert_eq!(
+        hold(&dots, "chain"),
+        loose("chain", dots.join("skel/p.toml"), near)
+    );
+    let away = How::Link(dots.join("away"));
+    assert_eq!(
+        hold(&dots, "chain-out"),
+        loose("chain-out", root.join("far"), away)
+    );
+    let missing = loose("missing", dots.join("new/one"), How::Missing);
+    assert_eq!(hold(&dots, "missing"), missing);
+    assert_eq!(
+        hold(&dots, "own"),
+        loose("own", home.join("own"), How::SecondName)
+    );
+    for name in ["chain", "chain-out", "missing"] {
+        assert_eq!(hold(&root.join("work"), name), Ok(vec![]));
+    }
+
+    // What the user cannot change is no matter, whatever the rules give. Root can.
+    #[cfg(target_os = "linux")]
+    if std::os::unix::fs::MetadataExt::uid(&root.metadata()?) != 0 {
+        symlink("/etc/mtab", home.join("system"))?;
+        assert!(hold(Path::new("/"), "system").is_ok());
+    }
     Ok(())
 }
 

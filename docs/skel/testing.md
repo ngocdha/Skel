@@ -84,6 +84,10 @@ verifier also checks that both event types report the blocked command, and
 verifier separately checks that the default policy lets a command write to
 its temporary directory.
 
+Two cases attack the system's own sandbox, on Linux alone. `swapped` puts another program where `skel`
+is, and that one must never run. `linked-settings` works in a folder that the settings of the home are
+links to, and no command may change them.
+
 The verifier creates fresh repositories with root and nested instructions, a
 tracked dirty file, a failing Python test and an optional unwanted MCP server.
 The scripted model sends the patch through the shell tool. Core intercepts

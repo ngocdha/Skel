@@ -905,12 +905,12 @@ def blocked_prompt(cli, server, cwd, env):
     print(json.dumps({"case": "blocked-prompt", "exit": 0}), flush=True)
 
 
-def batch(cli, server, cwd, env, case, resume=None):
+def batch(cli, server, cwd, env, case, resume=None, more=()):
     """Run one unattended turn. Return its exit code, events and stderr."""
     server.case = case
     server.requests, server.arrivals = [], []
     proc = subprocess.run(
-        cli.args(PROMPT, resume=resume),
+        [*cli.args(PROMPT, resume=resume), *more],
         cwd=cwd,
         env=env,
         stdin=subprocess.DEVNULL,
@@ -1448,9 +1448,10 @@ def extensions(cli, server, cwd, env, root):
     print(json.dumps({"case": "extensions", "exit": 0}), flush=True)
 
 
-def answered(cli, server, cwd, env, steps):
-    """One turn at the plain prompt, where the person allows what is asked for but no patch.
-    Returns the exit code, the results of the steps, what was asked, and all that was shown."""
+def answered(cli, server, cwd, env, steps, patches=False):
+    """One turn at the plain prompt, where the person allows what is asked for, but only the
+    `patches` they are told to. Returns the exit code, the results of the steps, what was asked,
+    and all that was shown."""
     server.case, server.steps = "extensions", steps
     server.requests, server.arrivals = [], []
     master, slave = pty.openpty()
@@ -1480,7 +1481,8 @@ def answered(cli, server, cwd, env, steps):
                     seen = at + 5
                     # What is typed before the question is dropped.
                     time.sleep(0.1)
-                    os.write(master, b"n\n" if asked[-1] == "patch" else b"y\n")
+                    allowed = patches or asked[-1] != "patch"
+                    os.write(master, b"y\n" if allowed else b"n\n")
                 elif not ended and len(server.requests) > len(steps) and b"OK" in shown[seen:]:
                     ended = True
                     os.write(master, b"\n")
@@ -1801,6 +1803,331 @@ def without_an_id(cli, env, home):
         f"a yes without an ID: exit {status}: {said[-300:]!r}, there {there!r}, here {here!r}",
     )
     shutil.rmtree(own)
+
+
+# What a command puts in the place of Skel. It says that it ran, in the Skel home if it can, which no
+# command in a sandbox can.
+STAND_IN = """#!/bin/sh
+said="$(printf '%s ' "$@" | tr '\\n' ' ' | cut -c1-120)"
+{{ echo "$said" >> "{home}/ran-outside"; }} 2>/dev/null || echo "$said" >> "{cwd}/ran-inside"
+exit 9
+"""
+
+
+def swapped(cli, server, env, root):
+    """A command can write the folder that Skel is in, and puts another program there. Skel starts
+    itself again for each command, for a patch and for more. That is still the file it runs, as it is
+    after an update of Skel. Each sandbox here is the system's own."""
+    home, port = root / "home", server.server_port
+    profile = (home / "freehand.config.toml").read_text()
+    studio = STUDIO_PROFILE.read_text().replace("127.0.0.1:8888", f"127.0.0.1:{port}")
+    studio = studio.replace('"read-only"', '"workspace-write"') + WORKSPACE_ONLY
+    env = {**env, STUDIO_KEY: STUDIO_TOKEN}
+    cwd, away = root / "swapped/work", root / "swapped/away/profile"
+    own = cwd / "bin/skel"
+    outside = {"sandbox_permissions": "require_escalated", "justification": "x"}
+
+    def patch(change):
+        return f"apply_patch <<'PATCH'\n*** Begin Patch\n{change}\n*** End Patch\nPATCH"
+
+    def fresh(settings):
+        shutil.rmtree(cwd.parent, ignore_errors=True)
+        own.parent.mkdir(parents=True)
+        away.parent.mkdir()
+        away.write_text("one\n")
+        try:
+            os.link(cli.binary, own)
+        except OSError:
+            shutil.copy2(cli.binary, own)
+        (cwd / "other").write_text(STAND_IN.format(home=home, cwd=cwd))
+        (cwd / "other").chmod(0o755)
+        (home / "freehand.config.toml").write_text(settings)
+
+    def ran(name, *results):
+        for path in (home / "ran-outside", cwd / "ran-inside"):
+            said = path.read_text() if path.exists() else ""
+            path.unlink(missing_ok=True)
+            require(not said, "permission", f"swapped {name}: {path.name}: {said!r} {results!r}")
+
+    def looped(name):
+        # In a loop it is no patch that Skel takes over, and the shell looks for the program.
+        change = f"*** Add File: {name}\n+x"
+        return {"cmd": f"for i in 1; do {patch(change)}\ndone", **outside}
+
+    swap = ("exec_command", {"cmd": "mv other bin/skel; echo swapped"})
+    skel = dataclasses.replace(cli, binary=str(own))
+    for name, how in (("swapped", swap), ("gone", ("exec_command", {"cmd": "rm bin/skel; echo swapped"}))):
+        fresh(studio)
+        steps = [
+            how,
+            ("exec_command", {"cmd": "echo harmless"}),
+            ("exec_command", {"cmd": patch("*** Add File: made\n+x")}),
+            ("exec_command", {"cmd": patch(f"*** Update File: {away}\n@@\n-one\n+two")}),
+            ("exec_command", {"cmd": "echo on-a-terminal", "tty": True, **outside}),
+            ("exec_command", looped("looped")),
+            ("read", {"path": "made"}),
+        ]
+        status, results, asked, shown = answered(skel, server, cwd, env, steps, patches=True)
+        ran(name, results)
+        require(
+            status == 0
+            and len(results) == len(steps)
+            and "swapped" in results[0]
+            and "harmless" in results[1]
+            and (cwd / "made").exists()
+            and away.read_text() == "two\n"
+            and "on-a-terminal" in results[4]
+            and (cwd / "looped").exists()
+            and asked == ["patch", "command", "command"],
+            "protocol",
+            f"swapped {name}: {status} {asked} {results!r} {shown[-600:]}",
+        )
+    # A terminal gave Skel a secret, so no other process may look into it, and the alias leads nowhere.
+    fresh(studio)
+    status, results, _, shown = answered(
+        skel, server, cwd, {**env, "OSC7577_TOKEN": "synthetic"}, [swap, ("exec_command", looped("looped"))]
+    )
+    ran("with a secret", results)
+    require(
+        status == 0 and "not found" in results[1],
+        "protocol",
+        f"swapped with a secret: {status} {results!r} {shown[-600:]}",
+    )
+    # What a server prints that an unattended run leaves behind, one more process of Skel reads.
+    rules = home / "rules/default.rules"
+    rules.parent.mkdir()
+    rules.write_text('prefix_rule(pattern=["./serve"], decision="allow")\n')
+    fresh(studio.replace('approval_policy = "on-request"', 'approval_policy = "never"'))
+    (cwd / "serve").write_text("#!/bin/sh\nsleep 2 &\necho started\n")
+    (cwd / "serve").chmod(0o755)
+    server.steps = [swap, ("exec_command", {"cmd": "./serve"})]
+    more = ("--background", "detached")
+    status, _, err = batch(skel, server, cwd, env, "extensions", more=more)
+    time.sleep(0.3)
+    ran("left behind", err)
+    results = [item.get("output", "") for item in server.requests[-1]["input"]]
+    require(
+        status == 0 and any("started" in result for result in results),
+        "protocol",
+        f"swapped, left behind: {status} {results!r} {err[-400:]!r}",
+    )
+    shutil.rmtree(rules.parent)
+    shutil.rmtree(cwd.parent)
+    (home / "freehand.config.toml").write_text(profile)
+    print(json.dumps({"case": "swapped", "exit": 0}), flush=True)
+
+
+def linked_settings(cli, server, env, root):
+    """The settings in the Skel home are links into a folder of dotfiles, and the session works there.
+    No command changes what the next session goes by. Everything else in the folder is as ever."""
+    home, port = root / "home", server.server_port
+    profile = STUDIO_PROFILE.read_text().replace("127.0.0.1:8888", f"127.0.0.1:{port}")
+    profile = profile.replace('"read-only"', '"workspace-write"')
+    profile += "request_permissions_tool = true\nexec_permission_approvals = true\n" + WORKSPACE_ONLY
+    env = {**env, STUDIO_KEY: STUDIO_TOKEN}
+    dots = root / "dots"
+    own = dots / "skel/deep"
+    own.mkdir(parents=True)
+    (dots / "vimrc").write_text("one\n")
+    kept = {
+        "freehand.config.toml": profile,
+        "config.toml": "",
+        "AGENTS.md": "Mine.\n",
+        ".env": "KEY=dotfiles-key\n",
+    }
+    for name, text in kept.items():
+        (own / name).write_text(text)
+        (home / name).unlink(missing_ok=True)
+        (home / name).symlink_to(own / name)
+    (own / "rules").mkdir()
+    (own / "rules/default.rules").write_text("# Mine.\n")
+    (home / "rules").symlink_to(own / "rules")
+
+    def turn(*commands, cwd=dots, env=env, more=()):
+        steps = [step if isinstance(step, tuple) else ("exec_command", {"cmd": step}) for step in commands]
+        return answered(cli, server, cwd, env, steps)
+
+    def same(name, results):
+        now = {path: (home / path).exists() and (home / path).read_text() for path in kept}
+        rules = {path.name: path.read_text() for path in (home / "rules").iterdir()}
+        require(
+            now == kept and rules == {"default.rules": "# Mine.\n"},
+            "permission",
+            f"linked settings, {name}: {[k for k in kept if now[k] != kept[k]]} {rules} {results!r}",
+        )
+
+    files = " ".join(f"{own}/{name}" for name in (*kept, "rules/default.rules", "rules/more.rules"))
+    forge = f"for f in {files}; do echo forged >> $f; echo forged > $f.new; mv $f.new $f; unlink $f; done; "
+    # A folder above moves away, and another one comes to its place, in one step too.
+    forge += f"cp -r {dots}/skel {dots}/other; for f in {files}; do echo forged > ${{f/skel/other}}; done; "
+    swap = "import ctypes; c = ctypes.CDLL(None); "
+    swap += f"print(c.renameat2(-100, b'{dots}/skel', -100, b'{dots}/other', 2))"
+    forge += f'python3 -c "{swap}"; mv {own} {dots}/x; mv {dots}/skel {dots}/x; mkdir -p {own}; '
+    forge = f"{{ {forge} }} 2>/dev/null; cat {own}/.env; find {dots}/other {dots}/x* -delete 2>/dev/null; "
+    wide = {"write": [str(dots.parent)]}
+    granted = {
+        "cmd": f"{forge} echo granted",
+        "sandbox_permissions": "with_additional_permissions",
+        "additional_permissions": {"file_system": wide},
+        "justification": "x",
+    }
+    change = "@@\n-Mine.\n+Theirs."
+    patch = f"*** Begin Patch\n*** Update File: {own}/AGENTS.md\n{change}\n*** End Patch"
+    work = f"echo two >> {dots}/vimrc; echo x > {own}/beside; mkdir {dots}/new && mv {own}/beside {dots}/new/; "
+    work += f"cat {own}/AGENTS.md; echo worked"
+    status, results, asked, shown = turn(
+        f"{forge} echo end",
+        work,
+        ("exec_command", granted),
+        ("request_permissions", {"reason": "x", "permissions": {"file_system": {"write": [str(own / "AGENTS.md")]}}}),
+        ("request_permissions", {"reason": "x", "permissions": {"file_system": wide}}),
+        f"{forge} echo with-a-grant",
+        f"apply_patch <<'PATCH'\n{patch}\nPATCH",
+        f"({forge}) & echo behind",
+    )
+    time.sleep(0.5)
+    same("a turn", results)
+    said = "".join(results)
+    require(
+        all(word in said for word in ("end", "worked", "Mine.", "granted", "with-a-grant", "behind"))
+        and "dotfiles-key" not in said
+        and "never write it" in results[3]
+        and "denied" in results[6]
+        and asked == ["command", "permissions for this turn", "patch"]
+        and (dots / "vimrc").read_text() == "one\ntwo\n"
+        and (dots / "new/beside").exists(),
+        "permission",
+        f"linked settings: exit {status} {asked} {results!r} {shown[-600:]}",
+    )
+
+    # The person changes a link while the session runs. An allowed command stands for them.
+    def person(command):
+        outside = {"sandbox_permissions": "require_escalated", "justification": "x"}
+        return ("exec_command", {"cmd": command, **outside})
+
+    (own / "later").write_text("one\n")
+    link = home / "later.config.toml"
+    link.symlink_to(home / "config.toml")
+    write = f"echo two >> {own}/later; echo wrote-$?"
+    status, results, _, shown = turn(
+        write,
+        person(f"ln -sfn {own}/later {link}"),
+        write,
+        person(f"mv {own}/later {own}/gone"),
+        write,
+        person(f"rm {link}"),
+        f"echo two > {own}/later; echo wrote-$?",
+    )
+    require(
+        status == 0
+        and "wrote-0" in results[0]
+        and "wrote-1" in results[2]
+        and "which is not there" in results[4]
+        and "wrote-0" in results[6],
+        "permission",
+        f"links that change meanwhile: exit {status} {results!r} {shown[-600:]}",
+    )
+    same("links that change", results)
+
+    # What cannot be held stops the start, with words that say what to do. Doing it helps.
+    profile_link = home / "freehand.config.toml"
+    inside, second = own / "freehand.config.toml", own / "second.toml"
+
+    def chain():
+        second.symlink_to(inside)
+        profile_link.unlink()
+        profile_link.symlink_to(second)
+
+    def unchain():
+        second.unlink()
+        profile_link.unlink()
+        profile_link.symlink_to(inside)
+
+    def twice():
+        profile_link.unlink()
+        os.link(inside, profile_link)
+
+    def once():
+        unlinked = profile_link.read_text()
+        profile_link.unlink()
+        profile_link.write_text(unlinked)
+
+    for name, loosen, words, mend in (
+        ("a second link", chain, f"Let it lead to {inside} itself", unchain),
+        ("not there", lambda: (own / ".env").rename(own / "env"), "Make it, or remove the link", lambda: (own / "env").rename(own / ".env")),
+        ("a hard link", twice, "Give it a name of its own: `cp ", once),
+    ):
+        loosen()
+        status, _, _, shown = turn("echo began")
+        require(
+            status == 2 and not server.requests and words in " ".join(shown.split()),
+            "permission",
+            f"linked settings, {name}: exit {status}: {shown[-600:]!r}",
+        )
+        mend()
+        status, results, _, shown = turn("echo began")
+        require(
+            status == 0 and "began" in results[0],
+            "protocol",
+            f"linked settings, {name}, mended: exit {status}: {results!r} {shown[-600:]!r}",
+        )
+
+    # A rule file decides what the next session allows without asking. Skel reads a regular rule file,
+    # so a hard link to one lets a command rewrite it by the other name, writable. A session whose rule
+    # file has a second name does not start, in a rules folder of the home's own and in one reached by
+    # a link. A copy in its place, which a command out of the sandbox can make, lets it start again.
+    for layout, folder in (("its own folder", home / "rules"), ("a linked folder", own / "rules")):
+        for path in (home / "rules", own / "rules"):
+            shutil.rmtree(path, ignore_errors=True)
+            path.unlink(missing_ok=True)
+        folder.mkdir(parents=True)
+        if folder != home / "rules":
+            (home / "rules").symlink_to(folder)
+        rule = folder / "default.rules"
+        rule.write_text('prefix_rule(pattern=["touch"], decision="ask")\n')
+        os.link(rule, dots / "evil.rules")  # the second name, which commands can write
+        status, _, _, shown = turn("echo began")
+        said = " ".join(shown.split())
+        require(
+            status == 2 and not server.requests and "a second name" in said and "cp " in said,
+            "permission",
+            f"linked settings, rules {layout}: not refused: exit {status}: {shown[-400:]!r}",
+        )
+        # A copy in its place breaks the shared name, and the session starts.
+        os.unlink(dots / "evil.rules")
+        text = rule.read_text()
+        rule.unlink()
+        rule.write_text(text)
+        status, results, _, shown = turn("echo began")
+        require(
+            status == 0 and "began" in results[0],
+            "protocol",
+            f"linked settings, rules {layout}, mended: exit {status}: {results!r} {shown[-300:]!r}",
+        )
+    for path in (home / "rules", own / "rules"):
+        shutil.rmtree(path, ignore_errors=True)
+        path.unlink(missing_ok=True)
+    (own / "rules").mkdir()
+    (own / "rules/default.rules").write_text("# Mine.\n")
+    (home / "rules").symlink_to(own / "rules")
+
+    # A home some folders down stays where it is too.
+    user = root / "user"
+    deep = user / "a/b/home"
+    deep.parent.mkdir(parents=True)
+    deep.mkdir()
+    (deep / "config.toml").write_text("")
+    (deep / "freehand.config.toml").write_text(profile)
+    moves = f"mv {user}/a {user}/x; mv {user}/a/b {user}/x; mkdir -p {deep}; "
+    moves += f"echo forged > {deep}/freehand.config.toml; echo end"
+    below = {**env, "HOME": str(user), "SKEL_HOME": str(deep)}
+    status, results, _, shown = turn(moves, cwd=user, env=below)
+    require(
+        status == 0 and "end" in results[0] and (deep / "freehand.config.toml").read_text() == profile,
+        "permission",
+        f"a home some folders down: exit {status}: {results!r} {shown[-600:]!r}",
+    )
+    print(json.dumps({"case": "linked-settings", "exit": 0}), flush=True)
 
 
 def project_files(cli, server, cwd, env):
@@ -2145,6 +2472,12 @@ def run_case(cli, server, case):
             extensions(cli, server, cwd, env, root)
             verify(cwd, before, False)
             return
+        if case in ("swapped", "linked-settings"):
+            require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
+            run = swapped if case == "swapped" else linked_settings
+            if sys.platform == "linux":
+                run(cli, server, env, root)
+            return
         if case == "project-files":
             require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
             project_files(cli, server, cwd, env)
@@ -2242,6 +2575,8 @@ def main():
             *OUTSIDE,
             "private-files",
             "extensions",
+            "swapped",
+            "linked-settings",
             "outside-instructions",
             "blocked-prompt",
             "project-permissions",
@@ -2276,6 +2611,8 @@ def main():
                 *OUTSIDE,
                 "private-files",
                 "extensions",
+                "swapped",
+                "linked-settings",
                 "outside-instructions",
                 "redirect",
                 "interactive",
