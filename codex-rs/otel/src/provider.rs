@@ -29,6 +29,7 @@ use opentelemetry_otlp::LogExporter;
 use opentelemetry_otlp::OTEL_EXPORTER_OTLP_LOGS_TIMEOUT;
 use opentelemetry_otlp::OTEL_EXPORTER_OTLP_TRACES_TIMEOUT;
 use opentelemetry_otlp::Protocol;
+use opentelemetry_otlp::RetryPolicy;
 use opentelemetry_otlp::SpanExporter;
 use opentelemetry_otlp::WithExportConfig;
 use opentelemetry_otlp::WithHttpConfig;
@@ -566,6 +567,7 @@ fn build_logger(
                 .with_endpoint(endpoint)
                 .with_metadata(MetadataMap::from_headers(header_map))
                 .with_tls_config(tls_config)
+                .with_retry_policy(RetryPolicy::disabled())
                 .build()?;
 
             builder = builder.with_batch_exporter(PolicyExporter {
@@ -649,6 +651,7 @@ fn build_tracer_provider<E: ExporterScope>(
                     .with_endpoint(endpoint)
                     .with_metadata(MetadataMap::from_headers(header_map))
                     .with_tls_config(tls_config)
+                    .with_retry_policy(RetryPolicy::disabled())
                     .build()?,
                 unsupported_sdk_policy: Some(factory.network_policy().clone()),
             }
@@ -689,6 +692,11 @@ fn build_tracer_provider<E: ExporterScope>(
                     transport,
                 )?
             } else {
+                let exporter_builder = crate::otlp::with_blocking_http_client(
+                    exporter_builder,
+                    &Default::default(),
+                    OTEL_EXPORTER_OTLP_TRACES_TIMEOUT,
+                )?;
                 (exporter_builder, Some(factory.network_policy().clone()))
             };
             let exporter = PolicyExporter {

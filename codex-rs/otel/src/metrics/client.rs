@@ -33,6 +33,7 @@ use opentelemetry_otlp::OTEL_EXPORTER_OTLP_METRICS_COMPRESSION;
 use opentelemetry_otlp::OTEL_EXPORTER_OTLP_METRICS_HEADERS;
 use opentelemetry_otlp::OTEL_EXPORTER_OTLP_METRICS_TIMEOUT;
 use opentelemetry_otlp::Protocol;
+use opentelemetry_otlp::RetryPolicy;
 use opentelemetry_otlp::WithExportConfig;
 use opentelemetry_otlp::WithHttpConfig;
 use opentelemetry_otlp::WithTonicConfig;
@@ -750,6 +751,7 @@ fn build_otlp_metric_exporter<E: ExporterScope>(
                 .with_temporality(temporality)
                 .with_metadata(MetadataMap::from_headers(header_map))
                 .with_tls_config(tls_config)
+                .with_retry_policy(RetryPolicy::disabled())
                 .build()
                 .map(|exporter| PolicyExporter {
                     exporter,
@@ -796,6 +798,14 @@ fn build_otlp_metric_exporter<E: ExporterScope>(
                     message: err.to_string(),
                 })?
             } else {
+                let exporter_builder = crate::otlp::with_blocking_http_client(
+                    exporter_builder,
+                    &Default::default(),
+                    OTEL_EXPORTER_OTLP_METRICS_TIMEOUT,
+                )
+                .map_err(|err| MetricsError::InvalidConfig {
+                    message: err.to_string(),
+                })?;
                 (exporter_builder, Some(factory.network_policy().clone()))
             };
 
