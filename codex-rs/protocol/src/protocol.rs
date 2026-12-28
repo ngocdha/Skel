@@ -2473,18 +2473,14 @@ impl TokenUsageInfo {
         info
     }
 
+    /// Marks the context as full after the server refused a request as too long. What the session
+    /// used so far stays: a refused request adds nothing to it, and ceilings count from it.
     pub fn fill_to_context_window(&mut self, context_window: i64) {
-        let previous_total = self.total_token_usage.total_tokens;
-        let delta = (context_window - previous_total).max(0);
-
         self.model_context_window = Some(context_window);
-        self.total_token_usage = TokenUsage {
-            total_tokens: context_window,
-            ..TokenUsage::default()
-        };
-        self.last_usage_includes_reasoning = None;
+        // A full window leaves out nothing, earlier reasoning included.
+        self.last_usage_includes_reasoning = Some(true);
         self.last_token_usage = TokenUsage {
-            total_tokens: delta,
+            total_tokens: context_window,
             ..TokenUsage::default()
         };
     }
