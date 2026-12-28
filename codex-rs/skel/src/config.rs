@@ -243,9 +243,6 @@ fn linked(homes: &[PathBuf]) -> Vec<PathBuf> {
             || name.ends_with(".config.toml")
             || is_private_too(name)
     };
-    // The extensions and their approvals check their own files, by `O_NOFOLLOW` and the link count. A
-    // link among them is skipped there, not a reason to refuse the start, so this leaves them to it.
-    let own_check = ["extensions", crate::extensions::APPROVALS];
     let mut found = vec![];
     for home in real {
         // The home itself. A file counts under any name, as a profile can name one. An unknown folder
@@ -254,19 +251,13 @@ fn linked(homes: &[PathBuf]) -> Vec<PathBuf> {
             let name = own.file_name().unwrap_or_default().to_string_lossy();
             own.is_file() || known(&name)
         }));
-        // One level down, where Skel reads a rule file or an instruction a profile named, and a second
-        // name a command can write would let it change one. A settings folder that is itself a link is
-        // followed; a folder of the person's own is left alone only when it is a link out.
-        for entry in std::fs::read_dir(&home).into_iter().flatten().flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if FILLED.iter().any(|f| *f == name) || own_check.iter().any(|o| *o == name) {
-                continue;
-            }
-            let real_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            let settings_link = SETTINGS.iter().any(|s| *s == name) && entry.path().is_dir();
-            if real_dir || settings_link {
-                found.extend(elsewhere(&entry.path()));
+        // The `rules`, the one folder Skel reads files from, even when it is itself a link. A rule file
+        // with a second name a command can write would let it change what the next session allows. The
+        // extensions and their skills are left to their own link check, which skips a link, and a folder
+        // of the person's own is not read here.
+        for folder in SETTINGS.iter().map(|folder| home.join(folder)) {
+            if folder.is_dir() {
+                found.extend(elsewhere(&folder));
             }
         }
     }
@@ -3252,16 +3243,21 @@ base_url = "http://127.0.0.1:9999/v1"
             let _ = std::fs::remove_file(home.join(name));
             symlink(to, home.join(name))
         };
-        // Whatever is a file, and the folders that Skel reads, once for all names of the home.
-        std::fs::create_dir(home.join("mine"))?;
+        // Whatever is a file, by any name, and the one folder of rules that Skel reads.
         link(dots.join("p.toml"), "other.config.toml")?;
-        link(dots.join("p.toml"), "mine/prompt.md")?;
         link(dots.join("rules"), "rules")?;
         link(dots.join("p.toml"), "rules/more.rules")?;
         link(dots.join("sub"), "sessions")?;
         // A folder of the person's own can be the one they work in, and what is not there is theirs too.
+        // A skill a command could change is left to the extensions' own link check, not read here.
         link(dots.clone(), "projects")?;
         link(dots.join("gone"), "notes")?;
+        std::fs::create_dir_all(home.join("extensions/skill/mine"))?;
+        std::fs::write(dots.join("skillfile"), "")?;
+        std::fs::hard_link(
+            dots.join("skillfile"),
+            home.join("extensions/skill/mine/SKILL.md"),
+        )?;
         for folder in ["tmp/x", "extensions/skill"] {
             std::fs::create_dir_all(home.join(folder))?;
             link(dots.join("sub"), &format!("{folder}/link"))?;
@@ -3272,13 +3268,7 @@ base_url = "http://127.0.0.1:9999/v1"
         }
         let mut found = super::linked(&homes);
         found.sort();
-        let named = [
-            "mine/prompt.md",
-            "other.config.toml",
-            "rules",
-            "rules/more.rules",
-            "sessions",
-        ];
+        let named = ["other.config.toml", "rules", "rules/more.rules", "sessions"];
         assert_eq!(found, named.map(|name| home.join(name).to_path_buf()));
 
         // They are held at each launch. The record, by which a session is resumed, says nothing of them.
