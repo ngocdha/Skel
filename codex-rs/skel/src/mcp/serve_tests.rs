@@ -1,1 +1,178 @@
+use std::os::unix::fs::PermissionsExt as _;
 
+use codex_protocol::permissions::FileSystemAccessMode;
+use codex_protocol::permissions::FileSystemSandboxEntry;
+
+use super::*;
+
+/// A project where commands write, a folder where they do not, and the approved copy.
+struct Disk {
+    _root: tempfile::TempDir,
+    project: PathBuf,
+    own: PathBuf,
+    folder: PathBuf,
+}
+
+impl Disk {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let at = root.path().canonicalize().unwrap();
+        let [project, own, folder] = ["project", "own", "home/copy"].map(|name| at.join(name));
+        for made in [&project, &own, &folder] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        let disk = Self {
+            _root: root,
+            project,
+            own,
+            folder,
+        };
+        disk.program(&disk.folder.join("server"), "#!/bin/sh\n");
+        disk
+    }
+
+    fn program(&self, path: &Path, text: &str) {
+        std::fs::write(path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn place(&self) -> Place<'_> {
+        let write = AbsolutePathBuf::from_absolute_path(&self.project).unwrap();
+        let rules = vec![FileSystemSandboxEntry::new(
+            write.into(),
+            FileSystemAccessMode::Write,
+        )];
+        Place {
+            folder: &self.folder,
+            commands: FileSystemSandboxPolicy::restricted(rules),
+            cwd: &self.project,
+        }
+    }
+
+    /// Why a server with these words does not start, if so.
+    fn refused(&self, words: &str) -> Option<String> {
+        let words: Vec<_> = words.split(' ').map(OsString::from).collect();
+        let place = self.place();
+        let search = [self.project.join("bin"), self.own.clone(), "bin".into()];
+        let search = place.search(&std::env::join_paths(search).unwrap());
+        let checked = place.check(&words, &search, MOST_SCRIPTS);
+        checked.err().map(|err| err.to_string())
+    }
+}
+
+#[test]
+fn no_word_may_lead_to_where_a_command_writes() {
+    let disk = Disk::new();
+    let (project, own) = (disk.project.display(), disk.own.display());
+    disk.program(&disk.project.join("tool"), "");
+    disk.program(&disk.own.join("tool"), "");
+    std::os::unix::fs::symlink(disk.project.join("tool"), disk.own.join("link")).unwrap();
+    for fine in [
+        "./server".to_string(),
+        "./server --stdio --port=80 a:b".into(),
+        format!("{own}/tool ./server {own}/gone --config={own}/a.json"),
+        format!("./server https://a.example{project}/x"),
+    ] {
+        assert_eq!(disk.refused(&fine), None, "{fine}");
+    }
+    for word in [
+        format!("{project}/tool"),
+        format!("./server {project}/tool"),
+        // It is not there yet, and a command could make it.
+        format!("./server {project}/new"),
+        format!("./server {project}"),
+        format!("./server {own}/link"),
+        format!("./server {own}/../project/tool"),
+        "./server ../../project/tool".into(),
+        format!("./server --config={project}/a.json"),
+        format!("./server -I{project}/lib"),
+        format!("./server {own}:{project}"),
+    ] {
+        let why = disk.refused(&word).unwrap_or_default();
+        assert!(
+            why.contains(" leads to ") && why.contains("where commands of this session can write"),
+            "{word}: {why}"
+        );
+    }
+    let gone = disk.refused("./gone").unwrap();
+    assert!(gone.starts_with("there is no program "), "{gone}");
+}
+
+#[test]
+fn what_a_script_and_env_name_is_looked_at_too() {
+    let disk = Disk::new();
+    let (project, own) = (disk.project.display(), disk.own.display());
+    let script = |line: &str| disk.program(&disk.folder.join("script"), &format!("{line}\nx\n"));
+    std::fs::create_dir(disk.project.join("bin")).unwrap();
+    disk.program(&disk.project.join("bin/theirs"), "");
+    disk.program(&disk.project.join("bin/both"), "");
+    disk.program(&disk.own.join("both"), "");
+    disk.program(&disk.own.join("mine"), "");
+    std::os::unix::fs::symlink(disk.project.join("bin/theirs"), disk.own.join("link")).unwrap();
+    for (line, why) in [
+        ("#!/bin/sh".to_string(), None),
+        ("echo #!/nowhere".into(), None),
+        (format!("#! {own}/mine -u"), None),
+        ("#!/usr/bin/env mine".into(), None),
+        ("#!/usr/bin/env -S mine -u".into(), None),
+        // It is taken from the folder that commands cannot write.
+        ("#!/usr/bin/env both".into(), None),
+        (format!("#!{project}/bin/theirs"), Some("leads to")),
+        ("#!/usr/bin/env link".into(), Some("leads to")),
+        ("#!/usr/bin/env theirs".into(), Some("there is no theirs")),
+        (
+            format!("#!/usr/bin/env {project}/bin/theirs"),
+            Some("leads to"),
+        ),
+        ("#!./script".into(), Some("a script of a script")),
+    ] {
+        script(&line);
+        let refused = disk.refused("./script");
+        let fits = match (&refused, why) {
+            (None, None) => true,
+            (Some(refused), Some(why)) => refused.contains(why),
+            _ => false,
+        };
+        assert!(fits, "{line}: {refused:?}");
+        if line.starts_with("#!/usr/bin/env ") {
+            let refused = disk.refused(line.trim_start_matches("#!"));
+            assert_eq!(refused.is_some(), why.is_some(), "{line}: {refused:?}");
+        }
+    }
+}
+
+#[test]
+fn a_server_gets_no_path_where_a_command_could_put_a_program() {
+    let disk = Disk::new();
+    let link = disk.own.join("link");
+    std::os::unix::fs::symlink(&disk.project, &link).unwrap();
+    let given = [
+        disk.project.join("bin"),
+        "".into(),
+        ".".into(),
+        "bin".into(),
+        link,
+        disk.own.clone(),
+        "/usr/bin".into(),
+    ];
+    let given = std::env::join_paths(given).unwrap();
+    let kept = std::env::join_paths([disk.own.clone(), "/usr/bin".into()]).unwrap();
+    assert_eq!(disk.place().search(&given), kept);
+
+    // Commands with the whole disk can write an approval too: nothing is left to keep from them.
+    let whole = Place {
+        commands: PermissionProfile::Disabled.file_system_sandbox_policy(),
+        ..disk.place()
+    };
+    assert_eq!(whole.changed(&disk.project), None);
+}
+
+#[test]
+fn another_version_of_skel_or_a_person_starts_nothing_here() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = Arg0DispatchPaths::default();
+    for launch in ["", "{}", r#"{"name":"a"}"#] {
+        let refused = run(home.path(), launch, &paths).unwrap_err();
+        assert_eq!(refused.to_string(), "only Skel itself starts this");
+    }
+}

@@ -608,6 +608,35 @@ mod tests {
     }
 
     #[test]
+    fn a_call_of_a_server_shows_all_that_is_sent_and_where_it_runs() {
+        let ask = |facts: Vec<(String, String)>| Ask {
+            id: 1,
+            title: "Use find of the MCP server docs?".into(),
+            subject: Subject::Call("{\n  \"a\": \"b\u{202e}\\nc\"\n}".into()),
+            facts,
+            lasting: Some("any call of find of docs".into()),
+        };
+        let plain = ask(vec![]);
+        let rows: Vec<_> = body(&plain, Path::new("/w"), 80)
+            .iter()
+            .map(Line::plain)
+            .collect();
+        assert_eq!(rows, ["  {", "    \"a\": \"b\\u{202e}\\nc\"", "  }"]);
+        assert!(!risky(&plain));
+        let runs = ("runs".to_string(), "outside the sandbox".to_string());
+        assert!(risky(&ask(vec![runs])));
+        let offered: Vec<_> = choices(&plain, 0, 80)
+            .iter()
+            .map(|(_, row)| row.plain())
+            .collect();
+        assert_eq!(offered[0], "› 1 Yes, this once");
+        assert_eq!(
+            offered[3],
+            "  4 Yes, for any call of find of docs until the session ends"
+        );
+    }
+
+    #[test]
     fn no_part_of_a_command_is_faint() {
         // The second row is inside a string: it is no comment, and what follows it runs.
         let ask = Ask {

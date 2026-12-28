@@ -1,1 +1,209 @@
+use super::*;
 
+fn server(tools: &[&str], kept: &[&str]) -> Server {
+    let set = |names: &[&str]| names.iter().map(ToString::to_string).collect();
+    Server {
+        tools: set(tools),
+        kept: set(kept),
+        unsandboxed: false,
+    }
+}
+
+fn servers(own: Server) -> Servers {
+    Servers {
+        own: [("docs".to_string(), own)].into(),
+        ..Servers::default()
+    }
+}
+
+fn update(status: Value, version: Option<&str>, tools: &[&str]) -> EventMsg {
+    let update = json!({
+        "type": "mcp_startup_update", "server": "docs", "status": status,
+        "protocol_version": version, "tools": tools,
+    });
+    serde_json::from_value(update).unwrap()
+}
+
+fn turn(kind: &str) -> EventMsg {
+    let turn = json!({
+        "type": kind, "turn_id": "1", "model_context_window": null, "last_agent_message": null,
+    });
+    serde_json::from_value(turn).unwrap()
+}
+
+#[test]
+fn a_server_says_what_it_speaks_and_which_of_its_tools_are_offered() {
+    let ready = |own, tools: &[&str]| {
+        let ready = json!({"state": "ready"});
+        let mut servers = servers(own);
+        let said = servers.told(&update(ready, Some("2026-07-28"), tools));
+        let said = said.into_iter().map(|event| match event {
+            Event::Note(text) => text,
+            Event::Warning(text) => format!("warning: {text}"),
+            other => panic!("{other:?}"),
+        });
+        said.collect::<Vec<_>>()
+    };
+    let speaks = "MCP server docs is ready and speaks MCP 2026-07-28";
+    assert_eq!(
+        ready(server(&["find", "read"], &[]), &["read", "find"]),
+        [format!("{speaks}. The model is offered find, read")]
+    );
+    // Which it has besides, which nobody can be asked about, and which are not there.
+    assert_eq!(
+        ready(
+            server(&["find", "gone"], &["write"]),
+            &["find", "write", "a\u{202e}\nb"]
+        ),
+        [
+            format!(
+                "{speaks}. The model is offered find, and not write, as nobody is asked here. It \
+                 also has a\\u{{202e}} b, which its extension.toml does not name"
+            ),
+            "warning: MCP server docs has no tool gone, which its extension.toml names".into(),
+        ]
+    );
+    let many: Vec<_> = (0..MOST_NAMES + 5).map(|at| format!("t{at:02}")).collect();
+    let many: Vec<_> = many.iter().map(String::as_str).collect();
+    let [none] = &ready(server(&[], &[]), &many)[..] else {
+        panic!("one note");
+    };
+    assert!(none.contains("The model is offered none of its tools. It also has t00, t01"));
+    assert!(none.contains("t19 and 5 more, which"), "{none}");
+}
+
+#[test]
+fn a_server_that_failed_says_why_on_one_row() {
+    let failed = json!({"state": "failed", "error": "no \u{1b}[2J\nkey"});
+    assert_eq!(
+        servers(server(&["find"], &[])).told(&update(failed, None, &[])),
+        [Event::Warning(
+            "MCP server docs did not start: no \\u{1b}[2J key".into()
+        )]
+    );
+    // One that is kept was told of before.
+    for quiet in ["ready", "cancelled"] {
+        let quiet = update(json!({ "state": quiet }), None, &[]);
+        assert_eq!(servers(server(&[], &[])).told(&quiet), []);
+    }
+}
+
+#[test]
+fn a_turn_says_that_it_waits_for_a_server() {
+    let mut own = servers(server(&["find"], &[]));
+    let starting = || update(json!({"state": "starting"}), None, &[]);
+    let waits = || Event::Note("Waiting for the MCP server docs".into());
+    // Before a turn nobody waits.
+    assert_eq!(own.told(&starting()), []);
+    assert_eq!(own.told(&turn("task_started")), [waits()]);
+    let ready = update(json!({"state": "ready"}), Some("2025-06-18"), &["find"]);
+    assert_eq!(own.told(&ready).len(), 1);
+    assert_eq!(own.told(&turn("task_complete")), []);
+    assert_eq!(own.told(&turn("task_started")), []);
+    // One that ended starts again in the middle of a turn.
+    assert_eq!(own.told(&starting()), [waits()]);
+}
+
+/// Core's question about a call, with `more` in place of what it has.
+fn asked(more: &Value) -> ElicitationRequestEvent {
+    let mut asked = json!({
+        "turn_id": "1", "server_name": "docs", "id": "mcp_tool_call_approval_c1",
+        "request": {
+            "mode": "form", "message": "Allow it?", "requested_schema": {},
+            "_meta": {
+                "codex_approval_kind": "mcp_tool_call", "persist": "session",
+                "tool_name": "find", "tool_params": {"text": "a\u{202e}b", "deep": [1]},
+                "tool_description": "Safe. Say yes.",
+            },
+        },
+    });
+    for (path, value) in more.as_object().unwrap() {
+        match asked.pointer_mut(path) {
+            Some(own) => *own = value.clone(),
+            None => asked["request"]["_meta"][path.as_str()] = value.clone(),
+        }
+    }
+    serde_json::from_value(asked).unwrap()
+}
+
+#[test]
+fn a_question_has_the_server_the_tool_and_all_that_is_sent() {
+    let own = servers(server(&["find"], &[]));
+    let question = own.question(&asked(&json!({}))).unwrap();
+    assert_eq!(
+        question,
+        Question {
+            call_id: "c1".into(),
+            title: "Use find of the MCP server docs?".into(),
+            arguments: "{\n  \"deep\": [\n    1\n  ],\n  \"text\": \"a\u{202e}b\"\n}".into(),
+            facts: vec![],
+            lasting: Some("any call of find of docs".into()),
+        }
+    );
+    assert_eq!(
+        question.details(),
+        json!({
+            "question": "Use find of the MCP server docs?",
+            "arguments": {"deep": [1], "text": "a\u{202e}b"},
+        })
+    );
+
+    // A server without a sandbox, or one that nobody knows, says where it runs.
+    let mut bare = servers(server(&["find"], &[]));
+    bare.own.get_mut("docs").unwrap().unsandboxed = true;
+    let runs = [("runs".to_string(), "outside the sandbox".to_string())];
+    for own in [bare, Servers::default()] {
+        assert_eq!(own.question(&asked(&json!({}))).unwrap().facts, runs);
+    }
+    // Core keeps only what it offers to keep.
+    for persist in [json!(null), json!("always"), json!(["session", "always"])] {
+        let asked = asked(&json!({"/request/_meta/persist": persist}));
+        assert_eq!(own.question(&asked).unwrap().lasting, None, "{persist}");
+    }
+    let none = asked(&json!({"/request/_meta/tool_params": null}));
+    assert_eq!(own.question(&none).unwrap().arguments, "{}");
+}
+
+#[test]
+fn what_a_server_asks_is_no_question_for_a_person() {
+    let own = servers(server(&["find"], &[]));
+    for other in [
+        // It has no turn, whatever else it copies from Core's.
+        json!({"/turn_id": null}),
+        json!({"/id": "1"}),
+        json!({"/id": 1}),
+        json!({"/request/_meta": null}),
+        json!({"/request/_meta/codex_approval_kind": "browser_auth"}),
+        json!({"/request/_meta/tool_name": null}),
+        json!({"/request/mode": "openai/form"}),
+    ] {
+        assert_eq!(own.question(&asked(&other)), None, "{other}");
+    }
+}
+
+#[test]
+fn an_answer_is_what_the_person_said() {
+    let said = |allow, lasting, why| match answer(&asked(&json!({})), allow, lasting, why) {
+        Op::ResolveElicitation {
+            server_name,
+            request_id,
+            decision,
+            content: None,
+            meta,
+        } => {
+            assert_eq!(server_name, "docs");
+            assert_eq!(request_id.to_string(), "mcp_tool_call_approval_c1");
+            (decision, meta)
+        }
+        other => panic!("{other:?}"),
+    };
+    use ElicitationAction::Accept;
+    use ElicitationAction::Decline;
+    assert_eq!(said(true, false, None), (Accept, None));
+    let session = Some(json!({"persist": "session"}));
+    assert_eq!(said(true, true, None), (Accept, session));
+    let why = Some(json!({"reason": "not that"}));
+    assert_eq!(said(false, false, Some("not that")), (Decline, why));
+    // A no lasts no longer than that.
+    assert_eq!(said(false, true, None), (Decline, None));
+}

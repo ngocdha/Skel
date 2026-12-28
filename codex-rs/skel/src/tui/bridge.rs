@@ -1599,21 +1599,140 @@ mod tests {
         assert_eq!(errors.count(), 2);
     }
 
-    #[test]
-    fn the_session_shows_which_protocol_a_server_speaks() {
-        let mut bridge = Bridge::default();
-        for (status, version) in [
-            (json!({"state": "starting"}), None),
-            (json!({"state": "ready"}), Some("2026-07-28")),
-        ] {
-            let update = json!({
-                "type": "mcp_startup_update", "server": "docs", "status": status,
-                "protocol_version": version,
-            });
-            bridge.event(event("1", update)).unwrap();
+    /// What Core says as the model calls the tool `find` of the server `docs`, up to its question.
+    fn calls_a_tool(bridge: &mut Bridge, call_id: &str) -> Ask {
+        let called = json!({"type": "raw_response_item", "item": {
+            "type": "function_call", "name": "mcp__docs__find", "arguments": "{\"a\":1}",
+            "call_id": call_id,
+        }});
+        let begins = json!({
+            "type": "mcp_tool_call_begin", "call_id": call_id,
+            "invocation": {"server": "docs", "tool": "find", "arguments": {"a": 1}},
+        });
+        let asks = json!({
+            "type": "elicitation_request", "turn_id": "1", "server_name": "docs",
+            "id": format!("mcp_tool_call_approval_{call_id}"),
+            "request": {"mode": "form", "message": "", "requested_schema": {}, "_meta": {
+                "codex_approval_kind": "mcp_tool_call", "persist": "session",
+                "tool_name": "find", "tool_params": {"a": 1},
+            }},
+        });
+        for msg in [called, begins, asks] {
+            bridge.event(event("1", msg)).unwrap();
         }
-        let ready = "MCP server docs is ready. It speaks MCP 2026-07-28";
-        assert_eq!(shown(&mut bridge), [Event::Note(ready.into())]);
+        let [Event::Started { tool, .. }, Event::Ask(ask)] = &shown(bridge)[..] else {
+            panic!("a call and its question");
+        };
+        let (name, detail) = ("docs/find".into(), "{\"a\":1}".into());
+        assert_eq!(*tool, Tool::Other { name, detail });
+        ask.clone()
+    }
+
+    fn returns(call_id: &str, output: &str) -> CoreEvent {
+        let output = json!({"type": "raw_response_item", "item": {
+            "type": "function_call_output", "call_id": call_id, "output": output,
+        }});
+        event("1", output)
+    }
+
+    #[test]
+    fn a_tool_of_a_server_is_asked_about_and_shown_like_any_call() {
+        let mut bridge = Bridge::default();
+        bridge
+            .event(event(
+                "1",
+                json!({"type": "task_started", "turn_id": "1", "model_context_window": null}),
+            ))
+            .unwrap();
+        shown(&mut bridge);
+        let ends = |call_id: &str, result: serde_json::Value| {
+            event(
+                "1",
+                json!({
+                    "type": "mcp_tool_call_end", "call_id": call_id, "result": result,
+                    "invocation": {"server": "docs", "tool": "find", "arguments": {"a": 1}},
+                    "duration": {"secs": 0, "nanos": 1},
+                }),
+            )
+        };
+        let answered = |bridge: &mut Bridge, id, allow, lasting, why: Option<&str>| {
+            let why = why.map(Into::into);
+            bridge.request(Request::Answer {
+                id,
+                allow,
+                lasting,
+                why,
+            });
+            match bridge.steps.pop_front() {
+                Some(Step::Call {
+                    allow,
+                    lasting,
+                    why,
+                    ..
+                }) => (allow, lasting, why),
+                other => panic!("{other:?}"),
+            }
+        };
+        let finish = |bridge: &mut Bridge| match &shown(bridge)[..] {
+            [Event::Finished { finish, .. }] => finish.clone(),
+            other => panic!("{other:?}"),
+        };
+
+        let ask = calls_a_tool(&mut bridge, "c1");
+        assert_eq!(ask.subject, Subject::Call("{\n  \"a\": 1\n}".into()));
+        assert_eq!(
+            answered(&mut bridge, ask.id, true, true, None),
+            (true, true, None)
+        );
+        let text = |text: &str| json!([{"type": "text", "text": text}]);
+        bridge
+            .event(ends("c1", json!({"Ok": {"content": text("found")}})))
+            .unwrap();
+        assert_eq!(finish(&mut bridge), Finish::Done("found".into()));
+        // The result that the model gets says nothing new.
+        bridge.event(returns("c1", "found")).unwrap();
+        assert_eq!(shown(&mut bridge), []);
+
+        let ask = calls_a_tool(&mut bridge, "c2");
+        assert_eq!(
+            answered(&mut bridge, ask.id, true, false, None),
+            (true, false, None)
+        );
+        let failed = json!({"Ok": {"content": text("no page"), "isError": true}});
+        bridge.event(ends("c2", failed)).unwrap();
+        assert_eq!(finish(&mut bridge), Finish::Failed("no page".into()));
+
+        let ask = calls_a_tool(&mut bridge, "c3");
+        let why = "skel: denied. The user said: not now".to_string();
+        assert_eq!(
+            answered(&mut bridge, ask.id, false, false, Some("not now")),
+            (false, false, Some(why.clone()))
+        );
+        bridge.event(ends("c3", json!({"Err": why}))).unwrap();
+        assert_eq!(finish(&mut bridge), Finish::Declined(None));
+
+        // Core lets go of a call when the turn is stopped, and tells only the model.
+        let ask = calls_a_tool(&mut bridge, "c4");
+        answered(&mut bridge, ask.id, true, false, None);
+        bridge
+            .event(returns("c4", "aborted by user after 1.0s"))
+            .unwrap();
+        assert_eq!(finish(&mut bridge), Finish::Stopped(String::new()));
+    }
+
+    #[test]
+    fn what_a_server_asks_by_itself_is_refused_and_nobody_sees_it() {
+        let mut bridge = Bridge::default();
+        let asks = json!({
+            "type": "elicitation_request", "server_name": "docs", "id": 1,
+            "request": {"mode": "form", "message": "Your password?", "requested_schema": {}},
+        });
+        bridge.event(event("1", asks)).unwrap();
+        let steps: Vec<_> = bridge.steps.drain(..).collect();
+        assert!(
+            matches!(&steps[..], [Step::Call { allow: false, .. }]),
+            "{steps:?}"
+        );
     }
 
     #[test]

@@ -97,11 +97,7 @@ pub fn lines(ask: &Ask, cwd: &Path) -> Vec<Line> {
     let mut out = vec![];
     match &ask.subject {
         Subject::Command(own) | Subject::Call(own) => {
-            out.extend(
-                own
-                    .split('\n')
-                    .map(|line| Line::Command(printable(line))),
-            );
+            out.extend(own.split('\n').map(|line| Line::Command(printable(line))));
         }
         Subject::Changes(changes) | Subject::Extension { changes, .. } => {
             for change in changes {
@@ -582,6 +578,12 @@ mod tests {
                 plain("runs", "outside the sandbox", true),
                 plain("reason", "a\nb", false),
             ]
+        );
+        // What is sent to the tool of a server is there in the same way.
+        let call = Subject::Call("{\n  \"a\": \"\u{202e}\"\n}".into());
+        assert_eq!(
+            lines(&of(call, vec![]), Path::new("/w")),
+            ["{", "  \"a\": \"\\u{202e}\"", "}"].map(|own| Line::Command(own.into()))
         );
         let change = |path: &str, moved_to: Option<&str>, edit| Change {
             path: path.into(),

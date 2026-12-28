@@ -233,7 +233,11 @@ fn a_changed_extension_shows_what_is_different_and_not_the_rest() {
         ask.facts[1].1,
         "get the value of the environment variable A"
     );
-    assert!(ask.facts[2].1.starts_with("start \"/bin/sh\" in the sandbox"));
+    assert!(
+        ask.facts[2]
+            .1
+            .starts_with("start \"/bin/sh\" in the sandbox")
+    );
     assert_eq!(
         fact(&ask, "files"),
         Some(
