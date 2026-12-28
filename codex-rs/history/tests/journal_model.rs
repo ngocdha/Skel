@@ -10,7 +10,8 @@
 //! - Every record is appended to the rollout in order. Only an append that holds
 //!   a journal record is synced before the thread goes on, so a crash can lose
 //!   any unsynced tail, and part of a batch.
-//! - A resume syncs the records it accepts before it takes a turn.
+//! - A resume records a result for each call that a crash left without one, in the code's own
+//!   words, `ToolJournalScan::lost_results`, and syncs what it accepts before it takes a turn.
 //! - The whole step is durable before its first call runs, and each result is
 //!   durable before the next call runs.
 //!
@@ -115,11 +116,14 @@ const KEEPS_USER: &str = "no user message is lost";
 const NOT_STALE: &str = "no candidate is installed after other growth";
 const REBUILDS: &str = "a cold resume rebuilds the live view";
 const CAN_RESUME: &str = "a thread between steps can always resume";
-const REFUSES_ONLY_UNCERTAIN: &str = "resume refuses only a step cut short";
+const NEVER_REFUSED: &str = "a crash never keeps a thread from going on";
+const ONLY_FIRST: &str = "only the first lost result of a step is unknown";
+const DURABLE: &str = "a thread between steps has its journal on disk";
 const INSTALLED: &str = "a checkpoint is installed";
 const DROPPED: &str = "a stale candidate is dropped";
 const RESUMED_VIEW: &str = "a thread resumes from a checkpoint";
-const REFUSED: &str = "a resume is refused";
+const WENT_ON: &str = "a step comes after one whose outcome is unknown";
+const BEGAN_ANEW: &str = "a call that did nothing before a crash is asked for again";
 const BESIDE: &str = "a checkpoint that ran last beside another call is installed";
 const KEEPS_EARLIER: &str = "a view from a step keeps what came before it as recorded";
 const UNIQUE_NUMBERS: &str = "no two steps of a history share a number";
@@ -205,6 +209,10 @@ enum Output {
     /// Nothing older than the kept steps exists to replace, or the step the
     /// call names is not in the history.
     Rejected,
+    /// Written by a resume: the call may have run.
+    Unknown,
+    /// Written by a resume: the call did nothing.
+    NothingDone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -234,7 +242,13 @@ impl Item {
         thread_local! {
             static BUILT: RefCell<HashMap<Item, ResponseItemEnvelope>> = RefCell::default();
         }
-        BUILT.with_borrow_mut(|built| built.entry(self).or_insert_with(|| self.build()).clone())
+        if let Some(built) = BUILT.with_borrow(|built| built.get(&self).cloned()) {
+            return built;
+        }
+        // A result that a resume wrote is made from other items, so nothing is borrowed here.
+        let built = self.build();
+        BUILT.with_borrow_mut(|all| all.insert(self, built.clone()));
+        built
     }
 
     fn build(self) -> ResponseItemEnvelope {
@@ -249,6 +263,16 @@ impl Item {
             }))
             .expect("message")
         };
+        if let Item::Result {
+            id,
+            number,
+            step,
+            index,
+            output: output @ (Output::Unknown | Output::NothingDone),
+        } = self
+        {
+            return lost_result(id, number, step, index, output);
+        }
         let (item, entry) = match self {
             Item::User(number) => (message("user", format!("message {number}")), None),
             Item::Summary => (message("assistant", "summary".to_string()), None),
@@ -284,6 +308,58 @@ impl Item {
     }
 }
 
+/// The result that the code itself gives the call at `index`. It says of a call that it did nothing
+/// where the step was not written whole, where an earlier call has no result either, and of a
+/// `checkpoint`.
+fn lost_result(id: u8, number: u8, step: Step, index: u8, output: Output) -> ResponseItemEnvelope {
+    let call = |index| Item::Call {
+        id,
+        number,
+        step,
+        index,
+    };
+    let done = |index| Item::Result {
+        id,
+        number,
+        step,
+        index,
+        output: Output::Done,
+    };
+    let whole = (0..step.calls()).map(call);
+    let after_others = whole
+        .clone()
+        .chain((0..index).map(done))
+        .collect::<Vec<_>>();
+    let first = whole.collect::<Vec<_>>();
+    let torn = (0..=index).map(call).collect::<Vec<_>>();
+    let ways = [
+        (after_others, 0),
+        (first, usize::from(index)),
+        (torn, usize::from(index)),
+    ];
+    let results = ways.iter().filter_map(|(items, at)| {
+        let records: Vec<_> = items.iter().copied().map(Record::Item).collect();
+        scan(&records)
+            .ok()?
+            .lost_results()
+            .ok()?
+            .into_iter()
+            .nth(*at)
+    });
+    results
+        .into_iter()
+        .find(|result| told(result) == output)
+        .expect("the code says this of no such call")
+}
+
+/// What a result that a resume wrote says of its call.
+fn told(result: &ResponseItemEnvelope) -> Output {
+    match result.metadata.as_ref().is_some_and(|own| own.not_run) {
+        true => Output::NothingDone,
+        false => Output::Unknown,
+    }
+}
+
 fn intent(id: u8, step: Step, index: u8) -> ToolJournalEntry {
     let calls: Vec<_> = (0..step.calls()).map(|index| step.call(index)).collect();
     ToolJournalEntry::group("turn", &format!("step-{id}"), calls.iter())
@@ -312,14 +388,12 @@ fn read_back(record: &Record) -> Rc<RolloutItem> {
     thread_local! {
         static READ: RefCell<HashMap<Record, Rc<RolloutItem>>> = RefCell::default();
     }
-    READ.with_borrow_mut(|read| {
-        if let Some(item) = read.get(record) {
-            return Rc::clone(item);
-        }
-        let item = Rc::new(write_and_read(record));
-        read.insert(record.clone(), Rc::clone(&item));
-        item
-    })
+    if let Some(item) = READ.with_borrow(|read| read.get(record).cloned()) {
+        return item;
+    }
+    let item = Rc::new(write_and_read(record));
+    READ.with_borrow_mut(|read| read.insert(record.clone(), Rc::clone(&item)));
+    item
 }
 
 fn write_and_read(record: &Record) -> RolloutItem {
@@ -336,12 +410,40 @@ fn write_and_read(record: &Record) -> RolloutItem {
     serde_json::from_str(&line).expect("readable rollout line")
 }
 
-fn scan(rollout: &[Record]) -> Result<(), &'static str> {
+fn scan(rollout: &[Record]) -> Result<ToolJournalScan, &'static str> {
     let mut scan = ToolJournalScan::default();
     for record in rollout {
         scan.observe(&read_back(record))?;
     }
-    scan.finish()
+    Ok(scan)
+}
+
+/// The results that a resume records for the last step of `rollout`.
+fn lost_items(rollout: &[Record]) -> Result<Vec<Item>, &'static str> {
+    let lost = scan(rollout)?.lost_results()?;
+    let last = rollout.iter().rev().find_map(|record| match record {
+        Record::Item(Item::Call {
+            id, number, step, ..
+        }) => Some((*id, *number, *step)),
+        _ => None,
+    });
+    let Some((id, number, step)) = last.filter(|_| !lost.is_empty()) else {
+        return Ok(vec![]);
+    };
+    let is_result = |record: &&Record| matches!(record, Record::Item(Item::Result { id: own, .. }) if *own == id);
+    let recorded = rollout.iter().filter(is_result).count();
+    let lost = lost.into_iter().enumerate().map(|(at, envelope)| {
+        let item = Item::Result {
+            id,
+            number,
+            step,
+            index: u8::try_from(recorded + at).expect("few calls"),
+            output: told(&envelope),
+        };
+        assert_eq!(item.envelope(), envelope);
+        item
+    });
+    Ok(lost.collect())
 }
 
 /// The newest installed view and everything recorded after it.
@@ -371,13 +473,13 @@ fn replay_lines(rollout: &[Record]) -> Vec<ResponseItemEnvelope> {
     history
 }
 
-/// A result that says its call did nothing: a rejected `checkpoint`, or a call
-/// of a refused group.
+/// A result that says its call did nothing: a rejected `checkpoint`, a call
+/// of a refused group, or one that a crash came before.
 fn did_nothing(item: &Item) -> bool {
     matches!(
         item,
         Item::Result {
-            output: Output::Rejected | Output::GroupRefused,
+            output: Output::Rejected | Output::GroupRefused | Output::NothingDone,
             ..
         }
     )
@@ -551,6 +653,16 @@ fn from_views(state: &State) -> impl Iterator<Item = (Vec<Item>, u8, usize)> + '
         })
 }
 
+/// Whether a step comes after a result that a resume wrote with this output.
+fn went_on_after(state: &State, output: Output) -> bool {
+    let is_lost = |record: &Record| matches!(record, Record::Item(Item::Result { output: own, .. }) if *own == output);
+    let lost = state.rollout.iter().position(is_lost);
+    lost.is_some_and(|lost| {
+        let mut later = state.rollout[lost..].iter();
+        later.any(|record| matches!(record, Record::Item(Item::Call { .. })))
+    })
+}
+
 /// A step whose calls or results are still being recorded.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Group {
@@ -585,11 +697,8 @@ enum Session {
         group: Option<Group>,
         candidate: Option<Candidate>,
     },
-    Down {
-        cut_short: bool,
-    },
+    Down,
     Refused {
-        cut_short: bool,
         reason: &'static str,
     },
 }
@@ -655,6 +764,10 @@ enum Action {
         lost: usize,
     },
     Resume,
+    /// The process dies while it writes the results of a resume, after `wrote` of them.
+    ResumeCut {
+        wrote: usize,
+    },
 }
 
 /// A deliberate bug in the modeled turn loop. Each must break its property, or
@@ -663,6 +776,8 @@ enum Action {
 enum Bug {
     RunBeforeSync,
     ResumeWithoutScan,
+    /// The resume says of a call that may have run that it did nothing.
+    ResumeDeniesEffects,
     ResumeWithoutSync,
     FinishBeforeLastResult,
     InstallWithoutCheck,
@@ -820,13 +935,15 @@ impl State {
         matches!(self.session, Session::Live { group: None, .. })
     }
 
-    /// The first task without a recorded result. The model asks for it next.
+    /// The first task without a recorded result. The model asks for it next. What became of one whose
+    /// outcome is unknown is for the person to find out.
     fn next_task(&self) -> u8 {
         let done = self.rollout.iter().filter(|record| {
             matches!(
                 record,
                 Record::Item(Item::Result {
-                    output: Output::Done,
+                    output: Output::Done | Output::Unknown,
+                    step: Step::One { .. } | Step::Two { .. } | Step::Mixed { .. },
                     ..
                 })
             )
@@ -931,7 +1048,13 @@ impl Model for Thread {
                     actions.extend((0..=unsynced).map(|lost| Action::Crash { lost }));
                 }
             }
-            Session::Down { .. } => actions.push(Action::Resume),
+            Session::Down => {
+                actions.push(Action::Resume);
+                if self.bug.is_none() && state.crashes < self.bound.crashes {
+                    let lost = lost_items(&state.rollout).map_or(0, |lost| lost.len());
+                    actions.extend((1..=lost).map(|wrote| Action::ResumeCut { wrote }));
+                }
+            }
             Session::Refused { .. } => {}
         }
     }
@@ -1151,20 +1274,37 @@ impl Model for Thread {
                 }
             }
             Action::Crash { lost } => {
-                let cut_short = !state.is_between_steps();
                 state.rollout.truncate(state.rollout.len() - lost);
                 state.crashes += 1;
-                state.session = Session::Down { cut_short };
+                state.session = Session::Down;
+            }
+            Action::ResumeCut { wrote } => {
+                let lost = lost_items(&state.rollout).ok()?;
+                state
+                    .rollout
+                    .extend(lost.into_iter().take(wrote).map(Record::Item));
+                state.crashes += 1;
             }
             Action::Resume => {
-                let Session::Down { cut_short } = state.session else {
-                    return None;
+                let lost = match self.has(Bug::ResumeWithoutScan) {
+                    true => Ok(vec![]),
+                    false => lost_items(&state.rollout),
                 };
-                state.session = match scan(&state.rollout) {
-                    Err(reason) if !self.has(Bug::ResumeWithoutScan) => {
-                        Session::Refused { cut_short, reason }
-                    }
-                    _ => {
+                state.session = match lost {
+                    Err(reason) => Session::Refused { reason },
+                    Ok(mut lost) => {
+                        if self.has(Bug::ResumeDeniesEffects) {
+                            for item in &mut lost {
+                                if let Item::Result { output, step, .. } = item {
+                                    *output = Output::NothingDone;
+                                    // Two calls, so that the code has such a result to give.
+                                    if !matches!(step, Step::Two { .. }) {
+                                        return None;
+                                    }
+                                }
+                            }
+                        }
+                        state.rollout.extend(lost.into_iter().map(Record::Item));
                         let newest_view = state.rollout.iter().rev().find_map(|r| match r {
                             Record::View { checkpoint, .. } => Some(*checkpoint),
                             Record::Item(_) => None,
@@ -1280,15 +1420,31 @@ impl Model for Thread {
                 _ => true,
             }),
             Property::always(CAN_RESUME, |_, state: &State| {
-                !state.is_between_steps() || scan(&state.rollout).is_ok()
+                let whole = |scan: ToolJournalScan| scan.finish().is_ok();
+                !state.is_between_steps() || scan(&state.rollout).is_ok_and(whole)
             }),
-            Property::always(REFUSES_ONLY_UNCERTAIN, |_, state: &State| {
-                match state.session {
-                    Session::Refused { cut_short, reason } => {
-                        cut_short && reason.starts_with("uncertain tool outcome")
-                    }
-                    _ => true,
-                }
+            Property::always(NEVER_REFUSED, |_, state: &State| {
+                !matches!(state.session, Session::Refused { .. })
+            }),
+            Property::always(DURABLE, |_, state: &State| {
+                let is_journal = |record: &Record| matches!(record, Record::Item(item) if step_id(item).is_some());
+                !state.is_between_steps() || !state.rollout[state.synced..].iter().any(is_journal)
+            }),
+            Property::always(ONLY_FIRST, |_, state: &State| {
+                let results: Vec<_> = state
+                    .rollout
+                    .iter()
+                    .filter_map(|record| match record {
+                        Record::Item(Item::Result { id, output, .. }) => Some((*id, *output)),
+                        _ => None,
+                    })
+                    .collect();
+                results.iter().enumerate().all(|(at, (id, output))| {
+                    *output != Output::Unknown
+                        || !results[..at].iter().any(|(own, before)| {
+                            own == id && matches!(before, Output::Unknown | Output::NothingDone)
+                        })
+                })
             }),
             Property::sometimes(INSTALLED, |_, state: &State| {
                 state.rollout.iter().any(|record| {
@@ -1308,8 +1464,11 @@ impl Model for Thread {
             properties.push(Property::sometimes(RESUMED_VIEW, |_, state: &State| {
                 state.resumed_view
             }));
-            properties.push(Property::sometimes(REFUSED, |_, state: &State| {
-                matches!(state.session, Session::Refused { .. })
+            properties.push(Property::sometimes(WENT_ON, |_, state: &State| {
+                went_on_after(state, Output::Unknown)
+            }));
+            properties.push(Property::sometimes(BEGAN_ANEW, |_, state: &State| {
+                went_on_after(state, Output::NothingDone)
             }));
         }
         if self.bound.from_step {
@@ -1468,7 +1627,8 @@ fn each_property_catches_its_bug() {
         (Bug::RunBeforeSync, WRITE_AHEAD, wide),
         (Bug::ResumeWithoutScan, RUNS_ONCE, wide),
         (Bug::ResumeWithoutScan, HAS_RESULTS, wide),
-        (Bug::ResumeWithoutSync, REFUSES_ONLY_UNCERTAIN, wide),
+        (Bug::ResumeDeniesEffects, RUNS_ONCE, wide),
+        (Bug::ResumeWithoutSync, DURABLE, wide),
         (Bug::FinishBeforeLastResult, HAS_RESULTS, wide),
         (Bug::FinishBeforeLastResult, CAN_RESUME, wide),
         (Bug::FallbackDropsLatestStep, VIEW_PASSES, wide),
@@ -1479,7 +1639,7 @@ fn each_property_catches_its_bug() {
         (Bug::InstallWithoutCheck, KEEPS_USER, wide),
         (Bug::InstallOnLengthAlone, NOT_STALE, wide),
         (Bug::InstallWithoutRecord, REBUILDS, wide),
-        (Bug::ReuseStepId, REFUSES_ONLY_UNCERTAIN, wide),
+        (Bug::ReuseStepId, NEVER_REFUSED, wide),
         (Bug::MixedNotRefused, VIEW_PASSES, wide),
         (Bug::KeepsStepThatDidNothing, KEEPS_NEWEST, deep),
         (Bug::FromStepInsideStep, VIEW_PASSES, wide),
@@ -1549,7 +1709,8 @@ fn a_checkpoint_beside_another_call_is_contained() {
         NOT_STALE,
         REBUILDS,
         CAN_RESUME,
-        REFUSES_ONLY_UNCERTAIN,
+        NEVER_REFUSED,
+        DURABLE,
     ] {
         if let Some(path) = checker.discovery(property) {
             panic!("\"{property}\" fails: {:?}", path.into_actions());
@@ -1557,7 +1718,7 @@ fn a_checkpoint_beside_another_call_is_contained() {
     }
     // With `checkpoint` last the step is whole. The view is installed and
     // keeps the other call's result as recorded.
-    for property in [BESIDE, INSTALLED, DROPPED, RESUMED_VIEW, REFUSED] {
+    for property in [BESIDE, INSTALLED, DROPPED, RESUMED_VIEW, WENT_ON] {
         assert!(
             checker.discovery(property).is_some(),
             "\"{property}\" was never reached"

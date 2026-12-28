@@ -4,6 +4,7 @@ mod chatgpt;
 mod claude;
 mod config;
 mod counters;
+mod cut_off;
 #[cfg_attr(not(unix), path = "detach_other.rs")]
 mod detach;
 mod doctor;
@@ -280,6 +281,10 @@ enum Command {
         /// recorded route.
         #[arg(long, requires = "thread_id")]
         confirm_legacy_route: bool,
+        /// Go on with a session that a crash ended while a command or a patch ran: you looked at
+        /// what it did. For runs without the terminal interface, which asks this itself.
+        #[arg(long, requires = "thread_id")]
+        confirm_cut_off: bool,
         /// The session to continue. Without it, the one that last ran with this
         /// folder, provider and model, unattended runs included. Without --profile
         /// too, the one last used in this folder.
@@ -584,11 +589,19 @@ async fn session(
                 prompt: None,
                 thread_id,
                 confirm_legacy_route,
+                confirm_cut_off: false,
                 take_over,
             }) => {
                 let resume = thread_id.map_or(ssh::Resume::Latest, ssh::Resume::Thread);
                 (resume, confirm_legacy_route, take_over)
             }
+            Some(Command::Resume {
+                confirm_cut_off: true,
+                ..
+            }) => bail!(
+                "{} is asked for once the session is there",
+                cut_off::CONFIRM
+            ),
             Some(Command::Resume { .. }) => bail!(
                 "type the prompt once the session is there: a connection made again could send it twice"
             ),
@@ -689,15 +702,23 @@ async fn session(
     );
     let background = background_lifetime(args.background, batch)?;
     let mut take_over = false;
+    let mut confirm_cut_off = false;
     let (mut resume, prompt, ephemeral, confirm_legacy_route) = match args.command {
         Some(Command::Exec { prompt, ephemeral }) => (None, prompt, ephemeral, false),
         Some(Command::Resume {
             thread_id,
             prompt,
             confirm_legacy_route,
+            confirm_cut_off: looked,
             take_over: anyway,
         }) => {
             take_over = anyway;
+            confirm_cut_off = looked;
+            ensure!(
+                !(looked && interface),
+                "{} is for a run without the terminal interface, which asks once the session is there",
+                cut_off::CONFIRM
+            );
             // Only the interface shows which session it is before the prompt for it is written.
             ensure!(
                 thread_id.is_some() || interface,
@@ -961,6 +982,8 @@ async fn session(
         Guards {
             mode: mode.clone(),
             read_only: args.read_only,
+            // The plain prompt asks too, where somebody is there to answer.
+            goes_on: interface || confirm_cut_off || !batch && std::io::stderr().is_terminal(),
             budget: budget.clone(),
         },
     );
@@ -1021,8 +1044,14 @@ async fn session(
     if !interface && let Some(warning) = &sandbox {
         eprintln!("warning: {warning}");
     }
-    let result = match described {
-        Some(mut described) => {
+    let cut_off = match (resumed, thread.rollout_path()) {
+        (true, Some(path)) if !confirm_cut_off => cut_off::CutOff::in_file(&path).await,
+        _ => Ok(None),
+    };
+    let result = match (cut_off, described) {
+        // It could not be told whether to ask, so nothing goes on.
+        (Err(err), _) => Err(err.context("read the session's file")),
+        (Ok(cut_off), Some(mut described)) => {
             described.notes.extend(sandbox);
             if model.assumed {
                 described.notes.push(
@@ -1074,7 +1103,7 @@ async fn session(
                 session,
                 previews,
                 (settings, chosen, recall),
-                (mode.clone(), budget.clone()),
+                (mode.clone(), budget.clone(), cut_off),
                 &mut signals,
                 place,
             )
@@ -1082,10 +1111,11 @@ async fn session(
             last = terminal;
             result.map(|over| anew = over == tui::Over::Anew)
         }
-        None => {
+        (Ok(cut_off), None) => {
             ui.session(
                 &thread,
                 thread_id,
+                cut_off,
                 prompt.unwrap_or_default(),
                 profile.as_str(),
                 temperature,
@@ -1424,6 +1454,8 @@ struct Guards {
     mode: read_only::ReadOnly,
     /// The session begins in the mode.
     read_only: bool,
+    /// A session that a crash cut off may be opened: the person is asked there, or has said so.
+    goes_on: bool,
     budget: Option<Arc<budget::Budget>>,
 }
 
@@ -1550,11 +1582,14 @@ async fn start(
         guards.mode.begin(&mut config)?;
     }
     let db = init_state_db(&config).await;
-    let store = ThreadStoreBuilder::from_config(&config, db.clone())
+    let mut store = ThreadStoreBuilder::from_config(&config, db.clone())
         .with_session_route(route, check, confirm_legacy_route)
         // Skel reads a session from its file, never from that copy.
-        .without_history_copy()
-        .build();
+        .without_history_copy();
+    if guards.goes_on {
+        store = store.going_on_after_cut_off();
+    }
+    let store = store.build();
     let resume = match resume {
         Some(Resume::Latest(found)) => {
             let thread_id = match found {
@@ -1705,7 +1740,15 @@ async fn start(
         Some(history) => {
             let resuming =
                 manager.resume_thread_with_history(config, history, auth, None, Default::default());
-            match resuming.await.map_err(|err| which(err.into())) {
+            let resumed_thread = resuming.await.map_err(|err| {
+                let cut_off = format!("{err:#}").contains("uncertain tool outcome");
+                let err = which(err.into());
+                match cut_off {
+                    true => anyhow::anyhow!("{err:#}. Then add {}", cut_off::CONFIRM),
+                    false => err,
+                }
+            });
+            match resumed_thread {
                 Err(err) if interface && take_over && taken(&err) => match resumed {
                     Some(thread_id) if opens(&home, thread_id).await? => {
                         return Ok(Started::Elsewhere(thread_id));
