@@ -28,6 +28,7 @@ use codex_sandboxing::record_filesystem_sandbox_violation;
 use codex_utils_head_tail_buffer::HeadTailBuffer;
 use codex_utils_output_truncation::formatted_truncate_text;
 use codex_utils_pty::ExecCommandSession;
+use codex_utils_pty::OutputMarks;
 use codex_utils_pty::ProcessSignal as PtyProcessSignal;
 use codex_utils_pty::SpawnedPty;
 
@@ -39,6 +40,9 @@ use crate::shell_snapshot::ShellSnapshotFile;
 
 const EARLY_EXIT_GRACE_PERIOD: Duration = Duration::from_millis(150);
 const REMOTE_OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(5);
+/// The longest wait for output that was written before an exit. It is there for a reader that never
+/// answers: the wait ends as soon as the output is read.
+const LAST_OUTPUT_WAIT: Duration = Duration::from_secs(5);
 
 /// Output pending model polling and the retained completion transcript.
 /// Append both under the same lock so cancellation cannot split an update.
@@ -62,10 +66,50 @@ pub(crate) struct OutputHandles<const MAX_BYTES: usize = UNIFIED_EXEC_OUTPUT_MAX
     pub(crate) output_notify: Arc<Notify>,
     /// Cancelled once the producer can no longer append or broadcast output.
     pub(crate) output_closed: CancellationToken,
+    pub(super) output_marks: Arc<MarkedOutput>,
     pub(crate) cancellation_token: CancellationToken,
     pub(super) drain_policy: OutputDrainPolicy,
     /// The initial exec call returned or was cancelled, so background draining may begin.
     pub(crate) collection_finished: CancellationToken,
+}
+
+/// Stands for the marks of an output that is closed.
+const CLOSED: u64 = u64::MAX;
+
+/// How far the output is that reached the buffer, by the marks that its readers give.
+#[derive(Default)]
+pub(super) struct MarkedOutput {
+    readers: OutputMarks,
+    /// How many marks came by each output, and [`CLOSED`] for one by which nothing more comes.
+    seen: watch::Sender<[u64; 2]>,
+    /// One asks at a time, so that a mark is the answer to who waits for it. Only a mark for one that
+    /// gave up can answer the next, who asked right behind it.
+    asks: Mutex<()>,
+}
+
+impl<const MAX_BYTES: usize> OutputHandles<MAX_BYTES> {
+    /// Waits until all that was written up to now is in the buffer. After a command exited that is all
+    /// of its output, and what it left running can go on writing. It takes no time but on a busy
+    /// machine, where the exit can be told first. Where the readers give no marks it does not wait.
+    pub(super) async fn written_so_far(&self) {
+        let _ = tokio::time::timeout(LAST_OUTPUT_WAIT, async {
+            let marks = &self.output_marks;
+            let _ask = marks.asks.lock().await;
+            let mut seen = marks.seen.subscribe();
+            let before = *seen.borrow_and_update();
+            if !marks.readers.request() {
+                return;
+            }
+            tokio::select! {
+                _ = seen.wait_for(|seen| {
+                    let mut outputs = seen.iter().zip(before);
+                    outputs.all(|(now, before)| *now > before || *now == CLOSED)
+                }) => {}
+                () = self.output_closed.cancelled() => {}
+            }
+        })
+        .await;
+    }
 }
 
 /// Controls whether process exit can start the collectors' bounded output drain.
@@ -140,6 +184,7 @@ impl UnifiedExecProcess {
             output_buffer: Arc::new(Mutex::new(OutputBuffers::default())),
             output_notify: Arc::new(Notify::new()),
             output_closed: CancellationToken::new(),
+            output_marks: Arc::default(),
             cancellation_token: CancellationToken::new(),
             drain_policy,
             collection_finished: CancellationToken::new(),
@@ -506,6 +551,20 @@ impl UnifiedExecProcess {
         self.terminate();
     }
 
+    /// Adds to `collected` what was written until now and no collection got yet. Call it once the
+    /// command, or the group that it left, is known to be gone, and before that is told. Returns
+    /// whether there was any.
+    pub(super) async fn collect_last_output(
+        &self,
+        collected: &mut HeadTailBuffer<UNIFIED_EXEC_OUTPUT_MAX_BYTES>,
+    ) -> bool {
+        self.output.written_so_far().await;
+        let last = std::mem::take(&mut self.output.output_buffer.lock().await.pending);
+        let is_new = last.total_bytes() > 0;
+        collected.push_buffer(last);
+        is_new
+    }
+
     async fn snapshot_output(&self) -> Vec<u8> {
         let guard = self.output.output_buffer.lock().await;
         guard.pending.to_bytes()
@@ -531,9 +590,12 @@ impl UnifiedExecProcess {
     }
 
     pub(super) async fn check_for_sandbox_denial(&self) -> Result<(), UnifiedExecError> {
+        // The model gets the output of a denied command from here, so its first chunk is not enough.
+        if self.has_exited() {
+            self.output.written_so_far().await;
+        }
         tokio::select! {
             _ = self.output.output_closed.cancelled() => {}
-            _ = self.output.output_notify.notified() => {}
             _ = tokio::time::sleep(Duration::from_millis(20)) => {}
         }
 
@@ -592,11 +654,16 @@ impl UnifiedExecProcess {
             stderr_rx,
             exit_rx,
         } = spawned;
+        let output_marks = process_handle.output_marks();
         let mut managed = Self::new(
             ProcessHandle::Local(Box::new(process_handle)),
             Some(sandbox_type),
             OutputDrainPolicy::BoundedAfterExit,
         );
+        managed.output.output_marks = Arc::new(MarkedOutput {
+            readers: output_marks,
+            ..Default::default()
+        });
         managed.output_task = Some(Self::spawn_local_output_task(
             stdout_rx,
             stderr_rx,
@@ -829,27 +896,30 @@ impl UnifiedExecProcess {
             output_buffer,
             output_notify,
             output_closed,
+            output_marks,
             ..
         } = output_handles;
         let close_output = output_closed.drop_guard();
         tokio::spawn(async move {
             let _close_output = close_output;
-            let mut stdout_open = true;
-            let mut stderr_open = true;
-            while stdout_open || stderr_open {
+            let mut marks = [0u64; 2];
+            while marks != [CLOSED; 2] {
                 let (stream, chunk) = tokio::select! {
-                    chunk = stdout.recv(), if stdout_open => (ExecOutputStream::Stdout, chunk),
-                    chunk = stderr.recv(), if stderr_open => (ExecOutputStream::Stderr, chunk),
+                    chunk = stdout.recv(), if marks[0] != CLOSED => (ExecOutputStream::Stdout, chunk),
+                    chunk = stderr.recv(), if marks[1] != CLOSED => (ExecOutputStream::Stderr, chunk),
                 };
-                if let Some(chunk) = chunk {
-                    output_buffer.lock().await.push_chunk(stream, &chunk);
-                    let _ = output_tx.send(chunk);
-                    output_notify.notify_waiters();
-                } else if stream == ExecOutputStream::Stdout {
-                    stdout_open = false;
-                } else {
-                    stderr_open = false;
+                let own = usize::from(stream != ExecOutputStream::Stdout);
+                match chunk {
+                    Some(chunk) if chunk.is_empty() => marks[own] += 1,
+                    Some(chunk) => {
+                        output_buffer.lock().await.push_chunk(stream, &chunk);
+                        let _ = output_tx.send(chunk);
+                        output_notify.notify_waiters();
+                        continue;
+                    }
+                    None => marks[own] = CLOSED,
                 }
+                output_marks.seen.send_replace(marks);
             }
         })
     }

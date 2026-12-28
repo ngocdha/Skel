@@ -131,6 +131,30 @@ fn another_name_for_a_private_file_is_private_too() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The two names that macOS gives whatever is on its disk for data.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_that_is_kept_is_kept_by_its_name_on_the_data_disk() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let home = dir.path().canonicalize()?.join("home");
+    std::fs::create_dir(&home)?;
+    let other = Path::new(super::DATA).join(home.strip_prefix("/")?);
+    let names = |path: &PathBuf| super::other_names(std::iter::once(path.clone()));
+    assert_eq!(
+        (names(&home), names(&other)),
+        (vec![other.clone()], vec![home.clone()])
+    );
+    // What belongs to the system is there once, and what is gone has no name.
+    assert_eq!(names(&"/usr/bin".into()), [""; 0].map(PathBuf::from));
+    assert_eq!(names(&home.join("gone")), [""; 0].map(PathBuf::from));
+
+    let write = FileSystemAccessMode::Write;
+    let mut policy = FileSystemSandboxPolicy::restricted(vec![rule(&other, write)]);
+    hold_read_only(&mut policy, dir.path(), std::slice::from_ref(&home))?;
+    assert_eq!(policy.entries, []);
+    Ok(())
+}
+
 fn rule(path: &Path, access: FileSystemAccessMode) -> FileSystemSandboxEntry {
     let path = codex_utils_absolute_path::AbsolutePathBuf::from_absolute_path(path);
     FileSystemSandboxEntry::new(path.expect("absolute").into(), access)
@@ -169,7 +193,15 @@ fn no_rule_lets_commands_write_in_a_folder_that_is_kept() -> anyhow::Result<()> 
             policy.entries.push(above.clone());
             let before = policy.entries.clone();
             hold_read_only(&mut policy, &work, &homes)?;
-            assert_eq!(policy.entries, [before, vec![rule(&home, Read)]].concat());
+            #[cfg_attr(not(target_os = "macos"), expect(unused_mut))]
+            let mut kept = vec![rule(&home, Read)];
+            // The whole disk has it by its other name too.
+            #[cfg(target_os = "macos")]
+            if above == special(FileSystemSpecialPath::Root, Write) {
+                let other = Path::new(super::DATA).join(home.strip_prefix("/")?);
+                kept.push(rule(&other, Read));
+            }
+            assert_eq!(policy.entries, [before, kept].concat());
             assert!(!policy.has_full_disk_write_access());
             // Asked again, it has nothing to add.
             let held = policy.clone();

@@ -459,3 +459,146 @@ async fn open_output_preserves_denial_context_timeout() {
         .expect("running process is not a sandbox denial");
     assert_eq!(start.elapsed(), std::time::Duration::from_millis(20));
 }
+
+/// Starts `script` with something on the way of its output that holds back each chunk.
+#[cfg(unix)]
+async fn with_late_output(
+    script: &str,
+    late: std::time::Duration,
+    sandbox_type: codex_sandboxing::SandboxType,
+) -> UnifiedExecProcess {
+    let args = ["-c".to_string(), script.to_string()];
+    let mut spawned = codex_utils_pty::spawn_pipe_process_no_stdin(
+        "/bin/sh",
+        &args,
+        std::path::Path::new("/"),
+        &std::collections::HashMap::new(),
+        /*arg0*/ &None,
+        /*inherited_fds*/ &[],
+    )
+    .await
+    .expect("start the shell");
+    let (late_tx, late_rx) = mpsc::channel(8);
+    let mut on_time = std::mem::replace(&mut spawned.stdout_rx, late_rx);
+    tokio::spawn(async move {
+        while let Some(chunk) = on_time.recv().await {
+            tokio::time::sleep(late).await;
+            let _ = late_tx.send(chunk).await;
+        }
+    });
+    UnifiedExecProcess::from_spawned(spawned, sandbox_type)
+}
+
+/// As on a busy machine, where the exit of a command is known before its last output was read.
+#[cfg(unix)]
+#[tokio::test]
+async fn output_that_comes_after_the_exit_is_told_was_not_lost() {
+    use crate::unified_exec::UnifiedExecProcessManager;
+
+    let late = std::time::Duration::from_millis(200);
+    for (script, held_open) in [("echo early", false), ("sleep 5 & echo early", true)] {
+        let process = with_late_output(script, late, codex_sandboxing::SandboxType::None).await;
+        let mut collected = UnifiedExecProcessManager::collect_output_until_deadline(
+            process.output_handles(),
+            /*pause_state*/ None,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        )
+        .await;
+        assert!(process.has_exited(), "{script}");
+        assert_eq!(collected.to_bytes(), b"", "{script}: it was not late");
+        assert!(process.collect_last_output(&mut collected).await);
+        assert_eq!(collected.to_bytes(), b"early\n", "{script}");
+        assert_eq!(
+            process.output_handles().output_closed.is_cancelled(),
+            !held_open
+        );
+        // There is no more, and the next question is answered as well.
+        assert!(!process.collect_last_output(&mut collected).await);
+        assert_eq!(collected.to_bytes(), b"early\n", "{script}");
+    }
+}
+
+/// What a command printed beside the words of the denial can come after them.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_denied_command_is_told_of_with_all_of_its_output() {
+    let process = with_late_output(
+        "echo 'cat: secret: Permission denied' >&2; echo allowed; exit 1",
+        std::time::Duration::from_millis(100),
+        codex_sandboxing::SandboxType::LinuxSeccomp,
+    )
+    .await;
+    process.wait_for_exit().await;
+    let denied = process.check_for_early_sandbox_denial().await;
+    let Err(UnifiedExecError::SandboxDenied { output, .. }) = denied else {
+        panic!("not taken for a denial: {denied:?}");
+    };
+    let text = output.aggregated_output.text;
+    assert!(text.contains("Permission denied"), "{text}");
+    assert!(text.contains("allowed\n"), "{text}");
+}
+
+/// A poll that tells an exit has the last output with it, also while something that the command left
+/// is kept running, and so has the poll that tells the end of that.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_poll_tells_an_exit_with_the_last_output() -> anyhow::Result<()> {
+    let late = std::time::Duration::from_millis(600);
+    let kept = "(sleep 2; echo last) & echo early";
+    for (script, is_kept) in [("echo early", false), (kept, true)] {
+        let (session, turn) = crate::session::tests::make_session_and_context().await;
+        let (session, turn) = (Arc::new(session), Arc::new(turn));
+        let manager = &session.services.unified_exec_manager;
+        let id = manager.reserve_process_id().await.id;
+        let process = with_late_output(script, late, codex_sandboxing::SandboxType::None).await;
+        let process = Arc::new(process);
+        if is_kept {
+            process.retain_background();
+        }
+        process.wait_for_exit().await;
+        #[allow(deprecated)]
+        let cwd = turn.cwd.clone();
+        let entry = super::ProcessEntry {
+            process: Arc::clone(&process),
+            plugin_metrics_sidecar: None,
+            call_id: "call".to_string(),
+            process_id: id,
+            cwd: cwd.into(),
+            initial_exec_command_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            hook_command: script.to_string(),
+            tty: true,
+            environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
+            permissions: super::TerminalPermissions::for_launch(
+                turn.initial_environments
+                    .resolve_env(/*target*/ None)
+                    .expect("turn environment"),
+                &turn,
+                super::TerminalSandboxSource::Native,
+                crate::sandboxing::SandboxPermissions::UseDefault,
+                /*additional_permissions*/ None,
+                /*internal_permissions*/ None,
+            ),
+            network_approval: None,
+            session: Arc::downgrade(&session),
+            last_used: tokio::time::Instant::now(),
+        };
+        manager
+            .process_store
+            .lock()
+            .await
+            .processes
+            .insert(id, entry);
+
+        // With some input a poll is as short as it was asked to be.
+        let told = super::tests::write_stdin(&session, &turn, id, "x", 250).await?;
+        assert_eq!(told.exit_code, Some(0), "{script}");
+        assert_eq!(told.raw_output.text, "early\n", "{script}");
+        assert_eq!(told.process_id.is_some(), is_kept, "{script}");
+        if is_kept {
+            let told = super::tests::write_stdin(&session, &turn, id, "", 250).await?;
+            assert_eq!((told.process_id, told.exit_code), (None, Some(0)));
+            assert_eq!(told.raw_output.text, "last\n");
+        }
+    }
+    Ok(())
+}

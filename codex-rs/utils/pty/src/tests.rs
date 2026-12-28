@@ -2034,3 +2034,74 @@ async fn pipe_detach_hands_over_output_and_leaves_the_group_running() -> anyhow:
 #[cfg(target_os = "linux")]
 #[path = "spawn_helper_tests.rs"]
 pub(crate) mod spawn_helper_tests;
+
+/// Runs `script` until it exits, asks for the marks and gives what came before each of them, and what
+/// something it left running wrote after that.
+#[cfg(unix)]
+async fn output_before_the_marks(tty: bool, script: &str) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
+    let env_map: HashMap<String, String> = std::env::vars().collect();
+    let (program, args) = shell_command(script);
+    let cwd = Path::new(".");
+    let mut spawned = match tty {
+        true => {
+            let size = TerminalSize::default();
+            let fds = crate::ChildFds::Inherited(&[]);
+            spawn_pty_process(&program, &args, cwd, &env_map, &None, size, fds).await?
+        }
+        false => spawn_pipe_process_no_stdin(&program, &args, cwd, &env_map, &None, &[]).await?,
+    };
+    // Nothing else of this runtime runs meanwhile, so no reader has seen a byte when the exit is told.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    (&mut spawned.exit_rx).await?;
+    assert!(spawned.session.output_marks().request());
+
+    let (mut before, mut after) = (vec![], vec![]);
+    for output in [&mut spawned.stdout_rx, &mut spawned.stderr_rx] {
+        while let Some(chunk) = output.recv().await {
+            if chunk.is_empty() {
+                break;
+            }
+            before.extend(chunk);
+        }
+    }
+    if let Ok(Some(chunk)) =
+        tokio::time::timeout(std::time::Duration::from_secs(1), spawned.stdout_rx.recv()).await
+    {
+        after = chunk;
+    }
+    spawned.session.terminate();
+    Ok((before, after))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_mark_comes_after_all_that_was_written_before_the_exit() -> anyhow::Result<()> {
+    // Something that goes on running keeps the output open, so its end would tell nothing. It ignores
+    // the hangup that a terminal gives it. macOS takes the terminal from it all the same.
+    let script = "trap '' HUP; (sleep 0.6; echo later; sleep 5) & echo early";
+    for tty in [false, true] {
+        let (before, after) = output_before_the_marks(tty, script).await?;
+        assert_eq!(String::from_utf8(before)?.trim_end(), "early", "tty={tty}");
+        if !tty || cfg!(target_os = "linux") {
+            assert_eq!(String::from_utf8(after)?.trim_end(), "later", "tty={tty}");
+        }
+    }
+    // Without anyone else the outputs end by themselves, and that says the same.
+    for tty in [false, true] {
+        let (before, after) = output_before_the_marks(tty, "echo early").await?;
+        assert_eq!(String::from_utf8(before)?.trim_end(), "early", "tty={tty}");
+        assert_eq!(after, b"", "tty={tty}");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_mark_comes_also_where_the_output_never_stops() -> anyhow::Result<()> {
+    let marked = output_before_the_marks(/*tty*/ false, "yes & echo early");
+    let (before, _) = tokio::time::timeout(std::time::Duration::from_secs(20), marked).await??;
+    assert!(before.starts_with(b"early") || before.starts_with(b"y"));
+    // What is read for the mark at most, and what waited in the channel before.
+    assert!(before.len() <= (1 << 20) + 128 * 8_192, "{}", before.len());
+    Ok(())
+}

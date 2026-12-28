@@ -9,8 +9,36 @@ use std::sync::Arc;
 
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
+use tokio::sync::Notify;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+
+/// The most that a reader forwards before a mark. A pipe or a terminal holds no more, so this cuts off
+/// only what is still being written.
+const MOST_BEFORE_MARK: usize = 1 << 20;
+
+/// Forward what can be read right now, then an empty chunk as the mark. `read` must not block. It goes
+/// past Tokio's readiness, which can be behind what was written.
+pub(crate) async fn forward_then_mark(
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+    output_tx: &mpsc::Sender<Vec<u8>>,
+) {
+    let mut buf = vec![0u8; 8_192];
+    let mut left = MOST_BEFORE_MARK;
+    while left > 0 {
+        match read(&mut buf) {
+            Ok(0) => break,
+            Ok(count) => {
+                left = left.saturating_sub(count);
+                let _ = output_tx.send(buf[..count].to_vec()).await;
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            // Nothing is there now, or this is the end, which the next read finds again.
+            Err(_) => break,
+        }
+    }
+    let _ = output_tx.send(Vec::new()).await;
+}
 
 pub(crate) enum StdinCloseBehavior {
     SendEof,
@@ -45,16 +73,23 @@ impl PtyIo {
         stdout_tx: mpsc::Sender<Vec<u8>>,
         mut writer_rx: mpsc::Receiver<Vec<u8>>,
         stdin_close: StdinCloseBehavior,
+        mark: Arc<Notify>,
     ) -> (JoinHandle<()>, JoinHandle<()>) {
         let fd = self.fd;
         let reader = Arc::clone(&fd);
         let reader_handle = tokio::spawn(async move {
             let mut buf = [0u8; 8_192];
             loop {
-                match reader
-                    .async_io(Interest::READABLE, |mut file| file.read(&mut buf))
-                    .await
-                {
+                let read = tokio::select! {
+                    biased;
+                    () = mark.notified() => {
+                        let mut file = reader.get_ref();
+                        forward_then_mark(|buf| file.read(buf), &stdout_tx).await;
+                        continue;
+                    }
+                    read = reader.async_io(Interest::READABLE, |mut file| file.read(&mut buf)) => read,
+                };
+                match read {
                     Ok(0) => break,
                     Ok(count) => {
                         // Output caps may close the receiver before the child exits.

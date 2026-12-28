@@ -50,6 +50,48 @@ async fn rejects_oversized_file(follow_symlinks: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// No name is on the list of what is private but the usual one, and no link leads to the others.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_private_file_is_refused_by_every_name_that_macos_gives_it() -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    use std::path::PathBuf;
+    let directory = TempDir::new()?;
+    let folder = directory.path().canonicalize()?;
+    for name in ["private", "open"] {
+        std::fs::write(folder.join(name), name)?;
+    }
+    let read = async |path: PathBuf| {
+        let private = vec![folder.join("private")];
+        let path = codex_utils_absolute_path::AbsolutePathBuf::from_absolute_path(path)?;
+        super::read_file(path, ReadFileOptions::default(), private).await
+    };
+    let names = |name: &str| -> std::io::Result<Vec<PathBuf>> {
+        let path = folder.join(name);
+        let (own, usual) = (path.metadata()?, path.display());
+        let mut names = vec![
+            path.clone(),
+            format!("/System/Volumes/Data{usual}").into(),
+            format!("/.vol/{}/{}", own.dev(), own.ino()).into(),
+            format!("/.nofollow{usual}").into(),
+            folder.join(name.to_uppercase()),
+        ];
+        // An earlier system, or a disk that tells the case of names, does not have them all.
+        names.retain(|name| name.exists());
+        assert!(names.len() > 1);
+        Ok(names)
+    };
+    for name in names("private")? {
+        let refused = read(name.clone()).await.unwrap_err();
+        let kind = std::io::ErrorKind::PermissionDenied;
+        assert_eq!(refused.kind(), kind, "{}", name.display());
+    }
+    for name in names("open")? {
+        assert_eq!(read(name).await?, b"open");
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn cancellation_stops_a_reader_after_its_first_chunk() -> anyhow::Result<()> {

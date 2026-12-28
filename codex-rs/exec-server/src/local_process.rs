@@ -1153,19 +1153,36 @@ fn watch_exit(
                             "error"
                         });
                     }
-                    // Subscribe under the lock so the last stream cannot close between
-                    // checking the count and registering for its notification.
-                    let wait_for_output = (process.sandbox != SandboxType::None
-                        && process.open_streams > 0)
-                        .then(|| output_notify.notified());
+                    let wait_for_output =
+                        process.sandbox != SandboxType::None && process.open_streams > 0;
                     Some((Arc::clone(&process.session), wait_for_output))
                 }
                 Some(ProcessEntry::Starting(_)) | None => None,
             }
         };
         if let Some((session, wait_for_output)) = pending_exit {
-            if let Some(wait_for_output) = wait_for_output {
-                let _ = tokio::time::timeout(Duration::from_millis(20), wait_for_output).await;
+            if wait_for_output {
+                // The words of a denial need not be in the first output that comes, so only the end
+                // of all output makes this shorter.
+                let _ = tokio::time::timeout(Duration::from_millis(20), async {
+                    loop {
+                        // Subscribe under the lock so the last stream cannot close between
+                        // checking the count and registering for its notification.
+                        let notified = {
+                            let processes = inner.processes.lock().await;
+                            match processes.get(&process_id) {
+                                Some(ProcessEntry::Running(process))
+                                    if process.open_streams > 0 =>
+                                {
+                                    output_notify.notified()
+                                }
+                                _ => break,
+                            }
+                        };
+                        notified.await;
+                    }
+                })
+                .await;
             }
             // Once we publish the exit code, a stop retry can return immediately.
             session.wait_for_graceful_termination().await;
