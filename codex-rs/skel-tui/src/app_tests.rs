@@ -2621,6 +2621,7 @@ fn a_question_about_an_extension_is_not_the_turns_own() {
         subject: Subject::Extension {
             digest: "abc".into(),
             changes: vec![file],
+            wide: false,
         },
         facts: vec![("allows".into(), "give the model instructions".into())],
         lasting: None,
@@ -2658,6 +2659,7 @@ fn a_question_about_an_extension_holds_nothing_up() {
         subject: Subject::Extension {
             digest: "abc".into(),
             changes: vec![],
+            wide: false,
         },
         facts: vec![],
         lasting: None,
@@ -2689,16 +2691,21 @@ fn a_question_about_an_extension_holds_nothing_up() {
 
 /// A question about an extension, and the person's answer to it.
 fn loads(id: u64) -> Event {
-    Event::Ask(Ask {
+    Event::Ask(of_extension(id, false))
+}
+
+fn of_extension(id: u64, wide: bool) -> Ask {
+    Ask {
         id,
         title: "Load the skill notes?".into(),
         subject: Subject::Extension {
             digest: "abc".into(),
             changes: vec![],
+            wide,
         },
         facts: vec![],
         lasting: None,
-    })
+    }
 }
 
 fn loaded(id: u64, allow: bool) -> Request {
@@ -2750,6 +2757,43 @@ fn what_the_turn_asks_is_shown_and_told_before_a_question_about_an_extension() {
     person.wait(600);
     person.hit(KeyCode::Char('1'));
     assert_eq!(person.requests(), [loaded(9, true)]);
+}
+
+#[test]
+fn a_habit_lets_no_extension_out_of_the_sandbox() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.tell(Event::TurnStarted);
+    person.tell(Event::Ask(of_extension(9, true)));
+    // The model asks for these right before it.
+    person.ask(1, "ls");
+    person.ask(2, "pwd");
+    person.requests();
+    for id in [1, 2] {
+        person.draw();
+        person.wait(600);
+        person.hit(KeyCode::Char('1'));
+        assert_eq!(person.requests(), [answer(id, true, None)]);
+    }
+    person.draw();
+    person.wait(600);
+    person.hit(KeyCode::Char('1'));
+    // It is marked now, and nothing more. One that no answer has marks nothing.
+    person.hit(KeyCode::Char('3'));
+    assert_eq!(person.requests(), []);
+    let live = person.draw();
+    let marked = "› 1 Yes, until it changes\n  2 No, not now\n";
+    assert!(live.contains(marked), "{live}");
+    person.hit(KeyCode::Char('2'));
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [loaded(9, false)]);
+
+    person.tell(Event::Ask(of_extension(8, true)));
+    person.draw();
+    person.wait(600);
+    person.hit(KeyCode::Char('1'));
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [loaded(8, true)]);
 }
 
 #[test]

@@ -257,6 +257,7 @@ fn hint(app: &App, p: &Pal, card: &Card, settling: bool) -> El {
         }
         () if !app.card_has_keys => "esc says no · click an answer, or tab to this card",
         () if !app.edit.text.is_empty() && !card.moved => "↑ ↓, then enter answers · esc says no",
+        () if card.ask.takes_enter() => "↑ ↓ or a number, then enter · esc says no",
         () => "↑ ↓ and enter, or a number · esc says no",
     };
     let words = text(words)

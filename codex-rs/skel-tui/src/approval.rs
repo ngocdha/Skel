@@ -396,7 +396,15 @@ impl Approval {
             // Only a bare key chooses. Escape and the key after it can come as one, which reads as
             // Alt and that key: a no, and then a yes that nobody gave.
             KeyCode::Enter if key.modifiers.is_empty() => self.at,
-            KeyCode::Char(c @ '1'..='4') if key.modifiers.is_empty() => c as usize - '1' as usize,
+            KeyCode::Char(c @ '1'..='4') if key.modifiers.is_empty() => {
+                let own = c as usize - '1' as usize;
+                if self.ask.takes_enter() {
+                    let marks = own < offered(&self.ask).len();
+                    self.at = if marks { own } else { self.at };
+                    return None;
+                }
+                own
+            }
             _ => return None,
         };
         let choice = offered(&self.ask).get(chosen)?;
@@ -598,6 +606,7 @@ mod tests {
         let subject = Subject::Extension {
             digest: "d".into(),
             changes: vec![added("/run.sh"), added("/notes.md")],
+            wide: false,
         };
         let text = plainly_at(&Ask { subject, ..ask }, 30);
         let at = |what: &str| text.find(what).expect(what);

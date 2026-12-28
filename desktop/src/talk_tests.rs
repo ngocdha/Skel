@@ -225,6 +225,7 @@ fn a_question_about_an_extension_holds_no_turn_up() {
         subject: Subject::Extension {
             digest: "abc".into(),
             changes: vec![],
+            wide: false,
         },
         facts: vec![],
         lasting: None,
@@ -251,6 +252,7 @@ fn loads(id: u64) -> Event {
         subject: Subject::Extension {
             digest: "abc".into(),
             changes: vec![],
+            wide: false,
         },
         facts: vec![],
         lasting: None,

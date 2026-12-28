@@ -292,7 +292,10 @@ impl Card {
             Key::Down => self.at = (self.at + 1).min(last),
             Key::Enter => return self.choose(self.at, now),
             Key::Escape => return self.choose(1, now),
-            Key::Digit(own @ 1..) if own <= last + 1 => return self.choose(own - 1, now),
+            Key::Digit(own @ 1..) if own <= last + 1 => match self.ask.takes_enter() {
+                true => (self.at, self.moved) = (own - 1, true),
+                false => return self.choose(own - 1, now),
+            },
             Key::Digit(_) | Key::Other => return Took::Nothing,
         }
         Took::Moved
@@ -491,6 +494,7 @@ mod tests {
             subject: Subject::Extension {
                 digest: "abc".into(),
                 changes: vec![file],
+                wide: false,
             },
             facts: vec![("allows".into(), "draw a panel".into())],
             lasting: None,
@@ -522,6 +526,47 @@ mod tests {
             allow: true,
         };
         assert_eq!(card.key(Key::Digit(1), 1.0), Took::Answers(vec![yes]));
+    }
+
+    #[test]
+    fn a_digit_lets_no_extension_out_of_the_sandbox() {
+        let ask = |wide| Ask {
+            id: 7,
+            title: "Load the MCP server p?".into(),
+            subject: Subject::Extension {
+                digest: "abc".into(),
+                changes: vec![],
+                wide,
+            },
+            facts: vec![("allows".into(), "use the network".into())],
+            lasting: None,
+        };
+        let ready = |wide| {
+            let mut card = Card::new(ask(wide), Path::new("/w"));
+            card.drawn(0.0);
+            card.scrolled(true);
+            card
+        };
+        let says = |allow| {
+            let digest = "abc".into();
+            Took::Answers(vec![Request::Extension {
+                id: 7,
+                digest,
+                allow,
+            }])
+        };
+        assert_eq!(ready(false).key(Key::Digit(1), 1.0), says(true));
+        // Whoever allows one thing after the other with it has yet to look at this one.
+        let mut card = ready(true);
+        assert_eq!(card.key(Key::Digit(1), 1.0), Took::Moved);
+        assert_eq!(card.key(Key::Digit(3), 1.0), Took::Nothing);
+        assert_eq!((card.at, card.moved), (0, true));
+        assert_eq!(card.key(Key::Enter, 1.0), says(true));
+        let mut card = ready(true);
+        assert_eq!(card.key(Key::Digit(2), 1.0), Took::Moved);
+        assert_eq!(card.key(Key::Enter, 1.0), says(false));
+        // A click is on the answer itself.
+        assert_eq!(ready(true).choose(0, 1.0), says(true));
     }
 
     #[test]

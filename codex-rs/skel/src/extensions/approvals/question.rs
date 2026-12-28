@@ -591,6 +591,8 @@ impl Proposal {
     pub(super) fn ask(&self, id: u64) -> Ask {
         let (now, before) = (&self.extension, self.before.as_ref());
         let what = format!("the {} {}", now.kind().called(), now.name());
+        let mut rights = now.rights().iter();
+        let wide = rights.any(|own| matches!(own, Right::Unsandboxed | Right::Network));
         let rows = rows(before, now);
 
         // Comparing comes first: what counts is how much there is to read, not how long a file is.
@@ -678,7 +680,11 @@ impl Proposal {
                 None => format!("Load {what}{but}?"),
                 Some(_) => format!("Load {what}, which changed since you approved it{but}?"),
             },
-            subject: Subject::Extension { digest, changes },
+            subject: Subject::Extension {
+                digest,
+                changes,
+                wide,
+            },
             facts,
             lasting: None,
         }
