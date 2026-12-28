@@ -2,10 +2,17 @@
 
 ## Unreleased
 
-- **One approval for everything you can add to Skel.** Panels, skills and MCP servers will come one
+- **Panels in the desktop window.** A [panel](docs/skel/desktop.md#panels) is a script of yours that
+  shows the numbers of the session under the list of sessions. One comes with the window, with tokens,
+  context and money against your ceilings. It is loaded like any other: you copy it into your home, and
+  the next session asks. A script gets one value and returns lines. It runs in a process of its own,
+  with no files or network, and one that hangs is ended after a second and taken out while the window
+  goes on. The window protocol is now 4, so `skel` and `skel-desktop` have to be of the same build.
+  A question about an extension offers "Yes, until it changes" and no, in the terminal interface too.
+- **One approval for everything you can add to Skel.** Panels, skills and MCP servers come one
   at a time, and all of them through `skel extensions`, which lists, shows, approves and revokes
-  [extensions](docs/skel/extensions.md). **Nothing loads one yet.** A yes covers the kind, the name,
-  what the extension may do and every file with its permission bits, for you on this machine. Any
+  [extensions](docs/skel/extensions.md). **So far only panels are loaded.** A yes covers the kind, the
+  name, what the extension may do and every file with its permission bits, for you on this machine. Any
   change asks again and shows what is different, what is easily missed in it and how much is not
   shown. Skel keeps a copy of what you approved, which is all it will ever load. A project cannot add
   an extension.
