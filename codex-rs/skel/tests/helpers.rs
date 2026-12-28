@@ -1,6 +1,6 @@
 //! Sandbox helpers re-execute Skel with a scrubbed environment. They must run
 //! before home setup, which would otherwise touch or require the user's home.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::os::unix::process::CommandExt;
 use std::process::Command;
@@ -24,17 +24,24 @@ fn run(arg0: &str, args: &[&str]) -> anyhow::Result<(Output, bool)> {
 
 #[test]
 fn helpers_never_set_up_a_home() -> anyhow::Result<()> {
-    for (arg0, args, succeeds) in [
+    #[cfg(target_os = "linux")]
+    let sandbox = [
         ("codex-linux-sandbox", &["--help"][..], true),
         // Bubblewrap without --argv0 passes the inner descriptor instead.
         ("/proc/self/fd/9", &["--inner-exe-fd=9", "--help"][..], true),
+        // Incomplete arguments stop this helper after dispatch.
+        ("skel", &["--codex-run-as-process-setup"][..], false),
+    ];
+    // Seatbelt starts the command itself, and nothing has to be set up for it.
+    #[cfg(target_os = "macos")]
+    let sandbox = [];
+    let others = [
         ("skel", &["--codex-run-as-fs-helper"][..], true),
         // With no descriptors to read, the output drain exits at once.
         ("skel", &["--codex-run-as-output-drain"][..], true),
         ("apply_patch", &["--help"][..], false),
-        // Incomplete arguments stop this helper after dispatch.
-        ("skel", &["--codex-run-as-process-setup"][..], false),
-    ] {
+    ];
+    for (arg0, args, succeeds) in sandbox.into_iter().chain(others) {
         let (output, created) = run(arg0, args)?;
         assert!(!created, "{arg0} {args:?} created a home");
         assert_eq!(

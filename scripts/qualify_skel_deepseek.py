@@ -295,6 +295,13 @@ stream_max_retries = 0
             "[permissions.trial.filesystem]",
             f'[permissions.trial.filesystem]\n"{framework}" = "read"',
         )
+    # So does its /usr/bin/git, which hands over to the one in there.
+    tools = Path("/Library/Developer/CommandLineTools")
+    if repair and sys.platform == "darwin" and tools.is_dir():
+        text = text.replace(
+            "[permissions.trial.filesystem]",
+            f'[permissions.trial.filesystem]\n"{tools}" = "read"',
+        )
     if compact:
         # Trigger post-turn summarization with a small window, without
         # filling a real provider's context or sending padding.

@@ -11,6 +11,8 @@ check_for_update_on_startup = false
 [permissions.project.filesystem]
 ":minimal" = "read"
 ":workspace_roots" = "read"
+# On a Mac this gives commands git and Apple's other developer tools.
+# "/Library/Developer/CommandLineTools" = "read"
 
 [model_providers.claude_code]
 name = "Claude Code"

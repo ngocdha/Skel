@@ -1380,7 +1380,8 @@ def shared(start):
     s.leave()
     require("?? own.txt" in said and "tried" in said, f"{said[-900:]}")
     require((s.cwd / "beside.txt").exists(), "the check cannot fail")
-    require(said.count("Read-only file system") == 3 or sys.platform != "linux", said)
+    refused = "Read-only file system" if sys.platform == "linux" else "peration not permitted"
+    require(said.count(refused) == 3, said)
     require(
         not hook.exists() and not (main / "new").exists(), "it wrote the repository"
     )

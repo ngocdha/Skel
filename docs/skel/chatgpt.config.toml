@@ -10,6 +10,8 @@ cli_auth_credentials_store = "file"
 [permissions.project.filesystem]
 ":minimal" = "read"
 ":workspace_roots" = "read"
+# On a Mac this gives commands git and Apple's other developer tools.
+# "/Library/Developer/CommandLineTools" = "read"
 
 [model_providers.chatgpt]
 name = "ChatGPT"

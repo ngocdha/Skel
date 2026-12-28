@@ -1,13 +1,17 @@
 """Check that commands, reads and edits run on the machine that environments.toml names.
 
 The other machine is `skel exec-server` in a mount namespace of its own, where the project folder
-is another one at the same path. The model is a stand-in on loopback. Nothing leaves this machine.
+is another one at the same path. macOS has no such namespaces. There it is a process that this
+script starts, and that Skel reaches by a socket alone. Both have the same project folder, but Skel
+runs in a sandbox that keeps the project's files from it, so whatever is done with them is done by
+the other machine. The model is a stand-in on loopback. Nothing leaves this machine.
 """
 
 import argparse
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -26,6 +30,20 @@ CALLS = [
     ("read", {"path": "key-link"}),
 ]
 KEY = "fake-key-of-the-other-machine"
+MAC = sys.platform == "darwin"
+# What ssh is between two machines: it hands on what comes in and what comes back.
+LINE = """import os, socket, sys, threading
+far = socket.socket(socket.AF_UNIX)
+far.connect(sys.argv[1])
+def there():
+    while data := os.read(0, 65536):
+        far.sendall(data)
+    far.shutdown(socket.SHUT_WR)
+threading.Thread(target=there, daemon=True).start()
+while data := far.recv(65536):
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+"""
 
 
 class Model(BaseHTTPRequestHandler):
@@ -68,6 +86,46 @@ class Uninvited(BaseHTTPRequestHandler):
         self.send_error(503)
 
 
+class Far:
+    """The other machine on macOS: a server for each connection, outside of Skel's sandbox."""
+
+    def __init__(self, path, binary, env):
+        self.served = []
+        self.door = socket.socket(socket.AF_UNIX)
+        self.door.bind(str(path))
+        self.door.listen()
+
+        def serve():
+            while True:
+                line, _ = self.door.accept()
+                with line:
+                    self.served.append(
+                        subprocess.Popen(
+                            [binary, "exec-server"], cwd="/", env=env, stdin=line, stdout=line
+                        )
+                    )
+
+        threading.Thread(target=serve, daemon=True).start()
+
+    def ended(self):
+        """Whether each server went with its connection."""
+        for own in self.served:
+            try:
+                own.wait(20)
+            except subprocess.TimeoutExpired:
+                own.kill()
+                return False
+        return True
+
+
+def kept_from(folder):
+    """A sandbox without the files that the project has on the other machine."""
+    files = [folder / name for name in ("where.txt", "key-link", "AGENTS.md", "notes")]
+    names = " ".join(f"(subpath {json.dumps(str(path))})" for path in files)
+    policy = f"(version 1)(allow default)(deny file-read-data file-write* {names})"
+    return ["/usr/bin/sandbox-exec", "-p", policy]
+
+
 def require(ok, what, detail=""):
     if not ok:
         sys.exit(f"{what}: {detail}")
@@ -77,9 +135,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--binary", type=Path, required=True)
     args = parser.parse_args()
-    if sys.platform != "linux" or subprocess.run(
-        ["unshare", "-rm", "true"], capture_output=True, check=False
-    ).returncode:
+    if not MAC and (
+        sys.platform != "linux"
+        or subprocess.run(
+            ["unshare", "-rm", "true"], capture_output=True, check=False
+        ).returncode
+    ):
         print(json.dumps({"skipped": "no mount namespace to stand in for another machine"}))
         return
     server, uninvited = (ThreadingHTTPServer(("127.0.0.1", 0), own) for own in (Model, Uninvited))
@@ -88,10 +149,11 @@ def main():
         threading.Thread(target=own.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
-        home, here, there, far = (root / n for n in ("home", "project", "there", "far-home"))
-        for folder in (home, here, there, far):
+        names = ("home", "project", "project" if MAC else "there", "far-home")
+        home, here, there, far = (root / name for name in names)
+        for folder in {home, here, there, far}:
             folder.mkdir()
-        for project in (here, there):
+        for project in {here, there}:
             (project / ".git").mkdir()
         (here / "where.txt").write_text("here\n")
         (there / "where.txt").write_text("there\n")
@@ -119,18 +181,25 @@ def main():
         )
         mount = 'mount --bind "$1" "$2" && cd / && exec "$3" exec-server'
         program = ["-rm", "sh", "-c", mount, "sh", str(there), str(here), str(binary)]
+        within = []
+        if MAC:
+            program = ["-c", LINE, str(root / "door")]
+            within = kept_from(here)
         remote = (
-            '[[environments]]\nid = "devbox"\nprogram = "unshare"\n'
+            f'[[environments]]\nid = "devbox"\nprogram = "{sys.executable if MAC else "unshare"}"\n'
             f"args = {json.dumps(program)}\n"
             f'env = {{ SKEL_MACHINE = "devbox", SKEL_HOME = {json.dumps(str(far))} }}\n'
         )
         table = home / "environments.toml"
         env = {k: os.environ[k] for k in ("PATH", "USER", "LANG") if k in os.environ}
         env |= {"HOME": str(root), "SKEL_HOME": str(home), "SKEL_MACHINE": "this-one"}
+        if MAC:
+            own = {"SKEL_HOME": str(far), "SKEL_MACHINE": "devbox"}
+            other = Far(root / "door", binary, env | own)
 
         def run(*command):
             return subprocess.run(
-                [binary, "--profile", "p", "--json", *command],
+                [*within, binary, "--profile", "p", "--json", *command],
                 cwd=here, env=env, stdin=subprocess.DEVNULL,
                 capture_output=True, text=True, timeout=60, check=False,
             )
@@ -143,13 +212,15 @@ def main():
         require("there" in results[0] and "ran-devbox" in results[0], "command", said)
         require("there" in results[1], "read", said)
         require("edited" in results[3], "patch", said)
-        require("Permission denied" in results[4], "key file by command", said)
+        refused = "Operation not permitted" if MAC else "Permission denied"
+        require(refused in results[4], "key file by command", said)
         # The executor's refusal comes back without its kind.
         require(results[5].startswith("read: "), "key file by read", said)
         require(KEY not in json.dumps(server.requests), "key file sent", said)
         require("Skipped project instructions" in proc.stderr, "warning", proc.stderr)
         require((there / "where.txt").read_text() == "edited\n", "remote file", said)
-        require((here / "where.txt").read_text() == "here\n", "local file changed", said)
+        if not MAC:
+            require((here / "where.txt").read_text() == "here\n", "local file changed", said)
         print(json.dumps({"case": "remote", "passed": True}), flush=True)
 
         started = json.loads(proc.stdout.splitlines()[0])["data"]
@@ -194,13 +265,21 @@ def main():
         # An environment that is there and not the default changes nothing.
         table.write_text('default = "local"\n' + remote)
         (here / "where.txt").write_text("there\n")
-        (there / "where.txt").write_text("untouched\n")
+        if MAC:
+            # Its commands have a sandbox of their own, and cannot have one within another.
+            within, served = [], len(other.served)
+        else:
+            (there / "where.txt").write_text("untouched\n")
         proc = run("exec", "Go.")
         require(proc.returncode == 0, "local run", proc.stdout[-1500:] + proc.stderr[-1500:])
         started = json.loads(proc.stdout.splitlines()[0])["data"]
         require(started.get("sandbox") == "ok", "sandbox of this machine", str(started))
         require((here / "where.txt").read_text() == "edited\n", "local patch", proc.stdout[-800:])
-        require((there / "where.txt").read_text() == "untouched\n", "remote file changed")
+        if MAC:
+            require(len(other.served) == served, "the other machine was asked")
+            require(served and other.ended(), "a server of the other machine still runs")
+        else:
+            require((there / "where.txt").read_text() == "untouched\n", "remote file changed")
         print(json.dumps({"case": "local default", "passed": True}), flush=True)
 
         require(not uninvited.requests, "MCP server of the other machine", str(uninvited.requests))

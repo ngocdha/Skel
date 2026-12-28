@@ -1083,6 +1083,8 @@ def check_with_binary(case, binary, manifest, base):
                 agent_fault(dead, []) == Fault("fail-environment", "unreachable"),
                 agent_fault(dead, []),
             )
+        if sys.platform != "linux":
+            return "402 and a dead server differ"
         # With `sandbox_mode` and no permission profile, a run without
         # bubblewrap still completes and exits 0 while its command fails.
         seen = {}
@@ -1212,7 +1214,9 @@ def check_with_binary(case, binary, manifest, base):
     case("label 7: a provider slower than the limit is a time limit", timed_out)
     case("label 8: a closed port is the environment", unreachable)
     case("label 9: HTTP 402 is the environment and halts the run", out_of_money)
-    case("label 10: no bubblewrap fails the preflight, nothing sent", no_sandbox)
+    # macOS brings its sandbox, and nothing can take that away.
+    if sys.platform == "linux":
+        case("label 10: no bubblewrap fails the preflight, nothing sent", no_sandbox)
     case("label 11: a failed setup is the environment, nothing sent", setup_fails)
     case("label: a verifier that crashes is the environment", verifier_crashes)
     case(

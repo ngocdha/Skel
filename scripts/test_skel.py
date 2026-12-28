@@ -99,7 +99,7 @@ VERIFIERS = [
     # The engine of the desktop window, spoken to as the window does.
     ("verify_skel_window.py",),
     ("verify_skel_ssh.py",),
-    # Commands and files on another machine, for which a namespace of this one stands in.
+    # Commands and files on another machine, for which a part of this one stands in.
     ("verify_skel_remote.py",),
     ("verify_agent_routes.py",),
     ("verify_skel_chat.py",),
@@ -119,10 +119,10 @@ VERIFIERS = [
     ("verify_skel_chatgpt.py",),
     # Copies only Skel and hides other installed tools, like a clean install.
     ("verify_skel_recovery.py", "--standalone"),
+    # The benchmark runner checks itself with planted cases.
+    ("bench_skel.py", "--self-check"),
 ]
 MAC_VERIFIERS = [("verify_skel_device_network.py",)]
-# The benchmark runner checks itself with planted cases. Some hide bubblewrap, which only Linux has.
-LINUX_VERIFIERS = [("bench_skel.py", "--self-check")]
 # Files inside a crate's folder that Cargo never reads. Phase 7 removed Skel's
 # own, and a change to one does not mean the crate's tests must run.
 NOT_BUILT = ("BUILD.bazel", ".bzl", ".py")
@@ -190,8 +190,7 @@ class Suite:
                     break
                 time.sleep(0.1)
         code = proc.returncode
-        # Some have nothing to check on macOS.
-        skipped = sys.platform == "linux" and b'{"skipped"' in said
+        skipped = b'{"skipped"' in said
         if code == 0 and (skipped or not said.strip()):
             print(f"{name} checked nothing", flush=True)
             code = 1
@@ -426,7 +425,6 @@ def build(suite, cargo, target, *features):
 
 def fixtures(suite, binary, claude_binary):
     verifiers = VERIFIERS + (MAC_VERIFIERS if sys.platform == "darwin" else [])
-    verifiers = verifiers + (LINUX_VERIFIERS if sys.platform == "linux" else [])
     runs = [(binary, v) for v in verifiers]
     if claude_binary:
         runs += [(claude_binary, verifier) for verifier in CLAUDE_VERIFIERS]
