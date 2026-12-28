@@ -205,6 +205,26 @@ fn a_new_extension_shows_all_that_it_is_and_first_what_it_may_do() {
 }
 
 #[test]
+fn one_key_allows_nothing_out_of_the_sandbox_or_to_the_network() {
+    for (more, takes_enter) in [
+        ("", false),
+        ("'variable A', 'tool a'", false),
+        ("'network'", true),
+        ("'unsandboxed'", true),
+    ] {
+        let about = format!("may = ['run ./a.sh', {more}]\n");
+        let files = [
+            ("extension.toml", 0o644, about.as_bytes()),
+            ("a.sh", 0o755, b"echo a\n"),
+        ];
+        let own = extension_of(Kind::Mcp, &files);
+        assert_eq!(ask(None, own.clone()).takes_enter(), takes_enter, "{more}");
+        // Also if it had the right before, and only a file changed.
+        assert_eq!(ask(Some(own.clone()), own).takes_enter(), takes_enter);
+    }
+}
+
+#[test]
 fn what_can_do_the_most_harm_is_nearest_to_the_answer() {
     let tools = (1..=9).map(|nth| format!("'tool issue_tool_{nth}'"));
     let tools = tools.collect::<Vec<_>>().join(", ");
