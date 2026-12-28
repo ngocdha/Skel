@@ -71,10 +71,11 @@ async fn first_encrypted_request_frame_exposes_only_its_trace_context() -> Resul
     use opentelemetry_sdk::trace::SdkTracerProvider;
     use tracing_subscriber::prelude::*;
     let exporter = InMemorySpanExporter::default();
+    let events = SafeEvents::default();
     let provider = SdkTracerProvider::builder()
+        .with_span_processor(events.1.clone())
         .with_simple_exporter(exporter.clone())
         .build();
-    let events = SafeEvents::default();
     let _subscriber = tracing::subscriber::set_default(
         tracing_subscriber::registry()
             .with(
@@ -637,7 +638,37 @@ impl futures::Stream for ControlledWebSocket {
 }
 
 #[derive(Clone, Default)]
-struct SafeEvents(Arc<std::sync::Mutex<Vec<std::collections::BTreeMap<String, String>>>>);
+struct SafeEvents(
+    Arc<std::sync::Mutex<Vec<std::collections::BTreeMap<String, String>>>>,
+    StartedSpans,
+);
+
+/// The trace IDs of the spans that OpenTelemetry has started, by span name. A tracing span whose
+/// context is still lazy is not among them.
+#[derive(Clone, Debug, Default)]
+struct StartedSpans(Arc<std::sync::Mutex<std::collections::BTreeMap<String, String>>>);
+
+impl opentelemetry_sdk::trace::SpanProcessor for StartedSpans {
+    fn on_start(&self, span: &mut opentelemetry_sdk::trace::Span, _: &opentelemetry::Context) {
+        if let Some(data) = span.exported_data() {
+            let trace_id = data.span_context.trace_id().to_string();
+            self.0
+                .lock()
+                .unwrap()
+                .insert(data.name.into_owned(), trace_id);
+        }
+    }
+
+    fn on_end(&self, _: opentelemetry_sdk::trace::SpanData) {}
+
+    fn force_flush(&self) -> opentelemetry_sdk::error::OTelSdkResult {
+        Ok(())
+    }
+
+    fn shutdown_with_timeout(&self, _: Duration) -> opentelemetry_sdk::error::OTelSdkResult {
+        Ok(())
+    }
+}
 
 impl<S> tracing_subscriber::Layer<S> for SafeEvents
 where
@@ -660,16 +691,13 @@ where
         }
         let mut fields = Fields::default();
         event.record(&mut fields);
-        // Match CCA's live JSON lookup: inspecting OtelData must not materialize
-        // the context and accidentally hide a missing producer initialization.
+        // Match CCA's live JSON lookup: this must not materialize the context
+        // and accidentally hide a missing producer initialization.
         if let Some(trace_id) = context.event_scope(event).and_then(|mut scope| {
-            scope.find_map(|span| {
-                span.extensions()
-                    .get::<tracing_opentelemetry::OtelData>()?
-                    .trace_id()
-            })
+            let started = self.1.0.lock().unwrap();
+            scope.find_map(|span| started.get(span.name()).cloned())
         }) {
-            fields.0.insert("trace_id".to_owned(), trace_id.to_string());
+            fields.0.insert("trace_id".to_owned(), trace_id);
         }
         self.0.lock().unwrap().push(fields.0);
     }

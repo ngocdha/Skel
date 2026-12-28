@@ -95,10 +95,10 @@ ceiling still completes, because what it cost is known only then. An unattended 
 and `used` holds what the session used: `requests`, `tokens` and, with a price, `spend_usd`.
 `turn.completed` carries `used` too when a ceiling or a price is set.
 
-Tokens and money count for the whole session, earlier runs of it included, so a resumed session
-that is over its ceiling sends nothing. Requests count for one run. An option takes the place of
-the profile's setting. The ceilings also hold in the terminal interface, in a
-[session that goes on without its terminal](sessions.md#leave-a-session-running) and over SSH.
+Tokens and money count for the whole session, cut-off answers and earlier runs of it included, so a
+resumed session that is over its ceiling sends nothing. Requests count for one run. An option takes
+the place of the profile's setting. The ceilings also hold in the terminal interface, in a [session
+that goes on without its terminal](sessions.md#leave-a-session-running) and over SSH.
 
 **Skel knows no prices.** A ceiling on spending is refused unless the profile says what its
 model costs, in US dollars for a million tokens, as your provider's price list has it:

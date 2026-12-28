@@ -11,6 +11,12 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    groups:
+      # They share types, so they build only when they move together.
+      opentelemetry:
+        patterns:
+          - "opentelemetry*"
+          - "tracing-opentelemetry"
   - package-ecosystem: github-actions
     # The first is for the workflows. An action in a folder of its own has to be named.
     directories:

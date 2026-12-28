@@ -1015,6 +1015,20 @@ def check_damaged_checkpoint(cli, server, env, cwd, thread, path):
     original = call["arguments"]
     call["arguments"] = '{"cmd":"printf changed_checkpoint_call"}'
     reject("argument digest changed")
+    call["arguments"] = original
+
+    # The view may hold a shorter result than the original, but not another
+    # one than Skel stored.
+    (result,) = [
+        i
+        for i in items
+        if i.get("call_id") == "diff" and i["type"] == "function_call_output"
+    ]
+    said = result["output"]
+    result["output"] = "RESULT_DIFFERENT"
+    reject("tool result changed after it was stored")
+    result["output"] = said
+    call["arguments"] = '{"cmd":"printf changed_checkpoint_call"}'
 
     # Keep the canonical records intact. Neither stripping the tags nor
     # removing the whole group may turn this into a legacy checkpoint.

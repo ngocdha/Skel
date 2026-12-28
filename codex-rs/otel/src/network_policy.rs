@@ -49,10 +49,10 @@ impl<E: SpanExporter> SpanExporter for PolicyExporter<E> {
     async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
         self.run_export(|| self.exporter.export(batch)).await
     }
-    fn shutdown_with_timeout(&mut self, timeout: Duration) -> OTelSdkResult {
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
         self.exporter.shutdown_with_timeout(timeout)
     }
-    fn force_flush(&mut self) -> OTelSdkResult {
+    fn force_flush(&self) -> OTelSdkResult {
         self.exporter.force_flush()
     }
     fn set_resource(&mut self, resource: &Resource) {
@@ -174,6 +174,43 @@ async fn send_request(
         .await?)
 }
 
+/// Tells the SDK the status, which its error names. The body stays out, as the SDK logs it and a
+/// collector may echo credentials.
+fn refusal(status: http::StatusCode) -> http::Response<Bytes> {
+    let mut response = http::Response::new(Bytes::new());
+    *response.status_mut() = status;
+    response
+}
+
+/// Sends exports with the blocking client Skel builds. The SDK's own client is of another
+/// reqwest version, which has other TLS defaults.
+#[derive(Debug)]
+pub(crate) struct BlockingHttpClient(pub(crate) reqwest::blocking::Client);
+
+impl opentelemetry_http::HttpClient for BlockingHttpClient {
+    fn send_bytes<'client, 'request>(
+        &'client self,
+        request: http::Request<Bytes>,
+    ) -> Pin<Box<dyn Future<Output = Result<http::Response<Bytes>, HttpError>> + Send + 'request>>
+    where
+        'client: 'request,
+        Self: 'request,
+    {
+        Box::pin(async move {
+            let mut response = self.0.execute(request.try_into()?)?;
+            let status = response.status();
+            if !status.is_success() {
+                return Ok(refusal(status));
+            }
+            let headers = std::mem::take(response.headers_mut());
+            let mut exported = http::Response::new(response.bytes()?);
+            *exported.status_mut() = status;
+            *exported.headers_mut() = headers;
+            Ok(exported)
+        })
+    }
+}
+
 /// Keeps blocking SDK worker threads from performing uncancellable HTTP I/O.
 #[derive(Debug)]
 pub(crate) struct RuntimeHttpClient {
@@ -210,9 +247,8 @@ impl opentelemetry_http::HttpClient for RuntimeHttpClient {
                         Some(auth) => auth.send(&client, request, timeout).await?,
                         None => send_request(&client, request, timeout).await?,
                     };
-                    let response = response.error_for_status()?;
                     if !response.status().is_success() {
-                        return Err("unexpected OTLP redirect".into());
+                        return Ok(refusal(response.status()));
                     }
                     let mut builder = http::Response::builder().status(response.status());
                     if let Some(headers) = builder.headers_mut() {

@@ -21,6 +21,7 @@ use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ModelRequestContributor;
 use codex_extension_api::ModelRequestInput;
 use codex_extension_api::ModelRequestKind;
+use codex_extension_api::ModelResponseError;
 use codex_extension_api::ModelResponseInterceptor;
 use codex_extension_api::ModelResponseStream;
 use codex_extension_api::ResponseEvent;
@@ -348,11 +349,13 @@ struct Response(Arc<Mutex<State>>);
 impl ModelResponseInterceptor for Response {
     fn intercept(self: Box<Self>, stream: ModelResponseStream) -> ModelResponseStream {
         let looked = stream.inspect(move |event| {
-            if let Ok(ResponseEvent::Completed {
-                token_usage: Some(usage),
-                ..
-            }) = event
-            {
+            let usage = match event {
+                Ok(ResponseEvent::Completed { token_usage, .. }) => token_usage.as_ref(),
+                // An answer that was cut off is paid for too, and Core records it.
+                Err(ModelResponseError::ResponseIncomplete(cut)) => cut.token_usage.as_ref(),
+                Ok(_) | Err(_) => None,
+            };
+            if let Some(usage) = usage {
                 let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
                 state.used.add(usage);
             }

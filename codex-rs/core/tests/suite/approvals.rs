@@ -3182,6 +3182,10 @@ async fn brokered_shell_snapshot_fallback(mode: &'static str) -> Result<()> {
     };
     let startup_dir = tempfile::tempdir_in(std::env::current_dir()?)?;
     let startup_path = startup_dir.path().join("startup.sh");
+    // The shells of one call start in turn, and their time must not hang on the profile of
+    // whoever runs the test.
+    let shell_home = startup_dir.path().join("home");
+    fs::create_dir(&shell_home)?;
     let observed_path = startup_dir.path().join("startup-credentials");
     let observed_path_arg = shlex::try_join([observed_path.to_string_lossy().as_ref()])?;
     let outside_path = startup_dir.path().join("outside-write");
@@ -3266,8 +3270,10 @@ permissions = {{ brokered = {{ extends = ":workspace", network = {{ enabled = {n
 [shell_environment_policy.set]
 BASH_ENV = "{}"
 GH_TOKEN = "{REAL_GITHUB_TOKEN}"
+HOME = "{}"
 "#,
-            startup_path.display()
+            startup_path.display(),
+            shell_home.display(),
         ),
     )?;
     if snapshot_failed {
