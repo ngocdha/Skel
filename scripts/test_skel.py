@@ -104,6 +104,8 @@ VERIFIERS = [
     ("verify_skel_ssh.py",),
     # Commands and files on another machine, for which a namespace of this one stands in.
     ("verify_skel_remote.py",),
+    # A skill from the folder that a person writes to a script in the sandbox.
+    ("verify_skel_skills.py",),
     ("verify_agent_routes.py",),
     ("verify_skel_chat.py",),
     ("verify_skel_hosted_responses.py",),

@@ -11713,6 +11713,7 @@ dependencies = [
  "codex-rollout",
  "codex-sandboxing",
  "codex-secrets",
+ "codex-skills",
  "codex-thread-store",
  "codex-tools",
  "codex-uds",

@@ -76,6 +76,22 @@
     here: a client refuses what a server asks by itself in 2026-07-28
     ([rust-sdk#1665](https://github.com/modelcontextprotocol/rust-sdk/pull/1665)). Skel has that in a
     stricter form. The others can wait until it starts servers over HTTP, as many concern sign-in.
+- **Skills, if you switch them on.** A [skill](docs/skel/skills.md) is a folder with instructions for one
+  kind of task, which the model reads when it needs them. Put one into `extensions/skill` of your Skel
+  home, set `skills = true` under `[skel]` and approve it. The terminal interface and the window ask you
+  about those that wait. The model gets a short list and one more tool, `read_skill`, which answers from
+  the approved copy in memory. Commands can run what a skill brings, in the sandbox and with your
+  approvals, from a folder that the sandbox lets none of them write. What you revoke is gone at the
+  model's next step. Without the switch nothing changes, and a project can do nothing here. **Whether
+  skills help your models is not measured**, and the guide says
+  [how to find out](docs/skel/testing.md#do-skills-help). Core is not edited. In `codex-history` a call
+  of `read_skill` counts as one that changed nothing when a crash cuts it off.
+  - **Backported from Codex**, in the scanner of its own skills. Skel never runs that, but links it, and
+    the fixes were cheap: a scan can no longer put back what a cleared cache had
+    ([#69866](https://github.com/openai/codex/pull/69866)), and a file system that hangs no longer stops
+    the scan ([#70175](https://github.com/openai/codex/pull/70175),
+    [#70337](https://github.com/openai/codex/pull/70337)). Both leave out what is for the hosted
+    `review-agent` plugin, which Skel does not have.
 - **Panels in the desktop window.** A [panel](docs/skel/desktop.md#panels) is a script of yours that
   shows the numbers of the session under the list of sessions. One comes with the window, with tokens,
   context and money against your ceilings. It is loaded like any other: you copy it into your home, and
@@ -90,11 +106,11 @@
   update of Skel**.
 - **One approval for everything you can add to Skel.** Panels, skills and MCP servers come one
   at a time, and all of them through `skel extensions`, which lists, shows, approves and revokes
-  [extensions](docs/skel/extensions.md). **Skills are not loaded yet.** A yes covers the kind, the
-  name, what the extension may do and every file with its permission bits, for you on this machine. Any
-  change asks again and shows what is different, what is easily missed in it and how much is not
-  shown. Skel keeps a copy of what you approved, which is all it will ever load. A project cannot add
-  an extension.
+  [extensions](docs/skel/extensions.md). A yes covers the kind, the name, what the extension may do and
+  every file with its permission bits, for you on this machine. Any change asks again and shows what
+  is different, what is easily missed in it and how much is not shown. Characters that draw nothing
+  are shown as numbers. Skel keeps a copy of what you approved, which is all it will ever load. A
+  project cannot add an extension.
 - **The Skel home stays read-only to commands whatever you grant.** With `request_permissions_tool` or
   `exec_permission_approvals`, a yes to write access in the home, in `~` or on the whole disk let a
   command change your profiles, make a `.env` and forge the approval of an extension. A yes to the

@@ -200,9 +200,8 @@ and check it, and what it leaves out.
 
 **Decided on 28 December 2026.** This reverses "Defer a plugin API" and the choice to leave out
 plugins, skills and MCP. A person can add panels, skills and MCP servers to Skel, only through one
-approval. This entry decides the approval and nothing else. Panels, skills and MCP follow one at a
-time, each with an entry of its own here: [panels](#panels) and [MCP servers](#mcp-servers) are there.
-Until the entry on skills is, nothing loads one.
+approval. This entry decides the approval and nothing else. [Panels](#panels), [skills](#skills) and
+[MCP servers](#mcp-servers) have an entry of their own each.
 
 | Rule | Why |
 | --- | --- |
@@ -267,9 +266,35 @@ each need something new, so **panels end here** until somebody has a panel that 
 [panels.rs](../codex-rs/skel/src/panels.rs) in the engine and
 [panel.rs](../desktop/src/panel.rs) in the window.
 
+### Skills
+
+**Decided on 28 December 2026.** This reverses the choice to offer no skills, for those that the
+person put into their home and [approved](#extensions). They are off by default. For a model they stay
+off until [SkillsBench](skel/testing.md#do-skills-help) shows that they help it.
+
+| Rule | Why |
+| --- | --- |
+| The switch is `skills` under `[skel]`, in the person's own files. Without it no request changes. | A project must not bring instructions along. |
+| A session has its skills as bytes in memory, from the approved copy. `read_skill` finds a file by its whole name in the skill and by nothing else. | There is no path to lead astray, no folder to walk and nothing to swap between the yes and the read. |
+| The model is told the names and descriptions once, in at most 8 KB, as text that neither the person nor Skel wrote. | The prompt cache needs the same bytes for the whole session. After a compaction the list comes again, and a resumed session is told what changed. |
+| A name is `a-z`, `0-9` and hyphens, and no tool's. A description is one line that can neither end the list nor hide a character. | Both are in the prompt before anybody wanted the skill. |
+| Commands read and run the files in the folder that `unpack` makes, as a session starts and whenever the model reads `SKILL.md`. Skel runs none itself. | A script then has the sandbox and the approvals of any other command, so a skill needs no right. A resumed session knows the folder from before. |
+| What draws nothing is a number in the question and for the model, unless the character before it uses it ([unseen.rs](../codex-rs/skel/src/unseen.rs)). | A row of joiners can hold words that nobody saw. An emoji or a Persian word needs one. |
+| `holds` is asked before each read and at each step. | What the person takes back is gone in the middle of a session, and the model is told not to follow it, after a compaction again. The tools stay as they are, for the cache. |
+| An interface asks about one skill after the other, until a no. A yes that comes after the first request counts from the next session on. | Whoever copied forty skills can still work, and the list does not change under the model. |
+| Skel writes no skill and approves none. | In SkillsBench, skills that models wrote made results worse. |
+
+**What is reused.** Codex's parser of the header, and Core's record of what the model was told.
+Codex's scanner of skill folders stays off, as nothing here walks one. Three of its fixes came over
+all the same, because Skel links it ([changelog](../CHANGELOG.md)). Goose's way to read a file in a folder
+safely is not needed, since a session opens none.
+
+[Skills](skel/skills.md) says how to use them. The code is
+[skills.rs](../codex-rs/skel/src/skills.rs).
+
 ### MCP servers
 
-**Decided on 28 December 2026**, as the second use of the [approval](#extensions). It reverses the choice
+**Decided on 28 December 2026**, as the third use of the [approval](#extensions). It reverses the choice
 to clear every MCP server. The code is the one that came with Codex, kept dormant until now. What is
 new is who decides.
 
@@ -2029,7 +2054,7 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   `connect()`. Skel already made no connection but the model's and offered
   only its own tools. One piece of unused work was left: Core copied seven
   bundled skills into the home and scanned the skill folders at session
-  start and before each turn, though no extension in Skel shows a skill to
+  start and before each turn, though Skel shows none of these to
   the model. [config.rs](../codex-rs/skel/src/config.rs) now turns bundled
   skills off and sets `skip_host_skill_discovery`. The requests are the same
   as before apart from their random message IDs.

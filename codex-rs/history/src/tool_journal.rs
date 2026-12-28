@@ -681,7 +681,7 @@ fn changes_nothing(call: &ResponseItem) -> bool {
         } => matches!(
             name.as_str(),
             // A permission holds for its turn, which is over.
-            "read" | "checkpoint" | "request_permissions"
+            "read" | "read_skill" | "checkpoint" | "request_permissions"
         ),
         ResponseItem::ToolSearchCall { .. } => true,
         _ => false,
@@ -1056,7 +1056,11 @@ mod tests {
             call
         };
         let others = ["b", "c"].map(|id| call(id, r#"{"cmd":"2"}"#));
-        for (name, cut_off) in [("exec_command", Some("1")), ("read", None)] {
+        for (name, cut_off) in [
+            ("exec_command", Some("1")),
+            ("read", None),
+            ("read_skill", None),
+        ] {
             let records = step(&[&[first(name)], &others[..]].concat());
             let (lost, said) = recovered(&records);
             for wrote in 0..=lost.len() {

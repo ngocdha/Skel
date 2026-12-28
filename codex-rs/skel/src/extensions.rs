@@ -1,17 +1,13 @@
 //! Extensions: what a person can add to Skel, which is panels for the window, skills and MCP
 //! servers. All of them are loaded by one rule, which this module keeps: only from the Skel home,
 //! and only as a person approved them, byte for byte. Each kind has a consumer of its own, which gets
-//! its extensions from [`Extensions::look`]: `panels.rs` and `mcp.rs`. Skills come next.
+//! its extensions from [`Extensions::look`]: `panels.rs`, `skills.rs` and `mcp.rs`.
 //!
 //! What holds a command back is the sandbox: it lets none write in the Skel home, where both the
 //! extensions and the approvals are, whatever else was granted. Everything else here is against
 //! mistakes. A program that runs outside the sandbox has the person's own rights, and nothing holds
 //! against it.
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "skills are loaded by what comes next")
-)]
 mod approvals;
 
 use std::io::Write as _;
