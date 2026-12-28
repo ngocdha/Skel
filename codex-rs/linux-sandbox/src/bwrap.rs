@@ -87,6 +87,8 @@ pub(crate) struct BwrapOptions<'a> {
     pub network_mode: BwrapNetworkMode,
     /// Reserve the destination for this final read-only mount.
     pub file_overlay: Option<&'a Mount>,
+    /// Skel only: refuse a writable root that a command could have led elsewhere with a link.
+    pub steady_roots: bool,
     /// Leave descriptor headroom when predicting whether an existing helper can be reused.
     pub reuse_fd_limit: Option<u64>,
     /// Hide the WSL Windows interop socket from commands with restricted filesystem access.
@@ -113,6 +115,7 @@ impl Default for BwrapOptions<'_> {
             inherit_pid_namespace: false,
             network_mode: BwrapNetworkMode::FullAccess,
             file_overlay: None,
+            steady_roots: false,
             reuse_fd_limit: None,
             mask_wsl_interop: false,
             mask_wslg_distro: false,
@@ -642,6 +645,11 @@ pub(crate) fn create_filesystem_plan(
             .entry(mount_root)
             .or_default()
             .push(writable_root);
+    }
+    if options.steady_roots {
+        for writable_root in &writable_roots {
+            ensure_steady_root(writable_root, &writable_roots, &sources)?;
+        }
     }
     let mut synthetic_roots = Vec::new();
     let mut proc_self_fd_access = ProcAccess::Inherited;
@@ -1610,6 +1618,59 @@ fn validate_mount_source(
         )));
     }
     Ok(())
+}
+
+/// Skel only: refuse a root whose name passes a link in a folder that commands write by another
+/// root, and leads out of it: a command can have put that link there. `TMPDIR` in the workspace is
+/// such a name. What was pinned decides, so a link that changes meanwhile gains nothing.
+fn ensure_steady_root(
+    root: &WritableRoot,
+    roots: &[WritableRoot],
+    sources: &MountSources,
+) -> Result<()> {
+    let name = root.root.as_path();
+    let mount = &sources.grants[name].path;
+    let writable = |path: &Path| {
+        roots.iter().any(|other| {
+            let within = path.strip_prefix(&sources.grants[other.root.as_path()].path);
+            other.root != root.root
+                && within.is_ok_and(|p| other.is_path_writable(&other.root.as_path().join(p)))
+        })
+    };
+    if mount == name || writable(mount) {
+        return Ok(());
+    }
+    let mut at = PathBuf::new();
+    let mut pending = name.to_owned();
+    'links: for _ in 0..=40 {
+        let mut parts = pending.components();
+        while let Some(part) = parts.next() {
+            if part == std::path::Component::ParentDir {
+                at.pop();
+                continue;
+            }
+            // No command can have changed the way up to here, and without a link nothing after it.
+            if writable(&at) {
+                if at.join(part).join(parts.as_path()) == *mount {
+                    return Ok(());
+                }
+                return Err(CodexErr::Fatal(format!(
+                    "sandbox cannot make {} writable: it leads to {} through a folder that \
+                     commands can write. Name the folder itself",
+                    name.display(),
+                    mount.display()
+                )));
+            }
+            at.push(part);
+            if let Ok(link) = fs::read_link(&at) {
+                at.pop();
+                pending = link.join(parts.as_path());
+                continue 'links;
+            }
+        }
+        return Ok(());
+    }
+    Err(io::Error::from_raw_os_error(libc::ELOOP).into())
 }
 
 // Record the effect of the bind and mask any daemon sockets it exposes before

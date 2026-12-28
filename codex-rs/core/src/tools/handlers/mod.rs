@@ -217,6 +217,21 @@ impl From<crate::environment_selection::ResolveEnvError> for FunctionCallError {
     }
 }
 
+/// Skel only: what the model asks for beyond its sandbox, as `codex_sandboxing::settle_request` has
+/// it. Another machine has files and rules of its own.
+pub(crate) fn settle_permission_request(
+    environment: &TurnEnvironment,
+    asked: &mut AdditionalPermissionProfile,
+) -> Result<(), FunctionCallError> {
+    match environment.cwd().to_abs_path() {
+        Ok(cwd) if !environment.environment().is_remote() => {
+            codex_sandboxing::settle_request(asked, cwd.as_path())
+                .map_err(FunctionCallError::RespondToModel)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Validates feature/policy constraints for `with_additional_permissions` and
 /// normalizes any path-based permissions. Errors if the request is invalid.
 pub(crate) fn normalize_and_validate_additional_permissions(

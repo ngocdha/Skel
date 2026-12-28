@@ -6,6 +6,7 @@ version = "0.0.0"
 edition = "2024"
 license = "LicenseRef-MITNC-1.0"
 publish = false
+default-run = "skel-desktop"
 description = "Skel's desktop window. It draws a session and leaves everything else to the engine, `skel --window`."
 
 [dependencies]
@@ -20,12 +21,16 @@ opencode-kit = { git = "https://github.com/anomalyco/opencode", rev = "749499592
 opencode-ui = { git = "https://github.com/anomalyco/opencode", rev = "749499592f03a9d566f94e3a5feadb7f13cef7a8" }
 session-view = { git = "https://github.com/anomalyco/opencode", rev = "749499592f03a9d566f94e3a5feadb7f13cef7a8" }
 libc = "0.2"
+# Runs the scripts of panels, at the revision that this Rune is written for. Only `skel-panel` has it,
+# and nothing of the window.
+psychoscript = { git = "https://github.com/anomalyco/psychoscript", rev = "8e22e3f360341c831c7483b6fa3589da310fd180", default-features = false, features = ["compiler"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["accessibility", "dbus", "gles", "png", "svg", "x11"] }
 # The same alias as OpenCode gives it, which a macro of `session-view` counts on.
 rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]

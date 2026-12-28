@@ -1,4 +1,6 @@
+use super::LooseLink;
 use super::deny_private;
+use super::hold_read_only;
 use super::is_private;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::permissions::FileSystemAccessMode;
@@ -125,5 +127,184 @@ fn another_name_for_a_private_file_is_private_too() -> anyhow::Result<()> {
     assert!(is_private(&root.join("link/key"), &private));
     assert!(!is_private(&root.join("real/other"), &private));
     assert!(!is_private(Path::new("/"), &private));
+    Ok(())
+}
+
+fn rule(path: &Path, access: FileSystemAccessMode) -> FileSystemSandboxEntry {
+    let path = codex_utils_absolute_path::AbsolutePathBuf::from_absolute_path(path);
+    FileSystemSandboxEntry::new(path.expect("absolute").into(), access)
+}
+
+#[cfg(unix)]
+#[test]
+fn no_rule_lets_commands_write_in_a_folder_that_is_kept() -> anyhow::Result<()> {
+    use FileSystemAccessMode::Read;
+    use FileSystemAccessMode::Write;
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let (user, work) = (root.join("u"), root.join("work"));
+    let home = user.join("home");
+    std::fs::create_dir_all(home.join("inner"))?;
+    std::fs::create_dir_all(&work)?;
+    symlink(&user, root.join("to-user"))?;
+    symlink(&home, root.join("to-home"))?;
+    symlink(home.join("inner"), root.join("to-inner"))?;
+    let homes = [home.clone()];
+
+    // One above the folder stays, and the folder has a rule of its own.
+    for above in [
+        rule(&user, Write),
+        rule(&root, Write),
+        rule(&root.join("to-user"), Write),
+        special(FileSystemSpecialPath::Root, Write),
+    ] {
+        for profile in [
+            PermissionProfile::read_only(),
+            PermissionProfile::workspace_write(),
+        ] {
+            let (mut policy, _) = profile.to_runtime_permissions();
+            policy.entries.push(above.clone());
+            let before = policy.entries.clone();
+            hold_read_only(&mut policy, &work, &homes)?;
+            assert_eq!(policy.entries, [before, vec![rule(&home, Read)]].concat());
+            assert!(!policy.has_full_disk_write_access());
+            // Asked again, it has nothing to add.
+            let held = policy.clone();
+            hold_read_only(&mut policy, &work, &homes)?;
+            assert_eq!(policy, held);
+        }
+    }
+    // One for the folder or for something in it goes, however it is spelled.
+    for inside in [
+        home.clone(),
+        home.join("inner"),
+        home.join("not/there"),
+        root.join("to-home"),
+        root.join("to-user/home/inner"),
+        root.join("to-inner"),
+        root.join("to-home/new"),
+    ] {
+        // The temporary folders are left out: this test is in one.
+        let mut policy = FileSystemSandboxPolicy::workspace_write(&[], true, true);
+        let before = policy.clone();
+        policy.entries.push(rule(&inside, Write));
+        hold_read_only(&mut policy, &work, &homes)?;
+        assert_eq!(policy, before, "{inside:?}");
+    }
+    // Neither a folder beside it nor one that only looks like it is any of that, and what lets
+    // nobody write stays as it is.
+    for other in [
+        rule(&work, Write),
+        rule(&user.join("home-2"), Write),
+        rule(&home, Read),
+    ] {
+        let (mut policy, _) = PermissionProfile::read_only().to_runtime_permissions();
+        policy.entries.push(other);
+        let before = policy.clone();
+        hold_read_only(&mut policy, &work, &homes)?;
+        assert_eq!(policy, before);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_commands_could_replace_is_told() -> anyhow::Result<()> {
+    use FileSystemAccessMode::Read;
+    use FileSystemAccessMode::Write;
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let (user, home) = (root.join("u"), root.join("data/home"));
+    let project = user.join("project");
+    std::fs::create_dir_all(&project)?;
+    std::fs::create_dir_all(user.join("kept"))?;
+    std::fs::create_dir_all(&home)?;
+    let named = user.join(".home");
+    // The second one leads through the first.
+    symlink("../data/home", &named)?;
+    symlink(user.join(".home"), user.join("kept/twice"))?;
+    let hold = |given: &Path, rules: Vec<FileSystemSandboxEntry>| {
+        let (mut policy, _) = PermissionProfile::read_only().to_runtime_permissions();
+        policy.entries.extend(rules);
+        let held = hold_read_only(&mut policy, &project, &[home.clone(), given.to_path_buf()]);
+        held.map(|()| policy)
+    };
+    let loose = |link: &Path| LooseLink {
+        link: link.to_path_buf(),
+        folder: home.clone(),
+    };
+    for writable in [&user, &root] {
+        assert_eq!(
+            hold(&named, vec![rule(writable, Write)]),
+            Err(loose(&named))
+        );
+    }
+    let twice = user.join("kept/twice");
+    let rules = vec![rule(&user.join("kept"), Write)];
+    assert_eq!(hold(&twice, rules), Err(loose(&twice)));
+    // Its folder is out of reach, by a rule that is narrower than the one around it.
+    let rules = vec![rule(&user, Write), rule(&user.join("kept"), Read)];
+    assert_eq!(hold(&twice, rules), Err(loose(&named)));
+
+    // Who works further down notices nothing, and who names the folder itself does not either.
+    for (given, writable) in [(&named, &project), (&twice, &project), (&home, &user)] {
+        let held = hold(given, vec![rule(writable, Write)])?;
+        assert!(held.can_write_local_path_with_cwd(&project.join("x"), &project));
+    }
+    // What it leads to is kept all the same.
+    let held = hold(&named, vec![rule(&root.join("data"), Write)])?;
+    assert_eq!(held.entries.last(), Some(&rule(&home, Read)));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rule_for_a_part_of_what_is_private_opens_nothing() -> anyhow::Result<()> {
+    use FileSystemAccessMode::Deny;
+    use FileSystemAccessMode::Read;
+    use FileSystemAccessMode::Write;
+
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let (home, work) = (root.join("home"), root.join("work"));
+    let records = home.join("approvals/records");
+    std::fs::create_dir_all(&records)?;
+    std::fs::create_dir_all(&work)?;
+    std::fs::write(home.join("key"), "k")?;
+    std::os::unix::fs::symlink(&records, root.join("link"))?;
+    std::os::unix::fs::symlink(&home, root.join("to-home"))?;
+    let private = [home.join("approvals"), home.join("key")];
+    // Also under a profile that reads the project and the system alone.
+    let narrow =
+        FileSystemSandboxPolicy::restricted(vec![special(FileSystemSpecialPath::Minimal, Read)]);
+    let (wide, _) = PermissionProfile::read_only().to_runtime_permissions();
+    for base in [wide, narrow] {
+        for access in [Read, Write] {
+            for part in [&records, &records.join("new"), &root.join("link")] {
+                let mut policy = base.clone();
+                policy.entries.push(rule(part, access));
+                deny_private(&mut policy, &work, &private);
+                assert!(!policy.can_read_local_path_with_cwd(&records, &work));
+                assert!(!policy.entries.contains(&rule(part, access)), "{part:?}");
+            }
+            // A rule for the thing itself, or for the folder around it, by another name too.
+            for around in [&home.join("approvals"), &home, &root.join("to-home")] {
+                let mut policy = base.clone();
+                policy.entries.push(rule(around, access));
+                deny_private(&mut policy, &work, &private);
+                assert!(!policy.can_read_local_path_with_cwd(&records, &work));
+                let hidden = policy
+                    .entries
+                    .contains(&rule(&home.join("approvals"), Deny));
+                // What only a link leads to counts where commands write.
+                let named = !around.ends_with("to-home") || access == Write;
+                assert!(hidden || !named, "{around:?} {access}");
+            }
+        }
+    }
     Ok(())
 }

@@ -562,7 +562,7 @@ async fn run(
         }
         #[cfg(unix)]
         Place::Window(mut window) => {
-            window.open(session, send);
+            window.open(session, budget.clone(), send);
             (Ok(Shown::Window(window)), None)
         }
         #[cfg(not(unix))]

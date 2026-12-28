@@ -545,12 +545,18 @@ impl App {
         action
     }
 
-    /// A card came or the last one went: while one waits, the clocks of the turn and of its
+    /// Whether a card holds the turn up. One about an extension does not: the turn goes on.
+    fn held_up(&self) -> bool {
+        let mut cards = self.approvals.iter();
+        cards.any(|card| !card.ask.of_extension())
+    }
+
+    /// A card came or the last one went: while one holds the turn up, its clocks and those of its
     /// calls stand, because that time is the person's and not Skel's.
     pub(crate) fn asks_changed(&mut self, now: Instant) {
-        match (self.approvals.is_empty(), self.asking) {
-            (false, None) => self.asking = Some(now),
-            (true, Some(since)) => {
+        match (self.held_up(), self.asking) {
+            (true, None) => self.asking = Some(now),
+            (false, Some(since)) => {
                 self.waited += now.saturating_duration_since(since);
                 self.asking = None;
             }
@@ -588,24 +594,30 @@ impl App {
 
     /// What the session is at.
     fn attention(&self) -> Attention {
-        if !self.approvals.is_empty() {
+        // What holds nothing up is told after what the turn came to.
+        let asked = (!self.approvals.is_empty()).then_some(Attention::Asked);
+        if self.held_up() {
             Attention::Asked
         } else if self.turn.is_some() {
             Attention::Working
         } else {
-            self.unseen.unwrap_or_default()
+            self.unseen.or(asked).unwrap_or_default()
         }
     }
 
     fn happened(&mut self, event: Event, now: Instant) -> Option<Action> {
-        // Whatever comes next, the request got through.
-        if !matches!(
-            event,
-            Event::Retrying(_)
-                | Event::Usage(_)
-                | Event::Note(_)
-                | Event::Preview(Piece::Sent | Piece::Over)
-        ) {
+        // The turn goes on beside a question about an extension, which says nothing of it.
+        let beside = matches!(&event, Event::Ask(ask) if ask.of_extension());
+        // Whatever else comes next, the request got through.
+        if !beside
+            && !matches!(
+                event,
+                Event::Retrying(_)
+                    | Event::Usage(_)
+                    | Event::Note(_)
+                    | Event::Preview(Piece::Sent | Piece::Over)
+            )
+        {
             self.retrying = None;
         }
         match event {
@@ -743,12 +755,19 @@ impl App {
                 }
             }
             Event::Ask(ask) => {
-                self.words_over();
+                if !beside {
+                    self.words_over();
+                }
                 // The card says there what its keys do.
                 self.notice = None;
+                let at = ask.place(self.approvals.iter().map(|card| &card.ask));
+                if at == 0 {
+                    // It takes the place of another one, which is shown anew after it.
+                    self.approvals.iter_mut().for_each(Approval::unseen);
+                }
                 let mut card = Approval::new(ask);
                 card.joining(self.composer.joins);
-                self.approvals.push_back(card);
+                self.approvals.insert(at, card);
             }
             Event::Withdrawn { id } => {
                 let unsent = self.unsent(|ask| ask.id == id);
@@ -997,8 +1016,8 @@ impl App {
         // What was said while it ran may be true no more.
         self.notice = None;
         self.compacting = false;
-        let unsent = self.unsent(|_| true);
-        self.approvals.clear();
+        let unsent = self.unsent(|ask| !ask.of_extension());
+        self.approvals.retain(|card| card.ask.of_extension());
         // A call the turn's end cut off never says how it ended.
         let (background, cut): (Vec<_>, Vec<_>) = std::mem::take(&mut self.calls)
             .into_iter()
@@ -1134,7 +1153,8 @@ impl App {
             self.note(format!("allowed until the session ends: {what}"));
             self.allowed.push(what);
         }
-        if !facts {
+        // A no about an extension says nothing of a command that was refused just before it.
+        if !facts && !approval.ask.of_extension() {
             self.refused = why.clone();
         }
         if let Subject::Changes(changes) = &approval.ask.subject
@@ -1157,12 +1177,8 @@ impl App {
                 .collect();
             self.note(format!("allowed for this turn: {}", granted.join(", ")));
         }
-        self.outbox.push(Request::Answer {
-            id: approval.ask.id,
-            allow,
-            lasting: picked == Picked::Lasting,
-            why,
-        });
+        let lasting = picked == Picked::Lasting;
+        self.outbox.push(approval.ask.answer(allow, lasting, why));
         if picked == Picked::Stop {
             self.give_back_unsent(&unsent);
             self.interrupt();
@@ -1204,7 +1220,8 @@ impl App {
         }
         self.watch.focused = None;
         self.away = false;
-        if self.approvals.is_empty() && !look.typed.is_empty() {
+        // It can be meant for a question of the turn's, and not for one about an extension.
+        if !self.held_up() && !look.typed.is_empty() {
             match self.composer.is_empty() {
                 true => self.composer.set(&look.typed),
                 false => self.composer.paste_text(&look.typed),
@@ -1276,10 +1293,11 @@ impl App {
     }
 
     /// Whether nothing here waits for the person or for Core: the session can end, and `skel
-    /// resume` brings it back as it is. A failure is only shown here, and so is what was typed.
+    /// resume` brings it back as it is, with the questions about extensions. A failure is only shown
+    /// here, and so is what was typed.
     pub(crate) fn resting(&self) -> bool {
         self.turn.is_none()
-            && self.approvals.is_empty()
+            && !self.held_up()
             && self.told.is_empty()
             && self.answered.is_empty()
             && self.opening.is_empty()
