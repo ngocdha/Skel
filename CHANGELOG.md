@@ -10,8 +10,10 @@
   that machine, which was then sent there as a bearer token.** The model was never offered a tool of
   such a server. Update the Skel that you start; the one on the other machine can stay. Core edits:
   `config/mod.rs` and `session/mcp_runtime.rs`.
-- **The MCP code that Skel keeps switched off is up to date. Skel still starts no MCP server.**
-  Upstream's fixes to it could wait while it was off, and are needed before that changes:
+- **The MCP code that Skel keeps switched off is made ready. Skel still starts no MCP server.**
+  Upstream's fixes to it could wait while it was off, and are needed before that changes. The rest
+  adopts [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28), the release that
+  has no session:
   - [#68335](https://github.com/openai/codex/pull/68335) takes `rmcp` 3.14.0. A reply that is too
     large or malformed fails its own call and not the ones after it, and what the server wrote stays
     out of the logs. [#70628](https://github.com/openai/codex/pull/70628) keeps the connection to a
@@ -20,12 +22,24 @@
     that are no UTF-8, and [#67948](https://github.com/openai/codex/pull/67948) tries a server over
     HTTP again that failed for a moment.
   - What a server says of its tools goes into each request, and is now bounded: 8,000 bytes for a
-    tool, 64,000 for all. Upstream has these limits for the servers of plugins alone. Where the model
-    has tool search, it can find what is beyond them
-    ([#70114](https://github.com/openai/codex/pull/70114)).
+    tool, and for all 64,000 or a tenth of the model's window, if that is less. Upstream has such
+    limits for the servers of plugins alone. Where the model has tool search, it can find what is
+    beyond them ([#70114](https://github.com/openai/codex/pull/70114)).
   - Skel's list of tools has no tool search. A model that knows it was therefore offered no MCP tool
     at all. The part of [#68087](https://github.com/openai/codex/pull/68087) that corrects this is
     in.
+  - **Each server is asked for 2026-07-28 first.** One that does not know it is offered 2025-11-25
+    and may name an older one. The session says which it speaks. No setting of yours or of a project
+    changes this. Codex has it behind a feature that is off, and offers 2025-06-18.
+  - **No call is sent twice.** In 2026-07-28 a server can answer a call with a request for input, for
+    which a client sends the call again. Skel approves and records a call once, so the call ends
+    there, and its result says what the server wanted. What a server asks by itself, as older
+    protocols let it, is refused.
+  - A server hears no more than Skel's name: no session, no project and no model, which Codex adds to
+    each call. The first request waits until a server is ready or has failed, and at the end a server
+    has half a second to end by itself.
+  - The edits to Codex's crates hang on one switch, `mcp_tools_only` in Core's `config/mod.rs`. Most
+    of them are in `rmcp-client/src/tools_only.rs`.
 - Reviewed upstream Codex on 28 December 2026, `8d0a7eb1f0..966b4b198f` (through
   [#71239](https://github.com/openai/codex/pull/71239)). There was nothing to port: of its 76
   commits two change `codex-rs`, one the stock terminal interface and one a feature of
@@ -38,6 +52,12 @@
   - **Left out until Skel needs it:** calls that go on in the background (#68972 and the rest of
     #68372), servers behind a shared HTTP proxy (#67991), pipes on Windows (#69874) and a faster list
     of tools (#68098).
+  - **The MCP library**, `rmcp` 3.14.0, implements the final 2026-07-28 and not its candidate. Its 41
+    commits since were read, up to
+    [`19201edde5`](https://github.com/modelcontextprotocol/rust-sdk/commit/19201edde5). One matters
+    here: a client refuses what a server asks by itself in 2026-07-28
+    ([rust-sdk#1665](https://github.com/modelcontextprotocol/rust-sdk/pull/1665)). Skel has that in a
+    stricter form. The others can wait until it starts servers over HTTP, as many concern sign-in.
 - **`--read-only` makes a run change nothing, and Shift+Tab does it in the terminal interface.**
   Asked only to look, a small model sometimes edited files, and the advice was to switch profiles.
   Now [one option](docs/skel/exec.md#read-only) holds whatever the profile allows: commands have
