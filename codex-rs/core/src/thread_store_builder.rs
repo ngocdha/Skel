@@ -18,6 +18,7 @@ pub struct ThreadStoreBuilder<'config> {
     config: &'config Config,
     state_db: Option<StateDbHandle>,
     session_route: Option<(SessionRoute, SessionRouteCheck, bool)>,
+    goes_on_after_cut_off: bool,
     copies_history: bool,
 }
 
@@ -27,6 +28,7 @@ impl<'config> ThreadStoreBuilder<'config> {
             config,
             state_db,
             session_route: None,
+            goes_on_after_cut_off: false,
             copies_history: true,
         }
     }
@@ -34,6 +36,12 @@ impl<'config> ThreadStoreBuilder<'config> {
     /// See [`LocalThreadStore::without_history_copy`].
     pub fn without_history_copy(mut self) -> Self {
         self.copies_history = false;
+        self
+    }
+
+    /// See [`LocalThreadStore::going_on_after_cut_off`].
+    pub fn going_on_after_cut_off(mut self) -> Self {
+        self.goes_on_after_cut_off = true;
         self
     }
 
@@ -54,6 +62,7 @@ impl<'config> ThreadStoreBuilder<'config> {
             config,
             state_db,
             session_route,
+            goes_on_after_cut_off,
             copies_history,
         } = self;
         match &config.experimental_thread_store {
@@ -69,6 +78,9 @@ impl<'config> ThreadStoreBuilder<'config> {
                     LocalThreadStore::new(LocalThreadStoreConfig::from_config(config), state_db);
                 if let Some((route, check, allow_legacy)) = session_route {
                     store = store.with_session_route(route, check, allow_legacy);
+                }
+                if goes_on_after_cut_off {
+                    store = store.going_on_after_cut_off();
                 }
                 if !copies_history {
                     store = store.without_history_copy();

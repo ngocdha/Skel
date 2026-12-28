@@ -130,6 +130,23 @@ interface does not show, and built the same day.
 - **`skel sessions` gets built.** It was left for later in
   [Phase 7.5](#stage-a-six-small-features).
 
+### Go on after a crash
+
+**Decided on 28 December 2026.** A session whose last call lost its result was refused
+for good, and its work with it. Now the resume records the missing result, as Pi's durable
+harness does, and the session goes on.
+
+- **Nothing runs twice.** Of the calls that can change something only the first without a
+  result can have run, because each result is on disk before the next one begins. It is
+  recorded as unknown, and the others as not finished. The
+  [model of the journal](#stage-b-model-managed-context) checks this for a crash at any point,
+  also inside the resume.
+- **The person is asked first** if a command or a patch was cut off, by the question that
+  approvals use. That includes a command that went on behind the turn. A script needs an option
+  for it.
+- **Not taken from Pi:** it runs a call again whose tool is marked as safe. Skel leaves
+  that to the model, which may ask for it again.
+
 ### Desktop window
 
 **Approved on 26 December 2026**, for Linux first. Two programs: `skel-desktop` draws
@@ -1432,8 +1449,8 @@ failure it finds is an action sequence that becomes a fixture. Allow about
   [Bazel was expected to fail](skel/phase-6.md) until Phase 7 removed
   it. All four licenses are
   MIT or Apache-2.0, which [`deny.toml`](../codex-rs/deny.toml) allows.
-  None had a RustSec advisory on 22 December 2026. `cargo deny` itself has
-  not been run.
+  None had a RustSec advisory on 22 December 2026. CI has checked licenses
+  with `cargo deny` since 28 December 2026, and advisories are checked by hand.
 - **Pin.** Stateright's unreleased master replaces `Model::properties` and
   the checker builder. Port when 0.32 is released, not before.
 - **Later.** A second model in a Core unit test can call the real

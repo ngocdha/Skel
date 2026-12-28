@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **A session goes on after a crash.** If Skel was killed while a call ran, the session could not be
+  resumed any more. Now the resume records the missing result, as "outcome unknown" for a command or
+  a patch that may have run and as "not finished" for a call that changed nothing, and nothing runs
+  twice. [You are asked first](docs/skel/sessions.md#after-an-interrupted-command) if a command or a
+  patch was cut off, also one that still ran behind an unfinished turn, in the terminal, in the window
+  and at the plain prompt, and the model gets no request before a yes. An unattended resume ends with
+  exit code 2 unless it has `--confirm-cut-off`. The rule and its test cases come from Pi. Two edits to Core: the store can be
+  told that its host asks, and a Chat history may hold fewer calls of a step than it was sent with,
+  as long as each has its answer.
+- **The settings of another machine no longer start MCP servers.** With
+  [commands on another machine](docs/skel/routes.md#run-commands-on-another-machine), Skel left out
+  the MCP servers in your own files but not those over HTTP in the files there. At each start it
+  connected to every one that the home there named, and to every one in `.codex/config.toml` of a
+  project trusted there, without asking. **Such a project could name any address and any variable of
+  that machine, which was then sent there as a bearer token.** The model was never offered a tool of
+  such a server. Update the Skel that you start; the one on the other machine can stay. Core edits:
+  `config/mod.rs` and `session/mcp_runtime.rs`.
+- **A crate under a license that Skel does not allow now fails CI**, in Skel and in the desktop
+  window. The [list](codex-rs/deny.toml) came from stock Codex and nothing checked it.
+  [check_licenses.py](scripts/check_licenses.py) does, for every platform and feature and for
+  tests, and first shows on planted crates that a GPL one is refused. No crate had to go. The list
+  gained the Open Font License for the crate with the window's fonts alone, and Skel's own license
+  for its own crates.
 - **`--read-only` makes a run change nothing, and Shift+Tab does it in the terminal interface.**
   Asked only to look, a small model sometimes edited files, and the advice was to switch profiles.
   Now [one option](docs/skel/exec.md#read-only) holds whatever the profile allows: commands have

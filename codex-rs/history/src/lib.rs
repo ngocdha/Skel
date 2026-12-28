@@ -1,6 +1,7 @@
 //! Model-history and persisted-rollout domain types.
 
 mod tool_journal;
+pub use tool_journal::CutOff;
 pub use tool_journal::ToolJournalEntry;
 pub use tool_journal::ToolJournalScan;
 pub use tool_journal::tool_call_digest;

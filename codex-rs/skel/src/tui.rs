@@ -59,6 +59,7 @@ use self::bridge::tokens;
 use crate::budget::Budget;
 use crate::config::Settings;
 use crate::counters::Counters;
+use crate::cut_off::CutOff;
 use crate::detach::Host;
 use crate::effort::Chosen;
 use crate::preview::Previews;
@@ -437,17 +438,20 @@ pub enum Over {
     Anew,
 }
 
+/// What holds the session back: read-only, its ceilings, and what a crash cut off.
+type Guards = (ReadOnly, Option<Arc<Budget>>, Option<CutOff>);
+
 /// Runs the session until the person leaves.
 pub async fn session(
     thread: &Arc<CodexThread>,
     mut session: Session,
     previews: Previews,
     (own, chosen, recall): (Settings, Chosen, Recall),
-    guards: (ReadOnly, Option<Arc<Budget>>),
+    guards: Guards,
     signals: &mut Signals,
     place: Place<'_>,
 ) -> (anyhow::Result<Over>, Option<Last>) {
-    match prepared(thread, &mut session, &own, &guards).await {
+    match prepared(thread, &mut session, &own, (&guards.0, &guards.1)).await {
         Ok(()) => {
             run(
                 thread,
@@ -469,7 +473,7 @@ async fn prepared(
     thread: &Arc<CodexThread>,
     session: &mut Session,
     own: &Settings,
-    (mode, budget): &(ReadOnly, Option<Arc<Budget>>),
+    (mode, budget): (&ReadOnly, &Option<Arc<Budget>>),
 ) -> anyhow::Result<()> {
     session.theme = match own.theme {
         SkelTheme::Auto => Theme::Auto,
@@ -529,7 +533,7 @@ async fn run(
     session: Session,
     mut previews: Previews,
     (own, chosen, recall): (Settings, Chosen, Recall),
-    (mode, budget): (ReadOnly, Option<Arc<Budget>>),
+    (mode, budget, cut_off): Guards,
     signals: &mut Signals,
     place: Place<'_>,
 ) -> (anyhow::Result<Over>, Option<Last>) {
@@ -574,13 +578,24 @@ async fn run(
     bridge.denies_reads = files.has_denied_read_restrictions();
     bridge.cwd = folder.to_string_lossy().into_owned();
     bridge.budget = budget;
+    if let Some(cut_off) = cut_off {
+        bridge.cut_off(&cut_off);
+    }
     // Nothing on the screen waits, and there is no screen.
     let mut resting = false;
     let mut looks = tokio::time::interval(DONE);
     looks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut alerts = vec![];
     let mut rested = false;
+    // The question of a session that was cut off is there before anything comes.
+    let mut begun = perform(&mut bridge, thread, &ui, &chosen, (&mode, &folder)).await;
     let result = loop {
+        if let Err(err) = std::mem::replace(&mut begun, Ok(())) {
+            break Err(err);
+        }
+        if bridge.stays_cut_off() {
+            break Ok(Over::Left);
+        }
         let stops = async {
             match &mut host {
                 Some(host) => host.stops.recv().await,

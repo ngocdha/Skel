@@ -1233,6 +1233,8 @@ pub async fn load(
     }
     protect_home(&mut config, &home)?;
     config.mcp_servers.set(Default::default())?;
+    // Nor one that the settings on another machine name, where commands may run.
+    config.ignore_environment_mcp_servers = true;
     config.web_search_mode.set(WebSearchMode::Disabled)?;
     config.web_search_mode_was_explicit = true;
     config.agents_enabled = false;
@@ -1250,6 +1252,7 @@ pub async fn load(
         Feature::Plugins,
         Feature::CodexHooks,
         Feature::PluginHooks,
+        Feature::SkillMcpDependencyInstall,
         Feature::MultiAgentV2,
         Feature::ToolSuggest,
         Feature::Goals,
@@ -3046,10 +3049,16 @@ base_url = "http://127.0.0.1:9999/v1"
         let config = load_workspace_write(&home, work.as_path(), user).await?;
         assert!(!config.bundled_skills_enabled());
         assert!(config.features.enabled(Feature::SkipHostSkillDiscovery));
-        for feature in [Feature::Apps, Feature::Plugins, Feature::CodexHooks] {
+        for feature in [
+            Feature::Apps,
+            Feature::Plugins,
+            Feature::CodexHooks,
+            Feature::SkillMcpDependencyInstall,
+        ] {
             assert!(!config.features.enabled(feature), "{}", feature.key());
         }
         assert!(config.mcp_servers.get().is_empty());
+        assert!(config.ignore_environment_mcp_servers);
         assert_eq!(config.analytics_enabled, Some(false));
         assert_eq!(config.notify, None);
         Ok(())

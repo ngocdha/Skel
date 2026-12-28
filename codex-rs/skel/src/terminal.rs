@@ -32,6 +32,7 @@ use tokio::time::timeout;
 
 use crate::budget::Budget;
 use crate::counters::Counters;
+use crate::cut_off::CutOff;
 
 #[derive(Debug)]
 pub enum Outcome {
@@ -255,6 +256,15 @@ fn discard_typed_ahead() {
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
 fn discard_typed_ahead() {}
 
+/// Asks at the terminal. Only a clear yes is one.
+async fn yes_to(question: &str) -> anyhow::Result<bool> {
+    discard_typed_ahead();
+    eprint!("{}\n[y/N] ", printable(question));
+    Ok(read_input(true)
+        .await?
+        .is_some_and(|s| matches!(s.trim(), "y" | "Y" | "yes")))
+}
+
 fn decision(allow: bool) -> ReviewDecision {
     if allow {
         ReviewDecision::Approved
@@ -330,14 +340,18 @@ impl Terminal {
         }
         // JSON escapes most control characters in model-supplied commands and
         // diffs, and `printable` the rest and the invisible ones.
-        discard_typed_ahead();
-        eprint!(
-            "Allow {kind}?\n{}\n[y/N] ",
-            printable(&format!("{details:#}"))
-        );
-        Ok(read_input(true)
-            .await?
-            .is_some_and(|s| matches!(s.trim(), "y" | "Y" | "yes")))
+        yes_to(&format!("Allow {kind}?\n{details:#}")).await
+    }
+
+    /// Whether the person goes on with a session after a crash. Nothing is sent before that.
+    async fn goes_on(&self, cut_off: &CutOff) -> anyhow::Result<bool> {
+        let facts = cut_off
+            .facts
+            .map(|(name, value)| format!("{name}: {value}"));
+        // Set in, so that no line of it can pass for one of Skel's.
+        let what = cut_off.what.replace('\n', "\n    ");
+        let facts = facts.join("\n");
+        yes_to(&format!("{}\n    {what}\n{facts}", cut_off.title)).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -345,6 +359,7 @@ impl Terminal {
         &self,
         thread: &Arc<CodexThread>,
         id: ThreadId,
+        cut_off: Option<CutOff>,
         mut prompt: String,
         profile: &str,
         temperature: Option<f64>,
@@ -372,6 +387,15 @@ impl Terminal {
             }
             if let Some(told) = self.budget.as_ref().and_then(|budget| budget.told()) {
                 eprintln!("The session {told}");
+            }
+        }
+        if let Some(cut_off) = cut_off {
+            let allow = tokio::select! {
+                allow = self.goes_on(&cut_off) => allow?,
+                stop = signals.recv() => return Err(stop.into_error()),
+            };
+            if !allow {
+                return Err(Outcome::Denied.into());
             }
         }
         let cwd = thread.config_snapshot().await.cwd().to_path_buf();
