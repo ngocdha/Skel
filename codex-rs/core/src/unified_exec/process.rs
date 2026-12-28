@@ -73,13 +73,17 @@ pub(crate) struct OutputHandles<const MAX_BYTES: usize = UNIFIED_EXEC_OUTPUT_MAX
     pub(crate) collection_finished: CancellationToken,
 }
 
+/// Stands for the marks of an output that is closed.
+const CLOSED: u64 = u64::MAX;
+
 /// How far the output is that reached the buffer, by the marks that its readers give.
 #[derive(Default)]
 pub(super) struct MarkedOutput {
     readers: OutputMarks,
-    /// How many marks came by each output that is still open.
-    seen: watch::Sender<u64>,
-    /// One asks at a time, so that a mark is the answer to who waits for it.
+    /// How many marks came by each output, and [`CLOSED`] for one by which nothing more comes.
+    seen: watch::Sender<[u64; 2]>,
+    /// One asks at a time, so that a mark is the answer to who waits for it. Only a mark for one that
+    /// gave up can answer the next, who asked right behind it.
     asks: Mutex<()>,
 }
 
@@ -97,7 +101,10 @@ impl<const MAX_BYTES: usize> OutputHandles<MAX_BYTES> {
                 return;
             }
             tokio::select! {
-                _ = seen.wait_for(|seen| *seen > before) => {}
+                _ = seen.wait_for(|seen| {
+                    let mut outputs = seen.iter().zip(before);
+                    outputs.all(|(now, before)| *now > before || *now == CLOSED)
+                }) => {}
                 () = self.output_closed.cancelled() => {}
             }
         })
@@ -895,39 +902,24 @@ impl UnifiedExecProcess {
         let close_output = output_closed.drop_guard();
         tokio::spawn(async move {
             let _close_output = close_output;
-            let mut stdout_open = true;
-            let mut stderr_open = true;
-            let (mut stdout_marks, mut stderr_marks) = (0u64, 0u64);
-            while stdout_open || stderr_open {
+            let mut marks = [0u64; 2];
+            while marks != [CLOSED; 2] {
                 let (stream, chunk) = tokio::select! {
-                    chunk = stdout.recv(), if stdout_open => (ExecOutputStream::Stdout, chunk),
-                    chunk = stderr.recv(), if stderr_open => (ExecOutputStream::Stderr, chunk),
+                    chunk = stdout.recv(), if marks[0] != CLOSED => (ExecOutputStream::Stdout, chunk),
+                    chunk = stderr.recv(), if marks[1] != CLOSED => (ExecOutputStream::Stderr, chunk),
                 };
-                match (chunk, stream) {
-                    (Some(chunk), ExecOutputStream::Stdout) if chunk.is_empty() => {
-                        stdout_marks += 1;
-                    }
-                    (Some(chunk), _) if chunk.is_empty() => stderr_marks += 1,
-                    (Some(chunk), _) => {
+                let own = usize::from(stream != ExecOutputStream::Stdout);
+                match chunk {
+                    Some(chunk) if chunk.is_empty() => marks[own] += 1,
+                    Some(chunk) => {
                         output_buffer.lock().await.push_chunk(stream, &chunk);
                         let _ = output_tx.send(chunk);
                         output_notify.notify_waiters();
+                        continue;
                     }
-                    (None, ExecOutputStream::Stdout) => stdout_open = false,
-                    (None, _) => stderr_open = false,
+                    None => marks[own] = CLOSED,
                 }
-                // Nothing more comes by one that is closed, so it holds up nobody.
-                let open = [(stdout_open, stdout_marks), (stderr_open, stderr_marks)];
-                let marks = open
-                    .iter()
-                    .filter_map(|(open, marks)| open.then_some(*marks));
-                if let Some(marks) = marks.min() {
-                    output_marks.seen.send_if_modified(|seen| {
-                        let more = marks > *seen;
-                        *seen = marks.max(*seen);
-                        more
-                    });
-                }
+                output_marks.seen.send_replace(marks);
             }
         })
     }
