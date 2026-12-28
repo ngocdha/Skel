@@ -55,12 +55,14 @@ If `~/.skel` is a link, even one to the folder that `SKEL_HOME` names, a command
 `~` could put another one in its place. So such a session does not start, and says what to do. In a
 project's folder nothing changes.
 
-**What a link in the home leads to is kept too.** Your `config.toml`, profiles, `AGENTS.md` and `rules`
-can be links, as into a repository of dotfiles. Commands read what they lead to and never change it,
+**What a link in the home leads to is kept too.** Your `config.toml`, profiles, `AGENTS.md`, a file one
+of them names and the `rules` can be links, as into a repository of dotfiles, and a rule file or a
+profile reached that way is held under any name. Commands read what they lead to and never change it,
 also in a session that works in that repository, where everything else is as ever. A patch to such a
 file asks you first. Three things nothing can hold, and a session then does not start and says what to
 do: a second link on the way that a command could replace, a link to a file that is not there and that
-a command could make, and a hard link.
+a command could make, and a hard link — the file has a second name, as a `cp -al` backup leaves one,
+and a command could write the file there. The message says the one copy that puts it right.
 
 **A session keeps to the `skel` it began with** on Linux. It starts its own file again for the sandbox
 of each command, for patches, for [MCP servers](mcp.md), for `/new` and more, and that is the file that

@@ -393,6 +393,25 @@ fn the_approvals_are_private_and_those_that_others_can_write_do_not_count() {
 }
 
 #[test]
+fn a_record_with_a_second_name_is_no_approval() {
+    // By the other name, a hard link in a folder commands write, a command could rewrite the record or
+    // a copy to approve something else. The extension's own files are checked the same way.
+    for second in [true, false] {
+        let home = Home::new();
+        home.approve();
+        assert!(home.is_approved());
+        let path = if second {
+            home.record()
+        } else {
+            home.copies().remove(0)
+        };
+        std::fs::hard_link(&path, home.path().join("other")).unwrap();
+        let why = home.why();
+        assert!(why.contains("another name"), "second record {second}: {why}");
+    }
+}
+
+#[test]
 fn a_yes_counts_for_this_user_on_this_machine_alone() {
     let home = Home::new();
     home.approve();

@@ -1097,6 +1097,10 @@ def project_permissions(cli, server, cwd, env):
     print(json.dumps({"case": "project-permissions", "exit": 0}), flush=True)
 
 
+# How a sandbox refuses a file: bubblewrap, then Seatbelt.
+REFUSED = ("Permission denied", "Operation not permitted")
+
+
 def private_files(cli, server, cwd, env, root):
     """Skel reads its key file and sends the key. A sandboxed command or `read` gets
     neither that file nor a login nor an earlier session, by any name of the home."""
@@ -1186,9 +1190,9 @@ def private_files(cli, server, cwd, env, root):
         )
         require(
             # One refusal for each file, the link, the sessions and the database.
-            shell.count("Permission denied") >= len(secrets) + 3
+            sum(map(shell.count, REFUSED)) >= len(secrets) + 3
             and "listed" in shell
-            and "Permission denied" in last
+            and any(words in last for words in REFUSED)
             and all(r.startswith("read: permission denied") for r in reads),
             "permission",
             f"private-files {sandbox}: {shell[-600:]!r} {reads!r} {last!r}",
@@ -2032,7 +2036,7 @@ def linked_settings(cli, server, env, root):
     for name, loosen, words, mend in (
         ("a second link", chain, f"Let it lead to {inside} itself", unchain),
         ("not there", lambda: (own / ".env").rename(own / "env"), "Make it, or remove the link", lambda: (own / "env").rename(own / ".env")),
-        ("a hard link", twice, "Put a copy in its place", once),
+        ("a hard link", twice, "Give it a name of its own: `cp ", once),
     ):
         loosen()
         status, _, _, shown = turn("echo began")
@@ -2048,6 +2052,45 @@ def linked_settings(cli, server, env, root):
             "protocol",
             f"linked settings, {name}, mended: exit {status}: {results!r} {shown[-600:]!r}",
         )
+
+    # A rule file decides what the next session allows without asking. Skel reads a regular rule file,
+    # so a hard link to one lets a command rewrite it by the other name, writable. A session whose rule
+    # file has a second name does not start, in a rules folder of the home's own and in one reached by
+    # a link. A copy in its place, which a command out of the sandbox can make, lets it start again.
+    for layout, folder in (("its own folder", home / "rules"), ("a linked folder", own / "rules")):
+        for path in (home / "rules", own / "rules"):
+            shutil.rmtree(path, ignore_errors=True)
+            path.unlink(missing_ok=True)
+        folder.mkdir(parents=True)
+        if folder != home / "rules":
+            (home / "rules").symlink_to(folder)
+        rule = folder / "default.rules"
+        rule.write_text('prefix_rule(pattern=["touch"], decision="ask")\n')
+        os.link(rule, dots / "evil.rules")  # the second name, which commands can write
+        status, _, _, shown = turn("echo began")
+        said = " ".join(shown.split())
+        require(
+            status == 2 and not server.requests and "a second name" in said and "cp " in said,
+            "permission",
+            f"linked settings, rules {layout}: not refused: exit {status}: {shown[-400:]!r}",
+        )
+        # A copy in its place breaks the shared name, and the session starts.
+        os.unlink(dots / "evil.rules")
+        text = rule.read_text()
+        rule.unlink()
+        rule.write_text(text)
+        status, results, _, shown = turn("echo began")
+        require(
+            status == 0 and "began" in results[0],
+            "protocol",
+            f"linked settings, rules {layout}, mended: exit {status}: {results!r} {shown[-300:]!r}",
+        )
+    for path in (home / "rules", own / "rules"):
+        shutil.rmtree(path, ignore_errors=True)
+        path.unlink(missing_ok=True)
+    (own / "rules").mkdir()
+    (own / "rules/default.rules").write_text("# Mine.\n")
+    (home / "rules").symlink_to(own / "rules")
 
     # A home some folders down stays where it is too.
     user = root / "user"
@@ -2127,6 +2170,8 @@ def outside_instructions(cli, server, cwd, env, root):
     (home / "AGENTS.md").symlink_to(root / "own.md")
     # Skel's own environment, where a key may be.
     env = env | {"FIXTURE_VARIABLE": "environment_marker"}
+    # Only Linux has it as a file. Elsewhere the link would lead nowhere.
+    environment = "/proc/self/environ" if sys.platform == "linux" else key
     config = home / "config.toml"
     default = config.read_text()
 
@@ -2154,7 +2199,7 @@ def outside_instructions(cli, server, cwd, env, root):
         return json.dumps(server.requests), saved, err.decode()
 
     for sandbox in (*SANDBOXED, "danger-full-access"):
-        sent, saved, err = run(sandbox, key, "/proc/self/environ")
+        sent, saved, err = run(sandbox, key, environment)
         leaked = [
             marker
             for marker in ("outside_key_marker", "environment_marker")
@@ -2178,8 +2223,9 @@ def outside_instructions(cli, server, cwd, env, root):
             f"{sandbox}: a link inside the project was not followed: {err[-400:]!r}",
         )
     # Here the files are read in the sandbox, which shows the working folder alone.
-    (cwd / "agents.md").write_text("inside_marker")
-    for nested, count in (("agents.md", 1), (key, 0)):
+    # Not agents.md, which is the link itself where case does not count, as on macOS.
+    (cwd / "inside.md").write_text("inside_marker")
+    for nested, count in (("inside.md", 1), (key, 0)):
         sent, saved, err = run("restricted", key, nested)
         require(
             sent.count("inside_marker") == count

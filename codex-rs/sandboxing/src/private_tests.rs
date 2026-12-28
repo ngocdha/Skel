@@ -410,6 +410,25 @@ fn a_link_that_commands_could_replace_is_told() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// WSLg mounts the whole disk a second time at `/mnt/wslg/distro`. The sandbox hides it, so this crate
+/// drops a name of the home there, only when it is a second root. Elsewhere a mount of the home's parent
+/// could sit there, which the sandbox leaves, so the name is kept and the home held through it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_under_wslg_is_kept_unless_that_folder_is_a_second_root() {
+    use super::second_root;
+    // A second root is the same folder as /, device and inode.
+    assert!(second_root(Path::new("/"), Path::new("/")));
+    let dir = TempDir::new().unwrap();
+    assert!(!second_root(dir.path(), Path::new("/")));
+    assert!(!second_root(
+        Path::new("/mnt/wslg/distro/does/not/exist"),
+        Path::new("/")
+    ));
+    // Here /mnt/wslg/distro is not a second root, so a name of the home there would be kept.
+    assert!(!super::wslg_distro_is_a_second_root());
+}
+
 /// People keep their settings among other dotfiles, link them from the home, and work on the dotfiles.
 #[cfg(unix)]
 #[test]
