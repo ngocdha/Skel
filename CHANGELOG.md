@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A command's last output no longer goes missing.** The exit of a command and its last output reach
+  Skel by different ways. When the time limit of a call or a poll fell on the exit, or a busy machine
+  read the output more than 50 ms after it, the model got "exit code 0" without that output. Of a
+  command that the sandbox denied something, it could get the first line alone. Before Skel tells an
+  exit, it now asks the readers to mark what was written until then, and waits for the marks. That
+  takes no time that can be measured, also where a command leaves a server running. Windows and
+  commands on another machine have no marks: for them only the check for a denial changed, which no
+  longer ends at the first output. Edits to code from Codex: the readers in `codex-utils-pty`,
+  `unified_exec` in Core, `terminal_queries.rs` in `codex-sandboxing` and `local_process.rs` in
+  `codex-exec-server`.
 - **Skills, if you switch them on.** A [skill](docs/skel/skills.md) is a folder with instructions for one
   kind of task, which the model reads when it needs them. Put one into `extensions/skill` of your Skel
   home, set `skills = true` under `[skel]` and approve it. The terminal interface and the window ask you

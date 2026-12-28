@@ -57,7 +57,8 @@ pub(crate) fn start_streaming_output(process: &UnifiedExecProcess, context: &Uni
     let mut receiver = process.output_receiver();
     let output_drained = process.output_drained_notify();
     let exit_token = process.cancellation_token();
-    let output_closed = process.output_handles().output_closed.clone();
+    let output_handles = process.output_handles().clone();
+    let output_closed = output_handles.output_closed.clone();
 
     let emitter = Emitter {
         remaining_deltas: MAX_EXEC_OUTPUT_DELTAS_PER_CALL,
@@ -105,20 +106,23 @@ pub(crate) fn start_streaming_output(process: &UnifiedExecProcess, context: &Uni
             }
         }
 
-        // Closure can win the select while the receiver still has queued chunks.
-        if output_closed.is_cancelled() {
-            loop {
-                let chunk = match receiver.try_recv() {
-                    Ok(chunk) => chunk,
-                    Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
-                    Err(
-                        tokio::sync::broadcast::error::TryRecvError::Empty
-                        | tokio::sync::broadcast::error::TryRecvError::Closed,
-                    ) => break,
-                };
+        // What was written before the exit can still be on its way when the grace is over.
+        output_handles.written_so_far().await;
+        // Closure can win the select while the receiver still has queued chunks. An output that is
+        // still open has those queued by now, and what comes later is not waited for.
+        let mut queued = receiver.len();
+        while output_closed.is_cancelled() || queued > 0 {
+            queued = queued.saturating_sub(1);
+            let chunk = match receiver.try_recv() {
+                Ok(chunk) => chunk,
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(
+                    tokio::sync::broadcast::error::TryRecvError::Empty
+                    | tokio::sync::broadcast::error::TryRecvError::Closed,
+                ) => break,
+            };
 
-                output.push(chunk).await;
-            }
+            output.push(chunk).await;
         }
 
         output.finish().await;

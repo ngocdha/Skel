@@ -330,6 +330,19 @@ fn finish_network_approval(deferred: Option<DeferredNetworkApproval>) -> Result<
     finish_deferred_network_approval(deferred).map_err(network_approval_error_message)
 }
 
+/// What a result says of the output that was collected: its text, how many tokens that is, and how many
+/// bytes were left out.
+fn measured<const MAX_BYTES: usize>(
+    output: &HeadTailBuffer<MAX_BYTES>,
+) -> (CapturedStream, usize, Option<NonZeroUsize>) {
+    let tokens = approx_tokens_from_byte_count(output.total_bytes());
+    (
+        CapturedStream::from(output),
+        usize::try_from(tokens).unwrap_or(usize::MAX),
+        NonZeroUsize::new(output.omitted_bytes()),
+    )
+}
+
 fn network_approval_error_message(err: ToolError) -> String {
     match err {
         ToolError::Rejected(message) => message,
@@ -768,7 +781,7 @@ impl UnifiedExecProcessManager {
         } else {
             (None, delivery)
         };
-        let collected_output = if let Some(completion) = completion.as_mut() {
+        let mut collected_output = if let Some(completion) = completion.as_mut() {
             let output = Self::collect_one_shot_output(
                 &process,
                 delivery,
@@ -796,12 +809,8 @@ impl UnifiedExecProcessManager {
         };
         let wall_time = Instant::now().saturating_duration_since(started_at);
 
-        let original_token_count = usize::try_from(approx_tokens_from_byte_count(
-            collected_output.total_bytes(),
-        ))
-        .unwrap_or(usize::MAX);
-        let output_omitted_bytes = NonZeroUsize::new(collected_output.omitted_bytes());
-        let collected = CapturedStream::from(&collected_output);
+        let (mut collected, mut original_token_count, mut output_omitted_bytes) =
+            measured(&collected_output);
         let chunk_id = generate_chunk_id();
         if deferred_network_approval
             .as_ref()
@@ -870,6 +879,10 @@ impl UnifiedExecProcessManager {
                 } => {
                     if first_report {
                         // Do the exit bookkeeping once, as for a command that exited.
+                        if process.collect_last_output(&mut collected_output).await {
+                            (collected, original_token_count, output_omitted_bytes) =
+                                measured(&collected_output);
+                        }
                         if let Err(message) = finish_deferred_network_approval_after_process_exit(
                             deferred_network_approval.take(),
                         )
@@ -894,6 +907,10 @@ impl UnifiedExecProcessManager {
                 }
                 ProcessStatus::Exited { exit_code, entry } => {
                     entry.process.cancellation_token().cancel();
+                    if process.collect_last_output(&mut collected_output).await {
+                        (collected, original_token_count, output_omitted_bytes) =
+                            measured(&collected_output);
+                    }
                     if let Err(message) = finish_deferred_network_approval_after_process_exit(
                         deferred_network_approval.take(),
                     )
@@ -937,6 +954,10 @@ impl UnifiedExecProcessManager {
         } else {
             // Short-lived command: emit the completed command item immediately
             // using the same helper as the background watcher.
+            if process.collect_last_output(&mut collected_output).await {
+                (collected, original_token_count, output_omitted_bytes) =
+                    measured(&collected_output);
+            }
             let finish_result = finish_deferred_network_approval_after_process_exit(
                 deferred_network_approval.take(),
             )
@@ -1214,15 +1235,10 @@ impl UnifiedExecProcessManager {
             deadline =
                 Self::wait_for_background_group(&process, pause_state.as_mut(), deadline).await;
         }
-        let collected_output =
+        let mut collected_output =
             Self::collect_output_until_deadline(&output, pause_state, deadline).await;
         let wall_time = Instant::now().saturating_duration_since(start);
 
-        let original_token_count = usize::try_from(approx_tokens_from_byte_count(
-            collected_output.total_bytes(),
-        ))
-        .unwrap_or(usize::MAX);
-        let collected = CapturedStream::from(&collected_output);
         let chunk_id = generate_chunk_id();
         if network_approval
             .as_ref()
@@ -1285,6 +1301,11 @@ impl UnifiedExecProcessManager {
                 }
             }
         };
+
+        if process_id.is_none() || exit_code.is_some() {
+            process.collect_last_output(&mut collected_output).await;
+        }
+        let (collected, original_token_count, _) = measured(&collected_output);
 
         let response = ExecCommandToolOutput {
             event_call_id,
