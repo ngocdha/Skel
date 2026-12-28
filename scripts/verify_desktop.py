@@ -524,6 +524,37 @@ def panel_waits(p):
     p.quits(lambda: p.keys("cmd+q"))
 
 
+def skills(p):
+    """A skill that waits is read to its end and allowed, and the model has it in the same session."""
+    home = Path(p.env["SKEL_HOME"])
+    with open(home / "freehand.config.toml", "a") as profile:
+        profile.write("[skel]\nskills = true\n")
+    folder = home / "extensions/skill/notes"
+    folder.mkdir(parents=True)
+    rules = "".join(f"Rule {number}.\n" for number in range(60))
+    (folder / "SKILL.md").write_text(f"---\ndescription: Use it for notes.\n---\n{rules}")
+    p.server.script = [tui.call("read_skill", {"skill": "notes"}, "call_1"), "Noted."]
+    p.open()
+    p.start()
+    p.there("ask-card")
+    p.sees("Load the skill notes?")
+    p.sees("read to its end")
+    require(p.shown(label="1 Yes, until it changes"), "the words of the yes")
+    require(not p.shown(key="answer-3"), "an answer that is told to nobody")
+    p.pictures("skill-question")
+    # Nobody has read it yet, and a yes to that is none.
+    p.tap("ask-card")
+    p.keys("1")
+    time.sleep(0.8)
+    require(p.shown(key="ask-card"), "a yes without reading")
+    p.allow_panel()
+    p.sees("the skill notes is on")
+    p.say("take notes")
+    p.sees("Noted.")
+    require("- notes: Use it for notes." in json.dumps(p.server.requests[0]), "the model was not told")
+    p.pictures("skill")
+
+
 def early_keys(p):
     """What is pressed as a question comes up is not meant for it."""
     p.server.script = [run("echo x > never.txt", "call_1", **ESCALATED), "Fine."]
@@ -1176,6 +1207,7 @@ CASES = {
     "panels": panels,
     "stuck_panel": stuck_panel,
     "panel_waits": panel_waits,
+    "skills": skills,
     "early_keys": early_keys,
     "interrupt": interrupt,
     "background": background,
@@ -1201,14 +1233,14 @@ def account(p, case):
         p.there("check-again")
         p.tap("check-again")
         p.sees("You are signed out")
-    elif case in ("personal", "api_key"):
+    elif case == "api_key":
         p.sees("This account does not fit")
         p.pictures("claude-wrong-account")
     elif case == "credits":
         p.sees("Usage credits are on")
         p.pictures("claude-credits-on")
     else:
-        p.sees("Usage credits are off for this seat")
+        p.sees("Usage credits are off for this account")
         p.sees("Confirm the box above first")
         p.pictures("claude-ready")
         p.tap("start")
@@ -1230,7 +1262,7 @@ def account(p, case):
             p.tap("new-session")
             p.tap("profile-claude")
             p.sees("Confirm the box above first")
-    if case not in ("ok", "credits_on"):
+    if case not in ("ok", "personal", "credits_on"):
         require(not p.shown(key="prompt"), "there is a session")
         p.tap("start")
         time.sleep(0.5)

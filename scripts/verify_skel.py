@@ -1254,7 +1254,7 @@ def extensions(cli, server, cwd, env, root):
         (folder / "skill/theirs").mkdir(parents=True)
         (folder / "skill/theirs/SKILL.md").write_text("Theirs.\n")
     skill.parent.mkdir(parents=True)
-    skill.write_text("Take notes.\n")
+    skill.write_text("---\ndescription: Notes\n---\nTake notes.\n")
 
     def run(*words, answer=None):
         """Runs `skel extensions`, at a terminal where `answer` is typed, or without one."""

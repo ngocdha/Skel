@@ -783,6 +783,9 @@ pub struct SkelToml {
     pub max_spend: Option<f64>,
     /// What the profile's model costs. A ceiling on spending needs it.
     pub price: Option<SkelPrice>,
+    /// Offer the model the skills that you approved: folders with instructions for one kind of
+    /// task. Defaults to false.
+    pub skills: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]

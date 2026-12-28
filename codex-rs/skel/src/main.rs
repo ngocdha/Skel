@@ -26,11 +26,13 @@ mod recall;
 mod route;
 mod servers;
 mod sessions;
+mod skills;
 #[cfg(unix)]
 mod ssh;
 mod terminal;
 mod tools;
 mod tui;
+mod unseen;
 #[cfg(unix)]
 mod window;
 mod worktree;
@@ -903,6 +905,11 @@ async fn session(
         codex_sandboxing::allow_unix_sockets();
     }
     prompt::apply(&mut config, batch);
+    let (skills, of_skills) = match settings.skills {
+        true => skills::Skills::look(&config.codex_home),
+        false => (skills::Skills::none(&config.codex_home), vec![]),
+    };
+    let skills = Arc::new(skills);
     config.background_lifetime = background;
     let confirms = confirms(
         args.verified_credits_disabled,
@@ -956,6 +963,11 @@ async fn session(
             eprintln!("warning: {}", skel_events::printable(&warning));
         }
     }
+    if !interface {
+        for line in &of_skills {
+            eprintln!("{}", skel_events::printable(line));
+        }
+    }
     // It starts a process, so it goes beside the start.
     let sandbox = tokio::task::spawn_blocking({
         let permissions = match args.read_only {
@@ -986,6 +998,7 @@ async fn session(
             // The plain prompt asks too, where somebody is there to answer.
             goes_on: interface || confirm_cut_off || !batch && std::io::stderr().is_terminal(),
             budget: budget.clone(),
+            skills: Arc::clone(&skills),
         },
     );
     let started = match &mut window {
@@ -1063,6 +1076,8 @@ async fn session(
             described
                 .notes
                 .extend(model.began.as_deref().map(other_version));
+            described.notes.extend(of_skills);
+            described.notes.extend(model.skills);
             if let Some(place) = &model.away {
                 described.notes.push(format!(
                     "commands and files are on {place}, not on this machine"
@@ -1104,7 +1119,7 @@ async fn session(
                 session,
                 previews,
                 (settings, chosen, recall),
-                (mode.clone(), budget.clone(), cut_off),
+                (mode.clone(), budget.clone(), cut_off, skills),
                 &mut signals,
                 place,
             )
@@ -1450,7 +1465,7 @@ fn other_version(began: &str) -> String {
     format!("this session began under Claude Code {began} and goes on under {now}")
 }
 
-/// What keeps a session within what the person asked for.
+/// What keeps a session within what the person asked for, and the skills that they approved.
 struct Guards {
     mode: read_only::ReadOnly,
     /// The session begins in the mode.
@@ -1458,6 +1473,7 @@ struct Guards {
     /// A session that a crash cut off may be opened: the person is asked there, or has said so.
     goes_on: bool,
     budget: Option<Arc<budget::Budget>>,
+    skills: Arc<skills::Skills>,
 }
 
 /// A thread that runs, how its tool output is cut and what there is to say of its model.
@@ -1579,6 +1595,8 @@ async fn start(
     // What the profile says is on record by now. A read may run beside other calls only where
     // the profile itself lets commands write nothing: the mode can be turned off again.
     let beside_others = config::is_read_only(&config);
+    let files = config.permissions.file_system_sandbox_policy();
+    let held = !files.has_full_disk_write_access();
     if guards.read_only {
         guards.mode.begin(&mut config)?;
     }
@@ -1696,6 +1714,10 @@ async fn start(
                 eprintln!("{}", other_version(began));
             }
         }
+        model.skills = guards.skills.unlike(&history.items);
+        if !interface && let Some(unlike) = &model.skills {
+            eprintln!("{}", skel_events::printable(unlike));
+        }
         prompt::forget_custom(&mut history.items);
         Some(InitialHistory::Resumed(ResumedHistory {
             conversation_id: thread_id,
@@ -1714,19 +1736,25 @@ async fn start(
     );
     let skel_tools = config.features.enabled(Feature::SkelTools);
     model.images = images && skel_tools;
+    let page = read::page_bytes(info.truncation_policy.into());
     extensions.tool_contributor(Arc::new(read::ReadTool {
         skel_tools,
-        page: read::page_bytes(info.truncation_policy.into()),
+        page,
         images,
         beside_others,
     }));
+    let policy = tools::policy(guards.mode.flag());
+    // Also without skills: a session that goes on may have had some.
+    let skills = Arc::new(skills::ReadSkill::new(guards.skills, page, held));
+    extensions.tool_contributor(Arc::clone(&skills) as _);
+    extensions.prompt_contributor(skills);
     let manager = ThreadManager::new(
         &config,
         startup,
         CodexAppsToolsCache::default(),
         SessionSource::Exec,
         environments,
-        Arc::new(extensions.build_with_tool_policy(Some(tools::policy(guards.mode.flag())))),
+        Arc::new(extensions.build_with_tool_policy(Some(policy))),
         Arc::new(CodexHomeUserInstructionsProvider::new(
             config.codex_home.clone(),
         )),

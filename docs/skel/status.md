@@ -46,6 +46,8 @@ Commands can run here or [on another machine](routes.md#run-commands-on-another-
   replace old working context with its own summary. The runtime validates
   each replacement and restores it after restart.
   Phase 9 measures the result.
+- **Skills.** Those that you [approve](skills.md) are built and pass offline. No model has used one
+  live, and whether they help [is not measured](testing.md#do-skills-help). They are off by default.
 - **Local models.** Compatibility means completing a verified edit, handling
   interruption and resuming safely within the device’s memory budget. The
   [Apple Silicon comparison](baseline/nanbeige.md) demonstrates

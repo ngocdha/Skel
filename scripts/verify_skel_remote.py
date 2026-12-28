@@ -19,6 +19,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from verify_skel_skills import approve
+
 PATCH = "*** Begin Patch\n*** Update File: where.txt\n@@\n-there\n+edited\n*** End Patch"
 CALLS = [
     ("exec_command", {"cmd": "cat where.txt; echo ran-$SKEL_MACHINE"}),
@@ -44,6 +46,7 @@ while data := far.recv(65536):
     sys.stdout.buffer.write(data)
     sys.stdout.buffer.flush()
 """
+SKILL = "---\nname: deploy\ndescription: Use it to deploy.\n---\nRun run.sh.\n"
 
 
 class Model(BaseHTTPRequestHandler):
@@ -56,8 +59,9 @@ class Model(BaseHTTPRequestHandler):
         last = max(i for i, m in enumerate(body["messages"]) if m["role"] == "user")
         step = sum(m["role"] == "tool" for m in body["messages"][last:])
         delta, finish = {"role": "assistant", "content": "Done."}, "stop"
-        if step < len(CALLS):
-            name, arguments = CALLS[step]
+        calls = self.server.calls
+        if step < len(calls):
+            name, arguments = calls[step]
             call = {"name": name, "arguments": json.dumps(arguments)}
             delta = {
                 "role": "assistant",
@@ -91,6 +95,8 @@ class Far:
 
     def __init__(self, path, binary, env):
         self.served = []
+        # What the server is started by, if that is another program.
+        self.within = []
         self.door = socket.socket(socket.AF_UNIX)
         self.door.bind(str(path))
         self.door.listen()
@@ -101,7 +107,8 @@ class Far:
                 with line:
                     self.served.append(
                         subprocess.Popen(
-                            [binary, "exec-server"], cwd="/", env=env, stdin=line, stdout=line
+                            [*self.within, binary, "exec-server"],
+                            cwd="/", env=env, stdin=line, stdout=line,
                         )
                     )
 
@@ -144,6 +151,7 @@ def main():
         print(json.dumps({"skipped": "no mount namespace to stand in for another machine"}))
         return
     server, uninvited = (ThreadingHTTPServer(("127.0.0.1", 0), own) for own in (Model, Uninvited))
+    server.calls = CALLS
     for own in (server, uninvited):
         own.requests = []
         threading.Thread(target=own.serve_forever, daemon=True).start()
@@ -261,6 +269,45 @@ def main():
                 "warning", proc.stderr,
             )
         print(json.dumps({"case": "linked instructions", "passed": True}), flush=True)
+
+        # A skill of the home here is read as anywhere. Its files are not on the other machine, whose
+        # disk has nothing at the place of this home.
+        skill = home / "extensions/skill/deploy"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(SKILL)
+        (skill / "run.sh").write_text("echo deployed\n")
+        approve(str(binary), {**env, "TERM": "dumb"})
+        profile = home / "p.config.toml"
+        plain = profile.read_text()
+        profile.write_text(plain + "[skel]\nskills = true\n")
+        if MAC:
+            hidden = program
+            rule = f"(version 1)(allow default)(deny file-read* (subpath {json.dumps(str(home))}))"
+        else:
+            hidden = [*program[:3], f'mount --bind "$2" "$4" && {mount}', *program[4:], str(home)]
+        for words, there_too in ((program, True), (hidden, False)):
+            if MAC and not there_too:
+                other.within = ["/usr/bin/sandbox-exec", "-p", rule]
+            table.write_text(
+                'default = "devbox"\ninclude_local = false\n'
+                + remote.replace(json.dumps(program), json.dumps(words))
+            )
+            server.requests.clear()
+            server.calls = [("read_skill", {"skill": "deploy"}), ("read", {"path": "where.txt"})]
+            proc = run("exec", "Go.")
+            require(proc.returncode == 0, "skill from here", proc.stderr)
+            messages = server.requests[-1]["messages"]
+            require("- deploy: Use it to deploy." in json.dumps(messages), "listed", messages)
+            page, read = [m["content"] for m in messages if m["role"] == "tool"]
+            require(page.startswith(SKILL) and "edited" in read, "read a skill", page)
+            says = "Commands find them in " if there_too else "Commands cannot open them"
+            require(says in page, "where its files are", page)
+        if MAC:
+            other.within = []
+        server.calls = CALLS
+        profile.write_text(plain)
+        (there / "where.txt").write_text("there\n")
+        print(json.dumps({"case": "a skill from here", "passed": True}), flush=True)
 
         # An environment that is there and not the default changes nothing.
         table.write_text('default = "local"\n' + remote)
