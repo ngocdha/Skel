@@ -121,14 +121,21 @@ impl Place<'_> {
         (is_env && is_bare(name) && self.found(name).is_empty()).then(|| name.clone())
     }
 
-    /// The programs called `name` in the folders of [`Self::search`].
+    /// The files called `name` in the folders of [`Self::search`], up to the first program.
     fn found(&self, name: &OsStr) -> Vec<PathBuf> {
-        let folders = std::env::split_paths(&self.search);
-        let there = folders.map(|folder| folder.join(name));
-        let there = there.filter(|own| own.is_absolute() && own.is_file());
-        there
-            .take(if self.every { usize::MAX } else { 1 })
-            .collect()
+        let mut all = vec![];
+        for folder in std::env::split_paths(&self.search) {
+            let own = folder.join(name);
+            if own.is_absolute() && own.is_file() {
+                // `env` passes over a file that cannot be run, and a shell can read it.
+                let last = !self.every && runs(&own);
+                all.push(own);
+                if last {
+                    break;
+                }
+            }
+        }
+        all
     }
 
     /// Every path that `word` could name: it, and what begins after any sign in it that is no part of
@@ -327,6 +334,18 @@ fn is_roots(path: &Path) -> bool {
 #[cfg(not(unix))]
 fn is_roots(_path: &Path) -> bool {
     false
+}
+
+/// Whether the file at `path` is marked as a program.
+fn runs(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        path.metadata()
+            .is_ok_and(|own| own.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    path.is_file()
 }
 
 /// Whether `word` is a name alone, which a program can look up in `PATH`.

@@ -1186,8 +1186,10 @@ fn a_session_looks_at_the_programs_that_its_servers_get() {
     let home = tempfile::tempdir().unwrap();
     let at = home.path().canonicalize().unwrap();
     let node = |folder: &str, text: &str| {
+        let own = at.join(folder).join("skel-test-node");
         std::fs::create_dir_all(at.join(folder)).unwrap();
-        std::fs::write(at.join(folder).join("skel-test-node"), text).unwrap();
+        std::fs::write(&own, text).unwrap();
+        mode(&own, 0o755);
     };
     let server = at.join("extensions/mcp/own");
     std::fs::create_dir_all(&server).unwrap();

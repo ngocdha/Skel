@@ -172,6 +172,9 @@ fn the_files_elsewhere_are_what_runs_and_what_is_named() {
         news(&was, &now()),
         Some(format!("{} changed", node.display()))
     );
+    // `env` goes on to it from one that is no program.
+    std::fs::write(disk.other.join("bin/node"), "x").unwrap();
+    assert_eq!(now().len(), 2);
     place.search = OsString::new();
     assert_eq!(place.missing("./server".as_ref()), Some("node".into()));
     assert_eq!(place.missing("./whole".as_ref()), None);
