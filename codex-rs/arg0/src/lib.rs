@@ -485,6 +485,8 @@ fn prepare_aliases_in_home(
         }
     }
 
+    #[cfg(target_os = "linux")]
+    let existing_path = pin_aliases(path, existing_path)?;
     let updated_path_env_var = path_env_with_entry(path, existing_path);
 
     let paths = Arg0DispatchPaths {
@@ -506,6 +508,34 @@ fn prepare_aliases_in_home(
         Arg0PathEntryGuard::new(temp_dir, lock_file, paths),
         updated_path_env_var,
     ))
+}
+
+/// Lead the aliases that commands use in `folder` to the file that this process runs, whatever is at its
+/// path by now. A command can have put another program there, and one that was allowed to run outside
+/// the sandbox would start it.
+///
+/// No sandbox shows this process, so there the path has to do. Returns `existing_path` with a folder of
+/// aliases by path before it. `folder` comes before that one, and leads somewhere everywhere else.
+#[cfg(target_os = "linux")]
+fn pin_aliases(
+    folder: &Path,
+    existing_path: Option<OsString>,
+) -> std::io::Result<Option<OsString>> {
+    use std::os::unix::fs::MetadataExt;
+
+    let by_path = folder.join("in-sandbox");
+    std::fs::create_dir(&by_path)?;
+    for name in [APPLY_PATCH_ARG0, MISSPELLED_APPLY_PATCH_ARG0] {
+        let alias = folder.join(name);
+        std::fs::rename(&alias, by_path.join(name))?;
+        symlink(format!("/proc/{}/exe", std::process::id()), alias)?;
+    }
+    // Others cannot follow the link to a process that hides itself, and those by path would be next. The
+    // system gives such a link to root.
+    if std::fs::symlink_metadata("/proc/self/exe")?.uid() != folder.metadata()?.uid() {
+        return Ok(existing_path);
+    }
+    Ok(Some(path_env_with_entry(&by_path, existing_path)))
 }
 
 #[cfg(windows)]
@@ -910,6 +940,26 @@ mod tests {
             fs::read(foreign_root.join("codex-arg0-existing/helper"))?,
             b"keep foreign helpers",
         );
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn aliases_for_commands_lead_to_this_process_before_its_path() -> std::io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let (guard, path) =
+            super::prepare_aliases_in_home(home.path(), /*existing_path*/ None)?;
+        let own = guard._temp_dir.path();
+        let by_path = own.join("in-sandbox");
+        assert_eq!(
+            std::env::split_paths(&path).collect::<Vec<_>>(),
+            [own.to_path_buf(), by_path.clone()]
+        );
+        let running = PathBuf::from(format!("/proc/{}/exe", std::process::id()));
+        for name in ["apply_patch", "applypatch"] {
+            assert_eq!(fs::read_link(own.join(name))?, running);
+            assert_eq!(fs::read_link(by_path.join(name))?, std::env::current_exe()?);
+        }
         Ok(())
     }
 

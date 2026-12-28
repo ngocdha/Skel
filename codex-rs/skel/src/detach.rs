@@ -600,7 +600,8 @@ pub async fn launch(
     let exe = exe.context("cannot tell where this Skel is")?;
     let (mut mine, theirs) = UnixStream::pair()?;
     let mut host = std::process::Command::new(exe);
-    host.arg(HOST)
+    host.arg0("skel")
+        .arg(HOST)
         .args(settled)
         .args(std::env::args_os().skip(1))
         .stdin(OwnedFd::from(theirs))

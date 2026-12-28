@@ -64,11 +64,14 @@ pub(crate) mod pinned {
         if (helper.exe != exe && helper.alias.as_deref() != Some(exe)) || !gate_enabled() {
             return;
         }
-        let Some(saved_exe) = helper.exe.to_str() else {
-            return;
+        let saved_exe = match helper.exe.to_str() {
+            Some(exe) => exe.into(),
+            // Skel never goes back to this path, so one that is not UTF-8 is no reason to.
+            None if super::is_skel() => helper.exe.to_string_lossy(),
+            None => return,
         };
         exec.native_program = None;
-        exec.command[0] = "/proc/self/exe".into();
+        exec.command[0] = super::ITSELF.into();
         exec.command
             .insert(1, format!("--pin-inner-helper-with-fallback={saved_exe}"));
         let mut bundle = helper
@@ -95,6 +98,8 @@ pub(crate) mod pinned {
                 exec.attached_fds.push(fd);
                 exec.command.insert(2, format!("--bundled-bwrap-fd={fd}"));
             }
+            // Skel only: its builds know no digest of one, so what lies beside it now can be anything.
+            SealedBwrap::Unsupported if super::is_skel() => {}
             SealedBwrap::Unsupported => {
                 exec.command.insert(2, "--allow-unsealed-bwrap".into());
             }
@@ -108,6 +113,24 @@ pub(crate) mod pinned {
 
 #[cfg(target_os = "linux")]
 pub use pinned::register_self_helper;
+
+/// The file that a process runs, as it names it itself.
+const ITSELF: &str = "/proc/self/exe";
+
+/// Whether this process is Skel, which keeps folders of its own from commands.
+fn is_skel() -> bool {
+    !crate::private::read_only_folders().is_empty()
+}
+
+/// What starts this program again: `exe`, or in Skel on Linux the file that this process runs, whatever
+/// is at its path by now. A command can have put another one there, and so does an update. It is right
+/// for whoever runs this program already, and so is the stage before a command in a sandbox.
+pub fn itself(exe: &Path) -> &Path {
+    match cfg!(target_os = "linux") && is_skel() {
+        true => Path::new(ITSELF),
+        false => exe,
+    }
+}
 
 /// Managed proxy and socket grants belong to bubblewrap. Legacy Landlock is a compatibility mode.
 enum LinuxSandboxMode<'a> {
@@ -235,7 +258,7 @@ impl SandboxBackend for Linux<'_> {
         if crate::unix_sockets::unix_sockets_allowed() {
             args.insert(0, "--allow-unix-sockets".to_owned());
         }
-        if !crate::private::read_only_folders().is_empty() {
+        if is_skel() {
             args.insert(0, "--steady-roots".to_owned());
         }
         if self
@@ -257,8 +280,14 @@ impl SandboxBackend for Linux<'_> {
         exec.arg0 = Some(arg0.to_owned());
         #[cfg(target_os = "linux")]
         pinned::prepare(exe, exec, || {
-            codex_statsig::Gate::new("codex_linux_pin_sandbox_helpers").is_enabled()
+            is_skel() || codex_statsig::Gate::new("codex_linux_pin_sandbox_helpers").is_enabled()
         });
+        // Skel only: a command can have put another program at the path by now, and that one would run
+        // outside the sandbox.
+        #[cfg(target_os = "linux")]
+        if is_skel() && exec.command[0] != ITSELF {
+            return Err(SandboxTransformError::MissingLinuxSandboxExecutable);
+        }
         Ok(())
     }
 }
