@@ -224,10 +224,28 @@ fn a_server_has_a_temporary_folder_of_its_own_as_long_as_it_runs() {
     let left = all.join("docs-left");
     std::fs::create_dir(&left).unwrap();
     std::fs::write(left.join("a"), "x").unwrap();
+    // Neither a folder that its server shut keeps it, nor where a link in it leads is touched.
+    let theirs = home.path().join("theirs");
+    std::fs::create_dir(&theirs).unwrap();
+    std::fs::write(theirs.join("a"), "x").unwrap();
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for own in [&left, &one.path] {
+        std::fs::create_dir_all(own.join("shut/deep/er")).unwrap();
+        std::os::unix::fs::symlink(&theirs, own.join("shut/deep/link")).unwrap();
+        for shut in ["shut/deep/er", "shut/deep", "shut"] {
+            mode(&own.join(shut), 0);
+        }
+    }
+    mode(&theirs, 0o500);
+    mode(&left, 0);
     drop(one);
     assert_eq!(std::fs::read_dir(&all).unwrap().count(), 2);
     drop(Temporary::new(home.path(), "docs").unwrap());
     assert!(!left.exists() && other.path.exists());
     drop(other);
     assert_eq!(std::fs::read_dir(&all).unwrap().count(), 0);
+    let kept = theirs.metadata().unwrap().permissions().mode();
+    assert!(kept & 0o777 == 0o500 && theirs.join("a").exists());
 }

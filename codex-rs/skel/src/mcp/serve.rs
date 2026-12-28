@@ -6,6 +6,8 @@
 //!
 //! What it prints goes to the person if the server does not start.
 
+use std::ffi::CStr;
+use std::ffi::CString;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs::File;
@@ -13,6 +15,8 @@ use std::fs::TryLockError;
 use std::io::PipeReader;
 use std::io::Write as _;
 use std::os::fd::AsRawFd as _;
+use std::os::fd::RawFd;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
@@ -109,11 +113,13 @@ impl Temporary {
         let all = all.canonicalize()?;
         // Whoever was killed left its own behind.
         for left in std::fs::read_dir(&all)?.flatten() {
-            if left.file_type().is_ok_and(|own| own.is_dir())
-                && let Ok(own) = File::open(left.path())
-                && own.try_lock().is_ok()
-            {
-                let _ = std::fs::remove_dir_all(left.path());
+            if left.file_type().is_ok_and(|own| own.is_dir()) {
+                // Its server can have shut it. Nobody but this process and its like writes beside it.
+                let mode = std::fs::Permissions::from_mode(0o700);
+                let _ = std::fs::set_permissions(left.path(), mode);
+                if File::open(left.path()).is_ok_and(|own| own.try_lock().is_ok()) {
+                    remove(&left.path());
+                }
             }
         }
         for _ in 0..10 {
@@ -134,16 +140,55 @@ impl Temporary {
         }
         bail!("others took it away")
     }
-
-    /// What the server started can still run. This follows no link that it puts in the way.
-    fn remove(&self) {
-        let _ = std::fs::remove_dir_all(&self.path);
-    }
 }
 
 impl Drop for Temporary {
     fn drop(&mut self) {
-        self.remove();
+        remove(&self.path);
+    }
+}
+
+/// Removes `folder` with all that a server made there. What it started can still run, so this follows
+/// no link that comes in the way.
+fn remove(folder: &Path) {
+    if std::fs::remove_dir_all(folder).is_err()
+        && let Ok(name) = CString::new(folder.as_os_str().as_bytes())
+    {
+        unlock(libc::AT_FDCWD, &name);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
+/// Lets this user into the folder `name` of the open folder `above`, and into those below it. A program
+/// can shut one that it made, also for itself.
+fn unlock(above: RawFd, name: &CStr) {
+    // SAFETY: the names are strings of C, the folder stays open until it is closed here, and an entry is
+    // done with before the next one is asked for. It can be shorter than its type, so nothing refers to
+    // all of it.
+    unsafe {
+        libc::fchmodat(above, name.as_ptr(), 0o700, libc::AT_SYMLINK_NOFOLLOW);
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let folder = libc::openat(above, name.as_ptr(), flags);
+        if folder < 0 {
+            return;
+        }
+        let entries = libc::fdopendir(folder);
+        if entries.is_null() {
+            libc::close(folder);
+            return;
+        }
+        loop {
+            let entry = libc::readdir(entries);
+            if entry.is_null() {
+                break;
+            }
+            let name = CStr::from_ptr((&raw const (*entry).d_name).cast());
+            let is_folder = (&raw const (*entry).d_type).read() == libc::DT_DIR;
+            if is_folder && name != c"." && name != c".." {
+                unlock(folder, name);
+            }
+        }
+        libc::closedir(entries);
     }
 }
 
@@ -415,7 +460,7 @@ fn attend(
         tell(pid, libc::SIGTERM);
         if !matches!(wait(&ended, false, ENDS), Wake::Ended) {
             // The whole group again, and so the end of this process too.
-            temporary.remove();
+            remove(&temporary.path);
             tell(pid, libc::SIGKILL);
         }
     } else {
