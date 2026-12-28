@@ -713,6 +713,9 @@ impl App {
                     self.tell_answered();
                     self.words_over();
                     self.push_person(text);
+                } else if self.refused.take_if(|refused| same(refused)).is_some() {
+                    // Said to a card that no call waits for, so nothing else shows it.
+                    self.push_person(text);
                 }
             }
             Event::Refused { text, why } => {

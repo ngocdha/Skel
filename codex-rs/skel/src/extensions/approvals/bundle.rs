@@ -91,6 +91,11 @@ pub enum Right {
     Variable(String),
 }
 
+/// Programs that only start another one, which most of them look up in `PATH`.
+const STARTERS: [&str; 9] = [
+    "env", "ionice", "nice", "nohup", "setsid", "stdbuf", "time", "timeout", "xargs",
+];
+
 impl Right {
     /// How the rights of `kind` are written in `extension.toml`.
     fn offered(kind: Kind) -> &'static [&'static str] {
@@ -118,11 +123,21 @@ impl Right {
                 offered => format!("There is {}", offered.join(" and ")),
             }
         );
+        // One of the extension's own can be called like these.
+        let program = value.split(' ').next().filter(|own| own.starts_with('/'));
+        let program = program.and_then(|own| own.rsplit('/').next());
+        if let Some(program) = program.filter(|own| name == "run" && STARTERS.contains(own)) {
+            bail!(
+                "{ABOUT}: {text:?}: {program} starts another program, which nobody would see to. Name \
+                 that one by its whole path"
+            );
+        }
         let own = Self::of(name, value).with_context(|| match name {
             "run" => format!(
                 "{ABOUT}: {text:?} has to name a program by its whole path, or as ./FILE one of \
                  the extension's own, and then its arguments, with one space between them. No shell \
-                 reads it, so there are no quotes, and only letters, digits and signs of ASCII"
+                 reads it, so there are no quotes. It has letters, digits and signs of ASCII alone, and \
+                 no two dots in a row"
             ),
             "variable" => format!(
                 "{ABOUT}: {text:?} has to be the name of a variable: A-Z, a-z, 0-9 and _. No \
@@ -155,13 +170,16 @@ impl Right {
                 // Quotes would mean nothing, and a person sees the words between two of them.
                 let quote = |c: char| matches!(c, '"' | '\'' | '`' | '\\');
                 let plain = |word: &String| {
-                    !word.is_empty() && word.chars().all(|c| c.is_ascii_graphic() && !quote(c))
+                    !word.is_empty()
+                        && word.chars().all(|c| c.is_ascii_graphic() && !quote(c))
+                        // It starts in the approved copy, and nothing leads from there to elsewhere.
+                        && !word.contains("..")
                 };
                 let (from, way) = words[0].split_once('/')?;
                 let fits = value.len() <= LONGEST
                     && words.iter().all(plain)
                     && matches!(from, "" | ".")
-                    && !way.split('/').any(|step| matches!(step, "" | "." | ".."));
+                    && !way.split('/').any(|step| matches!(step, "" | "."));
                 fits.then_some(Self::Run(words))
             }
             "variable" => {
@@ -197,6 +215,11 @@ pub(super) struct File {
 }
 
 impl File {
+    /// Whether the file at `path` is this one, bit for bit.
+    pub(super) fn is_at(&self, path: &Path) -> bool {
+        read_file(path, MOST_FILE).is_ok_and(|own| own == *self)
+    }
+
     /// Whether one of the bits is set that make it a program.
     pub(super) fn runs(&self) -> bool {
         self.mode & 0o111 != 0
@@ -571,10 +594,11 @@ fn mode(own: &std::fs::Metadata) -> anyhow::Result<u32> {
         mode & 0o7000 == 0,
         "its mode {mode:o} has a set-user, set-group or sticky bit"
     );
+    // The group of a file is mostly the person alone. Whoever changes one only has it asked for again.
     ensure!(
-        mode & 0o022 == 0,
-        "others on this machine can write to it, as its mode is {mode:o}. Take that away from the \
-         whole folder with chmod -R go-w"
+        mode & 0o002 == 0,
+        "anyone on this machine can write to it, as its mode is {mode:o}. Take that away from the \
+         whole folder with chmod -R o-w"
     );
     Ok(mode)
 }

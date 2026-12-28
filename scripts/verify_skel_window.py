@@ -153,6 +153,14 @@ class Engine:
             if message[0] == kind and test(message[1]):
                 return message[1]
 
+    def pump(self, seconds):
+        """Takes what comes in the meantime."""
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            with contextlib.suppress(queue.Empty):
+                self.lines.put(self.lines.get(timeout=left))
+                time.sleep(min(left, 0.02))
+
     def rest(self, timeout=25):
         """Every message until the pipe is closed."""
         out = []
@@ -592,6 +600,97 @@ def killed(start):
         gone(pid, f"the {name} command", 8)
 
 
+def crashed(start):
+    """The engine was killed while a command ran. The next one asks before the model hears a word."""
+    e = start([run("echo ran >> ran.txt; sleep 30", "call_1"), "Never."])
+    e.open()
+    e.do({"say": "work"})
+    while not made(e, "ran.txt"):
+        e.pump(0.05)
+    e.process.kill()
+    e.process.wait()
+
+    def again():
+        other = start(["Going on."])
+        other.say({"look": {"folder": None, "most": 1}})
+        [listed] = other.until("home")["sessions"]
+        require(other.open(resume=listed["id"])["resumed"], "another session")
+        ask = other.until("ask")
+        require("ended while a command ran" in ask["title"], ask)
+        require(ask["subject"] == {"command": "echo ran >> ran.txt; sleep 30"}, ask)
+        return other, ask
+
+    # What is said in the meantime waits. A no leaves the session as it is, and it asks again.
+    other, ask = again()
+    other.do({"say": "never said"})
+    other.do("compact")
+    other.answer(ask["id"], False)
+    other.rest()
+    other.ends(0)
+    require(not other.server.requests, "the model was asked before the person")
+    for crashes, why in enumerate((None, "look at ran.txt first"), 1):
+        other, ask = again()
+        if why is None:
+            other.do({"say": "go on"})
+        other.pump(0.5)
+        require(not other.server.requests, "the model was asked before the person")
+        other.answer(ask["id"], why is None, why=why)
+        other.until("turn_ended")
+        [first] = other.server.requests[:1]
+        told = json.dumps(first["input"])
+        unknown = told.count("outcome unknown: ")
+        require(unknown == crashes and "never said" not in told, told[-900:])
+        require((why or "go on") in json.dumps(first["input"][-1]), first["input"][-1])
+        require((other.cwd / "ran.txt").read_text() == "ran\n", "the command ran again")
+        other.do("quit")
+        other.ends(0)
+        if why is None:
+            # Something was said since, so the next one asks nothing. Cut it off once more.
+            again_ = start([run("echo ran >> ran.txt; sleep 30", "call_1")])
+            again_.say({"look": {"folder": None, "most": 1}})
+            [listed] = again_.until("home")["sessions"]
+            again_.open(resume=listed["id"])
+            (again_.cwd / "ran.txt").unlink()
+            again_.do({"say": "once more"})
+            while not made(again_, "ran.txt"):
+                again_.pump(0.05)
+            require("ask" not in [kind for kind, _ in again_.seen], again_.seen)
+            again_.process.kill()
+            again_.process.wait()
+
+
+def crashed_behind(start):
+    """The same with a command that went on in the background while the model answered."""
+
+    def slowly(_request):
+        time.sleep(20)
+        return "Never."
+
+    e = start([run("echo ran >> ran.txt; sleep 30", "call_1", yield_time_ms=300), slowly])
+    e.open()
+    e.do({"say": "work"})
+    while len(e.server.requests) < 2:
+        e.pump(0.05)
+    e.process.kill()
+    e.process.wait()
+    other = start(["Going on.", "Unused."])
+    other.say({"look": {"folder": None, "most": 1}})
+    [listed] = other.until("home")["sessions"]
+    other.open(resume=listed["id"])
+    ask = other.until("ask")
+    require(ask["subject"] == {"command": "echo ran >> ran.txt; sleep 30"}, ask)
+    require(ask["facts"][0][0] == "outcome" and ask["lasting"] is None, ask)
+    # Words in place of a yes are all that is sent. What was typed before comes back.
+    other.do({"say": "delete it"})
+    other.answer(ask["id"], False, why="look first")
+    require(other.until("refused")["text"] == "delete it", other.seen)
+    other.until("turn_ended")
+    require(len(other.server.requests) == 1, "more was sent than the words")
+    require("delete it" not in json.dumps(other.server.requests[0]), "it was sent after all")
+    other.do("quit")
+    other.ends(0)
+
+
 CASES = {
     "hello": said_hello,
     "looks": looks,
@@ -606,6 +705,8 @@ CASES = {
     "hung": hung,
     "stuck": stuck,
     "killed": killed,
+    "crashed": crashed,
+    "crashed_behind": crashed_behind,
 }
 
 # What each state of the fixture's account is told as, and in which words.

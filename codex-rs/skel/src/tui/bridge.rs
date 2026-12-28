@@ -46,6 +46,7 @@ use skel_tui::Tool;
 use skel_tui::Usage;
 
 use crate::budget::Budget;
+use crate::cut_off::CutOff;
 use crate::failure;
 
 /// What an approval's answer goes to.
@@ -62,6 +63,8 @@ enum Waiting {
         id: String,
     },
     Permissions(Box<RequestPermissionsEvent>),
+    /// Whether to go on after a crash. Core knows nothing of it.
+    CutOff,
 }
 
 /// How far a call got, by what Core said of it.
@@ -167,6 +170,10 @@ pub(super) struct Bridge {
     commands: BTreeMap<String, String>,
     /// What was said and Core has not told as read yet, oldest first.
     unread: Vec<Told>,
+    /// What the person said while they are asked whether to go on after a crash.
+    kept_back: Option<Vec<String>>,
+    /// They said no to that.
+    stays: bool,
     /// The questions that wait, each with whether a yes until the session ends was offered.
     approvals: BTreeMap<u64, (Waiting, bool)>,
     /// Calls the person said no to. Core reports some of them as failures.
@@ -259,7 +266,38 @@ impl Bridge {
         self.steps.push_back(Step::Show(event));
     }
 
+    /// Asks whether to go on after a crash. Until the person says so nothing is sent to the model.
+    pub(super) fn cut_off(&mut self, cut_off: &CutOff) {
+        self.kept_back = Some(vec![]);
+        let facts = cut_off
+            .facts
+            .map(|(name, value)| (name.into(), value.into()));
+        self.ask_with(
+            Waiting::CutOff,
+            cut_off.title,
+            cut_off.subject(),
+            facts.into(),
+            None,
+        );
+    }
+
+    /// Whether the person leaves the session as the crash left it.
+    pub(super) fn stays_cut_off(&self) -> bool {
+        self.stays
+    }
+
     pub(super) fn request(&mut self, request: Request) {
+        let request = match (request, &mut self.kept_back) {
+            (Request::Say(text), Some(kept_back)) => return kept_back.push(text),
+            // That asks the model too, and would stop what is said beside it.
+            (Request::Compact, Some(_)) => {
+                return self.show(Event::Error {
+                    text: "nothing is compacted before you said whether to go on".into(),
+                    cause: Cause::default(),
+                });
+            }
+            (request, _) => request,
+        };
         match request {
             Request::Say(text) => self.steps.push_back(Step::Say(text)),
             Request::Interrupt => self.steps.push_back(Step::Interrupt),
@@ -291,6 +329,9 @@ impl Bridge {
                 if let Some((waiting, offered)) = self.approvals.remove(&id) {
                     // A yes that was not offered is none.
                     let allow = allow && (offered || !lasting);
+                    if let Waiting::CutOff = waiting {
+                        return self.goes_on(allow, why);
+                    }
                     self.answer(waiting, allow, lasting, why);
                 }
             }
@@ -302,6 +343,26 @@ impl Bridge {
             | Request::Anew
             | Request::Quit
             | Request::Lost => {}
+        }
+    }
+
+    /// The answer to [`Self::cut_off`]. Words in place of a yes are what the model is to do instead,
+    /// so what was said before them goes back to the person.
+    fn goes_on(&mut self, allow: bool, instead: Option<String>) {
+        if !allow && instead.is_none() {
+            self.stays = true;
+            return;
+        }
+        let kept_back = self.kept_back.take().into_iter().flatten();
+        if let Some(instead) = instead {
+            let why = "not sent, as you said what to do instead";
+            for text in kept_back {
+                let why = why.into();
+                self.show(Event::Refused { text, why });
+            }
+            self.steps.push_back(Step::Say(instead));
+        } else {
+            self.steps.extend(kept_back.map(Step::Say));
         }
     }
 
@@ -366,6 +427,7 @@ impl Bridge {
             }
             Waiting::Patch { id } => Step::Patch { id, decision },
             Waiting::Permissions(request) => Step::Permissions { request, allow },
+            Waiting::CutOff => return,
         });
     }
 
@@ -377,6 +439,17 @@ impl Bridge {
         facts: Value,
         lasting: Option<String>,
     ) {
+        self.ask_with(waiting, title, subject, shown_facts(facts), lasting);
+    }
+
+    fn ask_with(
+        &mut self,
+        waiting: Waiting,
+        title: &str,
+        subject: Subject,
+        facts: Vec<(String, String)>,
+        lasting: Option<String>,
+    ) {
         self.next_approval += 1;
         let id = self.next_approval;
         self.approvals.insert(id, (waiting, lasting.is_some()));
@@ -384,7 +457,7 @@ impl Bridge {
             id,
             title: title.to_string(),
             subject,
-            facts: shown_facts(facts),
+            facts,
             lasting,
         }));
     }
@@ -2034,6 +2107,74 @@ mod tests {
         assert_eq!(lines(image), "image, 84 KB");
         // A text file can begin with the same words.
         assert_eq!(lines("Image: a (1 bytes)\nmore"), "2 lines");
+    }
+
+    #[test]
+    fn nothing_reaches_the_model_before_a_yes_after_a_crash() {
+        let say = |text: &str| Request::Say(text.into());
+        let asked = || {
+            let mut bridge = Bridge::default();
+            bridge.cut_off(&CutOff::new("rm -r build".into(), false));
+            let asked = shown(&mut bridge);
+            let [Event::Ask(ask)] = &asked[..] else {
+                panic!("{asked:?}");
+            };
+            assert_eq!(ask.subject, Subject::Command("rm -r build".into()));
+            assert!(ask.lasting.is_none());
+            for request in [say("one"), Request::Compact, say("two")] {
+                bridge.request(request);
+            }
+            // The interfaces take the error for the end of the compaction they asked for.
+            let shown = shown(&mut bridge);
+            assert!(matches!(&shown[..], [Event::Error { .. }]), "{shown:?}");
+            // What asks nothing of the model goes on, and an answer to another question is none.
+            bridge.request(Request::Interrupt);
+            assert!(matches!(bridge.steps.pop_front(), Some(Step::Interrupt)));
+            bridge.request(Request::Answer {
+                id: ask.id + 1,
+                allow: true,
+                lasting: false,
+                why: None,
+            });
+            assert!(bridge.steps.is_empty() && !bridge.stays_cut_off());
+            (bridge, ask.id)
+        };
+        let answered = |allow, lasting, why: Option<&str>| {
+            let (mut bridge, id) = asked();
+            bridge.request(Request::Answer {
+                id,
+                allow,
+                lasting,
+                why: why.map(Into::into),
+            });
+            let steps = std::mem::take(&mut bridge.steps).into_iter();
+            let steps: Vec<_> = steps
+                .map(|step| match step {
+                    Step::Say(text) => text,
+                    Step::Show(Event::Refused { text, .. }) => format!("back: {text}"),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            (steps, bridge)
+        };
+        let (steps, mut bridge) = answered(true, false, None);
+        assert_eq!(steps, ["one", "two"]);
+        assert!(!bridge.stays_cut_off());
+        bridge.request(say("three"));
+        assert!(matches!(bridge.steps.pop_front(), Some(Step::Say(text)) if text == "three"));
+
+        // Words in place of a yes are all that is sent.
+        let (steps, bridge) = answered(false, false, Some("look at it"));
+        assert_eq!(steps, ["back: one", "back: two", "look at it"]);
+        assert!(!bridge.stays_cut_off());
+
+        // A no, or a yes that was not offered.
+        for (allow, lasting) in [(false, false), (true, true)] {
+            let (steps, mut bridge) = answered(allow, lasting, None);
+            assert!(steps.is_empty() && bridge.stays_cut_off());
+            bridge.request(say("three"));
+            assert!(bridge.steps.is_empty());
+        }
     }
 
     #[test]

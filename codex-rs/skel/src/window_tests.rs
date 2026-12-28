@@ -82,6 +82,7 @@ fn a_session_of_the_window_is_checked_like_a_command_line() -> anyhow::Result<()
         thread_id,
         take_over: false,
         confirm_legacy_route: false,
+        confirm_cut_off: false,
         prompt: None,
     }) = args.command
     else {

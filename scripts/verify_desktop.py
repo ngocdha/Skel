@@ -606,16 +606,31 @@ def lost(p):
     p.there("over-resume")
     require(not p.shown(key="ask-card"), "a question that nobody hears the answer to")
     p.pictures("lost")
-    # What came of the command is not known, so Skel does not go on from there, and says so.
+    # What came of the command is not known, so the person is asked before the model hears a word.
+    asked = len(p.server.requests)
     p.tap("over-resume")
-    p.sees("cannot tell what came of that")
-    p.picture("not-resumed")
+    p.asked()
+    p.sees("This session ended while a command ran. Go on?")
+    p.picture("cut-off")
     p.server.script = ["Back."]
+    p.say("go on")
+    require(len(p.server.requests) == asked, "the model was asked before the person")
+    p.tap("answer-1")
+    p.sees("Back.")
+    require("outcome unknown: " in json.dumps(p.server.requests[-1]), "the model was not told")
+    # A session whose file is gone cannot go on, and the page that says so leads to a new one.
+    p.gone(text="Working")
+    p.until(lambda: len(p.engines()) == 1, "one engine")
+    os.kill(p.engines()[0], signal.SIGKILL)
+    p.there("over-resume")
+    for own in (Path(p.env["SKEL_HOME"]) / "sessions").rglob("*.jsonl"):
+        own.unlink()
+    p.tap("over-resume")
+    p.there("failed-back")
+    p.picture("not-resumed")
     p.tap("failed-back")
     p.start()
     p.there("prompt")
-    p.say("go on")
-    p.sees("Back.")
     p.server.script = [run(WAIT.format("orphan"), "call_2")]
     p.say("wait")
     pid = p.pid_in("orphan")
