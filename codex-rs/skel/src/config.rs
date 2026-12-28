@@ -927,8 +927,8 @@ pub async fn load(
         Default::default()
     };
     let builder = |loader: LoaderOverrides, mut settings: Vec<(String, TomlValue)>| {
-        // Skel registers no skills extension, so the model never sees a
-        // skill. Do not copy the bundled ones into the home either.
+        // Skel has skills of its own kind alone, which the person approved: see `skills.rs`. Codex's
+        // are not shown to the model, so do not copy the bundled ones into the home either.
         settings.push(("skills.bundled.enabled".into(), TomlValue::Boolean(false)));
         // Nor any agents. Core then opens no role file, which a project could name or link to.
         settings.push(("agents.enabled".into(), TomlValue::Boolean(false)));
@@ -1290,16 +1290,16 @@ pub async fn load(
             feature.key()
         );
     }
-    // No extension here renders skills, so skip the scan of skill folders that
-    // Core otherwise runs at session start and before every turn. This is set
-    // after the check above because a profile cannot ask for it.
+    // Nothing here shows the model what is in Codex's skill folders, so skip the
+    // scan of them that Core otherwise runs at session start and before every
+    // turn. This is set after the check above because a profile cannot ask for it.
     config
         .features
         .set_enabled(Feature::SkipHostSkillDiscovery, true)?;
     ensure!(
         !config.bundled_skills_enabled()
             && config.features.enabled(Feature::SkipHostSkillDiscovery),
-        "managed policy requires skills, which Skel does not offer"
+        "managed policy requires Codex's skills, which Skel does not offer"
     );
     // `from_step` is an argument of the `checkpoint` tool and reads its step
     // numbers off the meter, so it has nothing to work with on its own.
@@ -1748,6 +1748,8 @@ pub struct Settings {
     pub unix_sockets: bool,
     /// The colours of the terminal interface.
     pub theme: SkelTheme,
+    /// Whether the model is offered the skills that the person approved.
+    pub skills: bool,
 }
 
 /// Reads `[skel]` from the user's layers alone. The loader already drops it from a project's file,
@@ -1762,6 +1764,8 @@ pub fn settings(config: &Config) -> anyhow::Result<Settings> {
             .transpose()?,
         earlier: own.earlier_messages.unwrap_or(EARLIER),
         theme: own.theme.unwrap_or_default(),
+        // What reads them is one of Skel's own tools, so it goes with them.
+        skills: own.skills.unwrap_or(false) && config.features.enabled(Feature::SkelTools),
     })
 }
 
@@ -3235,9 +3239,10 @@ base_url = "http://127.0.0.1:9999/v1"
             earlier: 12,
             unix_sockets: false,
             theme: super::SkelTheme::Auto,
+            skills: false,
         };
         assert_eq!(super::settings(&load("").await?)?, silent);
-        let own = "[skel]\nalert_command = ['true', 'x']\nearlier_messages = 3\nallow_unix_sockets = true\ntheme = 'light'\n";
+        let own = "[skel]\nalert_command = ['true', 'x']\nearlier_messages = 3\nallow_unix_sockets = true\ntheme = 'light'\nskills = true\n";
         let set = super::Settings {
             alert: Some(super::AlertCommand::new(
                 vec!["true".into(), "x".into()],
@@ -3246,13 +3251,18 @@ base_url = "http://127.0.0.1:9999/v1"
             earlier: 3,
             unix_sockets: true,
             theme: super::SkelTheme::Light,
+            skills: true,
         };
         assert_eq!(super::settings(&load(own).await?)?, set);
+        // What reads a skill is one of Skel's tools, which this puts Codex's in the place of.
+        let mut codex = load(own).await?;
+        super::use_codex_defaults(&mut codex)?;
+        assert!(!super::settings(&codex)?.skills);
 
         // The project is trusted, and still names nothing.
         std::fs::write(
             work.join(".codex/config.toml"),
-            "[skel]\nalert_command = ['touch', 'ran']\nearlier_messages = 99\nallow_unix_sockets = true\ntheme = 'dark'\n",
+            "[skel]\nalert_command = ['touch', 'ran']\nearlier_messages = 99\nallow_unix_sockets = true\ntheme = 'dark'\nskills = true\n",
         )?;
         for (own, expected) in [("", &silent), (own, &set)] {
             let config = load(own).await?;

@@ -533,8 +533,9 @@ def event(kind, **fields):
     return b"data: " + encode({"type": f"response.{kind}", **fields}) + b"\n\n"
 
 
-def coming(index, words, thought="", then=(), wait=None, breaks=False):
-    """An answer as a model writes it, a few characters at a time. `wait` holds back its end."""
+def coming(index, words, thought="", then=(), wait=None, breaks=None):
+    """An answer as a model writes it, a few characters at a time. `wait` holds back its end.
+    With `breaks` it has none: the connection breaks once that is set."""
     message = {"type": "message", "id": f"msg_{index}", "role": "assistant"}
     yield event("created", response={"id": f"resp_{index}"})
     if thought:
@@ -550,6 +551,7 @@ def coming(index, words, thought="", then=(), wait=None, breaks=False):
         yield event("output_text.delta", delta=words[at : at + 5])
         time.sleep(0.02)
     if breaks:
+        breaks.wait(timeout=20)
         return
     content = [{"type": "output_text", "text": words}]
     yield event("output_item.done", item={**message, "content": content})
@@ -644,16 +646,26 @@ def cut_off(start):
 
 def broken_off(start):
     """An answer whose connection breaks is written again, and only the whole one is kept."""
+    # Each waits until what came before it is drawn.
+    begun, again = threading.Event(), threading.Event()
+
+    def whole(_request):
+        again.wait(timeout=20)
+        return 200, coming(2, "It stops at the last newline.")
+
     s = start(
         [
-            lambda _: (200, coming(1, "It stops at the", breaks=True)),
-            lambda _: (200, coming(2, "It stops at the last newline.")),
+            lambda _: (200, coming(1, "It stops at the", breaks=begun)),
+            whole,
         ],
         retries=1,
     )
     s.until(READY)
     s.say("why")
-    s.until("It stops at the", "Trying again")
+    s.until("It stops at the")
+    begun.set()
+    s.until("Trying again")
+    again.set()
     s.until("It stops at the last newline.", OVER)
     s.pump(0.3)
     require("cut off" not in s.text, "an answer written again was called cut off")
@@ -1917,7 +1929,8 @@ def project(start):
     (s.cwd / ".codex/config.toml").write_text(settings)
     s = start(["Done."])
     s.until("warning · this project's settings", "Not applied: approval_policy, sandbox_mode")
-    s.until("config.toml: model_instructions_file.")
+    # A long path to the folder breaks the line here.
+    s.until(re.compile(r"config\.toml:\s+model_instructions_file\."))
     s.until(READY)
     s.say("/status")
     s.until("workspace-write", "on-request")
@@ -1959,7 +1972,10 @@ def read_only(start):
     require(not (s.cwd / "two.txt").exists(), "a read-only turn wrote a file")
     last = s.server.requests[-1]
     require(not writes & offered(last), f"read-only offers {offered(last)}")
-    require("Read-only file system" in json.dumps(last["input"]), "the command was not stopped")
+    said = json.dumps(last["input"]).lower()
+    # Bubblewrap, then Seatbelt.
+    refused = ("read-only file system", "operation not permitted")
+    require(any(words in said for words in refused), "the command was not stopped")
     s.say("/status")
     s.until("shift+tab turns it off", "commands change no file")
     # Typed, it does the same as the key.

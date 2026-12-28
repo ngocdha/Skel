@@ -5554,6 +5554,10 @@
           ],
           "description": "What the profile's model costs. A ceiling on spending needs it."
         },
+        "skills": {
+          "description": "Offer the model the skills that you approved: folders with instructions for one kind of task. Defaults to false.",
+          "type": "boolean"
+        },
         "theme": {
           "allOf": [
             {

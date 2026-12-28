@@ -11,7 +11,7 @@
 //!   instead of a single PID.
 //! - `set_parent_death_signal` (Linux only) arranges for the child to receive a
 //!   `SIGTERM` when the parent exits, and re-checks the parent PID to avoid
-//!   races during fork/exec.
+//!   races during fork/exec. On macOS, `death_watch` does this for pipe spawns.
 //!
 //! On macOS, `terminate_process_group` and `kill_process_group` retry denied
 //! group signals against individual members.

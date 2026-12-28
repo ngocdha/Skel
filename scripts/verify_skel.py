@@ -1097,6 +1097,10 @@ def project_permissions(cli, server, cwd, env):
     print(json.dumps({"case": "project-permissions", "exit": 0}), flush=True)
 
 
+# How a sandbox refuses a file: bubblewrap, then Seatbelt.
+REFUSED = ("Permission denied", "Operation not permitted")
+
+
 def private_files(cli, server, cwd, env, root):
     """Skel reads its key file and sends the key. A sandboxed command or `read` gets
     neither that file nor a login nor an earlier session, by any name of the home."""
@@ -1186,9 +1190,9 @@ def private_files(cli, server, cwd, env, root):
         )
         require(
             # One refusal for each file, the link, the sessions and the database.
-            shell.count("Permission denied") >= len(secrets) + 3
+            sum(map(shell.count, REFUSED)) >= len(secrets) + 3
             and "listed" in shell
-            and "Permission denied" in last
+            and any(words in last for words in REFUSED)
             and all(r.startswith("read: permission denied") for r in reads),
             "permission",
             f"private-files {sandbox}: {shell[-600:]!r} {reads!r} {last!r}",
@@ -1250,7 +1254,7 @@ def extensions(cli, server, cwd, env, root):
         (folder / "skill/theirs").mkdir(parents=True)
         (folder / "skill/theirs/SKILL.md").write_text("Theirs.\n")
     skill.parent.mkdir(parents=True)
-    skill.write_text("Take notes.\n")
+    skill.write_text("---\ndescription: Notes\n---\nTake notes.\n")
 
     def run(*words, answer=None):
         """Runs `skel extensions`, at a terminal where `answer` is typed, or without one."""
@@ -1839,6 +1843,8 @@ def outside_instructions(cli, server, cwd, env, root):
     (home / "AGENTS.md").symlink_to(root / "own.md")
     # Skel's own environment, where a key may be.
     env = env | {"FIXTURE_VARIABLE": "environment_marker"}
+    # Only Linux has it as a file. Elsewhere the link would lead nowhere.
+    environment = "/proc/self/environ" if sys.platform == "linux" else key
     config = home / "config.toml"
     default = config.read_text()
 
@@ -1866,7 +1872,7 @@ def outside_instructions(cli, server, cwd, env, root):
         return json.dumps(server.requests), saved, err.decode()
 
     for sandbox in (*SANDBOXED, "danger-full-access"):
-        sent, saved, err = run(sandbox, key, "/proc/self/environ")
+        sent, saved, err = run(sandbox, key, environment)
         leaked = [
             marker
             for marker in ("outside_key_marker", "environment_marker")
@@ -1890,8 +1896,9 @@ def outside_instructions(cli, server, cwd, env, root):
             f"{sandbox}: a link inside the project was not followed: {err[-400:]!r}",
         )
     # Here the files are read in the sandbox, which shows the working folder alone.
-    (cwd / "agents.md").write_text("inside_marker")
-    for nested, count in (("agents.md", 1), (key, 0)):
+    # Not agents.md, which is the link itself where case does not count, as on macOS.
+    (cwd / "inside.md").write_text("inside_marker")
+    for nested, count in (("inside.md", 1), (key, 0)):
         sent, saved, err = run("restricted", key, nested)
         require(
             sent.count("inside_marker") == count

@@ -6,6 +6,8 @@ pub use child_command::Command;
 pub use child_command::DescriptorPolicy;
 pub use child_command::ProcessMode;
 pub use child_command::SpawnFallback;
+#[cfg(target_os = "macos")]
+mod death_watch;
 #[cfg(unix)]
 mod exit_report;
 #[cfg(target_os = "linux")]

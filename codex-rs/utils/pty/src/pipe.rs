@@ -55,6 +55,9 @@ struct PipeChildTerminator {
     /// group methods use it; the stock signals keep the numeric group ID.
     #[cfg(unix)]
     leader: crate::process_group::LeaderPidfd,
+    /// Stops the group if this process is killed. It ends with the right to signal the group.
+    #[cfg(target_os = "macos")]
+    _death_watch: Option<crate::death_watch::DeathWatch>,
 }
 
 impl ChildTerminator for PipeChildTerminator {
@@ -336,6 +339,9 @@ async fn spawn_process_with_stdin_mode(
     // Open the pidfd before the wait task can reap the leader.
     #[cfg(unix)]
     let leader = crate::process_group::LeaderPidfd::open(process_group_id);
+    // Without one the command runs as before, and only outlives a killed parent.
+    #[cfg(target_os = "macos")]
+    let death_watch = crate::death_watch::DeathWatch::start(process_group_id).ok();
 
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
@@ -440,6 +446,8 @@ async fn spawn_process_with_stdin_mode(
             process_group_id,
             #[cfg(unix)]
             leader,
+            #[cfg(target_os = "macos")]
+            _death_watch: death_watch,
         }),
         stdout_handle,
         stderr_handle,
