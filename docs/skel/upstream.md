@@ -12,7 +12,7 @@ reads files or a model's answer.
 ## Find a fix
 
 - **Upstream's commits.** The latest review in the [changelog](../../CHANGELOG.md) names the commit
-  to start from, on 27 December 2026 `8d0a7eb1f0`. Look at the crates that enforce the sandbox first:
+  to start from, on 28 December 2026 `966b4b198f`. Look at the crates that enforce the sandbox first:
 
   ```sh
   git remote add upstream https://github.com/openai/codex.git

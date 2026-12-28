@@ -10,6 +10,34 @@
   that machine, which was then sent there as a bearer token.** The model was never offered a tool of
   such a server. Update the Skel that you start; the one on the other machine can stay. Core edits:
   `config/mod.rs` and `session/mcp_runtime.rs`.
+- **The MCP code that Skel keeps switched off is up to date. Skel still starts no MCP server.**
+  Upstream's fixes to it could wait while it was off, and are needed before that changes:
+  - [#68335](https://github.com/openai/codex/pull/68335) takes `rmcp` 3.14.0. A reply that is too
+    large or malformed fails its own call and not the ones after it, and what the server wrote stays
+    out of the logs. [#70628](https://github.com/openai/codex/pull/70628) keeps the connection to a
+    server on another machine after a reply that is too large.
+  - [#69833](https://github.com/openai/codex/pull/69833) keeps reading a server's stderr after bytes
+    that are no UTF-8, and [#67948](https://github.com/openai/codex/pull/67948) tries a server over
+    HTTP again that failed for a moment.
+  - What a server says of its tools goes into each request, and is now bounded: 8,000 bytes for a
+    tool, 64,000 for all. Upstream has these limits for the servers of plugins alone. Where the model
+    has tool search, it can find what is beyond them
+    ([#70114](https://github.com/openai/codex/pull/70114)).
+  - Skel's list of tools has no tool search. A model that knows it was therefore offered no MCP tool
+    at all. The part of [#68087](https://github.com/openai/codex/pull/68087) that corrects this is
+    in.
+- Reviewed upstream Codex on 28 December 2026, `8d0a7eb1f0..966b4b198f` (through
+  [#71239](https://github.com/openai/codex/pull/71239)). There was nothing to port: of its 76
+  commits two change `codex-rs`, one the stock terminal interface and one a feature of
+  `codex exec-server`. Its MCP code was reviewed from the fork on, `e783d554bf..966b4b198f`, in
+  `codex-mcp`, `rmcp-client` and `ext/mcp`. Future reviews should start from
+  `966b4b198f0ab6743ef3b98460abec5cd198d910`.
+  - **Not applicable:** what serves OpenAI's Apps, plugins and hosted agents (#67900, #68000, #68281,
+    #68923, #69722, #69907, #70172, #70539, #70549), the app server's status page (#67978, #69475,
+    #69720, #69733), metrics (#68038, #68147, #69248) and one test (#70568).
+  - **Left out until Skel needs it:** calls that go on in the background (#68972 and the rest of
+    #68372), servers behind a shared HTTP proxy (#67991), pipes on Windows (#69874) and a faster list
+    of tools (#68098).
 - **`--read-only` makes a run change nothing, and Shift+Tab does it in the terminal interface.**
   Asked only to look, a small model sometimes edited files, and the advice was to switch profiles.
   Now [one option](docs/skel/exec.md#read-only) holds whatever the profile allows: commands have
