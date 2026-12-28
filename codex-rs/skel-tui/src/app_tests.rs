@@ -2651,6 +2651,43 @@ fn a_question_about_an_extension_is_not_the_turns_own() {
 }
 
 #[test]
+fn a_question_about_an_extension_holds_nothing_up() {
+    let loads = Event::Ask(Ask {
+        id: 1 << 63,
+        title: "Load the skill notes?".into(),
+        subject: Subject::Extension {
+            digest: "abc".into(),
+            changes: vec![],
+        },
+        facts: vec![],
+        lasting: None,
+    });
+    // It calls the person, and the session can end without an answer: the next one asks again.
+    let mut person = Person::new();
+    person.tell(loads.clone());
+    assert_eq!(person.app.attention(), Attention::Asked);
+    person.wait(2_000);
+    person.app.watch.due(person.now);
+    assert!(person.app.resting());
+    person.ask(1, "ls");
+    person.wait(2_000);
+    person.app.watch.due(person.now);
+    assert!(!person.app.resting());
+
+    // The turn goes on meanwhile, with its clock, and what it came to is told first.
+    let mut person = Person::new();
+    person.enter("one");
+    person.tell(Event::TurnStarted);
+    person.tell(loads);
+    assert_eq!(person.app.attention(), Attention::Working);
+    person.draw();
+    person.wait(30_000);
+    person.hit(KeyCode::Char('2'));
+    let live = person.draw();
+    assert!(live.contains("Working 30s"), "{live}");
+}
+
+#[test]
 fn messages_are_told_in_the_order_they_were_sent() {
     let begun = || {
         let mut person = Person::new();
