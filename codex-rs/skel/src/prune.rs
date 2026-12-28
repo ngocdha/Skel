@@ -271,8 +271,10 @@ fn held(root: &Path, thread: &ThreadId) -> bool {
     if !is_folder(&base) {
         return true;
     }
-    // Closing the file lets go of the lock.
-    let free = || std::fs::File::open(&lock).is_ok_and(|file| file.try_lock().is_ok());
+    // Closing the file is not enough to let go of the lock: a process that is just being started has
+    // the file too.
+    let taken = |file: std::fs::File| file.try_lock().is_ok() && file.unlock().is_ok();
+    let free = || std::fs::File::open(&lock).is_ok_and(taken);
     !absent(&lock) && !(lock.symlink_metadata().is_ok_and(|own| own.is_file()) && free())
 }
 
