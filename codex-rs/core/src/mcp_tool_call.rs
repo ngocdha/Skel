@@ -786,6 +786,9 @@ async fn handle_approved_mcp_tool_call(
                 &result,
             );
             let mut result = result?;
+            if prepared_call.tool_info().is_plain() {
+                codex_mcp::only_text(&mut result);
+            }
             observe_server_result(&prepared_call, &result);
             crate::tools::record_confirmed_code_mode_send(
                 sess,

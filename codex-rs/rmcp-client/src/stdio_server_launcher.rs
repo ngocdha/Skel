@@ -112,7 +112,7 @@ pub struct StdioServerCommand {
     cwd: Option<String>,
     protocol_mode: McpProtocolMode,
     replacement_slot: Option<StdioProcessSlot>,
-    /// Of each process that is started with this.
+    /// Of the last process that was started with this.
     printed: Arc<Printed>,
 }
 

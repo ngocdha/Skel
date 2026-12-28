@@ -11702,6 +11702,7 @@ dependencies = [
  "codex-history",
  "codex-http-client",
  "codex-login",
+ "codex-mcp",
  "codex-model-provider",
  "codex-model-provider-info",
  "codex-models-manager",

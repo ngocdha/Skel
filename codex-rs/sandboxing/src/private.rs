@@ -188,33 +188,66 @@ pub fn hold_read_only(
         .iter()
         .filter_map(|folder| Some((folder, folder.canonicalize().ok()?)))
         .collect();
-    let mut rules = vec![];
+    let mut rules = Rules::default();
     policy.entries.retain(|rule| {
         let places = places(rule, cwd);
         let inside = |place: &PathBuf| folders.iter().any(|(_, real)| place.starts_with(real));
         if rule.access.can_write() && places.iter().any(inside) {
             return false;
         }
-        rules.extend(places.into_iter().map(|place| (place, rule.access)));
+        rules.add(places, rule.access);
         true
     });
-    // As the policy itself weighs its rules, but by where they lead.
-    let writes = |path: &Path| {
-        let rules = rules.iter().filter(|(place, _)| path.starts_with(place));
-        let nearest = rules.max_by_key(|(place, access)| (place.components().count(), *access));
-        nearest.is_some_and(|(_, access)| access.can_write())
-    };
     for (folder, real) in folders {
-        let mut links = links(folder).into_iter();
-        if let Some(link) = links.find(|link| link.parent().is_some_and(writes)) {
+        if let Some(link) = rules.loose_link(folder) {
             let folder = real;
             return Err(LooseLink { link, folder });
         }
-        if writes(&real) {
+        if rules.write(&real) {
             push(policy, real, FileSystemAccessMode::Read);
         }
     }
     Ok(())
+}
+
+/// The rules of a policy as it weighs them itself, but by where they lead.
+#[derive(Default)]
+struct Rules(Vec<(PathBuf, FileSystemAccessMode)>);
+
+impl Rules {
+    fn add(&mut self, places: Vec<PathBuf>, access: FileSystemAccessMode) {
+        self.0
+            .extend(places.into_iter().map(|place| (place, access)));
+    }
+
+    /// Whether they let commands write at `path`, which leads through no link.
+    fn write(&self, path: &Path) -> bool {
+        let rules = self.0.iter().filter(|(place, _)| path.starts_with(place));
+        let nearest = rules.max_by_key(|(place, access)| (place.components().count(), *access));
+        nearest.is_some_and(|(_, access)| access.can_write())
+    }
+
+    /// A link on the way to `path` that commands could replace.
+    fn loose_link(&self, path: &Path) -> Option<PathBuf> {
+        let mut links = links(path).into_iter();
+        links.find(|link| link.parent().is_some_and(|folder| self.write(folder)))
+    }
+}
+
+/// Where a command with `policy` could change what `path` leads to: at the file or folder itself,
+/// or at a link on the way there. A path that is not there yet counts, since a command could make
+/// it.
+pub fn changed_by_commands(
+    policy: &FileSystemSandboxPolicy,
+    cwd: &Path,
+    path: &Path,
+) -> Option<PathBuf> {
+    let mut rules = Rules::default();
+    for rule in &policy.entries {
+        rules.add(places(rule, cwd), rule.access);
+    }
+    let own = || Some(real(path)).filter(|own| rules.write(own));
+    rules.loose_link(path).or_else(own)
 }
 
 /// Keeps the sandbox on where a grant gives a command the whole disk. Without one, nothing would

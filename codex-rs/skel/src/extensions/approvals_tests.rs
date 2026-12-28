@@ -769,15 +769,20 @@ fn each_kind_asks_only_for_what_something_enforces() {
         // What nothing would hold back, and what no version of Skel knows.
         for right in ["network a.example", "network *", "read /etc", "fly", ""] {
             let refused = asking(kind, &[right]).unwrap_err();
-            assert!(
-                refused.contains("is nothing that a"),
-                "{kind:?} {right}: {refused}"
-            );
+            // A server has the network or not. Nothing holds it to a single host.
+            let why = match (kind, right.starts_with("network")) {
+                (Kind::Mcp, true) => "takes nothing after it",
+                _ => "is nothing that a",
+            };
+            assert!(refused.contains(why), "{kind:?} {right}: {refused}");
         }
     }
     for (kind, right) in [
         (Kind::Panel, "run /bin/sh"),
+        (Kind::Panel, "network"),
         (Kind::Panel, "variable HOME"),
+        (Kind::Panel, "tool a"),
+        (Kind::Skill, "unsandboxed"),
         (Kind::Skill, "session"),
         (Kind::Skill, "run ./bin/server"),
         (Kind::Mcp, "session"),
@@ -798,6 +803,11 @@ fn each_kind_asks_only_for_what_something_enforces() {
         let all = BTreeSet::from([Right::Run(words(own)), Right::Variable("HOME".into())]);
         assert_eq!(asked, Ok(all), "{own}");
     }
+    let more = ["tool b/c-d_e.f", "unsandboxed", "tool A", "network"];
+    let tools = ["A", "b/c-d_e.f"].map(|name| Right::Tool(name.into()));
+    let mut all = BTreeSet::from([Right::Network, Right::Unsandboxed]);
+    all.extend(tools);
+    assert_eq!(asking(Kind::Mcp, &more), Ok(all));
     for (right, why) in [
         // Looked up somewhere, or in the project.
         ("run node server.js", "by its whole path"),
@@ -831,6 +841,10 @@ fn each_kind_asks_only_for_what_something_enforces() {
         ("variable OPENAI_API_KEY", "the key of a model"),
         ("variable openai_api_key", "the key of a model"),
         ("variable OWN_KEY", "holds the key of a model"),
+        ("tool", "that the server gives a tool"),
+        ("tool a b", "that the server gives a tool"),
+        ("tool \u{430}", "that the server gives a tool"),
+        ("unsandboxed yes", "takes nothing after it"),
         ("session ", "is nothing that a"),
     ] {
         let refused = asking(Kind::Mcp, &[right]).unwrap_err();

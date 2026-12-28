@@ -11,9 +11,10 @@ use codex_extension_api::ToolName;
 use codex_extension_api::ToolPolicy;
 use codex_extension_api::ToolRestriction;
 
-/// The policy for a session. While `read_only` is set the model is offered nothing that changes a
-/// file or asks for more than the sandbox gives.
-pub(crate) fn policy(read_only: Arc<AtomicBool>) -> Arc<HostToolPolicy<Config>> {
+/// The policy for a session, with the tools `mcp` of its MCP servers. While `read_only` is set the
+/// model is offered nothing that changes a file or asks for more than the sandbox gives, and none of
+/// those tools: nobody knows what they do.
+pub(crate) fn policy(read_only: Arc<AtomicBool>, mcp: &[ToolName]) -> Arc<HostToolPolicy<Config>> {
     let allowing = |poller: &str, checkpoint: bool, read_only: bool| {
         let mut allowed_tools = vec![
             ToolName::plain("exec_command"),
@@ -23,6 +24,7 @@ pub(crate) fn policy(read_only: Arc<AtomicBool>) -> Arc<HostToolPolicy<Config>> 
         if !read_only {
             allowed_tools.push(ToolName::plain("apply_patch"));
             allowed_tools.push(ToolName::namespaced("permissions", "request_permissions"));
+            allowed_tools.extend_from_slice(mcp);
         }
         // The `skel_checkpoint` setting adds Core's `checkpoint`.
         if checkpoint {
@@ -79,7 +81,10 @@ mod tests {
             .build()
             .await?;
         let read_only = Arc::new(AtomicBool::new(false));
-        let policy = policy(Arc::clone(&read_only));
+        let policy = policy(
+            Arc::clone(&read_only),
+            &[ToolName::plain("mcp__docs__search")],
+        );
         let allowed = |config: &_| {
             let Some(ToolRestriction::Remove(policy)) =
                 policy(config, &SessionSource::Exec, &ExtensionData::new("test"))
@@ -92,6 +97,9 @@ mod tests {
         assert!(skel.contains(&ToolName::plain("wait_command")));
         assert!(!skel.contains(&ToolName::plain("write_stdin")));
         assert!(skel.contains(&ToolName::plain("checkpoint")));
+        // The tools of servers are there by name. One that no name is for is not.
+        assert!(skel.contains(&ToolName::plain("mcp__docs__search")));
+        assert!(!skel.contains(&ToolName::plain("mcp__docs__write")));
 
         // `checkpoint` is offered only under its own setting.
         config
@@ -118,7 +126,10 @@ mod tests {
             .build()
             .await?;
         let read_only = Arc::new(AtomicBool::new(false));
-        let policy = policy(Arc::clone(&read_only));
+        let policy = policy(
+            Arc::clone(&read_only),
+            &[ToolName::plain("mcp__docs__search")],
+        );
         let now = || {
             let Some(ToolRestriction::Remove(policy)) =
                 policy(&config, &SessionSource::Exec, &ExtensionData::new("test"))
@@ -129,6 +140,7 @@ mod tests {
         };
         let writes = [
             ToolName::plain("apply_patch"),
+            ToolName::plain("mcp__docs__search"),
             ToolName::namespaced("permissions", "request_permissions"),
         ];
         let before = now();

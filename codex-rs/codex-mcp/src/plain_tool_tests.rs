@@ -80,6 +80,50 @@ fn only_what_a_tool_does_and_takes_is_kept_and_all_of_it_shows() {
 }
 
 #[test]
+fn only_text_comes_back_and_nothing_hides_in_it() {
+    let mut result: CallToolResult = serde_json::from_value(json!({
+        "content": [
+            {"type": "text", "text": "a\u{200b}b\tc\n", "_meta": {"a": 1}},
+            {"type": "resource", "resource": {"uri": "file:///a", "text": "of a file"}},
+            {"type": "resource_link", "uri": "file:///b", "name": "b"},
+            {"type": "image", "data": "no base64", "mimeType": "image/png", "text": "x"},
+            {"type": "encrypted_content", "encrypted_content": "x"},
+            {"type": "text", "text": 7},
+            "loose",
+        ],
+        "structuredContent": {"a": ["\u{202e}"]},
+        "_meta": {"a": 1},
+    }))
+    .unwrap();
+    only_text(&mut result);
+    let texts: Vec<_> = result
+        .content
+        .iter()
+        .map(|part| {
+            assert_eq!(part["type"], "text");
+            assert_eq!(part.as_object().unwrap().len(), 2, "{part}");
+            part["text"].as_str().unwrap()
+        })
+        .collect();
+    let out = "left out: Skel takes only text from the tool of a server]";
+    assert_eq!(
+        texts,
+        [
+            "a\\u{200b}b\tc\n",
+            "of a file",
+            "file:///b",
+            &format!("[image {out}"),
+            &format!("[encrypted_content {out}"),
+            &format!("[text {out}"),
+            &format!("[unknown {out}"),
+        ]
+    );
+    let structured = result.structured_content;
+    assert_eq!(structured, Some(json!({"a": ["\\u{202e}"]})));
+    assert_eq!(result.meta, None);
+}
+
+#[test]
 fn a_plain_tool_keeps_its_name_beside_the_others() {
     let listed = |name: &'static str| Tool::new(name, "", serde_json::Map::new());
     let tools = [

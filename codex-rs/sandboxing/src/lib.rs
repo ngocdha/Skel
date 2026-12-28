@@ -51,6 +51,7 @@ pub use manager::get_platform_sandbox;
 pub use manager::launch::WrappedSandboxCommand;
 pub use manager::with_managed_mitm_ca_readable_root;
 pub use private::LooseLink;
+pub use private::changed_by_commands;
 pub use private::deny_private;
 pub use private::hold_read_only;
 pub use private::is_private;

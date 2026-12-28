@@ -95,9 +95,9 @@ fn gaps(line: &str) -> String {
 pub fn lines(ask: &Ask, cwd: &Path) -> Vec<Line> {
     let mut out = vec![];
     match &ask.subject {
-        Subject::Command(command) => {
+        Subject::Command(own) | Subject::Call(own) => {
             out.extend(
-                command
+                own
                     .split('\n')
                     .map(|line| Line::Command(printable(line))),
             );
@@ -223,9 +223,7 @@ impl Card {
 
     pub fn words(&self, choice: Choice) -> String {
         match choice {
-            // Only a request for permissions says all in its facts, and it asks for the turn.
-            Choice::Yes if self.ask.subject == Subject::Facts => "Yes, for this turn".into(),
-            Choice::Yes => "Yes, this once".into(),
+            Choice::Yes => self.ask.yes().into(),
             Choice::No => "No".into(),
             Choice::Instead => "No, and say what to do instead".into(),
             Choice::Lasting => {

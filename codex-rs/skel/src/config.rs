@@ -1324,6 +1324,13 @@ pub async fn load(
             skel_events::one_row(&ignored.join(", "))
         ));
     }
+    if ignored.iter().any(|own| own.starts_with("mcp_servers.")) {
+        let folder = home.join("extensions/mcp");
+        config.startup_warnings.push(format!(
+            "an MCP server is an extension, which you approve: put it in a folder of its own in {}",
+            skel_events::one_row(&folder.to_string_lossy())
+        ));
+    }
     Ok(config)
 }
 
@@ -1796,6 +1803,20 @@ pub(crate) fn ceilings(
         spend: own.max_spend,
     };
     Ok((asked, own.price))
+}
+
+/// The tools of MCP servers, as `SERVER/TOOL`, that the user's own files let a run call where nobody
+/// can be asked. A project names none, and neither does the extension that has the server.
+pub(crate) fn mcp_unattended(config: &Config) -> anyhow::Result<BTreeSet<String>> {
+    let named = own_settings(config)?.mcp_unattended.unwrap_or_default();
+    for name in &named {
+        let fits = |(server, tool): (&str, &str)| !server.is_empty() && !tool.is_empty();
+        ensure!(
+            name.split_once('/').is_some_and(fits),
+            "[skel] mcp_unattended: {name:?} has to be SERVER/TOOL"
+        );
+    }
+    Ok(named.into_iter().collect())
 }
 
 /// See [`Settings::unix_sockets`].
@@ -3241,6 +3262,14 @@ base_url = "http://127.0.0.1:9999/v1"
             let named: Vec<_> = warnings.filter(|own| own.contains("do nothing")).collect();
             let expected = expected.map(|own| format!("these settings do nothing in Skel: {own}"));
             assert_eq!(named, expected.iter().collect::<Vec<_>>(), "{user}");
+            // Where a server goes instead is said beside it, and only then.
+            let folder = home.join("extensions/mcp").to_string_lossy().into_owned();
+            let told = config
+                .startup_warnings
+                .iter()
+                .any(|own| own.ends_with(&folder));
+            let servers = expected.is_some_and(|own| own.contains("mcp_servers."));
+            assert_eq!(told, servers, "{user}");
         }
 
         // A key above the first table of the profile.

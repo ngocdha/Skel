@@ -25,7 +25,7 @@ use unicode_normalization::UnicodeNormalization as _;
 /// Begins the row of bytes. What a [`Kind`] and a [`Right`] allow is in Skel and not in the bytes,
 /// so a change to that needs another number here, as a change to the bytes themselves does. Then
 /// every extension asks again. A test holds the words to this number.
-pub(super) const TAG: &[u8] = b"skel-extension-v1\0";
+pub(super) const TAG: &[u8] = b"skel-extension-v2\0";
 /// The file in an extension's folder that says what it is and what it may do.
 pub(super) const ABOUT: &str = "extension.toml";
 /// Files and folders of one extension.
@@ -33,10 +33,12 @@ const MOST_ENTRIES: usize = 2_000;
 const MOST_FILE: u64 = 8 * 1024 * 1024;
 const MOST_BYTES: u64 = 32 * 1024 * 1024;
 const LONGEST_PATH: usize = 1024;
-/// So many rights a person still reads before they answer.
-const MOST_RIGHTS: usize = 20;
+/// So many rights a person still reads before they answer. Most are the tools of a server.
+const MOST_RIGHTS: usize = 40;
 /// The characters of a right's value or of a description.
 const LONGEST: usize = 200;
+/// Those of a tool's name, as MCP has it.
+const LONGEST_TOOL: usize = 128;
 
 /// What an extension is. The word is the name of its folder too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -71,19 +73,26 @@ pub enum Right {
     /// ceilings. Nothing that was said in it, no name of a file or a model, and nothing of other
     /// sessions.
     Session,
-    /// For an MCP server: Skel starts this program with these arguments, as the person, without a
-    /// sandbox and through no shell. The program is an absolute path, or `./FILE` for one of the
-    /// extension's own, and it starts in the folder of the approved copy, so that no word of it
-    /// is looked up in `PATH` or in a project. Whoever starts it refuses a program that commands
-    /// of the session could write.
+    /// For an MCP server: Skel starts this program with these arguments, through no shell. The
+    /// program is an absolute path, or `./FILE` for one of the extension's own, and it starts in the
+    /// folder of the approved copy, so that no word of it is looked up in `PATH` or in a project.
+    /// Whoever starts it refuses a program or a script that commands of the session could write.
     ///
-    /// From there on nothing holds it back. So there is no right for the network or for files,
-    /// which would promise what nobody keeps.
+    /// The sandbox holds it as it holds a command of the session, and keeps the network from it.
     Run(Vec<String>),
+    /// For an MCP server: its sandbox has the network, all of it. There is none for a single host,
+    /// which nothing would hold it to.
+    Network,
+    /// For an MCP server: its program has no sandbox. From there on nothing holds it back, so no
+    /// other right says anything about it any more.
+    Unsandboxed,
     /// For an MCP server: its program gets the value of this environment variable. Without it the
     /// program gets the plain ones alone that any program needs, such as `HOME` and `PATH`. That is
     /// no word on what it finds by itself, as in a file.
     Variable(String),
+    /// For an MCP server: the model is offered this tool of it, by the name that the server gives
+    /// it. It has no other for the model, whatever it lists.
+    Tool(String),
 }
 
 impl Right {
@@ -93,7 +102,13 @@ impl Right {
             Kind::Panel => &["session"],
             // What it says to the model is all that it is.
             Kind::Skill => &[],
-            Kind::Mcp => &["run PROGRAM", "variable NAME"],
+            Kind::Mcp => &[
+                "run PROGRAM",
+                "network",
+                "unsandboxed",
+                "variable NAME",
+                "tool NAME",
+            ],
         }
     }
 
@@ -110,7 +125,7 @@ impl Right {
             kind.word(),
             match offered {
                 [] => "It asks for nothing".to_string(),
-                offered => format!("There is {}", offered.join(" and ")),
+                offered => format!("There is {}", offered.join(", ")),
             }
         );
         let own = Self::of(name, value).with_context(|| match name {
@@ -122,6 +137,10 @@ impl Right {
             "variable" => format!(
                 "{ABOUT}: {text:?} has to be the name of a variable: A-Z, a-z, 0-9 and _. No \
                  extension gets the key of a model"
+            ),
+            "tool" => format!(
+                "{ABOUT}: {text:?} has to be the name that the server gives a tool: at most \
+                 {LONGEST_TOOL} of A-Z, a-z, 0-9, _, -, . and /"
             ),
             _ => format!("{ABOUT}: {text:?} takes nothing after it"),
         })?;
@@ -145,6 +164,8 @@ impl Right {
     fn of(name: &str, value: &str) -> Option<Self> {
         match name {
             "session" if value.is_empty() => Some(Self::Session),
+            "network" if value.is_empty() => Some(Self::Network),
+            "unsandboxed" if value.is_empty() => Some(Self::Unsandboxed),
             "run" => {
                 let words: Vec<String> = value.split(' ').map(str::to_string).collect();
                 // Quotes would mean nothing, and a person sees the words between two of them.
@@ -170,6 +191,12 @@ impl Right {
                         .any(|key| key.eq_ignore_ascii_case(value));
                 fits.then(|| Self::Variable(value.into()))
             }
+            "tool" => {
+                let plain =
+                    |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/');
+                let fits = (1..=LONGEST_TOOL).contains(&value.len()) && value.chars().all(plain);
+                fits.then(|| Self::Tool(value.into()))
+            }
             _ => None,
         }
     }
@@ -178,7 +205,10 @@ impl Right {
         match self {
             Self::Session => ("session", String::new()),
             Self::Run(words) => ("run", words.join(" ")),
+            Self::Network => ("network", String::new()),
+            Self::Unsandboxed => ("unsandboxed", String::new()),
             Self::Variable(value) => ("variable", value.clone()),
+            Self::Tool(value) => ("tool", value.clone()),
         }
     }
 }
@@ -385,7 +415,7 @@ impl Extension {
                 let mut words = words.iter().filter_map(|word| word.strip_prefix("./"));
                 words.any(|own| is_in(path, own))
             }
-            Right::Session | Right::Variable(_) => false,
+            _ => false,
         };
         if self.kind == Kind::Skill && path == "SKILL.md" {
             return Some("what the model reads");

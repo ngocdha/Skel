@@ -111,7 +111,7 @@ pub fn view(app: &App, p: &Pal, card: &Card, more: usize, cx: &Cx<App>) -> El {
 fn copy(app: &App, p: &Pal, card: &Card) -> El {
     let whole = match &card.ask.subject {
         // As it would run, with every space.
-        Subject::Command(command) => printable(command),
+        Subject::Command(own) | Subject::Call(own) => printable(own),
         _ => {
             let lines: Vec<String> = card.lines.iter().map(Line::to_string).collect();
             lines.join("\n")

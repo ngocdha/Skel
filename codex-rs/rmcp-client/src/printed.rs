@@ -34,7 +34,12 @@ impl Drop for Reader<'_> {
 }
 
 impl Printed {
+    /// Begins with nothing, for a process that takes the place of another one.
     pub(crate) fn reader(&self) -> Reader<'_> {
+        self.kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.readers.send_modify(|readers| *readers += 1);
         Reader(self)
     }
@@ -103,10 +108,7 @@ mod tests {
         // An empty line in the middle is one, and what has no line's end at the end is too.
         assert_eq!(sizes, [3, 0, 4, LONGEST_LINE, LONGEST_LINE, 4]);
         let end = printed.end().await;
-        assert!(
-            end.len() <= MOST_KEPT && end.ends_with("é\nlast"),
-            "{end}"
-        );
+        assert!(end.len() <= MOST_KEPT && end.ends_with("é\nlast"), "{end}");
         assert!(end.starts_with('é'));
     }
 
@@ -121,6 +123,6 @@ mod tests {
         });
         assert_eq!(end, "why");
         let _stays = printed.reader();
-        assert_eq!(printed.end().await, "why");
+        assert_eq!(printed.end().await, "");
     }
 }

@@ -62,6 +62,7 @@ use crate::counters::Counters;
 use crate::cut_off::CutOff;
 use crate::detach::Host;
 use crate::effort::Chosen;
+use crate::mcp::Servers;
 use crate::preview::Previews;
 use crate::read_only::ReadOnly;
 use crate::recall::Recall;
@@ -438,8 +439,9 @@ pub enum Over {
     Anew,
 }
 
-/// What holds the session back: read-only, its ceilings, and what a crash cut off.
-type Guards = (ReadOnly, Option<Arc<Budget>>, Option<CutOff>);
+/// What holds the session back: read-only, its ceilings, what a crash cut off, and its MCP servers,
+/// whose calls are asked about.
+type Guards = (ReadOnly, Option<Arc<Budget>>, Option<CutOff>, Servers);
 
 /// Runs the session until the person leaves.
 pub async fn session(
@@ -533,7 +535,7 @@ async fn run(
     session: Session,
     mut previews: Previews,
     (own, chosen, recall): (Settings, Chosen, Recall),
-    (mode, budget, cut_off): Guards,
+    (mode, budget, cut_off, servers): Guards,
     signals: &mut Signals,
     place: Place<'_>,
 ) -> (anyhow::Result<Over>, Option<Last>) {
@@ -578,6 +580,7 @@ async fn run(
     bridge.denies_reads = files.has_denied_read_restrictions();
     bridge.cwd = folder.to_string_lossy().into_owned();
     bridge.budget = budget;
+    bridge.servers = servers;
     if let Some(cut_off) = cut_off {
         bridge.cut_off(&cut_off);
     }
@@ -758,6 +761,15 @@ async fn perform(
             }
             Step::Patch { id, decision } => {
                 thread.submit(Op::PatchApproval { id, decision }).await?;
+            }
+            Step::Call {
+                asked,
+                allow,
+                lasting,
+                why,
+            } => {
+                let answer = crate::mcp::answer(&asked, allow, lasting, why.as_deref());
+                thread.submit(answer).await?;
             }
             Step::Permissions { request, allow } => {
                 // Without a reply the request no longer waits.

@@ -783,6 +783,9 @@ pub struct SkelToml {
     pub max_spend: Option<f64>,
     /// What the profile's model costs. A ceiling on spending needs it.
     pub price: Option<SkelPrice>,
+    /// The tools of approved MCP servers that are called without a question where nobody can be
+    /// asked, each as `SERVER/TOOL`. No other is offered there.
+    pub mcp_unattended: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]

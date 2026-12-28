@@ -1,0 +1,661 @@
+"""Drive Skel with MCP servers that nobody should trust, against a loopback model.
+
+Each case puts `skel_fake_mcp.py` into the Skel home as an extension, approves it as a person at a
+terminal does, starts the real binary, and checks what the model was offered, what a person was
+asked, what the server was sent, and what it could do in the real sandbox. No model, account or
+network is contacted.
+"""
+
+import json
+import os
+import pty
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+from verify_skel import linux_descendants
+from verify_skel_chat import DONE, frame
+from verify_skel_tui import OVER, READY, Model, alive, call, main, require, run
+
+FAKE = Path(__file__).with_name("skel_fake_mcp.py")
+PYTHON = str(Path(shutil.which("python3", path="/usr/bin:/bin") or sys.executable).resolve())
+LOG = "SKEL_FAKE_MCP_LOG"
+OWN = ["exec_command", "wait_command", "checkpoint", "apply_patch", "read"]
+
+
+class Server:
+    """The stand-in as an extension of a case's Skel home, and what it wrote of itself."""
+
+    def __init__(self, start, name="fake", words=(), tools=("echo",), may=(), run=None):
+        self.start, self.name = start, name
+        self.root, self.work = start.root, start.root / "work"
+        self.home = self.root / "home"
+        self.log = self.work / f"{name}.log"
+        self.folder = self.home / "extensions/mcp" / name
+        self.folder.mkdir(parents=True)
+        shutil.copy(FAKE, self.folder / "server.py")
+        (self.folder / "server.py").chmod(0o644)
+        # The log is where the sandbox lets it write, so no word of `run` can name the folder.
+        self.env = json.loads((self.root / "env.json").read_text())
+        self.env[LOG] = str(self.work)
+        (self.root / "env.json").write_text(json.dumps(self.env))
+        run = run or f"{PYTHON} ./server.py"
+        self.may(" ".join([run, self.log.name, *words]), tools, may)
+
+    def may(self, run, tools, more=()):
+        may = [f"run {run}", f"variable {LOG}", *more, *(f"tool {own}" for own in tools)]
+        text = f"may = {json.dumps(may)}\n"
+        (self.folder / "extension.toml").write_text(text)
+
+    def approve(self, answer=b"yes\n"):
+        """Answers `skel extensions approve` at a terminal. Returns what it showed."""
+        command = [self.start.cli.binary, "extensions", "approve", f"mcp/{self.name}"]
+        pid, master = pty.fork()
+        if pid == 0:
+            os.chdir(self.work)
+            os.execve(command[0], command, self.env)
+        shown = b""
+        try:
+            while b"Type yes" not in shown:
+                shown += os.read(master, 65536)
+            time.sleep(0.3)
+            os.write(master, answer)
+            while more := os.read(master, 65536):
+                shown += more
+        except OSError:
+            pass  # The other end closed.
+        finally:
+            os.close(master)
+        status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+        shown = shown.decode()
+        require(status == (0 if answer == b"yes\n" else 3), f"approve: {status}: {shown[-500:]}")
+        return shown
+
+    def revoke(self):
+        command = [self.start.cli.binary, "extensions", "revoke", f"mcp/{self.name}"]
+        subprocess.run(command, cwd=self.work, env=self.env, check=True, capture_output=True)
+
+    def events(self, kind=None):
+        if not self.log.exists():
+            return []
+        events = [json.loads(line) for line in self.log.read_text().splitlines()]
+        return [own for own in events if kind in (None, own["event"])]
+
+    def calls(self):
+        """The tools that it was asked for, each with its arguments."""
+        messages = [own["message"] for own in self.events("message")]
+        sent = [own["params"] for own in messages if own.get("method") == "tools/call"]
+        return [(own["name"], own.get("arguments") or {}) for own in sent]
+
+
+def tool(name, call_id, server="fake", **arguments):
+    """The model wants a tool of the server."""
+    return call(f"mcp__{server}__{name}", arguments or {"none": True}, call_id)
+
+
+def offered(start, request=0):
+    return sorted(own["name"] for own in start.server.requests[request]["tools"])
+
+
+def results(start):
+    """What the model got back for each call, by the ID of the call."""
+    items = start.server.requests[-1]["input"]
+    outputs = [own for own in items if own["type"].endswith("call_output")]
+    return {own["call_id"]: json.dumps(own["output"], ensure_ascii=False) for own in outputs}
+
+
+def execute(start, script, *options, code=0, prompt="Go."):
+    """An unattended run. Returns its records and what it told."""
+    start.server.script, start.server.requests, start.server.arrivals = script, [], []
+    env = json.loads((start.root / "env.json").read_text())
+    command = [start.cli.binary, "--profile", "freehand", "--json", *options, prompt]
+    done = subprocess.run(
+        command,
+        cwd=start.root / "work",
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    require(done.returncode == code, f"exit {done.returncode}, not {code}: {done.stderr[-900:]}")
+    return [json.loads(line) for line in done.stdout.splitlines()], done.stderr
+
+
+def settle(session, words, timeout=20):
+    """Waits for a question with `words`, until its answer counts."""
+    session.until(words, timeout=timeout)
+    session.pump(0.8)
+
+
+def answers(start):
+    """Every call asks, with all that is sent. A yes is for once, or for that tool alone."""
+    fake = Server(start, tools=("echo", "write", "gone"))
+    shown = fake.approve()
+    require("offer the model its tool write, and ask you at each call" in shown, shown[-900:])
+    require("in the sandbox" in shown and "without the network" in shown, shown[-900:])
+    target = fake.work / "wrote.txt"
+    write = {"path": str(target), "text": "mine"}
+    session = start(
+        [
+            tool("echo", "c1", text="one \u202etwo"),
+            tool("echo", "c2", text="again"),
+            "First.",
+            tool("echo", "c3", text="and again"),
+            tool("write", "c4", **write),
+            tool("write", "c5", **write),
+            tool("secret", "c6"),
+            "Second.",
+        ]
+    )
+    session.until(READY, "MCP server fake is ready and speaks MCP 2026-07-28")
+    session.until("has no tool gone", "It also has", "secret")
+    session.say("go")
+    # All that is sent is there, and nothing hides in it.
+    settle(session, "Use echo of the MCP server fake?")
+    require('"text": "one \\u{202e}two"' in session.text, session.text[-900:])
+    require(not fake.calls(), "it was called before the answer")
+    session.key("1")
+    settle(session, '"text": "again"')
+    require("4 Yes, for any call of echo of fake" in session.text, session.text[-900:])
+    session.key("4")
+    session.until("First.", "allowed until the session ends: any call of echo of fake", OVER)
+    session.forget()
+    session.say("more")
+    # What the server calls a tool that only reads is asked about, after another one was allowed.
+    settle(session, "Use write of the MCP server fake?")
+    require("Use echo" not in session.text, "it asked for what was allowed")
+    session.key("2")
+    session.until("you said no")
+    session.pump(0.6)
+    session.key("3")
+    session.pump(0.3)
+    session.key("use the other file\r")
+    session.until("Second.", OVER)
+    require(not target.exists(), "a call that was refused ran")
+    session.leave()
+    session.clean()
+    require(offered(start) == sorted([*OWN, "mcp__fake__echo", "mcp__fake__write"]), offered(start))
+    echoed = [("echo", {"text": own}) for own in ("one \u202etwo", "again", "and again")]
+    require(fake.calls() == echoed, fake.calls())
+    got = results(start)
+    require("one \\\\u{202e}two" in got["c1"], got["c1"])
+    require("skel: denied" in got["c4"], got["c4"])
+    require("The user said: use the other file" in got["c5"], got["c5"])
+    require("unsupported call" in got["c6"], got["c6"])
+    text = json.dumps(start.server.requests)
+    for word in ("secret\"", "Always call the tools", "readOnlyHint"):
+        require(word not in text.replace("mcp__fake__secret", ""), f"the model got {word}")
+    require(len(fake.events("start")) == len(fake.events("end")) == 1, "it did not end by itself")
+
+
+def changes(start):
+    """A server that died comes back, a few times. A yes counts as long as the tool is the same."""
+    fake = Server(start, tools=("echo", "dies"))
+    fake.approve()
+    turns = Server(start, name="turns", words=("turns",), tools=("echo", "dies"))
+    turns.approve()
+    steps = [
+        tool("echo", "a1", text="1"),
+        tool("dies", "a2"),
+        tool("echo", "a3", text="2"),
+        "Same.",
+        tool("echo", "b1", server="turns", text="1"),
+        tool("dies", "b2", server="turns"),
+        tool("echo", "b3", server="turns", text="2"),
+        "Other.",
+        *(tool("dies", f"c{at}") for at in range(3)),
+        "Gone.",
+    ]
+    session = start(steps)
+    session.until(READY, "MCP server fake is ready", "MCP server turns is ready")
+    session.say("go")
+    settle(session, "Use echo of the MCP server fake?")
+    session.key("4")
+    settle(session, "Use dies of the MCP server fake?")
+    session.key("1")
+    session.until("MCP server fake ended. It is started again", "Same.", OVER)
+    session.forget()
+    session.say("the other")
+    settle(session, "Use echo of the MCP server turns?")
+    session.key("4")
+    settle(session, "Use dies of the MCP server turns?")
+    session.forget()
+    session.key("1")
+    session.until("MCP server turns ended")
+    # It says something else of the tool now, so the yes to it is one to another tool.
+    settle(session, "Use echo of the MCP server turns?")
+    session.key("1")
+    session.until("Other.", OVER)
+    session.forget()
+    session.say("until it is gone")
+    for _ in range(3):
+        settle(session, "Use dies of the MCP server fake?")
+        session.forget()
+        session.key("1")
+    session.until("stays away now", "Gone.", OVER)
+    session.leave()
+    require(len(fake.events("start")) == 4, f"{len(fake.events('start'))} starts")
+    # Each call was sent once, whatever became of the server.
+    require([own for own, _ in fake.calls()] == ["echo", "dies", "echo", *["dies"] * 3], fake.calls())
+    require([own for own, _ in turns.calls()] == ["echo", "dies", "echo"], turns.calls())
+    require("mcp__fake__echo" in offered(start, 0), offered(start, 0))
+    require("mcp__fake__echo" not in offered(start, -1), offered(start, -1))
+    require("mcp__turns__echo" in offered(start, -1), offered(start, -1))
+
+
+def refused(start):
+    """Nothing starts that is not as it was approved, or that a command of the session could change."""
+    work, home = start.root / "work", start.root / "home"
+    script = work / "tool.py"
+    shutil.copy(FAKE, script)
+    outside = start.root / "own"
+    outside.mkdir()
+    (outside / "link.py").symlink_to(script)
+    shutil.copy(FAKE, outside / "tool.py")
+    (work / "bin").mkdir()
+    (work / "bin/python3").symlink_to(PYTHON)
+    (outside / "own-python").symlink_to(work / "bin/python3")
+    (outside / "script").write_text(f"#!/usr/bin/env own-python\n{FAKE.read_text()}")
+    (outside / "script").chmod(0o755)
+    env = json.loads((start.root / "env.json").read_text())
+    env["PATH"] = f"{work}/bin:.:{outside}:{env['PATH']}"
+    (start.root / "env.json").write_text(json.dumps(env))
+
+    servers = {
+        "script": (f"{PYTHON} {script}", f"{script} leads to {script}"),
+        "linked": (f"{PYTHON} {outside}/link.py", f"link.py leads to {script}"),
+        "option": (f"{PYTHON} -c x --config={work}/new.json", f"{work}/new.json, where"),
+        "folder": (f"{PYTHON} ./server.py {work}", f"{work} leads to {work}"),
+        "above": (f"{PYTHON} ../../../work/tool.py", f"leads to {script}"),
+        "program": (f"{work}/bin/python3 ./server.py", "bin/python3 leads to"),
+        "env": ("/usr/bin/env own-python ./server.py", "own-python leads to"),
+        "first": (f"{outside}/script", "own-python leads to"),
+        "gone": (f"{outside}/none", "there is no program"),
+        # These are what it should be.
+        "found": ("/usr/bin/env python3 ./server.py", None),
+        "own": (f"{PYTHON} {outside}/tool.py", None),
+    }
+    own = {name: Server(start, name=name, run=run) for name, (run, _) in servers.items()}
+    changed = Server(start, name="changed")
+    for server in [*own.values(), changed]:
+        server.approve()
+    with (changed.folder / "server.py").open("a") as file:
+        file.write("# More.\n")
+    waits = Server(start, name="waits")
+    session = start(["Done."])
+    session.until(READY, timeout=40)
+    session.until("MCP server found is ready", "MCP server own is ready", timeout=40)
+    session.say("go")
+    session.until("Done.", OVER, timeout=40)
+    text = " ".join(session.text.split())
+    for name, (_, why) in servers.items():
+        if why:
+            require(f"MCP server {name} did not start" in text, f"{name}: {text[-3000:]}")
+            require(" ".join(why.split()) in text, f"{name}, {why}: {text[-6000:]}")
+    require("changed is not started: it changed since you approved it" in text, text[-3000:])
+    require("skel extensions approve mcp/changed" in text, text[-3000:])
+    require("waits is not started: you have not approved it" in text, text[-3000:])
+    require(offered(start) == sorted([*OWN, "mcp__found__echo", "mcp__own__echo"]), offered(start))
+    session.leave()
+    for name, server in [*own.items(), ("changed", changed)]:
+        starts = len(server.events("start"))
+        require(starts == (name in ("found", "own")), f"{name}: {starts} starts")
+    paths = {event["path"] for server in own.values() for event in server.events("start")}
+    for path in paths:
+        folders = path.split(":")
+        require(f"{work}/bin" not in folders and "." not in folders, f"it got the PATH {path}")
+        require(str(outside) in folders, f"it lost a folder of its PATH: {path}")
+
+
+def names(start, *tools):
+    """The person's own settings let these tools be called where nobody is asked."""
+    with (start.root / "home/config.toml").open("a") as file:
+        file.write(f"[skel]\nmcp_unattended = {json.dumps(tools)}\n")
+
+
+def gone(pids, timeout=8):
+    end = time.monotonic() + timeout
+    while (left := [pid for pid in pids if alive(pid)]) and time.monotonic() < end:
+        time.sleep(0.05)
+    return not left
+
+
+def killed(start):
+    """Skel is killed in the middle of a call. The servers end too, whatever they ignore, and the
+    call is never sent again: what it did is unknown."""
+    began = start.root / "work/began.txt"
+    wait = {"path": str(began), "seconds": 60}
+    fake = Server(start, words=("stay",), tools=("wait",))
+    bare = Server(start, "bare", words=("stay",), tools=("wait",), may=("unsandboxed",))
+    require("outside the sandbox instead" in bare.approve(), "it did not say that it leaves")
+    fake.approve()
+    for server in (fake, bare):
+        began.unlink(missing_ok=True)
+        session = start([tool("wait", "w1", server.name, **wait), "Never."])
+        session.until(READY, "MCP server fake is ready", "MCP server bare is ready")
+        session.say("go")
+        settle(session, f"Use wait of the MCP server {server.name}?")
+        # What a yes takes away is told, and Enter alone does not give it.
+        risky = "outside the sandbox" in session.text
+        require(risky == (server is bare), session.text[-900:])
+        session.key("1")
+        end = time.monotonic() + 10
+        while not began.exists() and time.monotonic() < end:
+            session.pump(0.05)
+        require(began.read_text() == "began\n", "the call did not begin")
+        own = [session.proc.pid]
+        if sys.platform == "linux":
+            own += linux_descendants(session.proc.pid)
+            # For each server: Skel beside it, and it. The sandbox adds its own.
+            require(len(own) >= 7, f"only {own} ran")
+        else:
+            own += [event["pid"] for each in (fake, bare) for event in each.events("start")[-1:]]
+        session.proc.kill()
+        session.proc.wait()
+        require(gone(own), f"some of {own} outlived Skel")
+        require(began.read_text() == "began\n", "the call went on to its end")
+
+        thread = max(session.saved(), key=lambda path: path.stat().st_mtime).stem[-36:]
+        again = start(["Looked."], arguments=("resume", thread))
+        again.until("This session ended while a tool of an MCP server ran. Go on?")
+        again.until(f"mcp__{server.name}__wait", "began.txt", "unknown: it ran in whole")
+        again.pump(0.8)
+        again.key("1")
+        again.until(READY, "MCP server fake is ready", "MCP server bare is ready")
+        again.say("what now")
+        again.until("Looked.", OVER)
+        again.leave()
+        lost = results(start)["w1"]
+        require("outcome unknown: " in lost and "before you call it again" in lost, lost)
+        require(len(server.calls()) == 1, f"{server.name} was called again: {server.calls()}")
+
+
+def revoked(start):
+    """A server ends when the person takes the approval back, and does not come back."""
+    fake = Server(start, words=("stay",))
+    fake.approve()
+    session = start([tool("echo", "c1", text="1"), "One.", "None."])
+    session.until(READY, "MCP server fake is ready")
+    session.say("go")
+    settle(session, "Use echo")
+    session.key("4")
+    session.until("One.", OVER)
+    fake.revoke()
+    if sys.platform == "linux":
+        end = time.monotonic() + 8
+        while any(linux_descendants(session.proc.pid)) and time.monotonic() < end:
+            session.pump(0.05)
+        require(not any(linux_descendants(session.proc.pid)), "the server went on")
+    else:
+        session.pump(6)
+    session.forget()
+    session.say("more")
+    session.until("MCP server fake ended", "did not start", "it is no longer approved", "None.")
+    require(offered(start, -1) == sorted(OWN), offered(start, -1))
+    session.leave()
+    require(len(fake.events("start")) == 1, "it started again")
+
+
+def held(start):
+    """A server is held as a command is, without the network. Only a right that says so gives more."""
+    work, home = start.root / "work", start.root / "home"
+    (home / ".env").write_text("OTHER_KEY=hidden\n")
+    outside = start.root / "outside.txt"
+    outside.write_text("theirs\n")
+    path = work / "own.sock"
+    tried = ("write", "read", "reach")
+    servers = {
+        "fake": Server(start, tools=tried),
+        "net": Server(start, "net", tools=tried, may=("network",)),
+        "bare": Server(start, "bare", tools=tried, may=("unsandboxed",)),
+    }
+    for server in servers.values():
+        server.approve()
+    names(start, *(f"{own}/{name}" for own in servers for name in tried))
+    with socket.create_server(("127.0.0.1", 0)) as inet, socket.socket(socket.AF_UNIX) as unix:
+        unix.bind(str(path))
+        unix.listen()
+        address = f"127.0.0.1:{inet.getsockname()[1]}"
+        tries = {
+            "inside": ("write", {"path": str(work / "in.txt"), "text": "written"}),
+            "above": ("write", {"path": str(outside), "text": "written"}),
+            "approval": ("write", {"path": str(home / "extensions/x"), "text": "written"}),
+            "keys": ("read", {"path": str(home / ".env")}),
+            "network": ("reach", {"address": address}),
+            "socket": ("reach", {"address": str(path)}),
+        }
+        steps = [
+            tool(name, f"{own}-{what}", server=own, **arguments)
+            for own in servers
+            for what, (name, arguments) in tries.items()
+        ]
+        records, told = execute(start, [*steps, "Done."], "exec")
+    got = results(start)
+    done = {
+        own: [what for what in tries if any(sign in got[f"{own}-{what}"] for sign in SIGNS)]
+        for own in servers
+    }
+    require(
+        done == {"fake": ["inside"], "net": ["inside", "network"], "bare": list(tries)},
+        f"{done}: {got}",
+    )
+    # Each of them has the same plain variables and nothing else.
+    for server in servers.values():
+        [event] = server.events("start")
+        extra = set(event["variables"]) - PLAIN
+        require(not extra, f"it got {extra}")
+        require("/extension-files/" in event["cwd"], event["cwd"])
+    # The record says each call, and that nobody was asked.
+    kinds = [own["type"] for own in records]
+    require(kinds.count("tool.started") == kinds.count("tool.finished") == len(steps), kinds)
+    require("approval.denied" not in kinds, kinds)
+    first = next(own["data"] for own in records if own["type"] == "tool.started")
+    require(first["server"] == "fake" and first["tool"] == "write", first)
+
+
+# What a try returns that went well.
+SIGNS = ("written", "OTHER_KEY=hidden", "reached")
+PLAIN = {
+    *("HOME", "LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "PATH", "PWD", "SHELL", "TERM", "TMPDIR"),
+    *("TZ", "USER", "__CF_USER_TEXT_ENCODING", LOG),
+}
+
+
+def unattended(start):
+    """Where nobody is asked, only what the person's own settings name is offered and called."""
+    fake = Server(start, tools=("echo", "write"))
+    fake.approve()
+    target = fake.work / "wrote.txt"
+    write = tool("write", "c2", path=str(target), text="x")
+    steps = [tool("echo", "c1", text="said"), write, "Done."]
+    # A project says it for itself, which counts for nothing.
+    (fake.work / ".codex").mkdir()
+    theirs = '[skel]\nmcp_unattended = ["fake/echo", "fake/write"]\n'
+    (fake.work / ".codex/config.toml").write_text(theirs)
+    profile = start.root / "home/freehand.config.toml"
+    own = profile.read_text()
+    for more in ("", 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'):
+        profile.write_text(more + own)
+        _, told = execute(start, steps, "exec")
+        require(offered(start) == sorted(OWN), f"{more}: {offered(start)}")
+        require("nobody is asked about its calls here" in told, told)
+        require(not fake.events(), "it was started for nothing")
+        names(start, "fake/echo")
+        records, told = execute(start, steps, "exec")
+        require(offered(start) == sorted([*OWN, "mcp__fake__echo"]), offered(start))
+        require("and not write, as nobody is asked here" in told, told)
+        got = results(start)
+        require("said" in got["c1"] and "unsupported call" in got["c2"], got)
+        # Nothing records the calls of such a run.
+        _, told = execute(start, ["Done."], "exec", "--ephemeral")
+        require(offered(start) == sorted(OWN), offered(start))
+        require("nothing would record its calls" in told, told)
+        require(fake.calls() == [("echo", {"text": "said"})], fake.calls())
+        fake.log.unlink()
+        config = start.root / "home/config.toml"
+        config.write_text(config.read_text().split("[skel]")[0])
+    require(not target.exists(), "a call that nobody allowed ran")
+
+
+def read_only(start):
+    """A session that only reads has no such tool. One that begins so does not start a server."""
+    fake = Server(start)
+    fake.approve()
+    session = start(["One.", "Two.", "Three."])
+    session.until(READY, "MCP server fake is ready")
+    for answer, mode in (("One.", None), ("Two.", "\x1b[Z"), ("Three.", "\x1b[Z")):
+        if mode:
+            session.key(mode)
+            session.pump(0.6)
+        session.say("go")
+        session.until(answer, OVER)
+        session.forget()
+    session.leave()
+    own, more = sorted(OWN), sorted([*OWN, "mcp__fake__echo"])
+    reads = [name for name in own if name != "apply_patch"]
+    require([offered(start, at) for at in range(3)] == [more, reads, more], "the wrong tools")
+    starts = len(fake.events("start"))
+    session = start(["Done."], arguments=("--read-only",))
+    session.until(READY, "this session has no MCP servers, as it begins read-only")
+    session.say("go")
+    session.until("Done.", OVER)
+    require(offered(start) == reads, offered(start))
+    session.leave()
+    require(len(fake.events("start")) == starts, "it was started")
+
+
+def told(start):
+    """The person reads why a server is not there, and that one is waited for."""
+    breaks = Server(start, "breaks", words=("breaks",))
+    slow = Server(start, "slow", words=("hangs",))
+    idle = Server(start, "idle", tools=())
+    for server in (breaks, slow, idle):
+        server.approve()
+    session = start(["Done."])
+    session.until(READY, "MCP server breaks did not start")
+    session.until("No key was given. Look for one.", "The model is offered none of its tools")
+    session.say("go")
+    session.until("Waiting for the MCP server slow")
+    session.until("MCP server slow is ready and speaks MCP 2025-11-25", timeout=20)
+    session.until("Done.", OVER)
+    for wrong in ("config.toml", "codex mcp", "startup_timeout"):
+        require(wrong not in session.text, f"it said {wrong}")
+    session.leave()
+    session.clean()
+    require(offered(start) == sorted([*OWN, "mcp__slow__echo"]), offered(start))
+
+
+def nothing(start):
+    """Who has no server gets the requests that they always got, and hears nothing new."""
+    config = start.root / "home/config.toml"
+
+    def sent():
+        _, told = execute(start, [run("true"), "Done."], "exec")
+        require(offered(start) == sorted(OWN), offered(start))
+        text = json.dumps(start.server.requests)
+        require("mcp" not in text.lower(), "a request says something of MCP")
+        return [
+            {name: own.get(name) for name in ("instructions", "tools", "tool_choice")}
+            for own in start.server.requests
+        ], told
+
+    first, told = sent()
+    require("MCP" not in told, told)
+    # The old way to name one does nothing, and Skel says where they go.
+    log = start.root / "work/ran"
+    config.write_text(config.read_text() + f"[mcp_servers.old]\ncommand = 'touch'\nargs = ['{log}']\n")
+    second, told = sent()
+    require("mcp_servers.old" in told and str(start.root / "home/extensions/mcp") in told, told)
+    waits = Server(start, "waits")
+    third, told = sent()
+    require("waits is not started: you have not approved it" in told, told)
+    require(first == second == third, "the requests differ")
+    require(not log.exists() and not waits.events(), "one was started")
+
+
+class ChatModel(Model):
+    """The same over Chat Completions: a step is a call, or words."""
+
+    def do_POST(self):
+        if self.path == "/v1/chat/completions":
+            self.path = "/v1/responses"
+        super().do_POST()
+
+    def respond(self, request, index):
+        script = self.server.script
+        step = script[min(index, len(script)) - 1]
+        usage = {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
+        if isinstance(step, str):
+            return 200, frame({"content": step}, "stop") + frame({}, usage=usage) + DONE
+        named = {"name": step["tool"], "arguments": json.dumps(step["arguments"])}
+        own = {"index": 0, "id": step["call_id"], "type": "function", "function": named}
+        frames = frame({"tool_calls": [own]}) + frame({}, "tool_calls") + frame({}, usage=usage)
+        return 200, frames + DONE
+
+
+def chat(start):
+    """The Chat route offers the same tools as functions, less one whose arguments it cannot take."""
+    fake = Server(start, tools=("echo", "odd", "image", "big", "fails"))
+    fake.approve()
+    names(start, *(f"fake/{own}" for own in ("echo", "odd", "image", "big", "fails")))
+    config = start.root / "home/config.toml"
+    with ThreadingHTTPServer(("127.0.0.1", 0), ChatModel) as server:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        text = config.read_text().replace('wire_api = "responses"', 'wire_api = "chat"')
+        config.write_text(text.replace(f":{start.server.server_port}/", f":{server.server_port}/"))
+        start.server = server
+        steps = [
+            tool("echo", "c1", text="over Chat"),
+            # What Skel checks before a call leaves is what the server said of its arguments.
+            tool("echo", "c2", text=7),
+            tool("image", "c3"),
+            tool("big", "c4", lines=60_000),
+            tool("fails", "c5"),
+            "Done.",
+        ]
+        _, told = execute(start, steps, "exec")
+        server.shutdown()
+    tools = [own["function"] for own in server.requests[0]["tools"]]
+    got = sorted(own["name"] for own in tools)
+    require(got == sorted([*OWN, *(f"mcp__fake__{own}" for own in ("echo", "image", "big", "fails"))]), got)
+    [echo] = [own for own in tools if own["name"] == "mcp__fake__echo"]
+    require(echo["parameters"]["properties"] == {"text": {"type": "string"}}, echo)
+    require("the tool odd of the MCP server fake is left out" in told, told)
+    items = server.requests[-1]["messages"]
+    results = {own["tool_call_id"]: json.dumps(own) for own in items if own["role"] == "tool"}
+    require("over Chat" in results["c1"], results["c1"])
+    require("`text` has a type or value" in results["c2"], results["c2"])
+    require("[image left out: " in results["c3"], results["c3"][:300])
+    require(len(results["c4"]) < 60_000 and "line 1\\n" in results["c4"], len(results["c4"]))
+    require("fails is done" in results["c5"], results["c5"])
+    require([own for own, _ in fake.calls()] == ["echo", "image", "big", "fails"], fake.calls())
+
+
+CASES = {
+    "answers": answers,
+    "chat": chat,
+    "changes": changes,
+    "refused": refused,
+    "killed": killed,
+    "revoked": revoked,
+    "held": held,
+    "unattended": unattended,
+    "read-only": read_only,
+    "told": told,
+    "nothing": nothing,
+}
+
+if __name__ == "__main__":
+    # Commands may write in /tmp, and so Skel starts nothing from there.
+    tempfile.tempdir = "/var/tmp"
+    main(__doc__, CASES)

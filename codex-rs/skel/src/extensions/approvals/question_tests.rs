@@ -86,20 +86,27 @@ fn what_a_yes_means_goes_with_the_tag() {
     for right in [
         Right::Session,
         Right::Run(run.into()),
+        Right::Network,
+        Right::Unsandboxed,
         Right::Variable("A".into()),
+        Right::Tool("a".into()),
     ] {
         meaning += &format!("\n{right}");
     }
     assert_eq!(
         meaning,
-        "skel-extension-v1\0\n\
+        "skel-extension-v2\0\n\
          panel: draw a panel in the desktop window\n\
          skill: give the model instructions and files\n\
          mcp: offer the model the tools of an MCP server\n\
          see what the session used, and its limits\n\
-         start \"/bin/sh a\" as you and outside the sandbox. From then on it can do whatever you can: \
+         start \"/bin/sh a\" in the sandbox, where it can read and write what a command of the \
+         session can, without the network\n\
+         use the network from there, so it can send anything that it reads to any host\n\
+         start as you and outside the sandbox instead. From then on it can do whatever you can: \
          read and change your files and keys, approve extensions, use the network\n\
-         get the value of the environment variable A"
+         get the value of the environment variable A\n\
+         offer the model its tool a, and ask you at each call"
     );
 }
 
@@ -129,7 +136,7 @@ fn a_new_extension_shows_all_that_it_is_and_first_what_it_may_do() {
     assert_eq!(name, "allows");
     let allows: Vec<_> = allows.lines().collect();
     assert_eq!(allows[0], "offer the model the tools of an MCP server");
-    assert!(allows[1].starts_with("start \"./a.sh x\" as you and outside the sandbox."));
+    assert!(allows[1].starts_with("start \"./a.sh x\" in the sandbox, "));
     assert_eq!(
         allows[2..],
         [
@@ -226,7 +233,7 @@ fn a_changed_extension_shows_what_is_different_and_not_the_rest() {
         ask.facts[1].1,
         "get the value of the environment variable A"
     );
-    assert!(ask.facts[2].1.starts_with("start \"/bin/sh\" as you"));
+    assert!(ask.facts[2].1.starts_with("start \"/bin/sh\" in the sandbox"));
     assert_eq!(
         fact(&ask, "files"),
         Some(

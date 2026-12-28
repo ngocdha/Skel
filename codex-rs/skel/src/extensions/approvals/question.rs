@@ -78,12 +78,25 @@ impl std::fmt::Display for Right {
             Self::Session => f.write_str("see what the session used, and its limits"),
             Self::Run(words) => write!(
                 f,
-                "start \"{}\" as you and outside the sandbox. From then on it can do whatever you \
-                 can: read and change your files and keys, approve extensions, use the network",
+                "start \"{}\" in the sandbox, where it can read and write what a command of the \
+                 session can, without the network",
                 words.join(" ")
+            ),
+            Self::Network => f.write_str(
+                "use the network from there, so it can send anything that it reads to any host",
+            ),
+            Self::Unsandboxed => f.write_str(
+                "start as you and outside the sandbox instead. From then on it can do whatever you \
+                 can: read and change your files and keys, approve extensions, use the network",
             ),
             Self::Variable(name) => {
                 write!(f, "get the value of the environment variable {name}")
+            }
+            Self::Tool(name) => {
+                write!(
+                    f,
+                    "offer the model its tool {name}, and ask you at each call"
+                )
             }
         }
     }

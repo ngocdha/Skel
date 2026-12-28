@@ -2063,6 +2063,8 @@ def check(cli, name, cases=None):
                 sessions.append(Session(cli, root, server, **options))
                 return sessions[-1]
 
+            # For cases that prepare the home first, or start Skel without a terminal.
+            start.cli, start.root, start.server = cli, root, server
             try:
                 (cases or CASES)[name](start)
             finally:

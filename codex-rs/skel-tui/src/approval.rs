@@ -150,6 +150,10 @@ fn parts(ask: &Ask, cwd: &Path, width: usize) -> (Vec<Line>, Vec<Line>) {
             .lines()
             .flat_map(|line| continued(line, width, plainly_coloured))
             .collect(),
+        Subject::Call(arguments) => arguments
+            .lines()
+            .flat_map(|line| continued(line, width, |row| Line::from(row)))
+            .collect(),
         Subject::Changes(changes) => tool::patched(changes, cwd, width, None, true),
         Subject::Facts => vec![],
     };
@@ -272,9 +276,7 @@ fn choices(ask: &Ask, at: usize, width: usize) -> Vec<(usize, Line)> {
     let look = style::waiting().patch(style::bold());
     let rows = offered(ask).iter().enumerate().flat_map(|(own, choice)| {
         let choice = match choice {
-            // Only a request for permissions says all in its facts, and it asks for the turn.
-            Choice::Yes if ask.subject == Subject::Facts => "Yes, for this turn".to_string(),
-            Choice::Yes => "Yes, this once".to_string(),
+            Choice::Yes => ask.yes().to_string(),
             Choice::No => "No".to_string(),
             Choice::Instead => "No, and say what to do instead".to_string(),
             Choice::Lasting => {

@@ -6,8 +6,10 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use codex_protocol::mcp::CallToolResult;
 use rmcp::model::Tool;
 use serde_json::Value;
+use serde_json::json;
 
 use crate::McpServerKey;
 use crate::tools::ToolInfo;
@@ -63,6 +65,24 @@ pub(crate) fn plain_tool(server: &str, listed: Tool) -> ToolInfo {
         connector_name: None,
         plugin_display_names: Vec::new(),
     }
+}
+
+/// Leaves the text of what such a tool returns, written out in the same way, and a word in the place
+/// of anything else. Not every provider takes an image from a tool, and one that does not would
+/// refuse each request from then on.
+pub fn only_text(result: &mut CallToolResult) {
+    for part in &mut result.content {
+        let kind = part["type"].as_str().unwrap_or("unknown");
+        let text = match (kind, &part["text"], &part["resource"]["text"], &part["uri"]) {
+            ("text", Value::String(text), ..)
+            | ("resource", _, Value::String(text), _)
+            | ("resource_link", .., Value::String(text)) => text.clone(),
+            _ => format!("[{kind} left out: Skel takes only text from the tool of a server]"),
+        };
+        *part = json!({ "type": "text", "text": written_out(&text) });
+    }
+    result.structured_content.iter_mut().for_each(write_out);
+    result.meta = None;
 }
 
 fn write_out(value: &mut Value) {

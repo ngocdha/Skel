@@ -134,3 +134,4 @@ pub use request_hook::McpRequestHook;
 pub use request_hook::McpRequestHookProvider;
 pub use request_hook::McpRequestLike;
 pub use request_hook::MetadataEdit;
+pub use utils::create_env_for_mcp_server;

@@ -113,7 +113,7 @@ impl Approved {
     pub fn program(&self, folder: &Path) -> Option<(PathBuf, &[String])> {
         let words = self.rights().iter().find_map(|own| match own {
             Right::Run(words) => Some(words),
-            Right::Session | Right::Variable(_) => None,
+            _ => None,
         })?;
         let (program, arguments) = words.split_first()?;
         // An absolute one stays what it is.
@@ -207,6 +207,19 @@ impl Extensions {
             *problem = one_row(problem);
         }
         found
+    }
+
+    /// What [`Self::look`] gave a session, for another process of the same one: the approved copy
+    /// with this `digest`, if the yes to it still stands. It has not looked at the folder since.
+    pub fn again(&self, kind: Kind, name: &str, digest: &str) -> anyhow::Result<Approved> {
+        let own = self
+            .saved(kind, name)?
+            .context("it is no longer approved")?;
+        ensure!(
+            own.digest() == digest,
+            "you approved another version of it since this session began"
+        );
+        Ok(own)
     }
 
     /// The extension in this folder if it is approved as it is now, or else why it is not and what

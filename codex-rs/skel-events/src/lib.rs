@@ -592,10 +592,23 @@ pub struct Ask {
     pub lasting: Option<String>,
 }
 
+impl Ask {
+    /// What a yes is called that is not [`Self::lasting`]: it says how long it holds.
+    pub fn yes(&self) -> &'static str {
+        match self.subject {
+            Subject::Command(_) | Subject::Call(_) | Subject::Changes(_) => "Yes, this once",
+            // Only a request for permissions says all in its facts, and it asks for the turn.
+            Subject::Facts => "Yes, for this turn",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Subject {
     Command(String),
+    /// A tool of an MCP server would be called with these arguments, as JSON on more than one row.
+    Call(String),
     Changes(Vec<Change>),
     /// The facts say it all.
     Facts,
@@ -891,6 +904,7 @@ mod tests {
             }),
             Event::Retrying(Retry::default()),
             ask(Subject::Command("ls".into()), Some("this same command")),
+            ask(Subject::Call("{}".into()), Some("this tool")),
             ask(Subject::Changes(changes()), None),
             ask(Subject::Facts, None),
             Event::Withdrawn { id: 1 },

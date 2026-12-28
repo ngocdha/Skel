@@ -1,4 +1,5 @@
 use super::LooseLink;
+use super::changed_by_commands;
 use super::deny_private;
 use super::hold_read_only;
 use super::is_private;
@@ -206,6 +207,56 @@ fn no_rule_lets_commands_write_in_a_folder_that_is_kept() -> anyhow::Result<()> 
         hold_read_only(&mut policy, &work, &homes)?;
         assert_eq!(policy, before);
     }
+    Ok(())
+}
+
+/// What Skel starts outside the sandbox, or with more than commands have, must not be theirs.
+#[cfg(unix)]
+#[test]
+fn what_commands_could_change_is_told_by_any_way_to_it() -> anyhow::Result<()> {
+    use FileSystemAccessMode::Read;
+    use FileSystemAccessMode::Write;
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let (project, own) = (root.join("project"), root.join("own"));
+    std::fs::create_dir_all(project.join("kept"))?;
+    std::fs::create_dir_all(&own)?;
+    for file in [own.join("tool"), project.join("tool")] {
+        std::fs::write(file, "x")?;
+    }
+    // Out of the project, into it, and through it back out.
+    symlink(own.join("tool"), project.join("out"))?;
+    symlink("../project/tool", own.join("in"))?;
+    symlink(project.join("out"), own.join("through"))?;
+    // The rule names the project by a link to it.
+    symlink(&project, root.join("work"))?;
+
+    let (mut policy, _) = PermissionProfile::read_only().to_runtime_permissions();
+    let rules = [
+        rule(&root.join("work"), Write),
+        rule(&project.join("kept"), Read),
+    ];
+    policy.entries.extend(rules);
+    let changed = |path: &Path| changed_by_commands(&policy, &project, path);
+
+    assert_eq!(changed(&own.join("tool")), None);
+    assert_eq!(changed(&own.join("gone")), None);
+    assert_eq!(changed(&project.join("kept/tool")), None);
+    let tool = Some(project.join("tool"));
+    assert_eq!(changed(&project.join("tool")), tool);
+    assert_eq!(changed(&root.join("work/tool")), tool);
+    assert_eq!(changed(&own.join("in")), tool);
+    assert_eq!(changed(&own.join("../project/kept/../tool")), tool);
+    // The link is what they could replace.
+    let out = Some(project.join("out"));
+    assert_eq!(changed(&project.join("out")), out);
+    assert_eq!(changed(&own.join("through")), out);
+    // One that is not there yet could come from them.
+    let gone = Some(project.join("new/tool"));
+    assert_eq!(changed(&project.join("new/tool")), gone);
+    assert_eq!(changed(&project), Some(project.clone()));
     Ok(())
 }
 

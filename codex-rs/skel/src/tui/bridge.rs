@@ -12,10 +12,13 @@ use std::sync::Arc;
 use anyhow::bail;
 use codex_core_api::EventMsg;
 use codex_core_api::TurnInputSubmission;
+use codex_protocol::approvals::ElicitationRequestEvent;
 use codex_protocol::approvals::ExecApprovalKind;
 use codex_protocol::approvals::SANDBOX_RETRY_APPROVAL_PREFIX;
 use codex_protocol::items::ContextCompactionKind;
 use codex_protocol::items::TurnItem;
+use codex_protocol::mcp::CallToolResult;
+use codex_protocol::mcp::RequestId;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ResponseItem;
@@ -48,6 +51,8 @@ use skel_tui::Usage;
 use crate::budget::Budget;
 use crate::cut_off::CutOff;
 use crate::failure;
+use crate::mcp;
+use crate::mcp::Servers;
 
 /// What an approval's answer goes to.
 #[derive(Clone, Debug)]
@@ -63,6 +68,8 @@ enum Waiting {
         id: String,
     },
     Permissions(Box<RequestPermissionsEvent>),
+    /// The model wants to use a tool of an MCP server.
+    Call(Box<ElicitationRequestEvent>),
     /// Whether to go on after a crash. Core knows nothing of it.
     CutOff,
 }
@@ -86,6 +93,9 @@ struct Reported {
     background: bool,
     /// Its turn was stopped while the model waited for it, and it with the turn.
     stopped: bool,
+    /// Whether it is one of an MCP server. Core lets go of it when the turn is stopped, and says no
+    /// more of it.
+    of_server: bool,
     /// The ID its process is stopped by.
     process: Option<i32>,
     /// How it ended, by the result of its call. Core's own word comes with more of the output,
@@ -134,6 +144,13 @@ pub(super) enum Step {
     Permissions {
         request: Box<RequestPermissionsEvent>,
         allow: bool,
+    },
+    /// The answer whether a tool of an MCP server is called.
+    Call {
+        asked: Box<ElicitationRequestEvent>,
+        allow: bool,
+        lasting: bool,
+        why: Option<String>,
     },
     /// The command with this process ends.
     Stop(i32),
@@ -197,6 +214,8 @@ pub(super) struct Bridge {
     waits: BTreeMap<String, i32>,
     /// The session's ceilings, which say why a request was not sent.
     pub(super) budget: Option<Arc<Budget>>,
+    /// The session's MCP servers, which say what a question about one of their tools is.
+    pub(super) servers: Servers,
 }
 
 impl Bridge {
@@ -394,6 +413,24 @@ impl Bridge {
     }
 
     fn answer(&mut self, waiting: Waiting, allow: bool, lasting: bool, why: Option<String>) {
+        if let Waiting::Call(asked) = waiting {
+            if let (false, RequestId::String(id), Some(turn)) = (allow, &asked.id, &asked.turn_id)
+                && let Some(call) = id.strip_prefix(mcp::QUESTION)
+            {
+                let call = self.named(turn, call.to_string());
+                self.denied.insert(call);
+            }
+            let why = match why {
+                None => "skel: denied".to_string(),
+                Some(why) => format!("skel: denied. The user said: {why}"),
+            };
+            return self.steps.push_back(Step::Call {
+                asked,
+                allow,
+                lasting,
+                why: (!allow).then_some(why),
+            });
+        }
         let decision = match (allow, why) {
             (true, _) if lasting => ReviewDecision::ApprovedForSession,
             (true, _) => ReviewDecision::Approved,
@@ -424,7 +461,7 @@ impl Bridge {
             }
             Waiting::Patch { id } => Step::Patch { id, decision },
             Waiting::Permissions(request) => Step::Permissions { request, allow },
-            Waiting::CutOff => return,
+            Waiting::Call(_) | Waiting::CutOff => return,
         });
     }
 
@@ -490,6 +527,8 @@ impl Bridge {
     }
 
     fn take(&mut self, CoreEvent { id: turn, msg }: CoreEvent) -> anyhow::Result<()> {
+        let told = self.servers.told(&msg);
+        self.steps.extend(told.into_iter().map(Step::Show));
         match msg {
             EventMsg::TurnStarted(_) => {
                 self.expected.take_if(|expected| *expected == turn);
@@ -665,11 +704,42 @@ impl Bridge {
             // The session says it at its start, and what to do about it.
             EventMsg::Warning(e) if e.message.starts_with("Model metadata for ") => {}
             EventMsg::Warning(e) => self.show(Event::Warning(e.message)),
-            EventMsg::McpStartupUpdate(e) => {
-                if let Some(event) = crate::mcp::told(&e) {
-                    self.show(event);
+            EventMsg::McpToolCallBegin(e) => {
+                let own = e.invocation;
+                let tool = Tool::Other {
+                    name: format!("{}/{}", own.server, own.tool),
+                    detail: own.arguments.map_or(String::new(), |own| own.to_string()),
+                };
+                let name = self.named(&turn, e.call_id);
+                self.reported(name.clone(), tool, None);
+                if let Some(Call::Reported(call)) = self.calls.get_mut(&name) {
+                    call.of_server = true;
                 }
             }
+            EventMsg::McpToolCallEnd(e) => {
+                let name = self.named(&turn, e.call_id);
+                let finish = match e.result {
+                    _ if self.denied.remove(&name) => Finish::Declined(None),
+                    Ok(own) => {
+                        let said = said(&own);
+                        match own.is_error {
+                            Some(true) => Finish::Failed(said),
+                            _ => Finish::Done(said),
+                        }
+                    }
+                    Err(why) => Finish::Failed(why),
+                };
+                self.finished(name, finish);
+            }
+            EventMsg::ElicitationRequest(e) => match self.servers.question(&e) {
+                Some(own) => {
+                    let subject = Subject::Call(own.arguments);
+                    let waiting = Waiting::Call(Box::new(e));
+                    self.ask_with(waiting, &own.title, subject, own.facts, own.lasting);
+                }
+                // Only a server could ask anything else, and it gets no answer from here.
+                None => self.answer(Waiting::Call(Box::new(e)), false, false, None),
+            },
             EventMsg::Error(e) => {
                 // A turn that cannot start says only this, and may say what the one before it did.
                 self.expected.take_if(|expected| *expected == turn);
@@ -717,7 +787,6 @@ impl Bridge {
             EventMsg::PermissionReplyError { message } => bail!("{message}"),
             EventMsg::RequestUserInput(_) => bail!("unsupported question tool"),
             EventMsg::DynamicToolCallRequest(_) => bail!("unsupported dynamic tool"),
-            EventMsg::ElicitationRequest(_) => bail!("unsupported MCP elicitation"),
             _ => {}
         }
         Ok(())
@@ -979,6 +1048,14 @@ impl Bridge {
             self.waits.remove(&id);
         }
         if let Some(Call::Reported(call)) = self.calls.get_mut(&id) {
+            if call.running && call.of_server {
+                // Its end would have come before this.
+                let finish = match cut {
+                    true => Finish::Stopped(String::new()),
+                    false => Finish::Failed(command_output(&text).to_string()),
+                };
+                return self.finished(id, finish);
+            }
             if !call.running || cut {
                 return;
             }
@@ -1053,6 +1130,23 @@ fn lasting(e: &ExecApprovalRequestEvent, place: Option<&str>, own: &str) -> Opti
         Some(place) => format!("{what}, {place},"),
         None => what,
     })
+}
+
+/// What a tool of an MCP server returned, as far as it is text.
+fn said(result: &CallToolResult) -> String {
+    let texts = result
+        .content
+        .iter()
+        .map(|part| match part["type"].as_str() {
+            Some("text") => part["text"].as_str().unwrap_or_default().to_string(),
+            Some(kind) => format!("[{kind}]"),
+            None => String::new(),
+        });
+    let texts: Vec<_> = texts.collect();
+    match (&result.structured_content, texts.is_empty()) {
+        (Some(own), true) => own.to_string(),
+        _ => texts.join("\n"),
+    }
 }
 
 /// Where a command runs that nothing keeps in.
@@ -2133,7 +2227,10 @@ mod tests {
         let say = |text: &str| Request::Say(text.into());
         let asked = || {
             let mut bridge = Bridge::default();
-            bridge.cut_off(&CutOff::new("rm -r build".into(), false));
+            bridge.cut_off(&CutOff::new(
+                "rm -r build".into(),
+                crate::cut_off::Was::Command,
+            ));
             let asked = shown(&mut bridge);
             let [Event::Ask(ask)] = &asked[..] else {
                 panic!("{asked:?}");
