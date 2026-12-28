@@ -120,6 +120,23 @@ pub(crate) fn body(ask: &Ask, cwd: &Path, width: usize) -> Vec<Line> {
     rows
 }
 
+/// All of `ask` in rows without colour, for a person at a terminal without the interface. The
+/// facts come last and the first of them at the very end, where they are not scrolled away.
+pub fn plainly(ask: &Ask) -> String {
+    // Some terminals say that they have no columns.
+    let size = crossterm::terminal::size().ok().filter(|size| size.0 > 0);
+    plainly_at(ask, size.map_or(80, |(width, _)| usize::from(width)))
+}
+
+fn plainly_at(ask: &Ask, width: usize) -> String {
+    let mut ask = ask.clone();
+    ask.facts.reverse();
+    let rows = body(&ask, Path::new(""), width).into_iter();
+    rows.chain([Line::default(), title(&ask.title)])
+        .map(|row| row.plain() + "\n")
+        .collect()
+}
+
 /// The subject of `ask`, and its facts with the blank row before them. The first two columns are
 /// Skel's: nothing that is asked for can write there, and so none of it can pass for a choice.
 fn parts(ask: &Ask, cwd: &Path, width: usize) -> (Vec<Line>, Vec<Line>) {
@@ -537,6 +554,31 @@ impl Approval {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_without_the_interface_ends_with_what_it_allows() {
+        let ask = Ask {
+            id: 1,
+            title: "Load the skill a?".into(),
+            subject: Subject::Facts,
+            facts: vec![
+                ("allows".into(), format!("run x{}pay", " ".repeat(40))),
+                ("folder".into(), "/h\u{1b}[2J".into()),
+            ],
+            lasting: None,
+        };
+        let text = plainly_at(&ask, 30);
+        let rows: Vec<&str> = text.lines().collect();
+        assert_eq!(rows[0], "  folder  /h\\u{1b}[2J");
+        assert_eq!(rows[1].trim_end(), "  allows  run x", "{text}");
+        // What wraps cannot begin where Skel's own rows do.
+        let pay = rows.iter().find(|row| row.contains("pay"));
+        assert!(
+            pay.is_some_and(|row| row.starts_with("        ↪ ")),
+            "{text}"
+        );
+        assert_eq!(rows.last(), Some(&"  Load the skill a?"));
+    }
 
     #[test]
     fn no_part_of_a_command_is_faint() {
