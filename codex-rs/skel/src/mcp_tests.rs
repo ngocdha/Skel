@@ -243,3 +243,127 @@ fn an_answer_is_what_the_person_said() {
     // A no lasts no longer than that.
     assert_eq!(said(false, true, None), (Decline, None));
 }
+
+/// A home with this server, and the settings of a session there.
+#[cfg(unix)]
+async fn home_with(name: &str, tools: &[&str]) -> (tempfile::TempDir, Config) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("extensions/mcp").join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let may = ["run ./server".to_string()].into_iter();
+    let may: Vec<_> = may
+        .chain(tools.iter().map(|own| format!("tool {own}")))
+        .collect();
+    std::fs::write(folder.join("extension.toml"), format!("may = {may:?}")).unwrap();
+    std::fs::write(folder.join("server"), "#!/bin/sh\n").unwrap();
+    for (file, mode) in [("extension.toml", 0o644), ("server", 0o755)] {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(folder.join(file), mode).unwrap();
+    }
+    let config = codex_core::config::ConfigBuilder::default()
+        .codex_home(home.path().to_path_buf())
+        .without_project_context()
+        .build();
+    (home, config.await.unwrap())
+}
+
+/// The person's yes to the one server in `home`.
+#[cfg(unix)]
+fn approved(home: &std::path::Path, name: &str) -> Approved {
+    let all = Extensions::of(home);
+    let ask = all.ask(Kind::Mcp, name).unwrap();
+    let skel_events::Request::Extension { id, digest, .. } = ask.answer(true, false, None) else {
+        panic!("{ask:?}");
+    };
+    all.answer(id, &digest).unwrap()
+}
+
+#[cfg(unix)]
+const ATTENDED: About = About {
+    attended: true,
+    read_only: false,
+    recorded: true,
+    away: false,
+};
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_yes_starts_a_server_until_the_model_was_asked_something() {
+    let (home, mut config) = home_with("docs", &["find", "read_skill"]).await;
+    let mut own = Servers::load(&mut config, ATTENDED).unwrap();
+    assert_eq!(own.waiting, ["docs"]);
+    assert!(config.mcp_servers.get().is_empty() && own.offered.lock().tools.is_empty());
+    let note = "MCP server docs is not started: you have not approved it. Look at it with: skel \
+                extensions approve mcp/docs";
+    assert_eq!(own.notes, [note]);
+    // The session told these.
+    own.notes.clear();
+    let mut late = own.clone();
+    late.offered = Arc::default();
+
+    // What it gets is what it would have had from the start.
+    let docs = approved(home.path(), "docs");
+    let (settings, told) = own.take(&docs);
+    assert_eq!(told, [Event::Note("the MCP server docs starts".into())]);
+    Servers::load(&mut config, ATTENDED).unwrap();
+    assert_eq!(settings.as_ref(), config.mcp_servers.get().get("docs"));
+    let offered = ["mcp__docs__find", "mcp__docs__read_skill"].map(ToolName::plain);
+    assert_eq!(own.offered.begin(), offered);
+
+    // A turn began, which waits for another server. Then the model was asked something.
+    for kind in ["task_started", "task_complete"] {
+        late.told(&turn(kind));
+        let (settings, told) = late.take(&docs);
+        let text = "the MCP server docs is approved, for the sessions that begin after this";
+        assert_eq!(settings, None);
+        assert_eq!(told, [Event::Note(text.into())]);
+        assert_eq!(late.offered.begin(), []);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_asks_about_a_server_only_if_it_could_have_one() {
+    let (home, mut config) = home_with("docs", &["find"]).await;
+    let none = [
+        About {
+            attended: false,
+            ..ATTENDED
+        },
+        About {
+            read_only: true,
+            ..ATTENDED
+        },
+        About {
+            recorded: false,
+            ..ATTENDED
+        },
+        About {
+            away: true,
+            ..ATTENDED
+        },
+    ];
+    let own = |config: &mut Config, about| Servers::load(config, about).unwrap();
+    for about in none {
+        let own = own(&mut config, about);
+        assert!(own.waiting.is_empty() && own.notes.len() == 1, "{about:?}");
+    }
+    // Where nobody is asked about calls, a yes starts it only if the person's settings name a tool.
+    config
+        .permissions
+        .approval_policy
+        .set(AskForApproval::Never)
+        .unwrap();
+    let mut own = own(&mut config, ATTENDED);
+    own.notes.clear();
+    let (settings, told) = own.take(&approved(home.path(), "docs"));
+    let [Event::Note(why)] = &told[..] else {
+        panic!("{told:?}");
+    };
+    assert!(
+        settings.is_none() && why.contains("nobody is asked"),
+        "{why}"
+    );
+}

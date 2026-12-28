@@ -63,9 +63,10 @@ you are not shown. If you approved an earlier version, you see what is different
   ends, characters that do not show, a very long line, text behind many empty lines, and letters of
   another alphabet in a word or a name.
 
-The [desktop window](desktop.md#panels) asks the same about a panel or a skill that waits, once the
-session is there. What matters most is at the top there, and a yes counts as one at a terminal does. The
-terminal interface asks about a skill.
+The [desktop window](desktop.md#panels) asks the same about whatever waits, once the session is there,
+and the terminal interface about skills and MCP servers. What matters most is at the top there, and a yes
+counts as one at a terminal does. The skills come first and then the servers, one question at a time. A
+no ends those of its kind alone, and the next session asks again.
 
 ## What a yes covers
 

@@ -11,10 +11,17 @@ pub(crate) mod serve;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
 
 use anyhow::Context as _;
 use codex_config::McpServerConfig;
+use codex_core::ConfigRefreshOutcome;
 use codex_core_api::AskForApproval;
+use codex_core_api::CodexThread;
 use codex_core_api::Config;
 use codex_core_api::EventMsg;
 use codex_core_api::Op;
@@ -37,9 +44,12 @@ use crate::extensions::Approved;
 use crate::extensions::Extensions;
 use crate::extensions::Kind;
 use crate::extensions::Right;
+use crate::extensions::for_later;
+use crate::extensions::not_loaded;
 
 /// What Core puts before the ID of a call to name the question about it.
 pub(crate) const QUESTION: &str = "mcp_tool_call_approval_";
+const REFUSED: &str = "your organization's policy refuses these MCP servers";
 /// The tools that a server also has and that are told by their names. The rest is only counted.
 const MOST_NAMES: usize = 20;
 
@@ -75,14 +85,55 @@ impl Server {
     }
 }
 
+/// What the model calls the tools of a session's servers by. No other one of a server is offered. From
+/// the first request on it stays as it is, as the start of each request does.
+#[derive(Default)]
+pub(crate) struct Offered(Mutex<Names>);
+
+#[derive(Debug, Default)]
+struct Names {
+    tools: BTreeSet<String>,
+    /// There was a request.
+    begun: bool,
+}
+
+impl Offered {
+    fn lock(&self) -> MutexGuard<'_, Names> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// For a request of the model.
+    pub(crate) fn begin(&self) -> Vec<ToolName> {
+        let mut own = self.lock();
+        own.begun = true;
+        own.tools.iter().map(ToolName::plain).collect()
+    }
+
+    /// Adds `tool`. Says whether no other one has its name.
+    pub(crate) fn add(&self, server: &str, tool: &str) -> bool {
+        self.lock().tools.insert(plain_tool_name(server, tool))
+    }
+}
+
+/// The interface's model tells its states apart by this, on many threads at once. A mutex would say
+/// now and then that it is locked.
+impl fmt::Debug for Offered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.lock().fmt(f)
+    }
+}
+
 /// The servers of one session.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Servers {
     own: BTreeMap<String, Server>,
-    /// What the model calls the tools by. No other one of a server is offered.
-    pub(crate) offered: Vec<ToolName>,
+    pub(crate) offered: Arc<Offered>,
     /// What the person is told as the session begins.
     pub(crate) notes: Vec<String>,
+    /// The names of those that wait for a yes, which an interface asks about.
+    pub(crate) waiting: Vec<String>,
+    /// What one of these starts with, as the session began, and the tools that are called unasked.
+    begun: Option<Arc<(Config, Option<BTreeSet<String>>)>>,
     starting: BTreeSet<String>,
     turn: bool,
 }
@@ -111,10 +162,13 @@ impl Servers {
                 false => String::new(),
             };
             own.stays_out(name, &format!("{}{next}", waiting.why));
+            // Only an interface asks, and never in a run that nobody attends.
+            let asks = waiting.asks && about.attended;
+            own.waiting.extend(asks.then(|| name.clone()));
         }
         let approved = found.approved.into_iter();
         let approved: Vec<_> = approved.filter(|own| own.kind() == Kind::Mcp).collect();
-        if approved.is_empty() {
+        if approved.is_empty() && own.waiting.is_empty() {
             return Ok(own);
         }
         let none = [
@@ -123,8 +177,11 @@ impl Servers {
             (about.away, "its commands and files are on another machine"),
         ];
         if let Some((_, why)) = none.iter().find(|(is, _)| *is) {
-            let note = format!("this session has no MCP servers, as {why}");
-            own.notes.push(note);
+            own.waiting.clear();
+            if !approved.is_empty() {
+                let note = format!("this session has no MCP servers, as {why}");
+                own.notes.push(note);
+            }
             return Ok(own);
         }
         // Where nobody is asked, only what the person's own settings name can be called.
@@ -132,22 +189,20 @@ impl Servers {
             true => None,
             false => Some(crate::config::mcp_unattended(config)?),
         };
-        let mut servers = HashMap::new();
-        let (mut names, mut unasked) = (BTreeSet::new(), vec![]);
+        if !own.waiting.is_empty() {
+            own.begun = Some(Arc::new((config.clone(), named.clone())));
+        }
+        let (mut servers, mut unasked) = (HashMap::new(), vec![]);
         for server in &approved {
             let name = server.name();
-            match own.add(server, config, named.as_ref(), &mut names) {
+            match own.add(server, config, named.as_ref()) {
                 Ok(Some(settings)) => drop(servers.insert(name.to_string(), settings)),
                 Ok(None) => unasked.push(name),
                 Err(err) => own.stays_out(name, &format!("{err:#}")),
             }
         }
         if !unasked.is_empty() {
-            own.notes.push(format!(
-                "these MCP servers are not started, as nobody is asked about their calls here and \
-                 `mcp_unattended` under [skel] names none of their tools: {}",
-                unasked.join(", ")
-            ));
+            own.notes.push(nobody_asks(&unasked));
         }
         // One that no server has is mostly a slip.
         let has = |tool: &&String| own.own.iter().any(|(name, own)| own.has(name, tool));
@@ -158,10 +213,7 @@ impl Servers {
                 format!("`mcp_unattended` names {tool}, which no server that starts here has");
             own.notes.push(note);
         }
-        config
-            .mcp_servers
-            .set(servers)
-            .context("your organization's policy refuses these MCP servers")?;
+        config.mcp_servers.set(servers).context(REFUSED)?;
         Ok(own)
     }
 
@@ -176,7 +228,6 @@ impl Servers {
         server: &Approved,
         config: &Config,
         named: Option<&BTreeSet<String>>,
-        names: &mut BTreeSet<String>,
     ) -> anyhow::Result<Option<McpServerConfig>> {
         let name = server.name();
         let (mut own, mut variables, mut runs) = (Server::default(), vec![], false);
@@ -203,9 +254,8 @@ impl Servers {
         // Two tools with one name would be one to the model, and to who is asked.
         let twice = own
             .tools
-            .extract_if(.., |tool| !names.insert(plain_tool_name(name, tool)));
-        let twice: Vec<_> = twice.collect();
-        for tool in twice {
+            .extract_if(.., |tool| !self.offered.add(name, tool));
+        for tool in twice.collect::<Vec<_>>() {
             self.notes.push(format!(
                 "the tool {tool} of the MCP server {name} is left out: another one has its name"
             ));
@@ -217,11 +267,32 @@ impl Servers {
                 ));
             }
         }
-        let offered = own.tools.iter().map(|tool| plain_tool_name(name, tool));
-        self.offered.extend(offered.map(ToolName::plain));
         let settings = settings(server, &own, &variables, config, named.is_some())?;
         self.own.insert(name.to_string(), own);
         Ok(Some(settings))
+    }
+
+    /// Takes a server that the person approved just now. Returns the settings that start it, unless it
+    /// is for later, and what there is to tell them.
+    pub(crate) fn take(&mut self, server: &Approved) -> (Option<McpServerConfig>, Vec<Event>) {
+        // In a turn it could miss the first request, and come with a later one.
+        let late = self.turn || self.offered.lock().begun;
+        let begun = self.begun.clone().filter(|_| !late);
+        let Some((config, named)) = begun.as_deref() else {
+            return (None, vec![for_later(server)]);
+        };
+        let name = server.name();
+        let (settings, told) = match self.add(server, config, named.as_ref()) {
+            Ok(Some(settings)) => {
+                let text = format!("the MCP server {name} starts");
+                (Some(settings), Event::Note(text))
+            }
+            Ok(None) => (None, Event::Note(nobody_asks(&[name]))),
+            Err(why) => (None, Event::Warning(not_loaded(Kind::Mcp, name, &why))),
+        };
+        let notes = std::mem::take(&mut self.notes).into_iter();
+        let told = std::iter::once(told).chain(notes.map(Event::Note));
+        (settings, told.collect())
     }
 
     /// What there is to say of `msg`: that a server is waited for, is ready or failed, and which of
@@ -343,6 +414,35 @@ impl Servers {
             lasting: (meta[approval::PERSIST_KEY] == approval::PERSIST_SESSION)
                 .then(|| format!("any call of {tool} of {server}")),
         })
+    }
+}
+
+fn nobody_asks(servers: &[&str]) -> String {
+    format!(
+        "these MCP servers are not started, as nobody is asked about their calls here and \
+         `mcp_unattended` under [skel] names none of their tools: {}",
+        servers.join(", ")
+    )
+}
+
+/// Starts a server in a session that runs, beside those that it has.
+pub(crate) async fn start(
+    thread: &CodexThread,
+    name: &str,
+    settings: McpServerConfig,
+) -> anyhow::Result<()> {
+    loop {
+        let now = thread.config().await;
+        let mut next = Config::clone(&now);
+        let mut servers = next.mcp_servers.get().clone();
+        servers.insert(name.to_string(), settings.clone());
+        next.mcp_servers.set(servers).context(REFUSED)?;
+        match thread.refresh_mcp_config(now, next).await {
+            ConfigRefreshOutcome::Published => return Ok(()),
+            // Something else of the session's settings changed meanwhile.
+            ConfigRefreshOutcome::Stale => {}
+            ConfigRefreshOutcome::Rejected => anyhow::bail!("the session's settings refuse it"),
+        }
     }
 }
 

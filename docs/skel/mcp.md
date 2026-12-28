@@ -23,11 +23,15 @@ may = [
 ```
 
 `./server` lies in the same folder. A program that is installed elsewhere is named by its whole path,
-as in `run /usr/bin/node /opt/tracker/index.js --stdio`. Then approve it, and start a session:
+as in `run /usr/bin/node /opt/tracker/index.js --stdio`. Then approve it:
 
 ```sh
 skel extensions approve mcp/tracker
 ```
+
+The terminal interface and the window also ask you, as a session begins, about each server that waits,
+until you say no. With a yes it starts at once. If the model was asked something already, it starts
+with the next session, so that the model's tools stay as they are.
 
 | In `may` | What it allows |
 | --- | --- |
@@ -96,8 +100,9 @@ outcome is unknown.
   Install such a server first and name its program, or put what you want to be sure of into the
   extension.
 - **What it says to the model.** The words of a tool and its results are the server's. Skel bounds
-  them, takes text alone and writes out characters that do not show, but the text can still try to
-  talk the model into something. Each call of a tool asks you, and each command has its sandbox.
+  them, takes text alone and gives characters that draw nothing as numbers, as it shows them to you,
+  but the text can still try to talk the model into something. Each call of a tool asks you, and each
+  command has its sandbox.
 
 ## What Skel leaves out
 

@@ -52,7 +52,7 @@ const VERY_LONG: usize = 2_000;
 const GAP: usize = 40;
 
 impl Kind {
-    fn called(self) -> &'static str {
+    pub fn called(self) -> &'static str {
         match self {
             Self::Panel => "panel",
             Self::Skill => "skill",

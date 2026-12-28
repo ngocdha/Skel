@@ -10,7 +10,8 @@
     commands, without the network. `network`, `unsandboxed` and `tool` are new, so every extension
     asks again. Skel looks at the approval once more at each start, and refuses a server if a word
     of its command, the first line of a script or a folder of `PATH` leads to where commands of the
-    session can write, also through a link or a second mount.
+    session can write, also through a link or a second mount. The terminal interface and the window
+    ask about a server that waits, after the skills, and start it with your yes.
   - **Each call asks you**, with the server, the tool and all that is sent. A yes is for once, or for
     that tool until the session ends or the tool says something else of itself. No `never`, no
     `readOnlyHint` and no reviewer answers. Codex runs a tool unasked that calls itself read-only, and
@@ -23,8 +24,9 @@
     left out and why, and what one that failed has printed.
   - **Tools are plain functions**, as `mcp__SERVER__TOOL`, so Chat and Claude Code take them too. An
     argument that can be `null` is offered as one that can be left out. A tool that a provider cannot
-    take is left out instead of failing the request. Only text comes back from a tool, and characters
-    that do not show are written out in it, as in what a server says of its tools.
+    take is left out instead of failing the request. Only text comes back from a tool. Characters that
+    draw nothing are numbers in it, in what a server says of its tools and in the call that you are
+    shown, by the same rule as in a question about an extension.
   - `skel exec --json` has the records `tool.started` and `tool.finished`, and the window protocol is
     now 5, since a question can be about such a call.
 - **The MCP code that came with Codex is brought up to date.** Upstream's fixes to it could wait while

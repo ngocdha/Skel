@@ -9,6 +9,7 @@
 //! against it.
 
 mod approvals;
+mod asks;
 
 use std::io::Write as _;
 use std::path::Path;
@@ -25,6 +26,9 @@ pub use approvals::Found;
 pub use approvals::Kind;
 pub use approvals::Right;
 pub use approvals::Waiting;
+pub use asks::Asks;
+pub use asks::for_later;
+pub use asks::not_loaded;
 
 use crate::Exit;
 

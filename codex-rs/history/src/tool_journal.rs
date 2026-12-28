@@ -1188,18 +1188,20 @@ mod tests {
     #[test]
     fn a_cut_off_call_of_a_server_is_named_whole_and_never_harmless() {
         // Its own name for the tool can be that of one of Skel's which changes nothing.
-        let of_server: ResponseItem = serde_json::from_value(json!({
-            "type": "function_call", "call_id": "a", "name": "mcp__docs__read",
-            "arguments": r#"{"path":"a"}"#,
-        }))
-        .unwrap();
-        let calls = step(&[of_server, call("b", r#"{"cmd":"ls"}"#)]);
-        let cut_off = scan_of(&calls).cut_off().unwrap();
-        assert!(cut_off.is_of_server() && !cut_off.is_patch());
-        assert_eq!(cut_off.what(), r#"mcp__docs__read {"path":"a"}"#);
-        assert_eq!(cut_off.to_string(), "mcp__docs__read");
-        let (_, said) = recovered(&calls);
-        assert_eq!(said, [format!("{UNKNOWN}{ASK_FIRST}"), NOTHING_DONE.into()]);
+        for name in ["mcp__docs__read", "mcp__docs__read_skill"] {
+            let of_server: ResponseItem = serde_json::from_value(json!({
+                "type": "function_call", "call_id": "a", "name": name,
+                "arguments": r#"{"path":"a"}"#,
+            }))
+            .unwrap();
+            let calls = step(&[of_server, call("b", r#"{"cmd":"ls"}"#)]);
+            let cut_off = scan_of(&calls).cut_off().unwrap();
+            assert!(cut_off.is_of_server() && !cut_off.is_patch());
+            assert_eq!(cut_off.what(), format!(r#"{name} {{"path":"a"}}"#));
+            assert_eq!(cut_off.to_string(), name);
+            let (_, said) = recovered(&calls);
+            assert_eq!(said, [format!("{UNKNOWN}{ASK_FIRST}"), NOTHING_DONE.into()]);
+        }
         let command = step(&[call("b", r#"{"cmd":"ls"}"#)]);
         assert!(!scan_of(&command).cut_off().unwrap().is_of_server());
     }

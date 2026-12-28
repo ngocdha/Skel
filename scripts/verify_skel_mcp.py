@@ -146,6 +146,85 @@ def settle(session, words, timeout=20):
     session.pump(0.8)
 
 
+def skills(start, *names):
+    """Skills that wait for a yes, in a home where they are switched on."""
+    with (start.root / "home/config.toml").open("a") as file:
+        file.write("[skel]\nskills = true\n")
+    for name in names:
+        folder = start.root / "home/extensions/skill" / name
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(f"---\ndescription: Use it to {name}.\n---\nDo {name}.\n")
+
+
+def asked(start):
+    """A session begins with a question for what waits, one after the other: the skills and then the
+    servers, each by name. A no ends those of its kind alone. With a yes a server starts at once,
+    beside those that run, until the model was asked something."""
+    skills(start, "deploy", "note")
+    runs = Server(start, "runs", words=("hangs",))
+    runs.approve()
+    own = {name: Server(start, name, tools=("echo", "read_skill")) for name in ("a", "b", "c")}
+    theirs = tool("read_skill", "c1", server="a", skill="x")
+    session = start([theirs, call("read_skill", {"skill": "deploy"}, "c2"), "Done."])
+    for title, key, told in (
+        ("Load the skill deploy?", "1", "the skill deploy is on"),
+        ("Load the skill note?", "2", None),
+        ("Load the MCP server a?", "1", "the MCP server a starts"),
+        ("Load the MCP server b?", "2", None),
+    ):
+        settle(session, title)
+        session.key(key)
+        if told:
+            session.until(told)
+    session.until(READY, wraps("MCP server a is ready and speaks MCP 2026-07-28"))
+    session.say("go")
+    settle(session, "Use read_skill of the MCP server a?")
+    session.key("1")
+    session.until("Read skill deploy", "Done.", OVER, timeout=40)
+    require("Load the MCP server c?" not in session.text, "it asked on after a no")
+    session.leave()
+    session.clean()
+    tools = ["mcp__a__echo", "mcp__a__read_skill", "mcp__runs__echo"]
+    require(offered(start) == sorted([*OWN, "read_skill", *tools]), offered(start))
+    # Each request begins like the one before it, or the prompt cache is lost.
+    require(all(own["tools"] == start.server.requests[0]["tools"] for own in start.server.requests), "tools")
+    got = results(start)
+    require("read_skill is done" in got["c1"] and "Do deploy." in got["c2"], got)
+    require(own["a"].calls() == [("read_skill", {"skill": "x"})], own["a"].calls())
+    starts = {name: len(server.events("start")) for name, server in {**own, "runs": runs}.items()}
+    require(starts == {"a": 1, "b": 0, "c": 0, "runs": 1}, starts)
+
+    # Once the model was asked something, a yes is for the next session.
+    runs.revoke()
+    records, _ = execute(start, ["Hello."], "exec")
+    thread = records[0]["data"]["thread_id"]
+    session = start(["One.", "Two."], arguments=("resume", thread, "go on"))
+    settle(session, "Load the skill note?")
+    session.until("One.", timeout=40)
+    session.key("2")
+    settle(session, "Load the MCP server b?")
+    session.key("1")
+    session.until(wraps("the MCP server b is approved, for the sessions that begin after this"))
+    settle(session, "Load the MCP server c?")
+    session.key("2")
+    session.until(READY)
+    session.say("again")
+    session.until("Two.", OVER)
+    session.leave()
+    require(offered(start, 1) == offered(start), offered(start, 1))
+    require(offered(start) == sorted([*OWN, "read_skill", *tools[:2]]), offered(start))
+    require(not own["b"].events(), "a server came in the middle")
+    # A session that can have none asks about none.
+    session = start(["Done."], arguments=("--read-only",))
+    settle(session, "Load the skill note?")
+    session.key("2")
+    session.until(READY)
+    session.say("go")
+    session.until("Done.", OVER)
+    require("Load the MCP server" not in session.text, session.text[-900:])
+    session.leave()
+
+
 def answers(start):
     """Every call asks, with all that is sent. A yes is for once, or for that tool alone."""
     fake = Server(start, tools=("echo", "write", "gone"))
@@ -304,6 +383,8 @@ def refused(start):
         file.write("# More.\n")
     waits = Server(start, name="waits")
     session = start(["Done."])
+    settle(session, "Load the MCP server changed, which changed since you approved it?", timeout=40)
+    session.key("2")
     session.until(READY, timeout=40)
     session.until("MCP server found is ready", "MCP server own is ready", timeout=40)
     session.say("go")
@@ -719,8 +800,10 @@ def window(start):
     """The window gets the same question, and only an answer to that one counts."""
     fake = Server(start, tools=("echo", "write"))
     fake.approve()
+    other = Server(start, "other")
     target = str(fake.work / "wrote.txt")
     start.server.script = [
+        tool("echo", "c0", server="other", text="0"),
         tool("echo", "c1", text="1"),
         tool("echo", "c2", text="2"),
         tool("write", "c3", path=target, text="x"),
@@ -730,8 +813,18 @@ def window(start):
     engine = Engine(start.cli, start.root, start.server)
     try:
         engine.open()
-        engine.until("note", lambda own: "MCP server fake is ready" in own)
+        # One that waits is asked about here too.
+        load = engine.until("ask")
+        require(load["title"] == "Load the MCP server other?", load)
+        engine.answer(load["id"], True)
+        engine.pump(0.5)
+        require(not other.events(), "an answer to a call loaded it")
+        engine.allow(load)
+        engine.until("note", lambda own: own == "the MCP server other starts")
         engine.do({"say": "go"})
+        ask = engine.until("ask")
+        require(ask["title"] == "Use echo of the MCP server other?", ask)
+        engine.answer(ask["id"], True)
         ask = engine.until("ask")
         require(ask["title"] == "Use echo of the MCP server fake?", ask)
         require(ask["subject"] == {"call": '{\n  "text": "1"\n}'}, ask)
@@ -750,6 +843,8 @@ def window(start):
     finally:
         engine.close()
     require(fake.calls() == [("echo", {"text": "1"}), ("echo", {"text": "2"})], fake.calls())
+    require(other.calls() == [("echo", {"text": "0"})], other.calls())
+    require(len(fake.events("start")) == len(other.events("start")) == 1, "one started again")
     require("The user said: not there" in results(start)["c3"], results(start))
 
 
@@ -794,6 +889,7 @@ def claude(start):
 
 CASES = {
     "answers": answers,
+    "asked": asked,
     "window": window,
     "chat": chat,
     "changes": changes,

@@ -1780,7 +1780,7 @@ async fn start(
         images,
         beside_others,
     }));
-    let policy = tools::policy(guards.mode.flag(), &servers.offered);
+    let policy = tools::policy(guards.mode.flag(), Arc::clone(&servers.offered));
     // Also without skills: a session that goes on may have had some.
     let skills = Arc::new(skills::ReadSkill::new(guards.skills, page, held));
     extensions.tool_contributor(Arc::clone(&skills) as _);
