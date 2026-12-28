@@ -266,7 +266,9 @@ async fn home_with(name: &str, tools: &[&str]) -> (tempfile::TempDir, Config) {
         .codex_home(home.path().to_path_buf())
         .without_project_context()
         .build();
-    (home, config.await.unwrap())
+    let mut config = config.await.unwrap();
+    config.codex_self_exe = Some("/own/skel".into());
+    (home, config)
 }
 
 /// The person's yes to the one server in `home`.

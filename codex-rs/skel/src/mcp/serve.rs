@@ -68,19 +68,19 @@ pub(super) struct Launch {
     /// What the session's commands may do, and the folder they do it in.
     pub(super) commands: PermissionProfile,
     pub(super) cwd: AbsolutePathBuf,
-    /// What puts the session's commands into their sandbox, on Linux.
-    pub(super) sandbox: Option<PathBuf>,
     pub(super) legacy_landlock: bool,
 }
 
-/// Starts the server that `launch` names, and comes back once it has ended.
-pub(crate) fn run(home: &Path, launch: &str) -> anyhow::Result<()> {
+/// Starts the server that `launch` names, and comes back once it has ended. `helper` is this program
+/// as what makes a sandbox on Linux. It is this process's own and not the session's, since a process
+/// goes by the file that it runs itself, and not by what is at some path by now.
+pub(crate) fn run(home: &Path, launch: &str, helper: Option<&Path>) -> anyhow::Result<()> {
     let launch: Launch = serde_json::from_str(launch).context("only Skel itself starts this")?;
     let extensions = Extensions::of(home);
     let own = extensions.again(Kind::Mcp, &launch.name, &launch.digest)?;
     let folder = extensions.unpack(&own)?;
     let temporary = Temporary::new(home, &launch.name).context("make its temporary folder")?;
-    let command = command(&own, folder, &launch, &temporary.path)?;
+    let command = command(&own, folder, &launch, &temporary.path, helper)?;
     let status = attend(command, || extensions.holds(&own), &temporary)?;
     // A signal has no code of its own. A shell says it this way.
     let code = status.code().or(status.signal().map(|signal| 128 + signal));
@@ -174,6 +174,7 @@ fn command(
     folder: PathBuf,
     launch: &Launch,
     temporary: &Path,
+    helper: Option<&Path>,
 ) -> anyhow::Result<Command> {
     let allowed = Allowed::of(own);
     let (program, arguments) = own
@@ -271,7 +272,7 @@ fn command(
             },
             network: SandboxNetwork::default(),
             sandbox_policy_cwd: &project,
-            executables: SandboxExecutables::Launcher(launch.sandbox.as_deref()),
+            executables: SandboxExecutables::Launcher(helper),
             use_legacy_landlock: launch.legacy_landlock,
             windows_sandbox_level: Default::default(),
         })?

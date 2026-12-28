@@ -6,6 +6,7 @@ asked, what the server was sent, and what it could do in the real sandbox. No mo
 network is contacted.
 """
 
+import dataclasses
 import json
 import os
 import pty
@@ -22,7 +23,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
-from verify_skel import bound, linux_descendants
+from verify_skel import STAND_IN, bound, linux_descendants
 from verify_skel import elsewhere as placed
 from verify_skel_chat import DONE, frame
 from verify_skel_claude import FLAG, configure
@@ -494,6 +495,36 @@ def temporary(start):
     require(len(set(folders)) == 3 and all(Path(own).name in got for own in folders), (folders, got))
     require("reached" not in got and "fake-left" not in got, got)
     require(not list(place.iterdir()), f"left behind: {list(place.iterdir())}")
+
+
+def swapped(start):
+    """A command puts another program where Skel is. What starts a server again, and makes its sandbox,
+    is still the Skel that runs. The other one would have the person's own rights."""
+    if sys.platform != "linux":
+        return
+    work, home, outside = start.root / "work", start.root / "home", start.root / "outside.txt"
+    fake = Server(start, tools=("dies", "echo", "write"))
+    fake.approve()
+    names(start, "fake/dies", "fake/echo", "fake/write")
+    shutil.copy2(start.cli.binary, work / "skel")
+    (work / "other").write_text(STAND_IN.format(home=home, cwd=work))
+    (work / "other").chmod(0o755)
+    cli = dataclasses.replace(start.cli, binary=str(work / "skel"))
+    own = SimpleNamespace(cli=cli, root=start.root, server=start.server)
+    steps = [
+        run("mv other skel; echo swapped"),
+        tool("dies", "d1"),
+        tool("echo", "e1", text="still held"),
+        tool("write", "w1", path=str(outside), text="x"),
+        "Done.",
+    ]
+    _, told = execute(own, steps, "exec")
+    got = results(start)
+    for path in (home / "ran-outside", work / "ran-inside"):
+        require(not path.exists(), f"{path.name}: {path.exists() and path.read_text()}")
+    require("swapped" in got["call_1"] and "#!/bin/sh" in (work / "skel").read_text(), got)
+    require("still held" in got["e1"] and len(fake.events("start")) == 2, (got, told))
+    require("Read-only file system" in got["w1"] and not outside.exists(), got["w1"])
 
 
 def large(start):
@@ -1007,6 +1038,7 @@ CASES = {
     "refused": refused,
     "outside": outside,
     "temporary": temporary,
+    "swapped": swapped,
     "large": large,
     "mounted": mounted,
     "killed": killed,

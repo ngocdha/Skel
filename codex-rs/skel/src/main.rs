@@ -313,6 +313,12 @@ fn main() -> ExitCode {
     }
     // Let the runtime and the arg0 alias guard drop before returning the status.
     let setup = || {
+        // The system takes the name of a process from what was started, which can be /proc/self/exe.
+        #[cfg(target_os = "linux")]
+        // SAFETY: it copies the name, which ends with a zero.
+        unsafe {
+            libc::prctl(libc::PR_SET_NAME, c"skel".as_ptr());
+        }
         detach::prepare()?;
         #[cfg(unix)]
         window::prepare()?;
@@ -428,7 +434,7 @@ impl Anew {
     fn begin(self) -> anyhow::Error {
         use std::os::unix::process::CommandExt;
         let mut own = std::process::Command::new(&self.exe);
-        own.args(&self.words);
+        own.arg0("skel").args(&self.words);
         // As the person's shell has it, without this process's helpers.
         match detach::path() {
             Some(path) => own.env("PATH", path),
@@ -570,7 +576,8 @@ async fn session(
     }
     #[cfg(unix)]
     if let Some(Command::McpServer { launch }) = args.command {
-        return mcp::serve::run(&find_codex_home()?, &launch);
+        let helper = paths.codex_linux_sandbox_exe;
+        return mcp::serve::run(&find_codex_home()?, &launch, helper.as_deref());
     }
     if let Some(Command::ExecServer) = args.command {
         ensure!(
@@ -830,7 +837,7 @@ async fn session(
             if !args.detachable {
                 break;
             }
-            let exe = paths.codex_self_exe.clone();
+            let exe = config::itself(&paths);
             let shown = detach::launch(&home, exe, visit.clone(), &settled).await;
             let again = shown
                 .as_ref()
@@ -892,7 +899,7 @@ async fn session(
         }
         None => cd,
     };
-    let exe = paths.codex_self_exe.clone();
+    let exe = config::itself(&paths);
     let mut config = config::load(home, profile.clone(), paths, ephemeral, cd).await?;
     // The file can have changed since it was looked at, and this is what the session runs with.
     confirmed.fits(&config.model_provider_id)?;
@@ -1539,7 +1546,8 @@ async fn start(
         .with_default_only();
     let away = prepared.default_environment_is_remote();
     let paths = ExecServerRuntimeOptions::from_optional_paths(
-        config.codex_self_exe.clone(),
+        // Its path, which a sandbox can be told to show.
+        std::env::current_exe().ok(),
         config.codex_linux_sandbox_exe.clone(),
     )?;
     let environments = Arc::new(prepared.build(Some(paths), config.http_client_factory())?);

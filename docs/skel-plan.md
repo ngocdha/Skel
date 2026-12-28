@@ -314,7 +314,7 @@ new is who decides.
 | A file elsewhere that one of these names is compared with what it was at the yes, before each start, unless only root can change it ([named.rs](../codex-rs/skel/src/extensions/named.rs)). | A command can still change it: with a grant, from another project, or by a hard link. What an interpreter loads by itself stays open. |
 | Code on the command line is refused, as in `sh -c`. | Nobody would see to what it starts. |
 | Each server has a temporary folder of its own in the Skel home. | Commands write in the one of the session. |
-| Skel starts itself beside each server. That process takes the approval again, makes the sandbox and ends the server when Skel is gone or the yes is. | Each start passes the same checks, also the third one, and nothing outlives a crash. |
+| Skel starts itself beside each server, on Linux by the file that it runs and not by its path. That process takes the approval again, makes the sandbox and ends the server when Skel is gone or the yes is. | Each start passes the same checks, also the third one, and nothing outlives a crash. A command can have put another program at the path. |
 | A call is sent once. A result that a crash took is recorded as unknown. | As for commands. |
 | Only text comes back. | An image that a provider does not take would fail every later request. |
 | Only local servers over stdio. No sign-in, elicitation, sampling, roots, resources, prompts, tasks or apps. | Each is a way around the question, or a second one to answer it. |
@@ -2134,7 +2134,7 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   [that decision](#keep-core-whole) only if one subsystem has a measured cost in
   build time, startup or maintenance that matters to a user. List **all** of its
   incoming edges with `cargo tree -i` and the graph script before proposing a cut.
-  Preserve [Linux helper pinning](../codex-rs/sandboxing/src/linux.rs#L254) and the
+  Preserve [Linux helper pinning](../codex-rs/sandboxing/src/linux.rs), which Skel always has on, and the
   [Linux integration tests](../codex-rs/linux-sandbox/Cargo.toml#L45).
   **One cut with a measured cost, 27 December 2026.** The stores for goals, logs, memories and the
   message queue are gone from `codex-rs/state`, as nothing in Skel wrote to them. The crate went

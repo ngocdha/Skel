@@ -27,7 +27,7 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 type Source = Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
 
 static SOURCE: OnceLock<Source> = OnceLock::new();
-static READ_ONLY: OnceLock<Vec<PathBuf>> = OnceLock::new();
+static READ_ONLY: OnceLock<(Vec<PathBuf>, Source)> = OnceLock::new();
 static OPEN: OnceLock<PathBuf> = OnceLock::new();
 
 /// Name the files and folders this process keeps private. `source` is asked before every
@@ -61,8 +61,14 @@ fn other_names(_paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
 /// Name the folders of this process that commands may read and never write. A link to one is
 /// named as the user spells it. One that is not there yet counts from when it is. The first call
 /// counts.
-pub fn keep_read_only(folders: Vec<PathBuf>) {
-    let _ = READ_ONLY.set(folders);
+///
+/// `links` is asked before every sandboxed launch for what is in them by a link, or has a second name
+/// somewhere. What that leads to is kept too.
+pub fn keep_read_only(
+    folders: Vec<PathBuf>,
+    links: impl Fn() -> Vec<PathBuf> + Send + Sync + 'static,
+) {
+    let _ = READ_ONLY.set((folders, Box::new(links)));
 }
 
 /// Let what this process starts write in `folder` all the same, which lies in one that
@@ -72,41 +78,49 @@ pub fn let_write(folder: PathBuf) {
     let _ = OPEN.set(folder);
 }
 
-/// What [`keep_read_only`] named.
+/// The folders that [`keep_read_only`] named.
 pub fn read_only_folders() -> &'static [PathBuf] {
-    READ_ONLY.get().map_or(&[], Vec::as_slice)
+    READ_ONLY.get().map_or(&[], |(folders, _)| folders)
+}
+
+/// All that [`keep_read_only`] named, as it is now. The folders come first.
+fn read_only_paths() -> Vec<PathBuf> {
+    let Some((folders, links)) = READ_ONLY.get() else {
+        return vec![];
+    };
+    folders.iter().cloned().chain(links()).collect()
 }
 
 /// What a launch keeps from its command.
 #[derive(Default)]
-pub(crate) struct Kept<'a> {
+pub(crate) struct Kept {
     private: Vec<PathBuf>,
-    read_only: &'a [PathBuf],
+    read_only: Vec<PathBuf>,
     /// See [`let_write`].
-    open: Option<&'a Path>,
+    open: Option<PathBuf>,
 }
 
-impl Kept<'static> {
+impl Kept {
     /// What this process named, as it is now.
     pub(crate) fn now() -> Self {
         Self {
             private: private_paths(),
-            read_only: read_only_folders(),
-            open: OPEN.get().map(PathBuf::as_path),
+            read_only: read_only_paths(),
+            open: OPEN.get().cloned(),
         }
     }
-}
 
-impl Kept<'_> {
     /// Narrows `policy` for a launch, unless it gives commands the whole disk.
     pub(crate) fn hold(&self, policy: &mut FileSystemSandboxPolicy, cwd: &Path) -> io::Result<()> {
         // The Windows sandboxes have not been tried with these rules.
         if !cfg!(windows) && !policy.has_full_disk_write_access() {
-            hold_read_only(policy, cwd, self.read_only).map_err(io::Error::other)?;
+            hold_read_only(policy, cwd, &self.read_only).map_err(io::Error::other)?;
         }
         deny_private(policy, cwd, &self.private);
-        if let Some(open) = self.open.filter(|_| !policy.has_full_disk_write_access()) {
-            push(policy, open.to_path_buf(), FileSystemAccessMode::Write);
+        if let Some(open) = &self.open
+            && !policy.has_full_disk_write_access()
+        {
+            push(policy, open.clone(), FileSystemAccessMode::Write);
         }
         Ok(())
     }
@@ -174,75 +188,125 @@ pub fn is_private(path: &Path, private: &[PathBuf]) -> bool {
     })
 }
 
-/// A folder that has to stay read-only is reached through a link that commands could replace.
+/// Something that has to stay read-only, and that commands could change all the same. A sandbox holds
+/// what is there, at the place where it is.
 #[derive(Debug, PartialEq, Eq)]
-pub struct LooseLink {
-    /// Where the link stands.
-    pub link: PathBuf,
-    /// The folder itself.
-    pub folder: PathBuf,
+pub struct Loose {
+    /// The name that this program goes by.
+    pub path: PathBuf,
+    /// Where that leads.
+    pub real: PathBuf,
+    pub how: How,
 }
 
-impl fmt::Display for LooseLink {
+#[derive(Debug, PartialEq, Eq)]
+pub enum How {
+    /// This link is on the way there, in a folder that commands write.
+    Link(PathBuf),
+    /// It is not there, and commands could make it.
+    Missing,
+    /// It has a second name, a hard link, and nothing says where that is.
+    SecondName,
+}
+
+impl fmt::Display for Loose {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { link, folder } = self;
-        write!(
-            f,
-            "{} is a link to the Skel home {}, and a command that may write in {} could put \
-             another one in its place",
-            link.display(),
-            folder.display(),
-            link.parent().unwrap_or(link).display()
-        )
+        let (path, real) = (self.path.display(), self.real.display());
+        match &self.how {
+            How::Link(link) => {
+                let on_the_way = *link != self.path;
+                write!(f, "{path} leads to {real}")?;
+                if on_the_way {
+                    write!(f, " by the link {}", link.display())?;
+                }
+                let above = link.parent().unwrap_or(link).display();
+                write!(
+                    f,
+                    ", and a command that may write in {above} could put another link in its place"
+                )?;
+                if on_the_way {
+                    write!(f, ". Let it lead to {real} itself")?;
+                }
+                Ok(())
+            }
+            How::Missing => write!(
+                f,
+                "{path} leads to {real}, which is not there, and a command could make it. Make it, \
+                 or remove the link"
+            ),
+            How::SecondName => write!(
+                f,
+                "{path} has a second name somewhere, a hard link, by which a command could change \
+                 it. Put a copy in its place"
+            ),
+        }
     }
 }
 
-impl std::error::Error for LooseLink {}
+impl std::error::Error for Loose {}
 
-/// Take from `policy` whatever lets commands write in one of `folders`, by any name of it.
+/// Take from `policy` whatever lets commands write in one of `paths`, by any name of it.
 ///
-/// A rule for a folder above one of them stays, and the folder gets a narrower one beside it. A rule
-/// that leads to the folder itself, or into it, goes.
+/// A rule for a folder above one of them stays, and the path gets a narrower one beside it. A rule
+/// that leads to the path itself, or into it, goes. One that is not there has nothing to keep.
 ///
-/// Fails if commands could replace a link that leads to one of `folders`. A sandbox holds the
-/// folder and not the link, and whoever starts this program next would follow another one.
+/// Fails for one that commands could change all the same, as whoever starts this program next would
+/// go by that. A sandbox holds a file or a folder, and no link to it.
 pub fn hold_read_only(
     policy: &mut FileSystemSandboxPolicy,
     cwd: &Path,
-    folders: &[PathBuf],
-) -> Result<(), LooseLink> {
+    paths: &[PathBuf],
+) -> Result<(), Loose> {
     if !policy.entries.iter().any(|rule| rule.access.can_write()) {
         return Ok(());
     }
     // By their other names too, and those of a link on the way.
-    let real = folders.iter().filter_map(|own| own.canonicalize().ok());
-    let mut others = other_names(real.chain(folders.iter().flat_map(|own| links(own))));
+    let real = paths.iter().filter_map(|own| own.canonicalize().ok());
+    let mut others = other_names(real.chain(paths.iter().flat_map(|own| links(own).0)));
     // WSL shows the whole disk a second time here. The sandbox covers all of that, and takes no rule
     // for a part of it.
     others.retain(|own| !own.starts_with("/mnt/wslg/distro"));
-    // One that is not there has nothing to keep.
-    let folders: Vec<(&PathBuf, PathBuf)> = folders
+    let paths: Vec<_> = paths
         .iter()
         .chain(&others)
-        .filter_map(|folder| Some((folder, folder.canonicalize().ok()?)))
+        .map(|path| {
+            let (links, end) = links(path);
+            let real = real_path(&end);
+            let there = real.metadata().ok();
+            (path, links, real, there)
+        })
         .collect();
     let mut rules = Rules::default();
     policy.entries.retain(|rule| {
         let places = places(rule, cwd);
-        let inside = |place: &PathBuf| folders.iter().any(|(_, real)| place.starts_with(real));
+        let inside = |place: &PathBuf| {
+            let mut kept = paths.iter().filter(|(.., there)| there.is_some());
+            kept.any(|(_, _, real, _)| place.starts_with(real))
+        };
         if rule.access.can_write() && places.iter().any(inside) {
             return false;
         }
         rules.add(places, rule.access);
         true
     });
-    for (folder, real) in folders {
-        if let Some(link) = rules.loose(links(folder)) {
-            let folder = real;
-            return Err(LooseLink { link, folder });
+    for (path, links, real, there) in paths {
+        let how = if let Some(link) = links.iter().find(|link| rules.replace(link)) {
+            Some(How::Link(link.clone()))
+        } else if there.is_none() && !links.is_empty() && rules.replace(&real) {
+            Some(How::Missing)
+        } else if there.as_ref().is_some_and(has_second_name) {
+            Some(How::SecondName)
+        } else {
+            None
+        };
+        if let Some(how) = how {
+            let path = path.clone();
+            return Err(Loose { path, real, how });
         }
-        if rules.write(&real) {
-            push(policy, real, FileSystemAccessMode::Read);
+        if there.is_some() && rules.write(&real) {
+            push(policy, real.clone(), FileSystemAccessMode::Read);
+            // The next one is weighed with what is held by now.
+            rules.add(vec![real], FileSystemAccessMode::Read);
         }
     }
     Ok(())
@@ -265,10 +329,12 @@ impl Rules {
         nearest.is_some_and(|(_, access)| access.can_write())
     }
 
-    /// The first of these links that commands could replace, which they do in its folder.
-    fn loose(&self, links: Vec<PathBuf>) -> Option<PathBuf> {
-        let mut links = links.into_iter();
-        links.find(|link| link.parent().is_some_and(|folder| self.write(folder)))
+    /// Whether commands could put another thing at `path`, itself or with a folder that it is in. A
+    /// sandbox keeps in place what they cannot write, and so all that is above.
+    fn replace(&self, path: &Path) -> bool {
+        let way = path.ancestors().zip(path.ancestors().skip(1));
+        let mut open = way.take_while(|(_, above)| self.write(above));
+        open.any(|(own, above)| can_replace(above, own))
     }
 
     /// What [`changed_by_commands`] says. `others` gives the other names of some paths.
@@ -278,8 +344,11 @@ impl Rules {
         others: impl Fn(Vec<PathBuf>) -> Vec<PathBuf>,
     ) -> Option<PathBuf> {
         let every = |own: Vec<PathBuf>| [own.clone(), others(own)].concat();
-        let link = self.loose(every(links(path)));
-        let mut own = every(vec![real(path)]).into_iter();
+        let (links, end) = links(path);
+        let mut links = every(links).into_iter();
+        // Only the rules count here, and not whether the system would let this user do it.
+        let link = links.find(|link| link.parent().is_some_and(|folder| self.write(folder)));
+        let mut own = every(vec![real_path(&end)]).into_iter();
         link.or_else(|| own.find(|own| self.write(own)))
     }
 }
@@ -297,6 +366,28 @@ pub fn changed_by_commands(
         rules.add(places(rule, cwd), rule.access);
     }
     rules.changed(path, |own| other_names(own.into_iter()))
+}
+
+/// Whether the system lets this user put something else at `path`, which `above` is around. The rules of
+/// a sandbox can give more than the user has, such as the folders of a package manager.
+fn can_replace(above: &Path, path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::bwrap::current_user_can_replace_child(above, path);
+    #[cfg(not(target_os = "linux"))]
+    return true;
+}
+
+/// Whether the file is somewhere else too, and this user could change it there. The files of a package
+/// manager can have many names, and are not the user's.
+fn has_second_name(own: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions.
+        own.is_file() && own.nlink() > 1 && own.uid() == unsafe { libc::geteuid() }
+    }
+    #[cfg(not(unix))]
+    false
 }
 
 /// Keeps the sandbox on where a grant gives a command the whole disk. Without one, nothing would
@@ -323,11 +414,10 @@ pub(crate) fn narrow_grant(base: &FileSystemSandboxPolicy, granted: &mut FileSys
 /// a link that changes later grants nothing else. Fails, with a word for the model, for what no
 /// grant gives: a yes to it would be one to nothing.
 pub fn settle_request(asked: &mut AdditionalPermissionProfile, cwd: &Path) -> Result<(), String> {
-    let folders = read_only_folders();
-    if cfg!(windows) || folders.is_empty() {
+    if cfg!(windows) || read_only_folders().is_empty() {
         return Ok(());
     }
-    let private = private_paths();
+    let (private, read_only) = (private_paths(), read_only_paths());
     let rules = asked.file_system.iter_mut();
     let rules = rules.flat_map(|files| &mut files.entries);
     for rule in rules.filter(|rule| rule.access.can_read()) {
@@ -340,13 +430,14 @@ pub fn settle_request(asked: &mut AdditionalPermissionProfile, cwd: &Path) -> Re
             ));
         }
         let mut alone = FileSystemSandboxPolicy::restricted(vec![rule.clone()]);
-        hold_read_only(&mut alone, cwd, folders).map_err(|link| {
-            format!("this cannot be granted: {link}. Ask for the folder in it that you need")
+        hold_read_only(&mut alone, cwd, &read_only).map_err(|loose| {
+            format!("this cannot be granted: {loose}. Ask for the folder in it that you need")
         })?;
         if alone.entries.first() != Some(rule) {
             return Err(
-                "write access there cannot be granted: commands may read the Skel home and never \
-                 write it. Say what you would change, for the user to do it"
+                "write access there cannot be granted: commands may read the Skel home, and what \
+                 its links lead to, and never write it. Say what you would change, for the user to \
+                 do it"
                     .to_string(),
             );
         }
@@ -375,24 +466,24 @@ fn places(rule: &FileSystemSandboxEntry, cwd: &Path) -> Vec<PathBuf> {
     match &rule.path {
         FileSystemPath::Path { path } => {
             let path = path.to_abs_path().into_iter();
-            path.map(|path| real(path.as_path())).collect()
+            path.map(|path| real_path(path.as_path())).collect()
         }
         FileSystemPath::Special {
             value: FileSystemSpecialPath::Root,
-        } => cwd.ancestors().last().map(real).into_iter().collect(),
+        } => cwd.ancestors().last().map(real_path).into_iter().collect(),
         _ => {
             // The one question for which the policy says where such a rule holds, whatever it allows.
             let mut alone = rule.clone();
             alone.access = FileSystemAccessMode::Write;
             let alone = FileSystemSandboxPolicy::restricted(vec![alone]);
             let named = alone.configured_writable_roots_with_cwd(cwd).into_iter();
-            named.map(|path| real(path.as_path())).collect()
+            named.map(|path| real_path(path.as_path())).collect()
         }
     }
 }
 
 /// `path` with its links followed, as far as it is there.
-fn real(path: &Path) -> PathBuf {
+fn real_path(path: &Path) -> PathBuf {
     let mut above = path.ancestors();
     let found = above.find_map(|above| {
         let below = path.strip_prefix(above).ok()?;
@@ -403,8 +494,9 @@ fn real(path: &Path) -> PathBuf {
     found.components().collect()
 }
 
-/// Where each link stands that `path` leads through, with the links before it followed.
-fn links(path: &Path) -> Vec<PathBuf> {
+/// Where each link stands that `path` leads through, with the links before it followed, and where it ends.
+/// Nothing needs to be there.
+fn links(path: &Path) -> (Vec<PathBuf>, PathBuf) {
     // As many as the system follows.
     const MOST: usize = 40;
     let mut found = vec![];
@@ -423,7 +515,7 @@ fn links(path: &Path) -> Vec<PathBuf> {
             if let Ok(target) = std::fs::read_link(&at) {
                 found.push(at.clone());
                 if found.len() == MOST {
-                    return found;
+                    return (found, at);
                 }
                 at.pop();
                 ahead.push(parts.as_path().to_path_buf());
@@ -432,7 +524,7 @@ fn links(path: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    found
+    (found, at)
 }
 
 #[cfg(test)]

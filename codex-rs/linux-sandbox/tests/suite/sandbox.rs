@@ -2096,3 +2096,77 @@ test ! -r "/proc/$parent/exe""#,
         assert_eq!(output.status.code(), Some(expected), "{output:?}");
     }
 }
+
+/// Skel only: a command can have put another program at the saved path, so that one is never started, also
+/// where nothing leads to a descriptor. The file helper is this executable again.
+#[tokio::test]
+async fn a_swapped_helper_is_never_the_inner_one() {
+    use std::os::unix::process::CommandExt;
+
+    if should_skip_bwrap_tests().await {
+        eprintln!("skipping bwrap test: bwrap sandbox prerequisites are unavailable");
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let saved = temp.path().join("codex-linux-sandbox");
+    codex_utils_cargo_bin::write_executable(&saved, "#!/bin/sh\nexit 73\n").unwrap();
+    let hidden = AbsolutePathBuf::from_absolute_path("/proc").unwrap();
+    let mut without_proc = FileSystemSandboxPolicy::read_only();
+    without_proc.entries.push(FileSystemSandboxEntry::new(
+        hidden.into(),
+        FileSystemAccessMode::Deny,
+    ));
+    let some_reads = FileSystemSandboxPolicy::restricted(vec![FileSystemSandboxEntry::new(
+        FileSystemPath::Special {
+            value: FileSystemSpecialPath::Minimal,
+        },
+        FileSystemAccessMode::Read,
+    )]);
+    // It has a second /dev, over the first one.
+    let mut everything = without_proc.clone();
+    for name in codex_protocol::permissions::PROTECTED_METADATA_PATH_NAMES {
+        // Only root could make it at the top of the disk, to protect it.
+        let name = AbsolutePathBuf::from_absolute_path(format!("/{name}")).unwrap();
+        let rule = FileSystemSandboxEntry::new(name.into(), FileSystemAccessMode::Write);
+        everything.entries.push(rule);
+    }
+    everything.entries.push(FileSystemSandboxEntry::new(
+        FileSystemPath::Special {
+            value: FileSystemSpecialPath::Root,
+        },
+        FileSystemAccessMode::Write,
+    ));
+    let gone = "test ! -e /proc/self/exe && test ! -w /dev/codex-linux-sandbox";
+    for (proc_flag, policy, check) in [
+        (None, FileSystemSandboxPolicy::read_only(), "true"),
+        (
+            Some("--no-proc"),
+            FileSystemSandboxPolicy::read_only(),
+            "true",
+        ),
+        (Some("--no-proc"), without_proc, gone),
+        (Some("--no-proc"), some_reads, gone),
+        (Some("--no-proc"), everything, gone),
+    ] {
+        let profile =
+            PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted);
+        for command in [
+            &["/bin/sh", "-ec", check][..],
+            &["/proc/self/exe", "--help"],
+        ] {
+            let output = std::process::Command::new(codex_linux_sandbox_exe())
+                .arg0(&saved)
+                .arg("--pin-inner-helper-with-fallback")
+                .arg(&saved)
+                .arg("--steady-roots")
+                .args(proc_flag)
+                .args(["--sandbox-policy-cwd", "/", "--permission-profile"])
+                .arg(serde_json::to_string(&profile).unwrap())
+                .arg("--")
+                .args(command)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(0), "{command:?}: {output:?}");
+        }
+    }
+}

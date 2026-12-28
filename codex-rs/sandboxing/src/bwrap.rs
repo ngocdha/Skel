@@ -399,7 +399,7 @@ pub fn find_executable_in_search_paths(
     candidate
 }
 
-fn current_user_can_replace_child(parent: &Path, child: &Path) -> bool {
+pub(crate) fn current_user_can_replace_child(parent: &Path, child: &Path) -> bool {
     if !current_user_can_modify(parent) {
         return false;
     }
