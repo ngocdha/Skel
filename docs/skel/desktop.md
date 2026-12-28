@@ -15,8 +15,8 @@ The archive holds `skel`, `skel-desktop`, `skel-panel`, the desktop entry, the i
 The build needs Rust and a C compiler, and about 9 GB of memory. `~/.local/bin` has to be on the
 `PATH` of your desktop session for the entry to work. To remove it, delete `skel-desktop` and
 `skel-panel` from `~/.local/bin`, `skel-desktop` from `~/.local/share/applications` and
-`~/.local/share/icons/hicolor`, and `~/.config/skel-desktop.json` and
-`~/.local/state/skel-desktop-drafts.json`.
+`~/.local/share/icons/hicolor`, the folder `~/.local/share/doc/skel-desktop`, and
+`~/.config/skel-desktop.json` and `~/.local/state/skel-desktop-drafts.json`.
 
 It is tested on Wayland with a Vulkan driver. Rune also has X11 and drawing on the processor, which
 nobody has tried with it yet.
@@ -105,12 +105,15 @@ the folder. The button with its name switches a panel off and on, and the window
 all that a panel can ask for. `panel.js` returns a list of at most 40 lines:
 
 ```js
-const { context } = session;
-return [
-  { title: "Context" },
-  { row: ["Tokens", `${context.used} of ${context.limit}`] },
-  { bar: context.used / context.limit },
-];
+const { used, limit } = session.context;
+const lines = [{ title: "Context" }];
+// Of some models nobody knows the limit.
+if (limit) {
+  lines.push({ row: ["Tokens", `${used} of ${limit}`] }, { bar: used / limit });
+} else {
+  lines.push({ row: ["Tokens", `${used}`] });
+}
+return lines;
 ```
 
 | A line | What it is |

@@ -125,6 +125,28 @@ fn the_panel_that_comes_with_skel_shows_the_session() {
 }
 
 #[test]
+fn the_example_of_the_guide_runs_with_a_limit_and_without() {
+    let guide = include_str!("../../docs/skel/desktop.md");
+    let (_, example) = guide.split_once("```js\n").unwrap();
+    let (example, _) = example.split_once("```").unwrap();
+    let title = json!({ "title": "Context" });
+    for (limit, rest) in [
+        (
+            json!(1000),
+            vec![
+                json!({ "row": ["Tokens", "250 of 1000"] }),
+                json!({ "bar": 0.25 }),
+            ],
+        ),
+        (Value::Null, vec![json!({ "row": ["Tokens", "250"] })]),
+    ] {
+        let sees = json!({ "context": { "used": 250, "limit": limit } });
+        let shown = [vec![title.clone()], rest].concat();
+        assert_eq!(run(example, &sees).said, Some(Ok(Value::Array(shown))));
+    }
+}
+
+#[test]
 fn a_script_that_fails_says_why_and_where() {
     for (script, why) in [
         ("", "Code cannot be empty."),
