@@ -555,6 +555,71 @@ fn symlinked_writable_roots_nested_symlink_escape_paths_fail_closed() {
     assert!(message.contains(&real_linked_private_str), "{message}");
 }
 
+/// A command can put a link in the place of a writable root that lies in another one, such as a
+/// `TMPDIR` in the workspace. The next launch must not make writable what that link leads to.
+#[test]
+fn a_link_that_commands_can_replace_opens_nothing_else() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let root = temp_dir.path().canonicalize().expect("canonical temp dir");
+    let (work, inside, outside) = (root.join("work"), root.join("work/in"), root.join("out"));
+    for dir in [&inside, &outside.join("kept")] {
+        std::fs::create_dir_all(dir).expect("create dir");
+    }
+    let absolute = |path: &Path| AbsolutePathBuf::from_absolute_path(path).expect("absolute");
+    let rule = |path: &Path, access| FileSystemSandboxEntry::new(absolute(path).into(), access);
+    let special =
+        |value, access| FileSystemSandboxEntry::new(FileSystemPath::Special { value }, access);
+    use FileSystemAccessMode::Read;
+    use FileSystemAccessMode::Write;
+    let plan = |root: &Path, more: Vec<FileSystemSandboxEntry>| {
+        let mut rules = vec![
+            special(FileSystemSpecialPath::Root, Read),
+            rule(&work, Write),
+            rule(root, Write),
+        ];
+        rules.extend(more);
+        let policy = FileSystemSandboxPolicy::restricted(rules);
+        let options = BwrapOptions {
+            steady_roots: true,
+            ..Default::default()
+        };
+        create_filesystem_args(&policy, &work, options)
+    };
+    let named = work.join("named");
+    let through = root.join("through");
+    std::os::unix::fs::symlink(&work, &through).expect("link to the workspace");
+    for target in [outside.clone(), outside.join("kept")] {
+        let _ = std::fs::remove_file(&named);
+        std::os::unix::fs::symlink(&target, &named).expect("link");
+        // However it is named, and with a rule of its own for the place it leads to.
+        for (spelled, more) in [
+            (named.clone(), vec![]),
+            (through.join("named"), vec![]),
+            (named.clone(), vec![rule(&outside, Read)]),
+        ] {
+            let refused = plan(&spelled, more).expect_err("a link that commands can replace");
+            let refused = refused.to_string();
+            assert!(refused.contains("commands can write"), "{refused}");
+            assert!(refused.contains(&path_to_string(&target)), "{refused}");
+        }
+        // What the policy grants by its own name stays granted.
+        plan(&named, vec![rule(&target, Write)]).expect("granted by its own name");
+    }
+    // One that stays in the workspace opens nothing.
+    std::fs::remove_file(&named).expect("remove link");
+    std::os::unix::fs::symlink(&inside, &named).expect("link inside");
+    plan(&named, vec![]).expect("inside the workspace");
+    // Neither does a link that no command can replace, on the way to a folder in the workspace
+    // or to one elsewhere.
+    let rules = vec![rule(&inside, Read), rule(&inside.join("own"), Write)];
+    std::fs::create_dir(inside.join("own")).expect("create dir");
+    plan(&through.join("in/own"), rules).expect("reopened in the workspace");
+    let steady = root.join("steady");
+    std::os::unix::fs::symlink(&outside, &steady).expect("link outside");
+    let args = plan(&steady, vec![]).expect("a link outside");
+    assert!(has_bind(&args, "--bind-fd", &path_to_string(&outside)));
+}
+
 #[test]
 fn registry_protection_precedes_denied_parent_mask() {
     let registry_root = synthetic_mount_registry_root();

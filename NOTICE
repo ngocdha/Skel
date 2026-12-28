@@ -15,6 +15,9 @@ Copyright (c) 2026 pi-open-tui contributors
 The drawing of formulas and diagrams (codex-rs/skel-draw) is ported from [OpenCode](https://github.com/anomalyco/opencode), the crates latex and mermaid of opencode-native 0.1.0-preview.10, at revision 3e8f3b9d5a, licensed under the MIT license.
 Copyright (c) 2025 opencode
 
+The approval of extensions (codex-rs/skel/src/extensions) follows the trust steps of OpenCode's plugin runtime, packages/desktop/crates/opencode-plugin-runtime/src/machines.rs, at revision e13c53ef3e, licensed under the MIT license.
+Copyright (c) 2025 opencode
+
 Skel's Claude Code session (codex-rs/claude-code/src/session.rs and flow.rs) is adapted from the Claude adapter in [T3 Code](https://github.com/pingdotgg/t3code) at revision a04b1b1975, licensed under the MIT license. Skel is not affiliated with or endorsed by T3 Tools, Inc.
 Copyright (c) 2026 T3 Tools Inc.
 

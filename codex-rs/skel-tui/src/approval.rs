@@ -121,6 +121,27 @@ pub(crate) fn body(ask: &Ask, cwd: &Path, width: usize) -> Vec<Line> {
     rows
 }
 
+/// All of `ask` in rows without colour, for a person at a terminal without the interface. What comes
+/// first elsewhere comes last here, right above the question, where it is not scrolled away: the
+/// facts after the changes, and the first of each at the end.
+pub fn plainly(ask: &Ask) -> String {
+    // Some terminals say that they have no columns.
+    let size = crossterm::terminal::size().ok().filter(|size| size.0 > 0);
+    plainly_at(ask, size.map_or(80, |(width, _)| usize::from(width)))
+}
+
+fn plainly_at(ask: &Ask, width: usize) -> String {
+    let mut ask = ask.clone();
+    ask.facts.reverse();
+    if let Subject::Changes(changes) = &mut ask.subject {
+        changes.reverse();
+    }
+    let rows = body(&ask, Path::new(""), width).into_iter();
+    rows.chain([Line::default(), title(&ask.title)])
+        .map(|row| row.plain() + "\n")
+        .collect()
+}
+
 /// The subject of `ask`, and its facts with the blank row before them. The first two columns are
 /// Skel's: nothing that is asked for can write there, and so none of it can pass for a choice.
 fn parts(ask: &Ask, cwd: &Path, width: usize) -> (Vec<Line>, Vec<Line>) {
@@ -538,6 +559,44 @@ impl Approval {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_without_the_interface_ends_with_what_it_allows() {
+        let ask = Ask {
+            id: 1,
+            title: "Load the skill a?".into(),
+            subject: Subject::Facts,
+            facts: vec![
+                ("allows".into(), format!("run x{}pay", " ".repeat(40))),
+                ("folder".into(), "/h\u{1b}[2J".into()),
+            ],
+            lasting: None,
+        };
+        let text = plainly_at(&ask, 30);
+        let rows: Vec<&str> = text.lines().collect();
+        assert_eq!(rows[0], "  folder  /h\\u{1b}[2J");
+        assert_eq!(rows[1].trim_end(), "  allows  run x", "{text}");
+        // What wraps cannot begin where Skel's own rows do.
+        let pay = rows.iter().find(|row| row.contains("pay"));
+        assert!(
+            pay.is_some_and(|row| row.starts_with("        ↪ ")),
+            "{text}"
+        );
+        assert_eq!(rows.last(), Some(&"  Load the skill a?"));
+
+        let added = |path: &str| crate::Change {
+            path: path.into(),
+            moved_to: None,
+            edit: crate::Edit::Added("x\n".into()),
+        };
+        let subject = Subject::Changes(vec![added("/run.sh"), added("/notes.md")]);
+        let text = plainly_at(&Ask { subject, ..ask }, 30);
+        let at = |what: &str| text.find(what).expect(what);
+        assert!(
+            at("notes.md") < at("run.sh") && at("run.sh") < at("folder"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn no_part_of_a_command_is_faint() {

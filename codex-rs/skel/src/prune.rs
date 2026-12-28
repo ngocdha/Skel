@@ -125,7 +125,7 @@ impl Report {
     }
 }
 
-fn bytes(size: u64) -> String {
+pub(crate) fn bytes(size: u64) -> String {
     let mut left = size as f64;
     let mut units = ["B", "KB", "MB", "GB"].into_iter();
     let mut unit = units.next().unwrap_or_default();

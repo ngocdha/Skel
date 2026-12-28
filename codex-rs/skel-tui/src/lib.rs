@@ -52,6 +52,7 @@ mod wire;
 mod within;
 mod wrap;
 
+pub use approval::plainly;
 #[cfg(unix)]
 pub use relay::Left;
 #[cfg(unix)]

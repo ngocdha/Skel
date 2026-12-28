@@ -7,6 +7,8 @@ mod linux_pid_namespace;
 #[cfg(unix)]
 mod linux_policy;
 mod manager;
+#[cfg(target_os = "linux")]
+mod mounts;
 pub mod policy_transforms;
 mod private;
 mod sandbox_integrity;
@@ -50,10 +52,15 @@ pub use manager::SandboxablePreference;
 pub use manager::get_platform_sandbox;
 pub use manager::launch::WrappedSandboxCommand;
 pub use manager::with_managed_mitm_ca_readable_root;
+pub use private::LooseLink;
 pub use private::deny_private;
+pub use private::hold_read_only;
 pub use private::is_private;
 pub use private::keep_private;
+pub use private::keep_read_only;
 pub use private::private_paths;
+pub use private::read_only_folders;
+pub use private::settle_request;
 pub use sandbox_integrity::FileContentsChecker;
 pub use sandbox_integrity::IntegrityFinding;
 pub use sandbox_integrity::IntegrityFindingDetails;

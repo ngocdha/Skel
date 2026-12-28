@@ -235,6 +235,9 @@ impl SandboxBackend for Linux<'_> {
         if crate::unix_sockets::unix_sockets_allowed() {
             args.insert(0, "--allow-unix-sockets".to_owned());
         }
+        if !crate::private::read_only_folders().is_empty() {
+            args.insert(0, "--steady-roots".to_owned());
+        }
         if self
             .route
             .as_ref()

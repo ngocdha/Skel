@@ -22,6 +22,7 @@ use crate::tools::handlers::normalize_and_validate_additional_permissions;
 use crate::tools::handlers::parse_arguments;
 use crate::tools::handlers::parse_arguments_with_base_path;
 use crate::tools::handlers::resolve_sandbox_permissions;
+use crate::tools::handlers::settle_permission_request;
 use crate::tools::sandboxing::ApprovalAction;
 use crate::tools::sandboxing::ExecApprovalRequirement;
 use crate::tools::sandboxing::default_exec_approval_requirement;
@@ -320,7 +321,10 @@ impl<'a> ParsedExecCommand<'a> {
 
         let exec_permission_approvals_enabled =
             session.features().enabled(Feature::ExecPermissionApprovals);
-        let requested_additional_permissions = args.additional_permissions.take();
+        let mut requested_additional_permissions = args.additional_permissions.take();
+        if let Some(asked) = &mut requested_additional_permissions {
+            settle_permission_request(turn_environment, asked)?;
+        }
         let sandbox_context =
             turn_environment.sandbox_context(/*additional_permissions*/ None);
         let permission_context = file_system_sandbox_policy_context_for_cwd(&sandbox_context, &cwd);

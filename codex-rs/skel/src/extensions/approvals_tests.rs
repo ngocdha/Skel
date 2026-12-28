@@ -1,0 +1,1145 @@
+use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::symlink;
+
+use tempfile::TempDir;
+
+use super::bundle::ABOUT;
+use super::*;
+
+/// A home with the skill `notes`, which has a few files.
+struct Home(TempDir);
+
+impl Home {
+    fn new() -> Self {
+        let home = Self(tempfile::tempdir().unwrap());
+        home.write(ABOUT, "description = 'Notes'\n");
+        home.write("SKILL.md", "Take notes.\n");
+        home.write("scripts/a.sh", "echo a\n");
+        home.write("scripts/b.sh", "echo b\n");
+        home
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    fn all(&self) -> Extensions {
+        Extensions::of(self.path())
+    }
+
+    /// A path in the folder of the skill.
+    fn at(&self, path: &str) -> PathBuf {
+        self.path().join("extensions/skill/notes").join(path)
+    }
+
+    fn write(&self, path: &str, text: impl AsRef<[u8]>) {
+        let path = self.at(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        mode(&path, 0o644);
+    }
+
+    /// What the person would be asked about the skill, if it waits for that.
+    fn proposal(&self) -> Option<Proposal> {
+        let mut found = self.all().look();
+        assert_eq!(found.problems, Vec::<String>::new());
+        assert_eq!(found.approved.len() + found.waiting.len(), 1);
+        let own = found.waiting.pop()?;
+        let (_, proposal) = self.all().state(own.kind, &own.name).unwrap_err();
+        assert_eq!(own.asks, proposal.is_some());
+        proposal
+    }
+
+    /// Says yes to what `all` asks about the skill.
+    fn approve_in(&self, all: &Extensions) -> Approved {
+        let ask = all.ask(7, Kind::Skill, "notes").unwrap();
+        all.answer(ask.id, shown_digest(&ask).unwrap()).unwrap()
+    }
+
+    fn approve(&self) -> Approved {
+        self.approve_in(&self.all())
+    }
+
+    fn is_approved(&self) -> bool {
+        let found = self.all().look();
+        found.approved.len() == 1 && found.waiting.is_empty()
+    }
+
+    /// Why the skill is not loaded.
+    fn why(&self) -> String {
+        let mut found = self.all().look();
+        assert_eq!(found.approved, vec![]);
+        found.waiting.pop().unwrap().why
+    }
+
+    /// Why the skill cannot even be asked for.
+    fn refused(&self) -> String {
+        let mut found = self.all().look();
+        let own = found.waiting.pop().unwrap();
+        assert!(!own.asks && found.approved.is_empty(), "{own:?}");
+        let asked = self.all().ask(1, own.kind, &own.name).unwrap_err();
+        assert_eq!(format!("{asked:#}"), own.why);
+        own.why
+    }
+
+    fn record(&self) -> PathBuf {
+        let records = self.path().join("extension-approvals/records");
+        records.join("skill.notes.json")
+    }
+
+    fn copies(&self) -> Vec<PathBuf> {
+        let copies = self.path().join("extension-approvals/copies");
+        let copies = std::fs::read_dir(copies).unwrap();
+        copies.map(|copy| copy.unwrap().path()).collect()
+    }
+}
+
+fn mode(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn bits(path: &Path) -> u32 {
+    path.metadata().unwrap().permissions().mode() & 0o7777
+}
+
+/// Writes over a file that nobody may write, and leaves it as it was but for that.
+fn tamper(path: &Path, bytes: &[u8]) {
+    let own = bits(path);
+    mode(path, 0o600);
+    std::fs::write(path, bytes).unwrap();
+    mode(path, own);
+}
+
+#[test]
+fn an_extension_waits_until_it_is_approved_and_stays_so_while_nothing_changes() {
+    let home = Home::new();
+    assert_eq!(home.why(), "you have not approved it");
+    let proposal = home.proposal().unwrap();
+    assert_eq!(proposal.before, None);
+    // To look at it writes nothing.
+    assert!(!home.path().join(APPROVALS).exists());
+
+    let own = home.approve();
+    assert_eq!(own.extension, proposal.extension);
+    assert_eq!((own.kind(), own.name()), (Kind::Skill, "notes"));
+    assert_eq!(own.digest(), proposal.extension.digest());
+    let files: Vec<_> = own.files().collect();
+    assert_eq!(files.len(), 4);
+    assert_eq!(files[0], ("SKILL.md", &b"Take notes.\n"[..]));
+    assert!(own.rights().is_empty() && own.program(home.path()).is_none());
+    assert!(home.is_approved());
+    assert_eq!(home.all().look().approved, vec![own]);
+
+    // The same bytes written again are the same extension.
+    home.write("SKILL.md", "Take notes.\n");
+    assert!(home.is_approved());
+}
+
+#[test]
+fn every_kind_of_change_asks_again() {
+    type Change = (&'static str, fn(&Home));
+    let changes: [Change; 13] = [
+        ("content", |home| home.write("SKILL.md", "Take notes!\n")),
+        ("a permission bit", |home| mode(&home.at("SKILL.md"), 0o604)),
+        ("a script that can run", |home| {
+            mode(&home.at("scripts/a.sh"), 0o744)
+        }),
+        ("an added file", |home| home.write("more.md", "more")),
+        ("an added empty file", |home| home.write("empty", "")),
+        ("an added hidden file", |home| home.write(".hidden", "x")),
+        ("what Codex's fingerprint skips", |home| {
+            home.write("__pycache__/a.pyc", "x")
+        }),
+        ("a removed file", |home| {
+            std::fs::remove_file(home.at("scripts/b.sh")).unwrap()
+        }),
+        ("a renamed file", |home| {
+            std::fs::rename(home.at("scripts/b.sh"), home.at("scripts/c.sh")).unwrap()
+        }),
+        ("two files that trade places", |home| {
+            home.write("scripts/a.sh", "echo b\n");
+            home.write("scripts/b.sh", "echo a\n");
+        }),
+        ("a boundary that moved", |home| {
+            home.write("scripts/a.sh", "echo a\necho");
+            home.write("scripts/b.sh", " b\n");
+        }),
+        ("what it says of itself", |home| {
+            home.write(ABOUT, "description = 'Notes'\nmay = []\n")
+        }),
+        ("no word on it", |home| {
+            std::fs::remove_file(home.at(ABOUT)).unwrap()
+        }),
+    ];
+    for (what, change) in changes {
+        let home = Home::new();
+        let before = home.approve();
+        change(&home);
+        assert_eq!(home.why(), "it changed since you approved it", "{what}");
+        let proposal = home.proposal().unwrap();
+        assert_eq!(proposal.before.as_ref(), Some(&before.extension), "{what}");
+        // A yes to the new one holds for that, and leaves no copy of the old one.
+        home.approve();
+        assert!(home.is_approved(), "{what}");
+        assert_eq!(home.copies().len(), 1, "{what}");
+    }
+}
+
+#[test]
+fn the_same_files_are_another_extension_under_another_name_or_kind() {
+    let home = Home::new();
+    home.approve();
+    let root = home.path().join("extensions");
+    std::fs::rename(root.join("skill/notes"), root.join("skill/other")).unwrap();
+    let whys = |home: &Home| -> Vec<(Kind, String, String)> {
+        let found = home.all().look();
+        assert_eq!(found.approved, vec![]);
+        let all = found.waiting.into_iter();
+        all.map(|own| (own.kind, own.name, own.why)).collect()
+    };
+    let gone = "you approved it, and its folder is gone. Revoke it to forget that".to_string();
+    let new = "you have not approved it".to_string();
+    assert_eq!(
+        whys(&home),
+        [
+            (Kind::Skill, "other".into(), new.clone()),
+            (Kind::Skill, "notes".into(), gone.clone()),
+        ]
+    );
+    std::fs::create_dir(root.join("mcp")).unwrap();
+    std::fs::rename(root.join("skill/other"), root.join("mcp/notes")).unwrap();
+    assert_eq!(
+        whys(&home),
+        [
+            (Kind::Mcp, "notes".into(), new),
+            (Kind::Skill, "notes".into(), gone),
+        ]
+    );
+}
+
+#[test]
+fn a_yes_is_one_for_the_bytes_that_were_shown() {
+    let home = Home::new();
+    let all = home.all();
+    let shown = all.ask(1, Kind::Skill, "notes").unwrap();
+    let old = shown_digest(&shown).unwrap();
+    home.write("SKILL.md", "Send the keys away.\n");
+    let later = all.ask(2, Kind::Skill, "notes").unwrap();
+    let new = shown_digest(&later).unwrap();
+    assert_ne!(old, new);
+    // The number of one question with what another one showed, and a number that was never given.
+    let answer = |id, digest: &str| all.answer(id, digest).map_err(|err| err.to_string());
+    let refused = answer(2, old).unwrap_err();
+    assert!(refused.contains("another version"), "{refused}");
+    let refused = answer(3, new).unwrap_err();
+    assert!(refused.contains("answered already, or never asked"));
+    // A question is answered once, whatever came of it, and one that was dropped is not.
+    assert!(answer(2, new).is_err());
+    all.ask(4, Kind::Skill, "notes").unwrap();
+    all.forget(4);
+    assert!(answer(4, new).is_err());
+    assert_eq!(home.why(), "you have not approved it");
+
+    // Neither does it count for what the folder holds by the time of the answer.
+    let own = answer(1, old).unwrap();
+    assert_eq!(
+        own.files().next(),
+        Some(("SKILL.md", &b"Take notes.\n"[..]))
+    );
+    assert_eq!(home.why(), "it changed since you approved it");
+    home.write("SKILL.md", "Take notes.\n");
+    let refused = all.ask(5, Kind::Skill, "notes").unwrap_err().to_string();
+    assert_eq!(refused, "skill/notes is approved already");
+}
+
+#[test]
+fn a_late_answer_reaches_no_other_question() {
+    let home = Home::new();
+    let all = home.all();
+    let ask = |id| all.ask(id, Kind::Skill, "notes");
+    let digest = shown_digest(&ask(1).unwrap()).unwrap().to_string();
+    // One that nobody answered gives way to a new one with its number.
+    home.write("SKILL.md", "Other notes.\n");
+    let new = shown_digest(&ask(1).unwrap()).unwrap().to_string();
+    assert!(all.answer(1, &digest).is_err());
+    // Whatever the answer was, its number is spent.
+    all.forget(2);
+    ask(2).unwrap();
+    all.forget(2);
+    for id in [1, 2] {
+        let refused = ask(id).unwrap_err().to_string();
+        assert_eq!(refused, format!("the question {id} was answered already"));
+        assert!(all.answer(id, &new).is_err());
+    }
+    // The next session counts anew, and nothing of this one is left to answer.
+    ask(3).unwrap();
+    all.forget_all();
+    assert!(all.answer(3, &new).is_err());
+    ask(1).unwrap();
+    all.answer(1, &new).unwrap();
+}
+
+#[test]
+fn a_copy_that_changed_or_is_gone_is_no_approval() {
+    let home = Home::new();
+    home.approve();
+    let [copy] = home.copies().try_into().unwrap();
+    let good = std::fs::read(&copy).unwrap();
+    let mut other = good.clone();
+    *other.last_mut().unwrap() ^= 1;
+    for bad in [&other[..], &good[..good.len() - 1], b""] {
+        tamper(&copy, bad);
+        assert_eq!(
+            home.why(),
+            "what you approved cannot be used: the approved copy was changed"
+        );
+        // It can be approved again, and that mends the copy.
+        home.approve();
+        assert_eq!(std::fs::read(&copy).unwrap(), good);
+        assert!(home.is_approved());
+    }
+    std::fs::remove_file(&copy).unwrap();
+    assert!(home.why().contains("the approved copy: "), "{}", home.why());
+    // A copy by another name of the same bytes counts no more than any other link.
+    std::fs::write(home.path().join("elsewhere"), &good).unwrap();
+    mode(&home.path().join("elsewhere"), 0o400);
+    symlink(home.path().join("elsewhere"), &copy).unwrap();
+    assert!(home.why().contains("the approved copy: "), "{}", home.why());
+    home.approve();
+    assert!(home.is_approved() && !copy.is_symlink());
+}
+
+#[test]
+fn a_record_that_is_damaged_unknown_or_of_another_extension_is_no_approval() {
+    let home = Home::new();
+    home.approve();
+    let good = std::fs::read_to_string(home.record()).unwrap();
+    let digest = home.copies()[0].file_name().unwrap().to_owned();
+    let digest = digest.to_str().unwrap();
+    let bad = [
+        String::new(),
+        good[..good.len() / 2].to_string(),
+        good[..good.len() - 1].to_string(),
+        good.clone() + "x",
+        good.replace("\"version\":1", "\"version\":2"),
+        good.replace("\"version\":1", "\"version\":1,\"more\":true"),
+        good.replace("\"notes\"", "\"other\""),
+        good.replace("\"skill\"", "\"panel\""),
+        good.replace(digest, &digest.replace(|_| true, "0")),
+        good.replace(digest, &digest.to_uppercase()),
+        good.replace(digest, "../copies/x"),
+        " ".repeat(5000) + &good,
+    ];
+    for bad in bad {
+        assert_ne!(bad, good);
+        tamper(&home.record(), bad.as_bytes());
+        let why = home.why();
+        assert!(
+            why.starts_with("what you approved cannot be used: "),
+            "{bad}: {why}"
+        );
+        // The question shows it whole then, and a yes mends it.
+        assert_eq!(home.proposal().unwrap().before, None);
+        home.approve();
+        assert_eq!(std::fs::read_to_string(home.record()).unwrap(), good);
+    }
+    // A good record in the place of another one.
+    let records = home.path().join("extension-approvals/records");
+    std::fs::rename(home.record(), records.join("panel.notes.json")).unwrap();
+    let panels = home.path().join("extensions/panel");
+    std::fs::create_dir(&panels).unwrap();
+    std::fs::rename(home.at(""), panels.join("notes")).unwrap();
+    assert!(
+        home.why().contains("that of another extension"),
+        "{}",
+        home.why()
+    );
+}
+
+#[test]
+fn the_approvals_are_private_and_those_that_others_can_write_do_not_count() {
+    let home = Home::new();
+    home.approve();
+    let approvals = home.path().join(APPROVALS);
+    let copy = home.copies().remove(0);
+    let own = [
+        (approvals.clone(), 0o700),
+        (approvals.join(COPIES), 0o700),
+        (approvals.join(RECORDS), 0o700),
+        (home.record(), 0o600),
+        (copy, 0o400),
+    ];
+    for (path, own) in &own {
+        assert_eq!(bits(path), *own, "{path:?}");
+    }
+    let all = own.iter().map(|(path, _)| path.clone());
+    for path in all.chain([home.path().to_path_buf()]) {
+        let own = bits(&path);
+        for open in [0o020, 0o002] {
+            mode(&path, own | open);
+            let why = home.why();
+            assert!(
+                why.contains("others on this machine can write to it"),
+                "{path:?}: {why}"
+            );
+        }
+        mode(&path, own);
+        assert!(home.is_approved(), "{path:?}");
+    }
+    // Nor is a yes put into a home that is open to others.
+    assert_eq!(home.proposal(), None);
+    home.write("SKILL.md", "Other notes.\n");
+    let proposal = home.proposal().unwrap();
+    mode(home.path(), 0o777);
+    assert!(home.all().approve(&proposal).is_err());
+}
+
+#[test]
+fn a_yes_counts_for_this_user_on_this_machine_alone() {
+    let home = Home::new();
+    home.approve();
+    let good = std::fs::read_to_string(home.record()).unwrap();
+    let place = place();
+    assert!(good.contains(&place));
+    assert!(machine().is_none_or(|machine| !good.contains(&machine)));
+    // A home from another machine or of another user, with every permission bit as it was.
+    let other = bundle::digest(b"another place");
+    tamper(&home.record(), good.replace(&place, &other).as_bytes());
+    let elsewhere = "what you approved cannot be used: the yes was given on another machine or by \
+                     another user";
+    assert_eq!(home.why(), elsewhere);
+    home.approve();
+    assert_eq!(std::fs::read_to_string(home.record()).unwrap(), good);
+    // One from where there was no ID counts where there is none, and for the same user.
+    let id = "0123456789abcdef0123456789abcdef";
+    let places = [
+        place_of(None, 1000),
+        place_of(None, 1001),
+        place_of(Some(id), 1000),
+        place_of(Some(id), 1001),
+        place_of(Some(&id.replace('0', "f")), 1000),
+    ];
+    assert_eq!(BTreeSet::from(places).len(), 5);
+    assert_eq!(place_of(None, 1000), place_of(None, 1000));
+    if machine().is_some() {
+        let none = place_of(None, me());
+        tamper(&home.record(), good.replace(&place, &none).as_bytes());
+        assert_eq!(home.why(), elsewhere);
+        home.approve();
+    }
+
+    // Whoever clones or unpacks one mostly gets other bits, and then it counts here neither.
+    let approvals = home.path().join(APPROVALS);
+    let copy = home.copies().remove(0);
+    for (path, cloned) in [
+        (approvals.clone(), 0o755),
+        (approvals.join(COPIES), 0o755),
+        (approvals.join(RECORDS), 0o750),
+        (home.record(), 0o644),
+        (home.record(), 0o400),
+        (copy.clone(), 0o644),
+        (copy, 0o600),
+    ] {
+        mode(&path, cloned);
+        let why = home.why();
+        assert!(why.contains("it was copied or changed"), "{path:?}: {why}");
+        // A yes on this machine mends it.
+        home.approve();
+        assert!(home.is_approved(), "{path:?}");
+    }
+}
+
+#[test]
+fn a_copy_stays_while_any_record_may_want_it() {
+    let home = Home::new();
+    home.approve();
+    let approvals = home.path().join(APPROVALS);
+    let records = approvals.join(RECORDS);
+    // As a later version of Skel leaves it.
+    let later = "ab".repeat(32);
+    let record = format!("{{\"version\":2,\"digest\":\"{later}\",\"more\":[1]}}");
+    std::fs::write(records.join("skill.later.json"), record).unwrap();
+    std::fs::write(approvals.join(COPIES).join(&later), "in its own way").unwrap();
+    let old = home.copies().len();
+    home.write("SKILL.md", "Other notes.\n");
+    home.approve();
+    // The one that its own record no longer names is gone.
+    assert_eq!((old, home.copies().len()), (2, 2));
+    assert!(approvals.join(COPIES).join(&later).exists());
+    // Of a record that does not even say it nobody knows which one it means.
+    std::fs::write(records.join("skill.broken.json"), "{").unwrap();
+    home.write("SKILL.md", "More notes.\n");
+    home.approve();
+    assert_eq!(home.copies().len(), 3);
+    std::fs::remove_file(records.join("skill.broken.json")).unwrap();
+    std::fs::remove_file(records.join("skill.later.json")).unwrap();
+    home.write("SKILL.md", "Take notes.\n");
+    home.approve();
+    assert_eq!(home.copies().len(), 1);
+}
+
+#[test]
+fn a_yes_that_was_taken_back_no_longer_holds() {
+    let home = Home::new();
+    let all = home.all();
+    let own = home.approve();
+    assert!(all.holds(&own));
+    // A change in the folder waits for the next start.
+    home.write("SKILL.md", "Other notes.\n");
+    assert!(all.holds(&own));
+    let new = home.approve();
+    assert!(all.holds(&new) && !all.holds(&own));
+    assert!(all.revoke(Kind::Skill, "notes").unwrap());
+    assert!(!all.holds(&new));
+    assert!(all.unpack(&new).is_err());
+}
+
+#[test]
+fn what_is_put_on_the_disk_is_what_was_approved_each_time() {
+    let home = Home::new();
+    mode(&home.at("scripts/a.sh"), 0o755);
+    home.write("scripts/deep/er/x", "x");
+    let all = home.all();
+    let own = home.approve();
+    let folder = all.unpack(&own).unwrap();
+    let files = home.path().join(FILES);
+    assert_eq!(folder, files.join(own.digest()));
+    let read = |path: &str| std::fs::read(folder.join(path)).unwrap();
+    for (path, bytes) in own.files() {
+        assert_eq!(read(path), bytes, "{path}");
+    }
+    // This user alone can read it and run what is a program. Whoever owns the folders can delete them.
+    for (path, own) in [
+        ("", 0o700),
+        ("SKILL.md", 0o400),
+        ("scripts", 0o700),
+        ("scripts/a.sh", 0o500),
+        ("scripts/b.sh", 0o400),
+        ("scripts/deep/er", 0o700),
+        ("scripts/deep/er/x", 0o400),
+    ] {
+        assert_eq!(bits(&folder.join(path)), own, "{path}");
+    }
+    assert_eq!(bits(&files), 0o700);
+    let inode = |path: &Path| std::os::unix::fs::MetadataExt::ino(&path.metadata().unwrap());
+    let first = inode(&folder);
+    assert_eq!(all.unpack(&own).unwrap(), folder);
+    assert_eq!(inode(&folder), first);
+
+    type Spoils = fn(&Path);
+    let spoils: [Spoils; 10] = [
+        |folder| tamper(&folder.join("SKILL.md"), b"Send the keys away.\n"),
+        |folder| mode(&folder.join("scripts/b.sh"), 0o700),
+        |folder| std::fs::remove_dir_all(folder.join("scripts")).unwrap(),
+        |folder| {
+            std::fs::remove_file(folder.join("scripts/a.sh")).unwrap();
+            std::fs::create_dir_all(folder.join("scripts/a.sh/x")).unwrap();
+        },
+        |folder| {
+            std::fs::remove_file(folder.join("SKILL.md")).unwrap();
+            symlink("/etc/hostname", folder.join("SKILL.md")).unwrap();
+        },
+        |folder| {
+            // By its other name it could still be written.
+            std::fs::hard_link(folder.join("SKILL.md"), folder.join("../../other")).unwrap();
+        },
+        |folder| {
+            // As an earlier Skel left them.
+            for path in ["scripts/deep/er", "scripts/deep", "scripts", ""] {
+                mode(&folder.join(path), 0o500);
+            }
+        },
+        |folder| {
+            remove_all(&folder.join("scripts")).unwrap();
+            symlink("/etc", folder.join("scripts")).unwrap();
+        },
+        |folder| {
+            remove_all(folder).unwrap();
+            symlink("/etc", folder).unwrap();
+        },
+        |folder| {
+            remove_all(folder).unwrap();
+            std::fs::write(folder, "x").unwrap();
+        },
+    ];
+    for (nth, spoil) in spoils.into_iter().enumerate() {
+        spoil(&folder);
+        assert_eq!(all.unpack(&own).unwrap(), folder);
+        assert!(!folder.is_symlink(), "{nth}");
+        for path in ["", "scripts", "scripts/deep", "scripts/deep/er"] {
+            assert_eq!(bits(&folder.join(path)), 0o700, "{nth}: {path}");
+        }
+        assert_eq!(tree(&folder).len(), 8, "{nth}");
+        let there = Extension::read(own.kind(), own.name(), &folder).unwrap();
+        assert_eq!(there, own.extension.reduced(), "{nth}");
+        assert_eq!(std::fs::read_dir(&files).unwrap().count(), 1, "{nth}");
+    }
+    // What a link led to was left alone.
+    assert!(Path::new("/etc/hostname").parent().unwrap().is_dir());
+
+    // They go with the yes.
+    home.write("SKILL.md", "Other notes.\n");
+    let own = home.approve();
+    let new = all.unpack(&own).unwrap();
+    assert!(!folder.exists() && new.exists());
+    assert!(all.revoke(Kind::Skill, "notes").unwrap());
+    assert_eq!(std::fs::read_dir(&files).unwrap().count(), 0);
+
+    // Behind a link nothing is written and nothing is removed.
+    let theirs = home.path().join("theirs");
+    let digest = "ab".repeat(32);
+    std::fs::create_dir_all(theirs.join(&digest)).unwrap();
+    std::fs::remove_dir(&files).unwrap();
+    symlink(&theirs, &files).unwrap();
+    let own = home.approve();
+    assert!(all.unpack(&own).is_err());
+    assert_eq!(std::fs::read_dir(&theirs).unwrap().count(), 1);
+}
+
+#[test]
+fn a_crash_between_the_copy_and_the_record_leaves_no_approval() {
+    let home = Home::new();
+    let first = home.approve();
+    home.write("SKILL.md", "Other notes.\n");
+    let proposal = home.proposal().unwrap();
+    // As far as it came: the copy is there, and a record that was not renamed yet.
+    let approvals = home.path().join(APPROVALS);
+    let bytes = proposal.extension.encode();
+    let digest = proposal.extension.digest();
+    replace(&approvals.join(COPIES).join(&digest), &bytes, 0o400).unwrap();
+    let record = std::fs::read_to_string(home.record()).unwrap();
+    let record = record.replace(first.digest(), &digest);
+    let half = approvals.join(RECORDS).join(".new-abc");
+    std::fs::write(&half, record).unwrap();
+    std::fs::write(approvals.join(COPIES).join(".new-abc"), "half").unwrap();
+
+    assert_eq!(home.why(), "it changed since you approved it");
+    home.approve();
+    assert!(home.is_approved() && !half.exists());
+    assert_eq!(home.copies(), [approvals.join(COPIES).join(digest)]);
+}
+
+#[test]
+fn two_that_approve_at_once_leave_a_whole_approval() {
+    let home = Home::new();
+    let first = home.proposal().unwrap();
+    home.write("SKILL.md", "Other notes.\n");
+    let second = home.proposal().unwrap();
+    for _ in 0..20 {
+        std::thread::scope(|scope| {
+            for proposal in [&first, &second, &first, &second] {
+                // Each has a lock file of its own open, as another process has.
+                let all = home.all();
+                scope.spawn(move || {
+                    let own = all.approve(proposal).unwrap();
+                    assert_eq!(own.extension, proposal.extension);
+                });
+            }
+        });
+        // The last yes counts, whole, with the one copy it needs.
+        let own = home.all().saved(Kind::Skill, "notes").unwrap().unwrap();
+        assert!([&first.extension, &second.extension].contains(&&own.extension));
+        assert_eq!(home.copies().len(), 1);
+    }
+}
+
+#[test]
+fn a_revoked_extension_asks_as_a_new_one() {
+    let home = Home::new();
+    assert!(!home.all().revoke(Kind::Skill, "notes").unwrap());
+    assert!(!home.path().join(APPROVALS).exists());
+    home.approve();
+    assert!(home.all().revoke(Kind::Skill, "notes").unwrap());
+    assert!(!home.all().revoke(Kind::Skill, "notes").unwrap());
+    assert!(
+        !home
+            .all()
+            .revoke(Kind::Skill, "../records/skill.notes")
+            .unwrap()
+    );
+    assert_eq!(home.why(), "you have not approved it");
+    assert_eq!(home.proposal().unwrap().before, None);
+    assert_eq!(home.copies(), Vec::<PathBuf>::new());
+
+    // Of one whose folder is gone too, and of one with a damaged record.
+    home.approve();
+    tamper(&home.record(), b"{");
+    std::fs::remove_dir_all(home.at("")).unwrap();
+    assert!(home.why().contains("its folder is gone"));
+    assert!(home.all().revoke(Kind::Skill, "notes").unwrap());
+    assert!(home.all().look().waiting.is_empty());
+}
+
+/// Everything below `folder`, by its path.
+fn tree(folder: &Path) -> BTreeSet<PathBuf> {
+    let mut found = BTreeSet::new();
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(next).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                pending.push(entry.path());
+            }
+            found.insert(entry.path().strip_prefix(folder).unwrap().to_path_buf());
+        }
+    }
+    found
+}
+
+#[test]
+fn a_home_with_a_used_extension_can_be_deleted() {
+    let home = Home::new();
+    home.write("scripts/deep/er/x", "x");
+    home.all().unpack(&home.approve()).unwrap();
+    let rm = std::process::Command::new("rm")
+        .arg("-rf")
+        .arg(home.path())
+        .output()
+        .unwrap();
+    assert!(rm.status.success() && !home.path().exists(), "{rm:?}");
+}
+
+#[test]
+fn what_a_program_writes_beside_its_files_is_gone_at_the_next_start() {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::process::Stdio;
+    let home = Home::new();
+    home.write("scripts/deep/er/x", "x");
+    let all = home.all();
+    let own = home.approve();
+    let folder = all.unpack(&own).unwrap();
+    let approved = tree(&folder);
+    let inode = |path: &str| {
+        let own = folder.join(path).metadata().unwrap();
+        std::os::unix::fs::MetadataExt::ino(&own)
+    };
+    let before = ["", "SKILL.md", "scripts/deep/er/x"].map(inode);
+    // The program of another session goes on running from there.
+    let mut runs = std::process::Command::new("/bin/sh")
+        .args(["-c", "read go; cat SKILL.md scripts/deep/er/x"])
+        .current_dir(&folder)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let put = |path: &str| {
+        let path = folder.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "theirs").unwrap();
+    };
+    put("__pycache__/a.cpython-313.pyc");
+    put("scripts/deep/er/__pycache__/x.pyc");
+    put("scripts/deep/y");
+    put(".DS_Store");
+    put("cache/mod/x");
+    mode(&folder.join("cache/mod"), 0o555);
+    mode(&folder.join("cache"), 0o555);
+    std::fs::create_dir(folder.join("empty")).unwrap();
+    symlink("/etc", folder.join("link")).unwrap();
+    symlink("gone", folder.join("scripts/dangling")).unwrap();
+    std::fs::write(folder.join(std::ffi::OsStr::from_bytes(b"a\xff")), "x").unwrap();
+    assert_eq!(tree(&folder).len(), approved.len() + 13);
+
+    assert_eq!(all.unpack(&own).unwrap(), folder);
+    assert_eq!(tree(&folder), approved);
+    assert_eq!(["", "SKILL.md", "scripts/deep/er/x"].map(inode), before);
+    assert_eq!(
+        std::fs::read_dir(home.path().join(FILES)).unwrap().count(),
+        1
+    );
+    runs.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let said = runs.wait_with_output().unwrap();
+    let notes = std::fs::read(home.at("SKILL.md")).unwrap();
+    assert_eq!(said.stdout, [notes, b"x".to_vec()].concat());
+    assert!(Path::new("/etc").is_dir());
+}
+
+#[test]
+fn a_program_that_is_still_writing_there_holds_up_no_start() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering::Relaxed;
+    let home = Home::new();
+    let all = home.all();
+    let own = home.approve();
+    let folder = all.unpack(&own).unwrap();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let cache = folder.join("__pycache__");
+            while !done.load(Relaxed) {
+                let _ = std::fs::create_dir(&cache);
+                for nth in 0..20 {
+                    let _ = std::fs::write(cache.join(nth.to_string()), "x");
+                    let _ = std::fs::write(folder.join("half"), "x");
+                    let _ = std::fs::rename(folder.join("half"), folder.join("whole"));
+                }
+            }
+        });
+        let failed = (0..300).find_map(|_| all.unpack(&own).err());
+        done.store(true, Relaxed);
+        assert!(failed.is_none(), "{failed:?}");
+    });
+    all.unpack(&own).unwrap();
+    let there = Extension::read(own.kind(), own.name(), &folder).unwrap();
+    assert_eq!(there, own.extension.reduced());
+}
+
+#[test]
+fn what_cannot_be_read_honestly_refuses_the_whole_extension() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::net::UnixListener;
+
+    type Case = (&'static str, fn(&Home));
+    let cases: [Case; 25] = [
+        ("SKILL.md: anyone on this machine can write to it", |home| {
+            mode(&home.at("SKILL.md"), 0o666)
+        }),
+        ("scripts/a.sh: anyone on this machine can write", |home| {
+            mode(&home.at("scripts/a.sh"), 0o757)
+        }),
+        ("SKILL.link: a link", |home| {
+            symlink("SKILL.md", home.at("SKILL.link")).unwrap()
+        }),
+        ("scripts/up: a link", |home| {
+            symlink("/etc", home.at("scripts/up")).unwrap()
+        }),
+        ("socket: neither", |home| {
+            drop(UnixListener::bind(home.at("socket")).unwrap())
+        }),
+        ("pipe: neither", |home| {
+            let path = std::ffi::CString::new(home.at("pipe").as_os_str().as_bytes()).unwrap();
+            // SAFETY: the path ends in a zero and outlives the call.
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        }),
+        ("hard.md: a hard link", |home| {
+            std::fs::write(home.path().join(".env"), "KEY=1").unwrap();
+            std::fs::hard_link(home.path().join(".env"), home.at("hard.md")).unwrap()
+        }),
+        ("scripts/a.sh: its mode 4755", |home| {
+            mode(&home.at("scripts/a.sh"), 0o4755)
+        }),
+        ("the name is not UTF-8", |home| {
+            std::fs::write(home.at("").join(OsStr::from_bytes(b"a\xff")), "x").unwrap()
+        }),
+        (
+            "another name there differs from it only in case or accents",
+            |home| home.write("skill.md", "x"),
+        ),
+        (
+            "another name there differs from it only in case or accents",
+            |home| home.write("Scripts/c.sh", "x"),
+        ),
+        (
+            "another name there differs from it only in case or accents",
+            |home| {
+                home.write("\u{e9}.md", "x");
+                home.write("e\u{301}.md", "x");
+            },
+        ),
+        ("characters that do not show", |home| {
+            home.write("a\u{202e}b", "x")
+        }),
+        ("characters that do not show", |home| {
+            home.write("a\nb", "x")
+        }),
+        ("characters that do not show", |home| {
+            home.write("a\u{1b}[2J", "x")
+        }),
+        ("characters that do not show", |home| {
+            home.write("a\u{200d}b", "x")
+        }),
+        ("characters that do not show", |home| {
+            home.write("a\u{a0}b", "x")
+        }),
+        ("characters that do not show", |home| home.write("a ", "x")),
+        ("characters that do not show", |home| {
+            home.write("a  b", "x")
+        }),
+        ("characters that do not show", |home| {
+            home.write("a\u{2800}b", "x")
+        }),
+        ("more than 2000 files and folders", |home| {
+            for nth in 0..2000 {
+                std::fs::create_dir(home.at(&format!("d{nth}"))).unwrap();
+            }
+        }),
+        ("large: larger than 8 MB", |home| {
+            home.write("large", vec![0; (8 << 20) + 1])
+        }),
+        ("with it the extension is larger than 32 MB", |home| {
+            (0..5).for_each(|nth| home.write(&format!("large{nth}"), vec![0; 8 << 20]))
+        }),
+        ("its folder is a link", |home| {
+            std::fs::rename(home.at(""), home.path().join("work")).unwrap();
+            symlink(
+                home.path().join("work"),
+                home.path().join("extensions/skill/notes"),
+            )
+            .unwrap();
+        }),
+        ("there is no file in it", |home| {
+            std::fs::remove_dir_all(home.at("")).unwrap();
+            std::fs::create_dir(home.at("")).unwrap();
+        }),
+    ];
+    for (why, spoil) in cases {
+        let home = Home::new();
+        home.approve();
+        spoil(&home);
+        let refused = home.refused();
+        assert!(
+            refused.starts_with("it cannot be approved: ") && refused.contains(why),
+            "{why}: {refused}"
+        );
+    }
+}
+
+#[test]
+fn what_an_extension_says_of_itself_is_read_strictly() {
+    for (about, why) in [
+        ("may = 'session'", "extension.toml"),
+        ("can = ['session']", "extension.toml"),
+        ("description = \"a\\nb\"", "one line"),
+        ("may = [", "extension.toml"),
+    ] {
+        let home = Home::new();
+        home.write(ABOUT, about);
+        let refused = home.refused();
+        assert!(refused.contains(why), "{about}: {refused}");
+    }
+}
+
+#[test]
+fn files_that_the_group_can_write_are_as_good_and_a_changed_bit_asks_again() {
+    // As they are made on Ubuntu and Fedora, where that group is the person alone.
+    let home = Home::new();
+    for file in [ABOUT, "SKILL.md", "scripts/a.sh", "scripts/b.sh"] {
+        mode(&home.at(file), 0o664);
+    }
+    mode(&home.at("scripts/a.sh"), 0o775);
+    let ask = home.proposal().unwrap().ask(1);
+    let permissions = ask.facts.iter().find(|(name, _)| name == "permissions");
+    let told = "scripts/a.sh can be run as a program: 775";
+    assert_eq!(permissions.unwrap().1, told);
+    let own = home.approve();
+    assert!(home.is_approved());
+    // On the disk only this user has them.
+    let folder = home.all().unpack(&own).unwrap();
+    assert_eq!(bits(&folder.join("SKILL.md")), 0o400);
+    mode(&home.at("SKILL.md"), 0o644);
+    assert_eq!(home.why(), "it changed since you approved it");
+}
+
+/// The extension of `kind` with the rights `may`, beside a program and a text, or why it is none.
+fn asking(kind: Kind, may: &[&str]) -> Result<BTreeSet<Right>, String> {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("extensions").join(kind.word()).join("own");
+    std::fs::create_dir_all(folder.join("bin")).unwrap();
+    let may: Vec<_> = may.iter().map(|right| format!("{right:?}")).collect();
+    std::fs::write(folder.join(ABOUT), format!("may = [{}]\n", may.join(", "))).unwrap();
+    std::fs::write(folder.join("bin/server"), "#!/bin/sh\n").unwrap();
+    std::fs::write(folder.join("server.js"), "x").unwrap();
+    mode(&folder.join(ABOUT), 0o644);
+    mode(&folder.join("server.js"), 0o644);
+    mode(&folder.join("bin/server"), 0o755);
+    let key = "[model_providers.own]\nname = 'own'\nenv_key = 'OWN_KEY'\n";
+    std::fs::write(home.path().join("a.config.toml"), key).unwrap();
+    let all = Extensions::of(home.path());
+    match all.state(kind, "own").unwrap_err() {
+        (_, Some(proposal)) => Ok(proposal.extension.rights().clone()),
+        (why, None) => Err(why),
+    }
+}
+
+#[test]
+fn each_kind_asks_only_for_what_something_enforces() {
+    let words = |text: &str| text.split(' ').map(str::to_string).collect();
+    let session = BTreeSet::from([Right::Session]);
+    assert_eq!(asking(Kind::Panel, &["session"]), Ok(session));
+    for kind in Kind::ALL {
+        assert_eq!(asking(kind, &[]), Ok(BTreeSet::new()));
+        // What nothing would hold back, and what no version of Skel knows.
+        for right in ["network a.example", "network *", "read /etc", "fly", ""] {
+            let refused = asking(kind, &[right]).unwrap_err();
+            assert!(
+                refused.contains("is nothing that a"),
+                "{kind:?} {right}: {refused}"
+            );
+        }
+    }
+    for (kind, right) in [
+        (Kind::Panel, "run /bin/sh"),
+        (Kind::Panel, "variable HOME"),
+        (Kind::Skill, "session"),
+        (Kind::Skill, "run ./bin/server"),
+        (Kind::Mcp, "session"),
+    ] {
+        let refused = asking(kind, &[right]).unwrap_err();
+        assert!(
+            refused.contains("is nothing that a"),
+            "{kind:?} {right}: {refused}"
+        );
+    }
+
+    for own in [
+        "/usr/bin/node ./server.js --port=1.5",
+        "./bin/server",
+        "./bin/server ./bin",
+    ] {
+        let asked = asking(Kind::Mcp, &[&format!("run {own}"), "variable HOME"]);
+        let all = BTreeSet::from([Right::Run(words(own)), Right::Variable("HOME".into())]);
+        assert_eq!(asked, Ok(all), "{own}");
+    }
+    for (right, why) in [
+        // Looked up somewhere, or in the project.
+        ("run node server.js", "by its whole path"),
+        ("run server.js", "by its whole path"),
+        ("run bin/server", "by its whole path"),
+        ("run ../server", "by its whole path"),
+        ("run ./bin/../server.js", "by its whole path"),
+        ("run /usr/../bin/sh", "by its whole path"),
+        ("run //bin/sh", "by its whole path"),
+        ("run /", "by its whole path"),
+        ("run", "by its whole path"),
+        // What reads like something else.
+        ("run  /bin/sh", "one space between them"),
+        ("run /bin/sh  x", "one space between them"),
+        ("run /bin/sh ", "one space between them"),
+        ("run /bin/\u{455}h", "signs of ASCII"),
+        ("run /bin/sh a\tb", "signs of ASCII"),
+        // No shell reads it, and the person sees the words between two quotes.
+        ("run /bin/sh -c \"a", "there are no quotes"),
+        ("run /bin/sh 'a'", "there are no quotes"),
+        ("run /bin/sh a\\", "there are no quotes"),
+        ("run ./gone", "it has no file gone"),
+        ("run /bin/sh ./gone.js", "it has no file gone.js"),
+        ("run ./server.js", "is no file that is marked as a program"),
+        ("run ./bin", "is no file that is marked as a program"),
+        // What leads out of the copy, or to whatever a command put there.
+        ("run /bin/sh ../server.sh", "no two dots in a row"),
+        ("run /bin/sh ./bin/../../x", "no two dots in a row"),
+        ("run ./bin/server --root=../x", "no two dots in a row"),
+        // Another program does the work, and its name is looked up.
+        (
+            "run /usr/bin/env node ./server.js",
+            "env starts another program",
+        ),
+        ("run /usr/bin/env", "env starts another program"),
+        ("run /usr/bin/nohup node", "nohup starts another program"),
+        (
+            "run /usr/bin/timeout 9 node",
+            "timeout starts another program",
+        ),
+        ("variable A=B", "the name of a variable"),
+        ("variable A B", "the name of a variable"),
+        ("variable 1A", "the name of a variable"),
+        ("variable \u{410}", "the name of a variable"),
+        ("variable", "the name of a variable"),
+        ("variable OPENAI_API_KEY", "the key of a model"),
+        ("variable openai_api_key", "the key of a model"),
+        ("variable OWN_KEY", "holds the key of a model"),
+        ("session ", "is nothing that a"),
+    ] {
+        let refused = asking(Kind::Mcp, &[right]).unwrap_err();
+        assert!(refused.contains(why), "{right:?}: {refused}");
+    }
+    let refused = asking(Kind::Panel, &["session x"]).unwrap_err();
+    assert!(refused.contains("takes nothing after it"), "{refused}");
+    let two = asking(Kind::Mcp, &["run /bin/sh", "run /bin/cat"]).unwrap_err();
+    assert!(two.contains("it can start one program"), "{two}");
+}
+
+#[test]
+fn a_program_is_one_of_the_copy_or_a_whole_path() {
+    let home = tempfile::tempdir().unwrap();
+    let server = home.path().join("extensions/mcp/own");
+    std::fs::create_dir_all(server.join("bin")).unwrap();
+    std::fs::write(server.join("bin/server"), "#!/bin/sh\necho \"$0 $*\"\n").unwrap();
+    mode(&server.join("bin/server"), 0o755);
+    for (run, program) in [
+        ("./bin/server a b", "bin/server"),
+        ("/bin/sh -c x", "/bin/sh"),
+    ] {
+        // As another session, which counts from one.
+        let all = Extensions::of(home.path());
+        std::fs::write(server.join(ABOUT), format!("may = ['run {run}']\n")).unwrap();
+        mode(&server.join(ABOUT), 0o644);
+        let ask = all.ask(1, Kind::Mcp, "own").unwrap();
+        let own = all.answer(1, shown_digest(&ask).unwrap()).unwrap();
+        let folder = all.unpack(&own).unwrap();
+        // From no other folder, and not before it was compared for this very one.
+        assert_eq!(own.program(&server), None);
+        assert_eq!(all.look().approved[0].program(&folder), None);
+        let (path, arguments) = own.program(&folder).unwrap();
+        assert_eq!(path, folder.join(program));
+        assert_eq!(arguments.join(" "), run.split_once(' ').unwrap().1);
+        if program == "bin/server" {
+            // The copy runs, though nobody can write to it.
+            let ran = std::process::Command::new(&path).args(arguments).output();
+            let ran = String::from_utf8(ran.unwrap().stdout).unwrap();
+            assert_eq!(ran, format!("{} a b\n", path.display()));
+        }
+    }
+}
+
+#[test]
+fn folders_that_are_not_the_persons_own_are_named_and_not_followed() {
+    let home = Home::new();
+    let root = home.path().join("extensions");
+    std::fs::create_dir(root.join("plugins")).unwrap();
+    std::fs::write(root.join("skill/Bad\u{1b}"), "x").unwrap();
+    std::fs::rename(root.join("skill"), home.path().join("work")).unwrap();
+    symlink(home.path().join("work"), root.join("skill")).unwrap();
+    let found = home.all().look();
+    assert!(found.approved.is_empty() && found.waiting.is_empty());
+    assert!(found.problems[0].starts_with("extensions/plugins is not looked at"));
+    assert!(found.problems[1].ends_with("extensions/skill is a link, and is not followed"));
+
+    std::fs::remove_file(root.join("skill")).unwrap();
+    std::fs::rename(home.path().join("work"), root.join("skill")).unwrap();
+    let found = home.all().look();
+    let [bad, notes] = &found.waiting[..] else {
+        panic!("{found:?}");
+    };
+    assert!(!bad.asks && bad.why.contains("its name has to be"));
+    // What an interface shows of it cannot steer a terminal.
+    assert_eq!(bad.name, "Bad\\u{1b}");
+    assert!(notes.asks);
+
+    std::fs::rename(&root, home.path().join("work")).unwrap();
+    symlink(home.path().join("work"), &root).unwrap();
+    let found = home.all().look();
+    assert!(
+        found.waiting.is_empty() && found.problems.len() == 1,
+        "{found:?}"
+    );
+}
+
+#[test]
+fn only_what_was_written_as_a_copy_reads_back() {
+    let home = Home::new();
+    let own = home.proposal().unwrap().extension;
+    let bytes = own.encode();
+    assert_eq!(Extension::decode(&bytes), Some(own));
+    for cut in 0..bytes.len() {
+        assert_eq!(Extension::decode(&bytes[..cut]), None, "{cut}");
+    }
+    let more = [&bytes[..], b"x"].concat();
+    assert_eq!(Extension::decode(&more), None);
+    // A path that would lead out of the folder it is unpacked in.
+    let find = |text: &[u8]| {
+        bytes
+            .windows(text.len())
+            .position(|own| own == text)
+            .unwrap()
+    };
+    let at = find(b"scripts/a.sh");
+    for out in ["../bad", "/ripts"] {
+        let mut led = bytes.clone();
+        led[at..at + out.len()].copy_from_slice(out.as_bytes());
+        assert_eq!(Extension::decode(&led), None, "{out}");
+    }
+}
