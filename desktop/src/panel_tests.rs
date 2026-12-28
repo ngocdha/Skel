@@ -465,7 +465,7 @@ fn accents_that_are_stacked_stay_within_their_panel() {
 }
 
 /// The question about a panel that waits for a yes, and the person's answer to it.
-fn loads() -> Event {
+pub fn loads() -> Event {
     let file = Change {
         path: "panel.js".into(),
         moved_to: None,
