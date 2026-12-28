@@ -22,18 +22,18 @@ A name has `a-z`, `0-9`, `-` and `_`. If the extension needs to do more than its
 `extension.toml` in its folder says so:
 
 ```toml
-description = "What this session costs"
-may = ["session"]
+description = "Issues from our tracker"
+may = ["run ./server --stdio", "variable TRACKER_TOKEN"]
 ```
 
-| In `may` | What it allows |
-| --- | --- |
-| `session` | See what the session used, and its limits |
-| `run PROGRAM` | Run this program as you, outside the sandbox |
-| `network HOST` | Connect to this host |
-| `variable NAME` | Get the value of this environment variable |
+| For | In `may` | What it allows |
+| --- | --- | --- |
+| A panel | `session` | See the tokens, requests and money that the session of its window used, and its limits. Nothing that was said in it |
+| An MCP server | `run PROGRAM ARGUMENTS` | Start this program as you, outside the sandbox. **It can then do whatever you can.** Name it by its whole path, or as `./FILE` in the extension. Skel looks it up nowhere else and starts it in the folder of the approved copy. No shell reads the line, so there are no quotes |
+| An MCP server | `variable NAME` | Get the value of this environment variable. Without it the program gets the usual ones alone, such as `HOME` and `PATH`. The keys of your models are refused |
 
-Skel refuses an extension that asks for anything else.
+A skill can ask for nothing. Skel refuses an extension that asks for anything else. There is no right
+for a network host or a folder, since nothing holds a program to it that runs outside the sandbox.
 
 ## Approve it
 
@@ -45,12 +45,20 @@ skel extensions revoke NAME      # forget the yes
 ```
 
 Where two kinds have the same name, write `skill/NAME`. `approve` asks on your terminal and takes only
-`yes`. It has no option that answers for you. Without a terminal, or in a command of a session, it
-approves nothing and exits with 3.
+`yes`. No option answers for you. Without a terminal, or in a command of a session, it approves
+nothing and exits with 3. That is there against mistakes: a program can open a terminal of its own
+and type in it. What stops a command of a session is the sandbox, in which it cannot write an
+approval.
 
-If you approved an earlier version, you see what is different: the files that were added, removed or
-changed, permission bits and, right above the question, what it may do now that it could not. Files that are not text or
-are longer than 64 KB are named, not shown. So is the rest once 256 KB are shown.
+What matters most is right above the question: what the extension may do, and how many of its files
+you are not shown. If you approved an earlier version, you see what is different.
+
+- **`not shown`** names what is not text, or too much to read here: over 64 KB of changes in a file,
+  256 KB in all, or 100 files. `extension.toml` comes first, then programs and `SKILL.md`, then the
+  rest.
+- **`look closely`** names what is easily missed: a line that reads as before and is not, other line
+  ends, a very long line, text behind many empty lines, and letters of another alphabet in a word or
+  a name.
 
 ## What a yes covers
 
@@ -59,23 +67,29 @@ are longer than 64 KB are named, not shown. So is the rest once 256 KB are shown
 - **A copy.** Skel reads the folder once, shows you that, and keeps those bytes in
   `~/.skel/extension-approvals`. It loads this copy, checked against its SHA-256, and never the folder.
 - **Until something changes.** A changed extension is not loaded, in its old version either, until you
-  approve the new one. One whose folder is gone is not loaded. A damaged approval is none.
+  approve the new one. One whose folder is gone is not loaded. A damaged approval is none. A session
+  looks at the folder once, as it starts.
+- **You, on this machine.** A home that you clone, or copy to another machine, brings no approvals
+  along. Approve them again there.
 
 Skel refuses an extension with a link, a hard link, a socket or another special file, a set-user or
-set-group bit, or a name that is not UTF-8, has invisible characters or differs from another only in case
-or accents. It also refuses more than 2,000 files and folders, a file over 8 MB or 32 MB in all.
-Approvals do not count if others on the machine can write to the Skel home.
+set-group bit, a file that others can write to, or a name that is not UTF-8, has invisible characters
+or differs from another only in case or accents. It also refuses more than 2,000 files and folders, a
+file over 8 MB or 32 MB in all. Approvals do not count if others on the machine can write to the Skel
+home.
 
 **A project has no say.** Skel looks for extensions in your home only.
 
 ## What it does not protect against
 
-- **A command you let run outside the sandbox has your own rights.** It can write an approval as you can,
-  and so can any other program you run, and every command under `danger-full-access`.
+- **What runs outside the sandbox has your own rights.** It can write an approval as you can. That is
+  a command or a patch that you let out of the sandbox, every command under `danger-full-access`, any
+  other program you start, and an MCP server that you approved. A command that you let write in `~`
+  can change what such a program does, as in `~/.bashrc`.
 - **What an extension does with its rights.** Skel shows you what it asks for. Whether to trust it is up
   to you, and `description` is only its own word.
-- **What a program fetches.** With `run`, the approval covers the program's name and arguments, not the
-  program itself or what it downloads.
-- **A Skel home that is a link in a folder that commands can write**, such as `~/.skel` linked elsewhere
-  in a session that works in `~`. A command can replace the link, and with it all of your settings. Work
-  in a folder below it, or make the home a real folder.
+- **What a program is and fetches.** With `run`, the approval covers the extension's own files and the
+  words you saw. A program or script elsewhere on your disk can change without asking again, so name
+  none in a folder where commands write, such as a project. What either downloads can change too.
+- **A `~/.skel` that is not there.** If you set `SKEL_HOME`, a session that works in `~` can make one,
+  and a Skel that you start without the variable takes it. Work in a folder below `~`.
