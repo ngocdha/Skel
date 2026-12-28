@@ -1081,8 +1081,7 @@ async fn session(
                 session,
                 previews,
                 (settings, chosen, recall),
-                (mode.clone(), budget.clone()),
-                cut_off,
+                (mode.clone(), budget.clone(), cut_off),
                 &mut signals,
                 place,
             )

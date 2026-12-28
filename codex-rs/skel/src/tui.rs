@@ -438,18 +438,20 @@ pub enum Over {
     Anew,
 }
 
+/// What holds the session back: read-only, its ceilings, and what a crash cut off.
+type Guards = (ReadOnly, Option<Arc<Budget>>, Option<CutOff>);
+
 /// Runs the session until the person leaves.
 pub async fn session(
     thread: &Arc<CodexThread>,
     mut session: Session,
     previews: Previews,
     (own, chosen, recall): (Settings, Chosen, Recall),
-    guards: (ReadOnly, Option<Arc<Budget>>),
-    cut_off: Option<CutOff>,
+    guards: Guards,
     signals: &mut Signals,
     place: Place<'_>,
 ) -> (anyhow::Result<Over>, Option<Last>) {
-    match prepared(thread, &mut session, &own, &guards).await {
+    match prepared(thread, &mut session, &own, (&guards.0, &guards.1)).await {
         Ok(()) => {
             run(
                 thread,
@@ -457,7 +459,6 @@ pub async fn session(
                 previews,
                 (own, chosen, recall),
                 guards,
-                cut_off,
                 signals,
                 place,
             )
@@ -472,7 +473,7 @@ async fn prepared(
     thread: &Arc<CodexThread>,
     session: &mut Session,
     own: &Settings,
-    (mode, budget): &(ReadOnly, Option<Arc<Budget>>),
+    (mode, budget): (&ReadOnly, &Option<Arc<Budget>>),
 ) -> anyhow::Result<()> {
     session.theme = match own.theme {
         SkelTheme::Auto => Theme::Auto,
@@ -532,8 +533,7 @@ async fn run(
     session: Session,
     mut previews: Previews,
     (own, chosen, recall): (Settings, Chosen, Recall),
-    (mode, budget): (ReadOnly, Option<Arc<Budget>>),
-    cut_off: Option<CutOff>,
+    (mode, budget, cut_off): Guards,
     signals: &mut Signals,
     place: Place<'_>,
 ) -> (anyhow::Result<Over>, Option<Last>) {
