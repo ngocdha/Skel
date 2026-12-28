@@ -570,12 +570,10 @@ pub struct RolloutBudgetConfigToml {
     pub prefill_token_weight: Option<f64>,
 }
 
-fn positive_budget_limit_schema(
-    generator: &mut schemars::r#gen::SchemaGenerator,
-) -> schemars::schema::Schema {
-    let mut schema = f64::json_schema(generator).into_object();
-    schema.number().exclusive_minimum = Some(0.0);
-    schema.into()
+fn positive_budget_limit_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut schema = f64::json_schema(generator);
+    schema.insert("exclusiveMinimum".to_string(), 0.0.into());
+    schema
 }
 
 impl FeatureConfig for RolloutBudgetConfigToml {

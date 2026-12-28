@@ -1,16 +1,14 @@
 use codex_api::SearchCommands;
-use schemars::r#gen::SchemaSettings;
+use codex_protocol::json_schema::draft2019_09;
+use codex_protocol::json_schema::without_optional_nulls;
 use serde_json::Map;
 use serde_json::Value;
 
 pub(crate) const LITERATURE_SEARCH_QUERY: &str = "literature_search_query";
 
 pub(crate) fn commands_schema(supports_literature_search: bool) -> Value {
-    let schema = SchemaSettings::draft2019_09()
-        .with(|settings| {
-            settings.inline_subschemas = true;
-            settings.option_add_null_type = false;
-        })
+    let schema = without_optional_nulls(draft2019_09())
+        .with(|settings| settings.inline_subschemas = true)
         .into_generator()
         .into_root_schema_for::<SearchCommands>();
     let schema = match serde_json::to_value(schema) {

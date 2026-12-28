@@ -126,7 +126,7 @@
         },
         "globScanMaxDepth": {
           "format": "uint",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": [
             "integer",
             "null"
@@ -224,7 +224,8 @@
                 1
               ],
               "format": "uint8",
-              "minimum": 0.0,
+              "maximum": 255,
+              "minimum": 0,
               "type": "integer"
             }
           },
@@ -251,7 +252,8 @@
                 1
               ],
               "format": "uint8",
-              "minimum": 0.0,
+              "maximum": 255,
+              "minimum": 0,
               "type": "integer"
             }
           },
@@ -278,7 +280,8 @@
                 1
               ],
               "format": "uint8",
-              "minimum": 0.0,
+              "maximum": 255,
+              "minimum": 0,
               "type": "integer"
             }
           },
@@ -320,9 +323,6 @@
         "moderated"
       ],
       "type": "object"
-    },
-    "AgentPath": {
-      "type": "string"
     },
     "AnswerAnnotation": {
       "oneOf": [
@@ -867,12 +867,12 @@
       "properties": {
         "end": {
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "start": {
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         }
       },
@@ -925,7 +925,8 @@
               "properties": {
                 "httpStatusCode": {
                   "format": "uint16",
-                  "minimum": 0.0,
+                  "maximum": 65535,
+                  "minimum": 0,
                   "type": [
                     "integer",
                     "null"
@@ -949,7 +950,8 @@
               "properties": {
                 "httpStatusCode": {
                   "format": "uint16",
-                  "minimum": 0.0,
+                  "maximum": 65535,
+                  "minimum": 0,
                   "type": [
                     "integer",
                     "null"
@@ -973,7 +975,8 @@
               "properties": {
                 "httpStatusCode": {
                   "format": "uint16",
-                  "minimum": 0.0,
+                  "maximum": 65535,
+                  "minimum": 0,
                   "type": [
                     "integer",
                     "null"
@@ -997,7 +1000,8 @@
               "properties": {
                 "httpStatusCode": {
                   "format": "uint16",
-                  "minimum": 0.0,
+                  "maximum": 65535,
+                  "minimum": 0,
                   "type": [
                     "integer",
                     "null"
@@ -2142,7 +2146,7 @@
         "indices": {
           "items": {
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           },
           "type": [
@@ -2161,7 +2165,7 @@
         },
         "score": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         }
       },
@@ -2444,7 +2448,8 @@
             },
             "port": {
               "format": "uint16",
-              "minimum": 0.0,
+              "maximum": 65535,
+              "minimum": 0,
               "type": "integer"
             },
             "protocol": {
@@ -2890,6 +2895,102 @@
       ],
       "type": "object"
     },
+    "ImageGenerationItem": {
+      "anyOf": [
+        {
+          "properties": {
+            "fileId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "fileId"
+          ],
+          "title": "FileIdImageGenerationItem",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "result": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "title": "ResultImageGenerationItem",
+          "type": "object"
+        }
+      ],
+      "description": "Either inline generated-image data or its durable attachment-store identity.\n\n`File` must remain first so rollouts written during the migration, which contain both an empty `result` and a `fileId`, retain the file reference when deserialized.",
+      "properties": {
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ImageGenerationFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "generationId": {
+          "default": null,
+          "description": "Image generation identifier for the generated image, when provided by the image backend.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "imageMetadata": {
+          "additionalProperties": true,
+          "description": "Per-image metadata selected by the backend for the receiving surface.",
+          "type": "object"
+        },
+        "inputImages": {
+          "description": "Observed file inputs for a completed generation, absent on older items.",
+          "items": {
+            "$ref": "#/definitions/ImageGenerationInputImage"
+          },
+          "type": "array"
+        },
+        "revisedPrompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "savedPath": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AbsolutePathBuf"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "transparentBackground": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "status"
+      ],
+      "type": "object"
+    },
     "ItemCompletedNotification": {
       "properties": {
         "completedAtMs": {
@@ -2901,7 +3002,7 @@
           "default": null,
           "description": "Native content tokens for the completed assistant message, including a sampled footer. Null when unavailable. Completion telemetry is not part of the stored thread item.",
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -2952,7 +3053,7 @@
           "type": "integer"
         },
         "targetItemId": {
-          "description": "Identifier for the reviewed item or tool call when one exists.\n\nIn most cases, one review maps to one target item. The exceptions are - execve reviews, where a single command may contain multiple execve calls to review (only possible when using the shell_zsh_fork feature) - stdin reviews, which refer to the existing parent command item and have a separate approval ID in the action payload - network policy reviews, where there is no target item\n\nA network call is triggered by a CommandExecution item, so having a target_item_id set to the CommandExecution item would be misleading because the review is about the network call, not the command execution. Therefore, target_item_id is set to None for network policy reviews.",
+          "description": "Identifier for the reviewed item or tool call when one exists.\n\nIn most cases, one review maps to one target item. The exceptions are - execve reviews, where a single command may contain multiple execve   calls to review (only possible when using the shell_zsh_fork feature) - stdin reviews, which refer to the existing parent command item and   have a separate approval ID in the action payload - network policy reviews, where there is no target item\n\nA network call is triggered by a CommandExecution item, so having a target_item_id set to the CommandExecution item would be misleading because the review is about the network call, not the command execution. Therefore, target_item_id is set to None for network policy reviews.",
           "type": [
             "string",
             "null"
@@ -2996,7 +3097,7 @@
           "type": "integer"
         },
         "targetItemId": {
-          "description": "Identifier for the reviewed item or tool call when one exists.\n\nIn most cases, one review maps to one target item. The exceptions are - execve reviews, where a single command may contain multiple execve calls to review (only possible when using the shell_zsh_fork feature) - stdin reviews, which refer to the existing parent command item and have a separate approval ID in the action payload - network policy reviews, where there is no target item\n\nA network call is triggered by a CommandExecution item, so having a target_item_id set to the CommandExecution item would be misleading because the review is about the network call, not the command execution. Therefore, target_item_id is set to None for network policy reviews.",
+          "description": "Identifier for the reviewed item or tool call when one exists.\n\nIn most cases, one review maps to one target item. The exceptions are - execve reviews, where a single command may contain multiple execve   calls to review (only possible when using the shell_zsh_fork feature) - stdin reviews, which refer to the existing parent command item and   have a separate approval ID in the action payload - network policy reviews, where there is no target item\n\nA network call is triggered by a CommandExecution item, so having a target_item_id set to the CommandExecution item would be misleading because the review is about the network call, not the command execution. Therefore, target_item_id is set to None for network policy reviews.",
           "type": [
             "string",
             "null"
@@ -3152,7 +3253,7 @@
         "durationMs": {
           "description": "Elapsed startup time for a measured attempt. Older servers omit this field.",
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -3316,12 +3417,12 @@
       "properties": {
         "lineEnd": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "lineStart": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "note": {
@@ -4346,6 +4447,24 @@
       "description": "Notification emitted when watched local skill files change.\n\nTreat this as an invalidation signal and re-run `skills/list` with the client's current parameters when refreshed skill metadata is needed.",
       "type": "object"
     },
+    "SleepItem": {
+      "description": "Display item emitted by the interruptible `clock.sleep` tool.",
+      "properties": {
+        "durationMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "durationMs",
+        "id"
+      ],
+      "type": "object"
+    },
     "SpendControlLimitSnapshot": {
       "properties": {
         "limit": {
@@ -4442,15 +4561,11 @@
                   ]
                 },
                 "agent_path": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/definitions/AgentPath"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ],
-                  "default": null
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "agent_role": {
                   "default": null,
@@ -4550,13 +4665,13 @@
         "column": {
           "description": "1-based column number (in Unicode scalar values).",
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "line": {
           "description": "1-based line number.",
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         }
       },
@@ -5671,32 +5786,12 @@
           "type": "object"
         },
         {
+          "allOf": [
+            {
+              "$ref": "#/definitions/WebSearchItem"
+            }
+          ],
           "properties": {
-            "action": {
-              "anyOf": [
-                {
-                  "$ref": "#/definitions/WebSearchAction"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "id": {
-              "type": "string"
-            },
-            "query": {
-              "type": "string"
-            },
-            "results": {
-              "default": null,
-              "description": "Structured search results returned out-of-band by standalone web search.\n\nThese stay as opaque JSON at the extension/app-server boundary so new result fields and result types can pass through without a Codex release.",
-              "items": true,
-              "type": [
-                "array",
-                "null"
-              ]
-            },
             "type": {
               "enum": [
                 "webSearch"
@@ -5706,8 +5801,6 @@
             }
           },
           "required": [
-            "id",
-            "query",
             "type"
           ],
           "title": "WebSearchThreadItem",
@@ -5738,16 +5831,12 @@
           "type": "object"
         },
         {
-          "description": "Display item emitted by the interruptible `clock.sleep` tool.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SleepItem"
+            }
+          ],
           "properties": {
-            "durationMs": {
-              "format": "uint64",
-              "minimum": 0.0,
-              "type": "integer"
-            },
-            "id": {
-              "type": "string"
-            },
             "type": {
               "enum": [
                 "sleep"
@@ -5757,102 +5846,18 @@
             }
           },
           "required": [
-            "durationMs",
-            "id",
             "type"
           ],
           "title": "SleepThreadItem",
           "type": "object"
         },
         {
-          "anyOf": [
+          "allOf": [
             {
-              "properties": {
-                "fileId": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "fileId"
-              ],
-              "title": "FileIdThreadItem",
-              "type": "object"
-            },
-            {
-              "properties": {
-                "result": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "result"
-              ],
-              "title": "ResultThreadItem",
-              "type": "object"
+              "$ref": "#/definitions/ImageGenerationItem"
             }
           ],
-          "description": "Either inline generated-image data or its durable attachment-store identity.\n\n`File` must remain first so rollouts written during the migration, which contain both an empty `result` and a `fileId`, retain the file reference when deserialized.",
           "properties": {
-            "failure": {
-              "anyOf": [
-                {
-                  "$ref": "#/definitions/ImageGenerationFailure"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "generationId": {
-              "default": null,
-              "description": "Image generation identifier for the generated image, when provided by the image backend.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "id": {
-              "type": "string"
-            },
-            "imageMetadata": {
-              "additionalProperties": true,
-              "description": "Per-image metadata selected by the backend for the receiving surface.",
-              "type": "object"
-            },
-            "inputImages": {
-              "description": "Observed file inputs for a completed generation, absent on older items.",
-              "items": {
-                "$ref": "#/definitions/ImageGenerationInputImage"
-              },
-              "type": "array"
-            },
-            "revisedPrompt": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "savedPath": {
-              "anyOf": [
-                {
-                  "$ref": "#/definitions/AbsolutePathBuf"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "status": {
-              "type": "string"
-            },
-            "transparentBackground": {
-              "default": null,
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
             "type": {
               "enum": [
                 "imageGeneration"
@@ -5862,8 +5867,6 @@
             }
           },
           "required": [
-            "id",
-            "status",
             "type"
           ],
           "title": "ImageGenerationThreadItem",
@@ -6118,17 +6121,18 @@
         },
         "numChannels": {
           "format": "uint16",
-          "minimum": 0.0,
+          "maximum": 65535,
+          "minimum": 0,
           "type": "integer"
         },
         "sampleRate": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "samplesPerChannel": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -6181,7 +6185,7 @@
           "properties": {
             "index": {
               "format": "uint32",
-              "minimum": 0.0,
+              "minimum": 0,
               "type": "integer"
             },
             "type": {
@@ -6319,13 +6323,13 @@
         },
         {
           "properties": {
-            "item_id": {
+            "itemId": {
               "type": "string"
             },
             "presentation": {
               "$ref": "#/definitions/ThreadRealtimeBemItemPresentation"
             },
-            "turn_id": {
+            "turnId": {
               "type": "string"
             },
             "type": {
@@ -6337,9 +6341,9 @@
             }
           },
           "required": [
-            "item_id",
+            "itemId",
             "presentation",
-            "turn_id",
+            "turnId",
             "type"
           ],
           "title": "BemItemPromotedThreadRealtimeItem",
@@ -6367,25 +6371,25 @@
         },
         {
           "properties": {
-            "handoff_id": {
+            "handoffId": {
               "type": "string"
             },
             "input": {
               "type": "string"
             },
-            "input_item_id": {
+            "inputItemId": {
               "type": "string"
             },
             "mode": {
               "$ref": "#/definitions/ThreadRealtimeHandoffMode"
             },
-            "source_event_ids": {
+            "sourceEventIds": {
               "items": {
                 "type": "string"
               },
               "type": "array"
             },
-            "turn_id": {
+            "turnId": {
               "type": "string"
             },
             "type": {
@@ -6397,12 +6401,12 @@
             }
           },
           "required": [
-            "handoff_id",
+            "handoffId",
             "input",
-            "input_item_id",
+            "inputItemId",
             "mode",
-            "source_event_ids",
-            "turn_id",
+            "sourceEventIds",
+            "turnId",
             "type"
           ],
           "title": "TurnInputAcceptedThreadRealtimeItem",
@@ -6413,13 +6417,13 @@
             "input": {
               "type": "string"
             },
-            "input_item_id": {
+            "inputItemId": {
               "type": "string"
             },
             "reason": {
               "$ref": "#/definitions/ThreadRealtimeSessionInputReason"
             },
-            "source_event_ids": {
+            "sourceEventIds": {
               "items": {
                 "type": "string"
               },
@@ -6435,9 +6439,9 @@
           },
           "required": [
             "input",
-            "input_item_id",
+            "inputItemId",
             "reason",
-            "source_event_ids",
+            "sourceEventIds",
             "type"
           ],
           "title": "SessionInputSavedThreadRealtimeItem",
@@ -7765,6 +7769,40 @@
         }
       ]
     },
+    "WebSearchItem": {
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebSearchAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "results": {
+          "default": null,
+          "description": "Structured search results returned out-of-band by standalone web search.\n\nThese stay as opaque JSON at the extension/app-server boundary so new result fields and result types can pass through without a Codex release.",
+          "items": true,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "query"
+      ],
+      "type": "object"
+    },
     "WindowsSandboxSetupCompletedNotification": {
       "properties": {
         "error": {
@@ -7797,7 +7835,7 @@
       "properties": {
         "extraCount": {
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "failedScan": {

@@ -2,18 +2,16 @@ use crate::config_toml::ConfigToml;
 use crate::types::RawMcpServerConfig;
 use codex_features::FEATURES;
 use codex_features::legacy_feature_keys;
+use codex_protocol::json_schema::draft07;
+use codex_protocol::json_schema::without_optional_nulls;
 use codex_protocol::protocol::GranularApprovalConfig;
 use schemars::JsonSchema;
-use schemars::r#gen::SchemaGenerator;
-use schemars::r#gen::SchemaSettings;
-use schemars::schema::InstanceType;
-use schemars::schema::ObjectValidation;
-use schemars::schema::RootSchema;
-use schemars::schema::Schema;
-use schemars::schema::SchemaObject;
-use schemars::schema::SubschemaValidation;
+use schemars::Schema;
+use schemars::SchemaGenerator;
+use schemars::json_schema;
 use serde_json::Map;
 use serde_json::Value;
+use serde_json::json;
 use std::path::Path;
 
 /// Determines the conditions under which the user is consulted to approve
@@ -40,40 +38,35 @@ pub(crate) enum ConfigAskForApproval {
 
 /// Schema for the `[features]` map with known + legacy keys only.
 pub fn features_schema(schema_gen: &mut SchemaGenerator) -> Schema {
-    let mut object = SchemaObject {
-        instance_type: Some(InstanceType::Object.into()),
-        ..Default::default()
-    };
-
-    let mut validation = ObjectValidation::default();
+    let mut properties = Map::new();
     for feature in FEATURES {
         if feature.id == codex_features::Feature::Artifact {
             continue;
         }
         if feature.id == codex_features::Feature::CodeMode {
-            validation.properties.insert(
+            properties.insert(
                 feature.key.to_string(),
                 schema_gen.subschema_for::<codex_features::FeatureToml<
                     codex_features::CodeModeConfigToml,
-                >>(),
+                >>().into(),
             );
             continue;
         }
         if feature.id == codex_features::Feature::CodeModeHost {
-            validation.properties.insert(
+            properties.insert(
                 feature.key.to_string(),
                 schema_gen.subschema_for::<codex_features::FeatureToml<
                     codex_features::CodeModeHostConfigToml,
-                >>(),
+                >>().into(),
             );
             continue;
         }
         if feature.id == codex_features::Feature::NonPrefixedMcpToolNames {
-            validation.properties.insert(
+            properties.insert(
                 feature.key.to_string(),
                 schema_gen.subschema_for::<codex_features::FeatureToml<
                     codex_features::NonPrefixedMcpToolNamesConfigToml,
-                >>(),
+                >>().into(),
             );
             continue;
         }
@@ -86,215 +79,184 @@ pub fn features_schema(schema_gen: &mut SchemaGenerator) -> Schema {
             continue;
         }
         if feature.id == codex_features::Feature::GuardianV2 {
-            validation.properties.insert(
+            properties.insert(
                 feature.key.to_string(),
                 schema_gen.subschema_for::<codex_features::FeatureToml<
                     codex_features::GuardianV2ConfigToml,
-                >>(),
+                >>().into(),
             );
             continue;
         }
         if feature.id == codex_features::Feature::GuardianV3 {
-            validation.properties.insert(
+            properties.insert(
                 feature.key.to_string(),
                 schema_gen.subschema_for::<codex_features::FeatureToml<
                     codex_features::GuardianV3ConfigToml,
-                >>(),
+                >>().into(),
             );
             continue;
         }
         if feature.id == codex_features::Feature::MultiAgentV2 {
-            validation.properties.insert(
+            properties.insert(
                 feature.key.to_string(),
                 schema_gen.subschema_for::<codex_features::FeatureToml<
                     codex_features::MultiAgentV2ConfigToml,
-                >>(),
+                >>().into(),
             );
             continue;
         }
         if feature.id == codex_features::Feature::AsyncCompaction {
-            validation.properties.insert(
+            properties.insert(
                 feature.key.to_string(),
                 schema_gen.subschema_for::<codex_features::FeatureToml<
                     codex_features::AsyncCompactionConfigToml,
-                >>(),
+                >>().into(),
             );
             continue;
         }
         if feature.id == codex_features::Feature::TokenBudget {
-            validation.properties.insert(
+            properties.insert(
                 feature.key.to_string(),
                 schema_gen.subschema_for::<codex_features::FeatureToml<
                     codex_features::TokenBudgetConfigToml,
-                >>(),
+                >>().into(),
             );
             continue;
         }
         if feature.id == codex_features::Feature::ContextManagement {
-            validation.properties.insert(
+            properties.insert(
                 feature.key.to_string(),
                 schema_gen.subschema_for::<codex_features::FeatureToml<
                     codex_features::ContextManagementConfigToml,
-                >>(),
+                >>().into(),
             );
             continue;
         }
         if feature.id == codex_features::Feature::RolloutBudget {
-            validation.properties.insert(
+            properties.insert(
                 feature.key.to_string(),
                 schema_gen.subschema_for::<codex_features::FeatureToml<
                     codex_features::RolloutBudgetConfigToml,
-                >>(),
+                >>().into(),
             );
             continue;
         }
         if feature.id == codex_features::Feature::CurrentTimeReminder {
-            validation.properties.insert(
+            properties.insert(
                 feature.key.to_string(),
                 schema_gen.subschema_for::<codex_features::FeatureToml<
                     codex_features::CurrentTimeReminderConfigToml,
-                >>(),
+                >>().into(),
             );
             continue;
         }
         if feature.id == codex_features::Feature::SleepTool {
-            validation.properties.insert(
+            properties.insert(
                 feature.key.to_string(),
                 schema_gen.subschema_for::<codex_features::FeatureToml<
                     codex_features::SleepToolConfigToml,
-                >>(),
+                >>().into(),
             );
             continue;
         }
         if feature.id == codex_features::Feature::SendMessageToUserAsync {
-            validation.properties.insert(
+            properties.insert(
                 feature.key.to_string(),
                 schema_gen.subschema_for::<codex_features::FeatureToml<
                     codex_features::SendMessageToUserAsyncConfigToml,
-                >>(),
+                >>().into(),
             );
             continue;
         }
         if feature.id == codex_features::Feature::RuntimeAgentInstances {
-            validation.properties.insert(
+            properties.insert(
                 feature.key.to_string(),
                 schema_gen.subschema_for::<codex_features::FeatureToml<
                     codex_features::RuntimeAgentInstancesConfigToml,
-                >>(),
+                >>().into(),
             );
             continue;
         }
         if feature.id == codex_features::Feature::AppsMcpPathOverride {
-            validation.properties.insert(
+            properties.insert(
                 feature.key.to_string(),
-                removed_apps_mcp_path_override_schema(schema_gen),
+                removed_apps_mcp_path_override_schema(schema_gen).into(),
             );
             continue;
         }
         if feature.id == codex_features::Feature::NetworkProxy {
-            validation.properties.insert(
+            properties.insert(
                 feature.key.to_string(),
                 schema_gen.subschema_for::<codex_features::FeatureToml<
                     codex_features::NetworkProxyConfigToml,
-                >>(),
+                >>().into(),
             );
             continue;
         }
-        validation
-            .properties
-            .insert(feature.key.to_string(), schema_gen.subschema_for::<bool>());
+        properties.insert(
+            feature.key.to_string(),
+            schema_gen.subschema_for::<bool>().into(),
+        );
     }
     for legacy_key in legacy_feature_keys() {
-        validation
-            .properties
-            .insert(legacy_key.to_string(), schema_gen.subschema_for::<bool>());
+        properties.insert(
+            legacy_key.to_string(),
+            schema_gen.subschema_for::<bool>().into(),
+        );
     }
-    validation.properties.insert(
+    properties.insert(
         "tool_registry".to_string(),
-        schema_gen.subschema_for::<codex_features::ToolRegistryConfigToml>(),
+        schema_gen
+            .subschema_for::<codex_features::ToolRegistryConfigToml>()
+            .into(),
     );
-    validation.additional_properties = Some(Box::new(Schema::Bool(false)));
-    object.object = Some(Box::new(validation));
 
-    Schema::Object(object)
+    json_schema!({
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": false,
+    })
 }
 
 fn removed_apps_mcp_path_override_schema(schema_gen: &mut SchemaGenerator) -> Schema {
-    let mut config_validation = ObjectValidation::default();
-    config_validation
-        .properties
-        .insert("enabled".to_string(), schema_gen.subschema_for::<bool>());
-    config_validation
-        .properties
-        .insert("path".to_string(), schema_gen.subschema_for::<String>());
-    config_validation.additional_properties = Some(Box::new(Schema::Bool(false)));
-
-    let config = Schema::Object(SchemaObject {
-        instance_type: Some(InstanceType::Object.into()),
-        object: Some(Box::new(config_validation)),
-        ..Default::default()
-    });
-    Schema::Object(SchemaObject {
-        subschemas: Some(Box::new(SubschemaValidation {
-            any_of: Some(vec![schema_gen.subschema_for::<bool>(), config]),
-            ..Default::default()
-        })),
-        ..Default::default()
+    json_schema!({
+        "anyOf": [
+            schema_gen.subschema_for::<bool>(),
+            {
+                "type": "object",
+                "properties": {
+                    "enabled": schema_gen.subschema_for::<bool>(),
+                    "path": schema_gen.subschema_for::<String>(),
+                },
+                "additionalProperties": false,
+            },
+        ],
     })
 }
 
 /// Schema for the `[mcp_servers]` map using the raw input shape.
 pub fn mcp_servers_schema(schema_gen: &mut SchemaGenerator) -> Schema {
-    let mut object = SchemaObject {
-        instance_type: Some(InstanceType::Object.into()),
-        ..Default::default()
-    };
-
-    let validation = ObjectValidation {
-        additional_properties: Some(Box::new(schema_gen.subschema_for::<RawMcpServerConfig>())),
-        ..Default::default()
-    };
-    object.object = Some(Box::new(validation));
-
-    Schema::Object(object)
+    json_schema!({
+        "type": "object",
+        "additionalProperties": schema_gen.subschema_for::<RawMcpServerConfig>(),
+    })
 }
 
 /// Build the config schema for `config.toml`.
-pub fn config_schema() -> RootSchema {
-    let mut schema = SchemaSettings::draft07()
-        .with(|settings| {
-            settings.option_add_null_type = false;
-        })
+pub fn config_schema() -> Schema {
+    let mut schema = without_optional_nulls(draft07())
         .into_generator()
         .into_root_schema_for::<ConfigToml>();
     add_shell_environment_policy_constraints(&mut schema);
     schema
 }
 
-fn add_shell_environment_policy_constraints(schema: &mut RootSchema) {
-    let Some(Schema::Object(policy)) = schema.definitions.get_mut("ShellEnvironmentPolicyToml")
-    else {
-        return;
-    };
-    let all_of = policy
-        .subschemas
-        .get_or_insert_default()
-        .all_of
-        .get_or_insert_default();
-    for fields in [["exclude", "filters"], ["filters", "include_only"]] {
-        all_of.push(Schema::Object(SchemaObject {
-            subschemas: Some(Box::new(SubschemaValidation {
-                not: Some(Box::new(Schema::Object(SchemaObject {
-                    object: Some(Box::new(ObjectValidation {
-                        required: fields.into_iter().map(str::to_string).collect(),
-                        ..Default::default()
-                    })),
-                    ..Default::default()
-                }))),
-                ..Default::default()
-            })),
-            ..Default::default()
-        }));
+fn add_shell_environment_policy_constraints(schema: &mut Schema) {
+    if let Some(policy) = schema.pointer_mut("/definitions/ShellEnvironmentPolicyToml") {
+        policy["allOf"] = json!([
+            {"not": {"required": ["exclude", "filters"]}},
+            {"not": {"required": ["filters", "include_only"]}},
+        ]);
     }
 }
 

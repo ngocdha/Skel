@@ -1,8 +1,8 @@
 //! The presentation instruction attached to one moderated Chat answer.
 use super::AgentMessageModeration;
 use schemars::JsonSchema;
-use schemars::r#gen::SchemaGenerator;
-use schemars::schema::Schema;
+use schemars::Schema;
+use schemars::SchemaGenerator;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
@@ -32,18 +32,18 @@ impl From<AgentMessageDisplayVersion> for u8 {
 }
 
 impl JsonSchema for AgentMessageDisplayVersion {
-    fn schema_name() -> String {
-        "AgentMessageDisplayVersion".to_owned()
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "AgentMessageDisplayVersion".into()
     }
 
-    fn is_referenceable() -> bool {
-        false
+    fn inline_schema() -> bool {
+        true
     }
 
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
-        let mut schema = u8::json_schema(generator).into_object();
-        schema.enum_values = Some(vec![Value::from(1)]);
-        Schema::Object(schema)
+        let mut schema = u8::json_schema(generator);
+        schema.insert("enum".to_string(), Value::from(vec![1]));
+        schema
     }
 }
 

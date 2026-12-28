@@ -163,6 +163,7 @@ pub struct AsyncUserInputQuestion {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, TS, JsonSchema)]
 #[serde(from = "display::StoredModeration")]
+#[schemars(!from)]
 pub struct AgentMessageModeration {
     #[serde(
         rename = "promptWellbeingResults",
@@ -408,6 +409,8 @@ pub struct SubAgentActivityItem {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema, PartialEq)]
+// The web search extension has an item of the same name, and one schema can hold both.
+#[schemars(rename = "CoreWebSearchItem")]
 pub struct WebSearchItem {
     pub id: String,
     pub query: String,
@@ -433,6 +436,8 @@ pub struct ImageViewItem {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema, PartialEq)]
+// The image extension has an item of the same name, and one schema can hold both.
+#[schemars(rename = "CoreImageGenerationItem")]
 pub struct ImageGenerationItem {
     pub id: String,
     pub status: String,

@@ -2208,6 +2208,7 @@ pub struct ModelVerificationEvent {
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
 #[serde(from = "StoredTargetedModeration")]
+#[schemars(!from)]
 pub struct TargetedAnswerModeration {
     #[serde(
         rename = "promptWellbeingResults",
@@ -4930,7 +4931,11 @@ mod tests {
         let mut untrusted_wire = wire;
         untrusted_wire["builtin"] = json!(true);
         assert!(!serde_json::from_value::<HookRunSummary>(untrusted_wire)?.builtin);
-        let schema = serde_json::to_value(schemars::schema_for!(HookRunSummary))?;
+        let schema = serde_json::to_value(
+            crate::json_schema::draft07()
+                .into_generator()
+                .into_root_schema_for::<HookRunSummary>(),
+        )?;
         assert!(
             !schema["properties"]
                 .as_object()

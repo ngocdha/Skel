@@ -18,6 +18,7 @@ use crate::engine::ClaudeHooksEngine;
 use crate::engine::ConfiguredHandler;
 use crate::engine::HandlerRunResult;
 use crate::engine::dispatcher;
+use codex_protocol::json_schema::exact;
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(tag = "hook_event_name")]
@@ -36,20 +37,10 @@ pub enum ModelRequestHookEvent {
 }
 
 // Hook schemas otherwise omit null from Option fields, but usage is always present on post.
-fn nullable_schema<T: JsonSchema>(
-    generator: &mut schemars::r#gen::SchemaGenerator,
-) -> schemars::schema::Schema {
-    schemars::schema::SchemaObject {
-        subschemas: Some(Box::new(schemars::schema::SubschemaValidation {
-            any_of: Some(vec![
-                generator.subschema_for::<T>(),
-                generator.subschema_for::<()>(),
-            ]),
-            ..Default::default()
-        })),
-        ..Default::default()
-    }
-    .into()
+fn nullable_schema<T: JsonSchema>(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    exact(schemars::json_schema!({
+        "anyOf": [generator.subschema_for::<T>(), generator.subschema_for::<()>()],
+    }))
 }
 
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]

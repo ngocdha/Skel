@@ -1,9 +1,19 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "RedactedString": {
+      "description": "A string whose `Debug` output is redacted.",
+      "type": "string"
+    }
+  },
   "properties": {
     "token": {
-      "description": "Opaque client attestation token.",
-      "type": "string"
+      "allOf": [
+        {
+          "$ref": "#/definitions/RedactedString"
+        }
+      ],
+      "description": "Opaque client attestation token."
     }
   },
   "required": [
