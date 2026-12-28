@@ -147,7 +147,6 @@ fn a_new_extension_shows_all_that_it_is_and_first_what_it_may_do() {
     assert_eq!(fact(&ask, "says of itself"), Some("Notes"));
     assert_eq!(fact(&ask, "files"), Some("4 files, 281 B"));
     assert_eq!(shown_digest(&ask), Some(digest.as_str()));
-    assert!(matches!(&ask.subject, Subject::Extension { digest: shown, .. } if *shown == digest));
     assert_eq!(fact(&ask, "digest"), Some(digest.as_str()));
     #[cfg(unix)]
     assert_eq!(

@@ -336,7 +336,7 @@ impl Bridge {
                     self.answer(waiting, allow, lasting, why);
                 }
             }
-            // Nothing of a turn waits for it.
+            // The session takes these itself, as no turn waits for them.
             Request::Extension { .. }
             | Request::Alert(_)
             | Request::Resting(_)
