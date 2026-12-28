@@ -150,18 +150,18 @@ impl McpHandlerCache {
             shared_definitions,
             registry,
         );
-        let left_out: Vec<_> = binding
-            .tools()
-            .iter()
-            .filter(|tool| tool.is_plain() && !registered.contains(&tool.canonical_tool_name()))
-            .collect();
         let mut told = self
             .left_out
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         told.retain(|name, _| !registered.contains(name));
-        let news = left_out.into_iter().filter_map(|tool| {
+        let plain = binding.tools().iter().filter(|tool| tool.is_plain());
+        let news = plain.filter_map(|tool| {
             let name = tool.canonical_tool_name();
+            // What the host keeps back, as in a mode that only reads, it tells itself.
+            if registered.contains(&name) || !registry.tool_policy.allows(&name) {
+                return None;
+            }
             let why = why_left_out(handlers.get(&name).map(Arc::as_ref), config, total_bytes);
             let is_news = told.insert(name, why.clone()).as_ref() != Some(&why);
             is_news.then(|| {

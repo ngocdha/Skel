@@ -282,9 +282,8 @@ impl Servers {
             true => ". The model is offered none of its tools".to_string(),
             false => format!(". The model is offered {}", listed(&ready)),
         };
-        let also: Vec<_> = has.difference(&named).copied().collect();
-        let (unasked, unnamed): (Vec<_>, Vec<_>) =
-            also.into_iter().partition(|tool| kept.contains(tool));
+        let also = has.difference(&named).copied();
+        let (unasked, unnamed): (Vec<_>, Vec<_>) = also.partition(|tool| kept.contains(tool));
         if !unasked.is_empty() {
             text += &format!(", and not {}, as nobody is asked here", listed(&unasked));
         }

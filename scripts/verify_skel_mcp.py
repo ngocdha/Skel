@@ -528,6 +528,7 @@ def read_only(start):
             session.pump(0.6)
         session.say("go")
         session.until(answer, OVER)
+        require("left out" not in session.text, session.text[-900:])
         session.forget()
     session.leave()
     own, more = sorted(OWN), sorted([*OWN, "mcp__fake__echo"])
@@ -565,7 +566,7 @@ def elsewhere(start):
 def told(start):
     """The person reads why a server is not there, and that one is waited for."""
     breaks = Server(start, "breaks", words=("breaks",))
-    slow = Server(start, "slow", words=("hangs",))
+    slow = Server(start, "slow", words=("hangs",), tools=("echo", "loud"))
     idle = Server(start, "idle", tools=())
     for server in (breaks, slow, idle):
         server.approve()
@@ -575,7 +576,9 @@ def told(start):
     session.say("go")
     session.until("Waiting for the MCP server slow")
     session.until(wraps("MCP server slow is ready and speaks MCP 2025-11-25"), timeout=20)
-    session.until("Done.", OVER)
+    # What a tool says of itself would go into each request.
+    session.until(wraps("the tool loud of the MCP server slow is left out"))
+    session.until(wraps("longer than 8000 bytes"), "Done.", OVER)
     for wrong in ("config.toml", "codex mcp", "startup_timeout"):
         require(wrong not in session.text, f"it said {wrong}")
     session.leave()
