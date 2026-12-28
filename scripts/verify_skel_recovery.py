@@ -1470,7 +1470,7 @@ def check_journal(cli, server, root, env, cwd):
     require(
         (marker.read_bytes() if marker.exists() else b"") == effects,
         "dispatch order",
-        detail,
+        f"{detail} {lines[-1][-600:]}",
     )
     server.resuming = True
     # A torn checkpoint never reached its newline, so it was never

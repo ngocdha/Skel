@@ -58,6 +58,13 @@ static ssize_t fixture_write(int fd, const void *buf, size_t len) {
 #ifdef __APPLE__
 __attribute__((used, section("__DATA,__interpose")))
 static const struct { void *replacement, *original; } hook = {fixture_write, write};
+
+// For Skel alone. System Integrity Protection keeps this from the programs of macOS. Where it is off,
+// as on GitHub's Macs, they would get it as well, and a library that is not for their kind of
+// processor, arm64e, ends them: first of all the sandbox that commands run in.
+__attribute__((constructor)) static void not_for_children(void) {
+    unsetenv("DYLD_INSERT_LIBRARIES");
+}
 #else
 ssize_t write(int fd, const void *buf, size_t len) {
     return fixture_write(fd, buf, len);

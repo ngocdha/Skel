@@ -289,12 +289,13 @@ stream_max_retries = 0
 """
     # The macOS /usr/bin/python3 shim requires developer tools. Give the
     # fixture access to the standalone interpreter used by the verifier.
-    framework = Path("/Library/Frameworks/Python.framework")
-    if repair and framework in Path(sys.executable).resolve().parents:
-        text = text.replace(
-            "[permissions.trial.filesystem]",
-            f'[permissions.trial.filesystem]\n"{framework}" = "read"',
-        )
+    # It is from python.org, or from Homebrew with what it needs beside it.
+    for place in ("/Library/Frameworks/Python.framework", "/opt/homebrew"):
+        if repair and Path(place) in Path(sys.executable).resolve().parents:
+            text = text.replace(
+                "[permissions.trial.filesystem]",
+                f'[permissions.trial.filesystem]\n"{place}" = "read"',
+            )
     # So does its /usr/bin/git, which hands over to the one in there.
     tools = Path("/Library/Developer/CommandLineTools")
     if repair and sys.platform == "darwin" and tools.is_dir():

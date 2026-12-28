@@ -52,6 +52,13 @@ static int fixture_connect(int fd, const struct sockaddr *address, socklen_t len
 #ifdef __APPLE__
 __attribute__((used, section("__DATA,__interpose")))
 static const struct { void *replacement, *original; } hook = {fixture_connect, connect};
+
+// For Skel alone. System Integrity Protection keeps this from the programs of macOS. Where it is off,
+// as on GitHub's Macs, they would get it as well, and a library that is not for their kind of
+// processor, arm64e, ends them: first of all the sandbox that commands run in.
+__attribute__((constructor)) static void not_for_children(void) {
+    unsetenv("DYLD_INSERT_LIBRARIES");
+}
 #else
 int connect(int fd, const struct sockaddr *address, socklen_t length) {
     return fixture_connect(fd, address, length);

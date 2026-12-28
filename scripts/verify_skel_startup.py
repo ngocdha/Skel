@@ -242,10 +242,11 @@ def check_inherited(binary, server, root):
         proc.stderr[-900:],
     )
     thread = json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
+    started = cwd / "started.txt"
     require(
-        (cwd / "started.txt").read_text() == "started",
+        started.exists() and started.read_text() == "started",
         "inherited",
-        "the command did not run",
+        f"the command did not run: {str(server.requests[-1])[-600:]}",
     )
     check_home(home, "home after a new session")
     proc = run(binary, env, cwd, "resume", thread, "Confirm.")
