@@ -544,6 +544,11 @@ impl Terminal {
                         .await?;
                 }
                 EventMsg::Warning(e) => eprintln!("warning: {}", printable(&e.message)),
+                EventMsg::McpStartupUpdate(e) => match crate::mcp::told(&e) {
+                    Some(skel_tui::Event::Warning(text)) => eprintln!("warning: {text}"),
+                    Some(skel_tui::Event::Note(text)) => eprintln!("{text}"),
+                    _ => {}
+                },
                 // Skel offers the model none of these. One that asks all the same waits for an
                 // answer that nobody can give, as a denied approval does.
                 EventMsg::RequestUserInput(_) => return Err(unanswered("a question")),

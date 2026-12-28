@@ -258,6 +258,7 @@ impl CodexAppsStartupReconnect {
                                 .scoped_environment_id()
                                 .map(str::to_owned),
                             status: McpStartupStatus::Ready,
+                            protocol_version: None,
                             duration_ms: Some(duration_ms),
                         }),
                     })
@@ -1432,6 +1433,7 @@ async fn start_server_task(
         shared_elicitation: None,
         _auth_change_notifications: auth_change_notifications,
         client: Arc::clone(&client),
+        protocol_version: initialize_result.protocol_version,
         server_info,
         tool_catalog: Arc::new(ClientToolCatalog::new(
             client_tools,
@@ -1514,8 +1516,6 @@ pub(crate) fn mcp_initialize_request_params(
     .with_protocol_version(ProtocolVersion::V_2025_06_18)
 }
 
-fn mcp_server_info_from_implementation(
-    server_name: &str,
 /// What such a host says of itself: its name, and that it offers a server nothing.
 fn tools_only_request_params() -> InitializeRequestParams {
     let name = codex_login::default_client::originator().value;
@@ -1525,6 +1525,8 @@ fn tools_only_request_params() -> InitializeRequestParams {
     )
 }
 
+fn mcp_server_info_from_implementation(
+    server_name: &str,
     server_info: Option<Implementation>,
 ) -> McpServerInfo {
     let server_info = server_info.unwrap_or_else(|| Implementation::new(server_name, ""));

@@ -4106,6 +4106,10 @@ pub struct McpStartupUpdateEvent {
     pub environment_id: Option<String>,
     /// Current startup status.
     pub status: McpStartupStatus,
+    /// The version of MCP that a server speaks which just became ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub protocol_version: Option<String>,
     /// Time spent initializing this server, when reporting a measured startup outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(type = "number | null", optional)]
@@ -6740,6 +6744,7 @@ mod tests {
                     error: "boom".to_string(),
                     reason: Some(McpStartupFailureReason::ReauthenticationRequired),
                 },
+                protocol_version: None,
                 duration_ms: Some(1_250),
             }),
         };

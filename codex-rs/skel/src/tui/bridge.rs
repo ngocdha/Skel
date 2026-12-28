@@ -592,6 +592,11 @@ impl Bridge {
             // The session says it at its start, and what to do about it.
             EventMsg::Warning(e) if e.message.starts_with("Model metadata for ") => {}
             EventMsg::Warning(e) => self.show(Event::Warning(e.message)),
+            EventMsg::McpStartupUpdate(e) => {
+                if let Some(event) = crate::mcp::told(&e) {
+                    self.show(event);
+                }
+            }
             EventMsg::Error(e) => {
                 // A turn that cannot start says only this, and may say what the one before it did.
                 self.expected.take_if(|expected| *expected == turn);
@@ -1422,6 +1427,23 @@ mod tests {
         let errors = shown(&mut bridge).into_iter();
         let errors = errors.filter(|event| matches!(event, Event::Error { .. }));
         assert_eq!(errors.count(), 2);
+    }
+
+    #[test]
+    fn the_session_shows_which_protocol_a_server_speaks() {
+        let mut bridge = Bridge::default();
+        for (status, version) in [
+            (json!({"state": "starting"}), None),
+            (json!({"state": "ready"}), Some("2026-07-28")),
+        ] {
+            let update = json!({
+                "type": "mcp_startup_update", "server": "docs", "status": status,
+                "protocol_version": version,
+            });
+            bridge.event(event("1", update)).unwrap();
+        }
+        let ready = "MCP server docs is ready. It speaks MCP 2026-07-28";
+        assert_eq!(shown(&mut bridge), [Event::Note(ready.into())]);
     }
 
     #[test]

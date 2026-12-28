@@ -574,6 +574,7 @@ async fn create_test_managed_client(tools: Vec<ToolInfo>) -> ManagedClient {
                 .await
                 .expect("create in-process RMCP client"),
         ),
+        protocol_version: ProtocolVersion::V_2025_06_18,
         server_info: create_test_server_info("Ready"),
         tool_catalog: Arc::new(ClientToolCatalog::new(
             tools, /*meta*/ None, /*updates*/ None,
@@ -1018,6 +1019,7 @@ pub(crate) async fn create_test_manager_with_ready_apps_client(
         shared_elicitation: None,
         _auth_change_notifications: None,
         client,
+        protocol_version: ProtocolVersion::V_2025_06_18,
         server_info: create_test_server_info("Codex Apps"),
         tool_catalog: Arc::new(ClientToolCatalog::new(
             vec![tool],
@@ -6474,6 +6476,7 @@ async fn reconciliation_reuses_connection_without_relisting_regular_tools() -> a
         shared_elicitation: None,
         _auth_change_notifications: None,
         client: Arc::clone(&client),
+        protocol_version: ProtocolVersion::V_2025_06_18,
         server_info: create_test_server_info("Mutable tools"),
         tool_catalog: Arc::new(ClientToolCatalog::new(
             initial_tools,

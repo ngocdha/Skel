@@ -12,6 +12,7 @@ mod export;
 mod failure;
 mod hygiene;
 mod init;
+mod mcp;
 mod preview;
 mod profile;
 mod prompt;

@@ -1028,6 +1028,7 @@ impl McpConnectionSet {
                                                 .scoped_environment_id()
                                                 .map(str::to_owned),
                                             status,
+                                            protocol_version: None,
                                             duration_ms: None,
                                         },
                                     )
@@ -1183,6 +1184,7 @@ impl McpConnectionSet {
                             server: server_name.clone(),
                             environment_id: server_key.scoped_environment_id().map(str::to_owned),
                             status: McpStartupStatus::Starting,
+                            protocol_version: None,
                             duration_ms: None,
                         },
                     )
@@ -1256,6 +1258,8 @@ impl McpConnectionSet {
                     let duration_ms = initial_measurement
                         .get()
                         .and_then(|measurement| measurement.duration_ms_for(&status));
+                    let ready = outcome.as_ref().ok();
+                    let protocol_version = ready.map(|client| client.protocol_version.to_string());
                     let _ = emit_update(
                         submit_id.as_str(),
                         tx_event,
@@ -1263,6 +1267,7 @@ impl McpConnectionSet {
                             server: server_name.clone(),
                             environment_id: server_key.scoped_environment_id().map(str::to_owned),
                             status,
+                            protocol_version,
                             duration_ms,
                         },
                     )
@@ -1316,6 +1321,7 @@ impl McpConnectionSet {
                             server: server.name().to_owned(),
                             environment_id: server.scoped_environment_id().map(str::to_owned),
                             status: McpStartupStatus::Starting,
+                            protocol_version: None,
                             duration_ms: None,
                         },
                     )
@@ -1349,6 +1355,7 @@ impl McpConnectionSet {
                             server: key.name().to_owned(),
                             environment_id: key.scoped_environment_id().map(str::to_owned),
                             status: McpStartupStatus::Ready,
+                            protocol_version: None,
                             duration_ms: None,
                         },
                     )
