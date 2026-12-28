@@ -221,6 +221,10 @@ def command(begin, start):
     )
     s.say("run it")
     s.until("ran.txt")
+    if sys.platform == "linux":
+        # Whatever started the session's own process, a person finds it under the usual name.
+        name = Path(f"/proc/{host(s)}/comm").read_text()
+        require(name == "skel\n", f"the session's process is called {name!r}")
     s.pump(0.5)
     s.hang_up()
     s.proc.wait(timeout=5)

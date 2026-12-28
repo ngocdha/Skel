@@ -453,6 +453,11 @@ pub async fn authorize(config: &mut codex_core_api::Config, label: &str) -> Resu
     // token, so it can refresh it mid-session: before expiry on recheck, and
     // once after a 401. No key environment or stock AuthManager, and the
     // config file and transcript stay token-free.
+    //
+    // This runs with the person's rights and outside any sandbox, so it is the file that runs, not its
+    // path: `config::itself` gives `/proc/self/exe`, which re-runs this very Skel. A command that could
+    // write the folder of `skel` cannot make a refresh start another program at the path, and a refresh
+    // still works after a normal update of Skel, when the old file at the path is gone.
     let exe = config
         .codex_self_exe
         .as_deref()

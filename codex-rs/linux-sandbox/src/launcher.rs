@@ -131,7 +131,10 @@ pub(crate) fn initialize_bwrap_launcher(
                         crate::BUNDLED_BWRAP_DIGEST_VERIFICATION_FAILURE_EXIT_CODE,
                     );
                 }
-                panic!("no supported system bubblewrap and no verified sealed copy of bundled bubblewrap");
+                panic!(
+                    "bubblewrap is unavailable: no supported system bwrap was found on PATH, and no \
+                     verified copy of one that is bundled"
+                );
             };
             return BubblewrapLauncher::Sealed(bundled);
         }

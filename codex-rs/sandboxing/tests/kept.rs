@@ -31,6 +31,8 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use pretty_assertions::assert_eq;
 
+const HELPER: &str = "/bin/true";
+
 /// The home of this process, and folders around it.
 struct Place {
     root: PathBuf,
@@ -47,7 +49,14 @@ fn what_a_process_keeps_no_grant_gives() -> anyhow::Result<()> {
         std::fs::create_dir_all(folder)?;
     }
     std::fs::write(home.join("key"), "k")?;
-    codex_sandboxing::keep_read_only(vec![home.clone()]);
+    // As in a repository of dotfiles.
+    std::fs::write(root.join("data/work.toml"), "")?;
+    std::os::unix::fs::symlink(root.join("data/work.toml"), home.join("work.config.toml"))?;
+    let profile = home.join("work.config.toml");
+    codex_sandboxing::keep_read_only(vec![home.clone()], move || vec![profile.clone()]);
+    // Such a process starts no helper but itself.
+    #[cfg(target_os = "linux")]
+    codex_sandboxing::linux::register_self_helper(HELPER.into(), None, || Ok(None));
     let private = [home.join("approvals"), home.join("key")];
     codex_sandboxing::keep_private(move || private.to_vec());
     let place = Place { root, home, work };
@@ -99,7 +108,7 @@ fn launch(
         },
         network: Default::default(),
         sandbox_policy_cwd: &cwd,
-        executables: SandboxExecutables::Launcher(Some(Path::new("/bin/true"))),
+        executables: SandboxExecutables::Launcher(Some(Path::new(HELPER))),
         use_legacy_landlock: false,
         windows_sandbox_level: WindowsSandboxLevel::Disabled,
     };
@@ -158,6 +167,10 @@ fn launches(Place { root, home, work }: &Place) -> anyhow::Result<()> {
                 ] {
                     assert!(!writes(&home.join(kept)), "{said}: {kept}");
                 }
+                assert!(
+                    !writes(&root.join("data/work.toml")),
+                    "{said}: what a link leads to"
+                );
                 let reads = |path: &Path| rules.can_read_local_path_with_cwd(path, work);
                 assert!(!reads(&home.join("key")), "{said}");
                 assert!(!reads(&home.join("approvals/records")), "{said}");
@@ -204,8 +217,12 @@ fn requests(Place { root, home, work }: &Place) -> anyhow::Result<()> {
             assert!(refused.contains("no command reads or writes"), "{refused}");
         }
     }
-    for own in ["", "config.toml", "extensions/skill/new"] {
-        let asked = home.join(own);
+    let linked = root.join("data/work.toml");
+    for asked in ["", "config.toml", "extensions/skill/new"]
+        .map(|own| home.join(own))
+        .into_iter()
+        .chain([linked])
+    {
         assert_eq!(settle(rule(&asked, Read)), Ok(vec![rule(&asked, Read)]));
         let refused = settle(rule(&asked, Write)).expect_err("the home");
         assert!(refused.contains("never write it"), "{refused}");

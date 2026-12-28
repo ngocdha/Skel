@@ -106,3 +106,7 @@ files, but not to the Skel home: approvals do not count if anyone else on the ma
 - **A name of the home that Skel does not find.** It follows links and, on Linux, other mounts of the
   same file system. An overlay, or a file system that a program or a server offers, such as `bindfs`,
   can show the same files as files of its own. Nothing keeps commands from them there.
+- **A second mount of the home made while a command runs.** Skel reads the mounts at each launch, so a
+  mount you or the system add after a command has begun is not kept from that command until the next one.
+- **A copy of the home on the same machine.** A snapshot or backup of the home is a readable copy of its
+  keys, as it is not where the home is, and pointing `SKEL_HOME` at it brings the approvals along.

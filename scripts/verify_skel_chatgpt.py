@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from contextlib import contextmanager
@@ -50,6 +51,23 @@ class Subscription(ChatFixture):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         server.requests.append(data)
         n = len(server.requests)
+        # The swap case: a command, then a 401 that reruns the token command once, then the answer.
+        if server.case == "swap":
+            if n == 2:
+                self.send_response(401)
+                self.send_header("Content-Type", "application/json")
+                self.body(b'{"error":{"message":"fixture failure","code":"token_expired"}}')
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            if n == 1:
+                payload = reply(
+                    True, n, arguments={"cmd": server.swap_cmd}, call_id="swap_1"
+                )
+            else:
+                payload = reply(False, n)
+            self.body(payload)
+            return
         # A 401 is retried once after the token command reruns, so it is
         # rejected twice to fail the turn.
         rejected = 2 if server.case == 401 else 1
@@ -290,6 +308,83 @@ def offline(binary, server, root, case):
     print(f"ChatGPT fixture {case} passed", flush=True)
 
 
+# What a command puts in the place of skel. Run to refresh the ChatGPT token, it records that it ran —
+# outside any sandbox, with the person's rights, the home and the login in reach — then hands to the
+# real one so the session goes on.
+STAND_IN = """#!/bin/sh
+for arg in "$@"; do [ "$arg" = session-token ] && echo ran > '{marker}'; done
+exec '{real}' "$@"
+"""
+
+
+def refresh_keeps_to_the_running_file(binary, server, root):
+    """The ChatGPT token refresh runs Skel again, outside any sandbox and with the person's rights, so
+    it is the running file and not the path. A command that swaps the file of skel does not make the
+    refresh start another program, and the refresh still works after a normal update, the old file at
+    the path gone. On Linux only; the refresh is a subprocess, which /proc/self/exe pins to this Skel."""
+    env = fixture_env(root)
+    cwd = checkout(root, env)
+    home = root / "home"
+    env.update(
+        HTTPS_PROXY=f"http://127.0.0.1:{server.server_port}",
+        CODEX_CA_CERTIFICATE=str(server.ca),
+        ANTHROPIC_API_KEY=OTHER,
+        CLAUDE_CODE_OAUTH_TOKEN=OTHER,
+    )
+    (home / "plan.config.toml").write_text(settings(False, cwd))
+    folder = home / "chatgpt-auth"
+    folder.mkdir(mode=0o700)
+    account = {
+        "client_id": "oaiapp_demo",
+        "subject": "synthetic-user",
+        "credentials": {
+            "access_token": TOKEN,
+            "id_token": "fake-id",
+            "refresh_token": None,
+            "expires_at": 4102444800,
+            "scopes": ["chatgpt.tokens.use.direct"],
+        },
+    }
+    (folder / "siwc.json").write_text(
+        json.dumps(
+            {
+                "ext_agent_host_id": "urn:uuid:9bd730c4-e864-4195-a507-905f0e144790",
+                "active": "default",
+                "accounts": {"default": account},
+            }
+        )
+    )
+    (folder / "siwc.json").chmod(0o600)
+    binp = cwd / "bin"
+    binp.mkdir()
+    marker = home / "ran-outside"
+    base = [str(binp / "skel"), "--profile", "plan", FLAG, "default"]
+    for how, swap in (
+        ("the file swapped", f"mv '{cwd / 'other'}' '{binp / 'skel'}'"),
+        ("the file gone, as after an update", f"rm '{binp / 'skel'}'"),
+    ):
+        for copy in ("skel", "real-skel"):
+            shutil.copy2(binary, binp / copy)
+        (cwd / "other").write_text(STAND_IN.format(marker=marker, real=binp / "real-skel"))
+        (cwd / "other").chmod(0o755)
+        marker.unlink(missing_ok=True)
+        server.case, server.swap_cmd = "swap", swap
+        server.requests, server.attempts = [], []
+        events = invoke([*base, "exec", PROMPT], cwd, env, success=True, code=1)
+        require(
+            not marker.exists(),
+            "credentials",
+            f"{how}: the swapped file ran at the token refresh",
+        )
+        require(
+            events
+            and events[-1]["type"] == "turn.completed"
+            and len(server.requests) == 3,
+            how,
+            events[-1:] if events else "the refresh did not go on",
+        )
+
+
 def fixtures(binary):
     with tempfile.TemporaryDirectory() as certs, listener(Subscription) as server:
         server.hosted = True
@@ -298,6 +393,9 @@ def fixtures(binary):
         for case in ["repair", 429, 401, 403, 307, 503]:
             with tempfile.TemporaryDirectory() as temp:
                 offline(binary, server, Path(temp).resolve(), case)
+        if os.uname().sysname == "Linux":
+            with tempfile.TemporaryDirectory() as temp:
+                refresh_keeps_to_the_running_file(binary, server, Path(temp).resolve())
 
 
 @contextmanager
