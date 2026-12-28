@@ -50,7 +50,7 @@ fn fact<'a>(ask: &'a Ask, name: &str) -> Option<&'a str> {
 
 fn changes(ask: &Ask) -> &[Change] {
     match &ask.subject {
-        Subject::Changes(changes) => changes,
+        Subject::Extension { changes, .. } => changes,
         _ => &[],
     }
 }
@@ -147,6 +147,7 @@ fn a_new_extension_shows_all_that_it_is_and_first_what_it_may_do() {
     assert_eq!(fact(&ask, "says of itself"), Some("Notes"));
     assert_eq!(fact(&ask, "files"), Some("4 files, 281 B"));
     assert_eq!(shown_digest(&ask), Some(digest.as_str()));
+    assert!(matches!(&ask.subject, Subject::Extension { digest: shown, .. } if *shown == digest));
     assert_eq!(fact(&ask, "digest"), Some(digest.as_str()));
     #[cfg(unix)]
     assert_eq!(
@@ -299,7 +300,7 @@ fn a_change_is_shown_by_its_own_length_and_not_by_that_of_the_file() {
             )
         ]
     );
-    assert_eq!(ask.subject, Subject::Facts);
+    assert_eq!(changes(&ask), []);
 }
 
 #[test]

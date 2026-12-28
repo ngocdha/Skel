@@ -2605,6 +2605,52 @@ fn a_card_that_asks_for_permissions_marks_no() {
 }
 
 #[test]
+fn a_question_about_an_extension_is_not_the_turns_own() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.tell(Event::TurnStarted);
+    person.ask(1, "ls");
+    let file = Change {
+        path: "SKILL.md".into(),
+        moved_to: None,
+        edit: Edit::Added("Take notes.\n".into()),
+    };
+    person.tell(Event::Ask(Ask {
+        id: 2,
+        title: "Load the skill notes?".into(),
+        subject: Subject::Extension {
+            digest: "abc".into(),
+            changes: vec![file],
+        },
+        facts: vec![("allows".into(), "give the model instructions".into())],
+        lasting: None,
+    }));
+    person.requests();
+    // The turn takes its own question along.
+    person.tell(ended(End::Done));
+    person.draw();
+    person.wait(600);
+    let live = person.draw();
+    assert!(live.contains("Load the skill notes?") && live.contains("Take notes."));
+    assert!(
+        live.contains("  1 Yes, until it changes\n› 2 No\n"),
+        "{live}"
+    );
+    // There is no turn to be told what to do instead.
+    assert!(!live.contains("instead"), "{live}");
+    person.hit(KeyCode::Char('3'));
+    assert_eq!(person.requests(), []);
+    person.hit(KeyCode::Char('1'));
+    // The answer names what was shown.
+    let yes = Request::Extension {
+        id: 2,
+        digest: "abc".into(),
+        allow: true,
+    };
+    assert_eq!(person.requests(), [yes]);
+}
+
+#[test]
 fn messages_are_told_in_the_order_they_were_sent() {
     let begun = || {
         let mut person = Person::new();

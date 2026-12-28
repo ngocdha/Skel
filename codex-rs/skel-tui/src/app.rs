@@ -997,8 +997,8 @@ impl App {
         // What was said while it ran may be true no more.
         self.notice = None;
         self.compacting = false;
-        let unsent = self.unsent(|_| true);
-        self.approvals.clear();
+        let unsent = self.unsent(|ask| !ask.of_extension());
+        self.approvals.retain(|card| card.ask.of_extension());
         // A call the turn's end cut off never says how it ended.
         let (background, cut): (Vec<_>, Vec<_>) = std::mem::take(&mut self.calls)
             .into_iter()
@@ -1157,12 +1157,8 @@ impl App {
                 .collect();
             self.note(format!("allowed for this turn: {}", granted.join(", ")));
         }
-        self.outbox.push(Request::Answer {
-            id: approval.ask.id,
-            allow,
-            lasting: picked == Picked::Lasting,
-            why,
-        });
+        let lasting = picked == Picked::Lasting;
+        self.outbox.push(approval.ask.answer(allow, lasting, why));
         if picked == Picked::Stop {
             self.give_back_unsent(&unsent);
             self.interrupt();

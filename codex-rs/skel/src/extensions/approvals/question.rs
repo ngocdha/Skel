@@ -599,9 +599,9 @@ impl Proposal {
                 None => format!("Load {what}{but}?"),
                 Some(_) => format!("Load {what}, which changed since you approved it{but}?"),
             },
-            subject: match changes.is_empty() {
-                true => Subject::Facts,
-                false => Subject::Changes(changes),
+            subject: Subject::Extension {
+                digest: now.digest(),
+                changes,
             },
             facts,
             lasting: None,

@@ -336,7 +336,9 @@ impl Bridge {
                     self.answer(waiting, allow, lasting, why);
                 }
             }
-            Request::Alert(_)
+            // Nothing of a turn waits for it.
+            Request::Extension { .. }
+            | Request::Alert(_)
             | Request::Resting(_)
             | Request::Anew
             | Request::Quit
