@@ -454,14 +454,15 @@ pub async fn authorize(config: &mut codex_core_api::Config, label: &str) -> Resu
     // once after a 401. No key environment or stock AuthManager, and the
     // config file and transcript stay token-free.
     //
-    // This command is saved with the route and may be sent to a machine that runs commands, so it is
-    // the real path of this file, not `/proc/self/exe`, which there would be another program. Skel's
-    // own process runs it, with the person's rights and outside any sandbox.
-    let exe = std::env::current_exe()
-        .ok()
-        .filter(|exe| exe.is_absolute())
+    // This runs with the person's rights and outside any sandbox, so it is the file that runs, not its
+    // path: `config::itself` gives `/proc/self/exe`, which re-runs this very Skel. A command that could
+    // write the folder of `skel` cannot make a refresh start another program at the path, and a refresh
+    // still works after a normal update of Skel, when the old file at the path is gone.
+    let exe = config
+        .codex_self_exe
+        .as_deref()
         .context("Cannot locate the Skel executable for ChatGPT token refresh")?;
-    provider.auth = Some(session_auth(&exe, home, label)?);
+    provider.auth = Some(session_auth(exe, home, label)?);
     provider
         .validate()
         .map_err(|error| anyhow::anyhow!("Unexpected ChatGPT route: {error}"))?;
