@@ -2,6 +2,8 @@
 
 use crate::bwrap::BwrapArgs;
 use crate::bwrap::ProcAccess;
+use crate::mounts::Op;
+use crate::mounts::Source;
 use rustix::fs::Mode;
 use rustix::fs::OFlags;
 use std::fs::File;
@@ -9,10 +11,16 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::sync::Arc;
 
-/// Use the running executable if its fd will be reachable inside the mounts.
-pub(crate) fn pin_if_visible(launch: &mut BwrapArgs) -> io::Result<bool> {
-    if launch.proc_self_fd_access == ProcAccess::Hidden {
+/// Skel only: where the running executable is in the sandbox if no fd of it can be reached there. The
+/// name says what it is asked for, since an older bubblewrap cannot.
+pub(crate) const MOUNTED: &str = "/dev/codex-linux-sandbox";
+
+/// Use the running executable if its fd will be reachable inside the mounts. If it is not, and it `must`
+/// be this executable, mount it there: a command can have put another one at its path.
+pub(crate) fn pin_if_visible(launch: &mut BwrapArgs, must: bool) -> io::Result<bool> {
+    if launch.proc_self_fd_access == ProcAccess::Hidden && !must {
         return Ok(false);
     }
     let flags = OFlags::PATH | OFlags::CLOEXEC;
@@ -38,6 +46,16 @@ pub(crate) fn pin_if_visible(launch: &mut BwrapArgs) -> io::Result<bool> {
         args[separator + 1] = fd_path;
         args.insert(separator + 2, format!("--inner-exe-fd={fd}"));
         launch.preserved_files.push(exe);
+    } else if must {
+        // What is mounted after it can only hide it, and then nothing runs.
+        let dev = launch
+            .mounts
+            .iter()
+            .rposition(|mount| matches!(mount.op, Op::Dev));
+        let dev = dev.ok_or_else(|| io::Error::other("no place for the inner executable"))?;
+        let exe = Op::Read(Source::Fd(Arc::new(exe))).at(MOUNTED);
+        launch.mounts.insert(dev + 1, exe);
+        args[separator + 1] = MOUNTED.to_string();
     }
-    Ok(use_fd)
+    Ok(use_fd || must)
 }

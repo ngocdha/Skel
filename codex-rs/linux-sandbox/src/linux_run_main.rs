@@ -861,7 +861,7 @@ fn run_bwrap_with_proc_fallback(
     }
     bwrap_args.mounts.extend(file_overlay);
     let pinned = inner.pin_helper
-        && crate::inner_exe::pin_if_visible(&mut bwrap_args)
+        && crate::inner_exe::pin_if_visible(&mut bwrap_args, options.steady_roots)
             .unwrap_or_else(|err| exit_with_bwrap_build_error(err.into()));
     if !pinned {
         apply_inner_command_argv0(&mut bwrap_args.args);
@@ -1919,6 +1919,14 @@ fn exec_or_panic(command: Vec<String>) -> ! {
 
     unsafe {
         libc::execvp(c_command.as_ptr(), c_args_ptrs.as_ptr());
+    }
+    // Skel only: the command is this executable, and no procfs says which one that is.
+    if command[0] == "/proc/self/exe"
+        && let Ok(mounted) = CString::new(crate::inner_exe::MOUNTED)
+    {
+        unsafe {
+            libc::execv(mounted.as_ptr(), c_args_ptrs.as_ptr());
+        }
     }
 
     // If execvp returns, there was an error.

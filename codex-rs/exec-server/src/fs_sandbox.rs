@@ -179,8 +179,12 @@ impl FileSystemSandboxRunner {
         } else {
             None
         };
+        // Its rights can be wider than those of any command, as for a patch that was approved.
+        let program = codex_sandboxing::linux::itself(helper)
+            .as_os_str()
+            .to_owned();
         let command = SandboxCommand {
-            program: helper.as_os_str().to_owned(),
+            program,
             args: vec![CODEX_FS_HELPER_ARG1.to_string()],
             cwd: PathUri::from_abs_path(&helper_cwd),
             env: policy_env,

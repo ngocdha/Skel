@@ -31,6 +31,8 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::PathUri;
 use pretty_assertions::assert_eq;
 
+const HELPER: &str = "/bin/true";
+
 /// The home of this process, and folders around it.
 struct Place {
     root: PathBuf,
@@ -48,6 +50,9 @@ fn what_a_process_keeps_no_grant_gives() -> anyhow::Result<()> {
     }
     std::fs::write(home.join("key"), "k")?;
     codex_sandboxing::keep_read_only(vec![home.clone()]);
+    // Such a process starts no helper but itself.
+    #[cfg(target_os = "linux")]
+    codex_sandboxing::linux::register_self_helper(HELPER.into(), None, || Ok(None));
     let private = [home.join("approvals"), home.join("key")];
     codex_sandboxing::keep_private(move || private.to_vec());
     let place = Place { root, home, work };
@@ -99,7 +104,7 @@ fn launch(
         },
         network: Default::default(),
         sandbox_policy_cwd: &cwd,
-        executables: SandboxExecutables::Launcher(Some(Path::new("/bin/true"))),
+        executables: SandboxExecutables::Launcher(Some(Path::new(HELPER))),
         use_legacy_landlock: false,
         windows_sandbox_level: WindowsSandboxLevel::Disabled,
     };

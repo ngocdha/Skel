@@ -379,6 +379,13 @@ fn homes(home: &Path, given: PathBuf, user: &Path) -> Vec<PathBuf> {
     homes
 }
 
+/// What this process starts to have itself again, as for `/new` and for a command on a terminal that
+/// runs outside the sandbox. On Linux that is the file it runs, whatever is at its path by now.
+pub(crate) fn itself(paths: &Arg0DispatchPaths) -> Option<PathBuf> {
+    let exe = paths.codex_self_exe.as_deref()?;
+    Some(codex_sandboxing::linux::itself(exe).to_path_buf())
+}
+
 /// Select the host home after arg0 dispatches helpers and before it loads
 /// dotenv or creates aliases.
 pub fn isolate_home() -> anyhow::Result<()> {
@@ -937,7 +944,7 @@ pub async fn load(
             .loader_overrides(loader)
             .harness_overrides(ConfigOverrides {
                 cwd: Some(cwd.to_path_buf()),
-                codex_self_exe: paths.codex_self_exe.clone(),
+                codex_self_exe: itself(&paths),
                 codex_linux_sandbox_exe: paths.codex_linux_sandbox_exe.clone(),
                 ephemeral: Some(ephemeral),
                 ..Default::default()
