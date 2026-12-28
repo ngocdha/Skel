@@ -135,17 +135,21 @@ fn a_yes_is_for_what_was_shown_and_not_for_what_came_after() {
     let (panels, second, _) = home.begins();
     let ask = asked(&second[0]).unwrap();
     assert!(second.len() == 1 && ask.title.ends_with("which changed since you approved it?"));
-    // The number is the same as before. A yes that names the first one is none to this, and there is
-    // no second try.
-    assert_eq!(ask.id, shown.id);
-    let told = says(&panels, shown, true);
+    // The answer to the first question is none to this one, and neither is a yes to what that one
+    // showed. There is no second try.
+    assert_eq!(says(&panels, shown, true), []);
+    let mixed = Ask {
+        id: ask.id,
+        ..shown.clone()
+    };
+    let told = says(&panels, &mixed, true);
     assert_eq!(
         why_not(&told),
         "the yes is for another version than the one that was asked for"
     );
     assert_eq!(says(&panels, ask, true), []);
     let (_, told, _) = home.begins();
-    assert_eq!(asked(&told[0]), Some(ask));
+    assert_eq!(asked(&told[0]).unwrap().subject, ask.subject);
 }
 
 #[test]
@@ -217,14 +221,19 @@ fn a_panel_sees_the_session_only_with_the_right_to() {
 }
 
 #[test]
-fn each_question_has_a_number_of_its_own() {
+fn an_answer_is_for_the_panel_that_was_asked_about() {
     let home = Home::new();
     home.write("other", MAY, "return ['other']");
+    let skill = home.0.path().join("extensions/skill/notes");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "Take notes.\n").unwrap();
     let (panels, told, _) = home.begins();
+    // Whoever loads skills asks beside this, and gets its own answers.
+    let skills = Extensions::of(home.0.path());
+    let notes = skills.ask(Kind::Skill, "notes").unwrap();
+    assert_eq!(lock(&panels).answered(notes.id, true), None);
     let asks: Vec<_> = told.iter().filter_map(asked).collect();
-    // The questions of a turn count from one, and never get there.
-    let ids: Vec<_> = asks.iter().map(|ask| ask.id).collect();
-    assert_eq!(ids, [u64::MAX, u64::MAX - 1]);
+    assert_eq!(asks.len(), 2);
     let usage = [usage_panel("return []", 10)];
     assert_eq!(says(&panels, asks[1], true), usage);
 }

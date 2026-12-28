@@ -58,8 +58,7 @@ pub fn run(home: &Path, command: Option<Command>) -> anyhow::Result<()> {
                 Ok(own) => return say(&format!("{} is approved as it is.\n", id(&own))),
                 Err(own) => own,
             };
-            // The only question of this process.
-            let ask = extensions.ask(0, own.kind, &own.name);
+            let ask = extensions.ask(own.kind, &own.name);
             let ask = ask.with_context(|| format!("{}/{}", own.kind.word(), own.name))?;
             let shown = skel_tui::plainly(&ask);
             if !asks {
