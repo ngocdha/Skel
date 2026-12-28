@@ -459,7 +459,7 @@ fn helper_rebinds_temporary_directory_and_workspace_grants() -> anyhow::Result<(
             &request,
             &operation,
             &[],
-            &[],
+            &Default::default(),
         )?;
         assert_eq!(
             resolved.permissions,
@@ -1253,7 +1253,7 @@ fn windows_file_system_wrapper_materializes_inner_helper() {
         &request,
         &SandboxManager::for_file_system_helpers().operation,
         &[],
-        &[],
+        &Default::default(),
     )
     .expect("resolve helper policy");
     let mut exec_request = super::SandboxExecRequest {

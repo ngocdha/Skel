@@ -88,11 +88,12 @@ Use `exec_command`, `wait_command` (today `write_stdin`), `apply_patch` and `rea
 Require the advertised tools to agree with
 the effective model, managed policy and registry. Preserve trusted instructions,
 permission guidance and user changes. Keep one foreground thread and serial
-mutations. Defer a plugin API, multi-agent scheduler, repository index, editable
+mutations. Defer a multi-agent scheduler, repository index, editable
 transcript, automatic model routing and full-screen terminal UI. The terminal
 interface added on 24 December 2026 is not full-screen: it prints finished
 work into the scrollback and redraws only the rows around the composer. A
-[desktop window](#desktop-window) was approved on 26 December 2026.
+[desktop window](#desktop-window) was approved on 26 December 2026. A plugin API was
+deferred here too, until the decision on [extensions](#extensions) of 28 December 2026.
 
 ### Background sessions
 
@@ -176,6 +177,37 @@ in a busy session.
 
 All seven are built on Linux. [The window's own page](skel/desktop.md) has how to install, use
 and check it, and what it leaves out.
+
+### Extensions
+
+**Decided on 28 December 2026.** This reverses "Defer a plugin API" and the choice to leave out
+plugins, skills and MCP. A person can add panels, skills and MCP servers to Skel, only through one
+approval. This entry decides the approval and nothing else. Panels, skills and MCP follow one at a
+time, each with an entry of its own here, and until then nothing loads an extension.
+
+| Rule | Why |
+| --- | --- |
+| Extensions are in `SKEL_HOME/extensions` alone. | A project that was cloned must not add, name or approve one. |
+| The digest covers the kind, name, rights, and every file's path, mode and bytes, each with its length before it. | Any change asks again, and nothing can move from one field to another. |
+| The folder is read once. A yes stores those bytes, and only that copy is loaded, checked against the record. | What runs is what was shown, with no gap between check and use. |
+| A question has a number, and a yes goes back with it and the digest that was on the screen. | The one who shows it can be another process, and the folder can change meanwhile. |
+| The question itself says how much of the extension it does not show. | The model will write extensions too, and can hide things in one. |
+| Nothing is loaded before the yes is on disk. A damaged or unknown record is no yes, and neither is one from another machine or user. | A crash, a bad disk or a cloned home must not widen anything. |
+| The sandbox hides the approvals and keeps the home read-only, at every launch and after any grant. | **This is the control:** a sandboxed command cannot approve or change an extension. |
+| A yes is asked for on a terminal, or in the interface, and no option gives it. | It stops a mistake and a script. It proves no person, so no later step may rely on it. |
+| No automatic reviewer, no `never` policy, no piped input and no unattended run answers. | Each would be a yes that nobody gave. |
+| A right exists only where something enforces it: `session` for a panel, none for a skill, `run` and `variable` for an MCP server. | A right that nothing holds to is a promise the person relies on. |
+| The words that a person reads for a kind or right, and what these allow, go with the tag of the digest. A change to either takes the next tag. | An old yes must not cover a new meaning. |
+| A changed extension is not loaded in its old version either. | The person may have changed it for a reason. |
+
+A step that loads a kind takes an `Approved` and nothing else, sees to every right it has, and asks
+`holds` before a use that a revoke should stop. A program gets its files from `unpack`, which
+compares them with the approved ones at each start, runs in that folder, and is refused if commands
+of the session could write it.
+
+The settings for plugins, hooks, skills and `[mcp_servers]` inherited from Codex still do nothing.
+The code is [extensions.rs](../codex-rs/skel/src/extensions.rs), and
+[Extensions](skel/extensions.md) says how to use it and what it does not protect against.
 
 ### Keep Core whole
 

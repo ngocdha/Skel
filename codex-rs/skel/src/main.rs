@@ -9,6 +9,7 @@ mod detach;
 mod doctor;
 mod effort;
 mod export;
+mod extensions;
 mod failure;
 mod hygiene;
 mod init;
@@ -263,6 +264,12 @@ enum Command {
         #[command(subcommand)]
         command: Option<sessions::Command>,
     },
+    /// List the extensions in SKEL_HOME, and approve or revoke one. Only a person at a terminal
+    /// can approve, and any change to an extension asks again.
+    Extensions {
+        #[command(subcommand)]
+        command: Option<extensions::Command>,
+    },
     /// Continue a saved session in its original working directory, or come back
     /// to one that runs in the background.
     Resume {
@@ -491,6 +498,19 @@ async fn session(
             .into()),
         };
     }
+    if let Some(Command::Extensions { command }) = args.command {
+        ensure!(
+            args.ssh.is_none()
+                && args.cd.is_none()
+                && args.worktree.is_none()
+                && args.profile.is_none()
+                && !args.json,
+            "skel extensions takes no options: extensions are those of SKEL_HOME, for every \
+             folder and profile. For another machine, run it there"
+        );
+        began();
+        return extensions::run(&find_codex_home()?, command);
+    }
     if let Some(Command::Sessions { which, command }) = args.command {
         let sessions::Which { all, most, find } = match command {
             None => which,
@@ -692,6 +712,7 @@ async fn session(
             | Command::Init { .. }
             | Command::Doctor
             | Command::Sessions { .. }
+            | Command::Extensions { .. }
             | Command::ExecServer,
         ) => unreachable!("it was done above"),
         Some(Command::Chatgpt(command)) => {

@@ -16,6 +16,7 @@ This page has what you need to use it. In its examples `$agent` is the Skel you 
 | [ChatGPT](chatgpt.md), [Claude Code](claude-code.md), [Unsloth Studio](studio.md) | Setting up each one |
 | [Context](context.md) | What happens when the context fills, and checkpoints |
 | [Tools](tools.md) | Features, tools, Skel's prompt and Codex's, output limits |
+| [Extensions](extensions.md) | Approving panels, skills and MCP servers. Nothing loads one yet |
 | [Desktop window](desktop.md) | The same sessions in a window, on Linux |
 | [Build and install](release.md), [testing](testing.md), [benchmark runner](benchmark.md), [upstream Codex](upstream.md) | For work on Skel itself, with [how the interface is built](terminal-interface-design.md#how-the-interface-is-built) |
 | [DeepSeek](deepseek-verification.md), [Phase 4](phase-4.md), [Phase 6](phase-6.md), [Qwen](device-qwen.md), [Nanbeige](device-nanbeige.md) | Records of what was checked, when and how |
@@ -42,6 +43,12 @@ Skel keeps the home read-only to commands, as Codex does for `.codex`. A
 profile that lists the home or a folder in it as writable is refused, and so
 is a sandboxed run that starts in one. Threads saved in such a setup
 before 20 December 2026 no longer match their recorded route.
+
+**It stays read-only whatever you grant.** If you let a command write in `~` or on the whole
+disk, the home in it is left out, and so is the usual `~/.skel` beside another `SKEL_HOME`. A
+request for the home itself, or for the keys and logins below, is refused before you are asked.
+If `~/.skel` is a link, a command that may write in `~` could put another one in its place. So
+such a session does not start, and says what to do. In a project's folder nothing changes.
 
 For DeepSeek, see [Use DeepSeek](routes.md#use-deepseek). To use a running local Responses server
 with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.
@@ -112,10 +119,11 @@ name of it:
 - what sessions said: `sessions`, `archived_sessions`, `session_index.jsonl`,
   `prompts.jsonl`, `history.jsonl`, `detached`, `log`, `memories` and the
   `*.sqlite*` databases
+- `extension-approvals`, the [extensions you approved](extensions.md)
 
 Claude Code's login in `~/.claude/.credentials.json` and `~/.claude.json` is
 kept the same way. Skel itself reads all of them as before, and commands still
-read the settings, `skel-output`, `shell_snapshots` and `tmp`.
+read the settings, `extensions`, `extension-files`, `skel-output`, `shell_snapshots` and `tmp`.
 
 Skel reads a project's `AGENTS.md` files itself, outside the sandbox. One counts
 only if it really is inside the project, the folder that holds `.git`, or the
@@ -219,7 +227,8 @@ terminal that does not say how it draws them (mode 2027).
   first, then answer. A card for a command that leaves the sandbox, or runs in a wider
   one, says so in red and marks "No", so Enter out of habit refuses: press 1, or an
   arrow and Enter, to allow it. So does a card that asks for more permissions, for a
-  command or for the turn. Ctrl+O, Ctrl+L and Ctrl+Z work while a card is open. The
+  command or for the turn. It names the folder that a link leads to, and your yes is for that
+  one. Ctrl+O, Ctrl+L and Ctrl+Z work while a card is open. The
   card says when a command would run outside the sandbox, or in a wider one where
   your profile denies reads, and which command wants
   the network or gets input. A request too long for the card is printed whole above
