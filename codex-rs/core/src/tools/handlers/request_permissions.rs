@@ -15,6 +15,7 @@ use crate::tools::context::boxed_tool_output;
 use crate::tools::handlers::function_tool_environment;
 use crate::tools::handlers::parse_arguments;
 use crate::tools::handlers::selected_executor;
+use crate::tools::handlers::settle_permission_request;
 use crate::tools::handlers::shell_spec::PERMISSIONS_NAMESPACE;
 use crate::tools::handlers::shell_spec::REQUEST_PERMISSIONS_TOOL_NAME;
 use crate::tools::handlers::shell_spec::create_request_permissions_tool;
@@ -56,10 +57,11 @@ impl PreparedPermissionRequest {
                     "failed to parse function arguments: {err}"
                 ))
             })?;
-        args.permissions =
-            normalize_additional_permissions_with_context(args.permissions.into(), &context)
-                .map(RequestPermissionProfile::from)
-                .map_err(FunctionCallError::RespondToModel)?;
+        let mut asked = args.permissions.into();
+        settle_permission_request(turn_environment, &mut asked)?;
+        args.permissions = normalize_additional_permissions_with_context(asked, &context)
+            .map(RequestPermissionProfile::from)
+            .map_err(FunctionCallError::RespondToModel)?;
         if args.permissions.is_empty() {
             return Err(FunctionCallError::RespondToModel(
                 "request_permissions requires at least one permission".to_string(),

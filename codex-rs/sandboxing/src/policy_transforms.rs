@@ -572,6 +572,9 @@ fn merge_file_system_policy_with_additional_permissions(
                 &additional_permissions.entries,
                 additional_permissions.glob_scan_max_depth.map(usize::from),
             );
+            // Skel only: a grant of the whole disk leaves the sandbox on, and with it what the
+            // launch keeps from commands.
+            crate::private::narrow_grant(file_system_policy, &mut merged_policy);
             merged_policy
         }
         FileSystemSandboxKind::Unrestricted | FileSystemSandboxKind::ExternalSandbox => {
