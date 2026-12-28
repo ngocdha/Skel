@@ -23,7 +23,7 @@ a session would.
 | `--profile NAME` | Writes `NAME.config.toml` instead |
 | `--url URL` | Asks this server alone, on this device or at an address of your [own network](routes.md#a-server-on-your-network) |
 | `--model ID` | Takes this model, when the server has several |
-| `--force` | Replaces a profile that is there. The old one becomes `NAME.config.toml.old` |
+| `--force` | Replaces a profile that is there. The old one becomes `NAME.config.toml.old`, or `.old2` and so on if that is there |
 
 With several models and no option that picks one, it asks. In a script it lists the options, writes
 nothing and exits with 1.
