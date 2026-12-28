@@ -1235,6 +1235,11 @@ pub async fn load(
     config.mcp_servers.set(Default::default())?;
     // Nor one that the settings on another machine name, where commands may run.
     config.ignore_environment_mcp_servers = true;
+    // A server gets calls of its tools, in the newest protocol that it speaks, and nothing else.
+    config.mcp_tools_only = true;
+    // The first request waits until each one is ready or has failed, as a run without the tools that
+    // it was given is worth less than the wait. An old server takes ten seconds to be known as one.
+    config.mcp_optional_startup_grace = std::time::Duration::ZERO;
     config.web_search_mode.set(WebSearchMode::Disabled)?;
     config.web_search_mode_was_explicit = true;
     config.agents_enabled = false;
@@ -3061,6 +3066,32 @@ base_url = "http://127.0.0.1:9999/v1"
         assert!(config.ignore_environment_mcp_servers);
         assert_eq!(config.analytics_enabled, Some(false));
         assert_eq!(config.notify, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn no_setting_takes_the_newest_mcp_away() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let home = root.join("home");
+        let work = root.join("work");
+        std::fs::create_dir_all(work.join(".codex"))?;
+        let off = "[features]\nmcp_2026_07_28 = false\nmcp_connection_sharing = false\n";
+        let trust = format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display());
+        for (user, project) in [
+            ("", ""),
+            (off, ""),
+            ("", off),
+            ("[features]\nmcp_connection_sharing = true\n", ""),
+        ] {
+            std::fs::write(work.join(".codex/config.toml"), project)?;
+            let user = format!("{user}{trust}");
+            let config = load_workspace_write(&home, work.as_path(), &user).await?;
+            assert!(config.mcp_tools_only, "{user:?} {project:?}");
+            let version = config.mcp_protocol_mode().preferred_protocol_version();
+            assert_eq!(version.as_str(), "2026-07-28", "{user:?} {project:?}");
+            assert!(config.mcp_optional_startup_grace.is_zero());
+        }
         Ok(())
     }
 

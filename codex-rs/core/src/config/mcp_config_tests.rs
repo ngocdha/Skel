@@ -1375,6 +1375,29 @@ async fn to_mcp_config_flows_independent_mcp_2026_features() -> std::io::Result<
 }
 
 #[tokio::test]
+async fn a_host_that_only_calls_tools_goes_by_no_feature() -> std::io::Result<()> {
+    let codex_home = TempDir::new()?;
+    let mut config = load_base_config(codex_home.abs(), ConfigToml::default()).await?;
+    config.mcp_tools_only = true;
+    let plugins_manager =
+        plugins_manager_for_config(&config, auth_manager_from_optional_auth(/*auth*/ None));
+    for on in [false, true] {
+        for feature in [
+            Feature::Mcp20260728,
+            Feature::McpConnectionSharing,
+            Feature::McpToolListChanged,
+        ] {
+            let _ = config.features.set_enabled(feature, on);
+        }
+        let client = config.to_mcp_config(&plugins_manager).await.client;
+        assert_eq!(client.protocol_mode, codex_mcp::McpProtocolMode::V20260728);
+        assert!(client.discover_local_stdio && client.tools_only, "{on}");
+        assert!(!client.mcp_tool_list_changed, "{on}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn to_mcp_config_preserves_auth_elicitation_feature_from_config() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     let mut config = load_base_config(codex_home.abs(), ConfigToml::default()).await?;

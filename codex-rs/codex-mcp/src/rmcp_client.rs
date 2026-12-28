@@ -411,9 +411,9 @@ impl ManagedClientStartup {
                 )
                 .await
                 {
-                    Ok(result) => {
-                        result?.with_read_only_tools(server.requires_read_only_mcp_tools())
-                    }
+                    Ok(result) => result?
+                        .with_read_only_tools(server.requires_read_only_mcp_tools())
+                        .with_tools_only(server.tools_only()),
                     Err(_) => {
                         return Err(StartupOutcomeError::from(anyhow!(
                             "MCP client startup timed out after {startup_timeout:?}"
@@ -1282,8 +1282,11 @@ async fn start_server_task(
     } else {
         (None, send_elicitation)
     };
-    let mut params =
-        mcp_initialize_request_params(client_elicitation_capability, client_mcp_extensions);
+    let mut params = if client.tools_only() {
+        tools_only_request_params()
+    } else {
+        mcp_initialize_request_params(client_elicitation_capability, client_mcp_extensions)
+    };
     if sharing_negotiation.is_some() {
         params
             .capabilities
@@ -1513,6 +1516,15 @@ pub(crate) fn mcp_initialize_request_params(
 
 fn mcp_server_info_from_implementation(
     server_name: &str,
+/// What such a host says of itself: its name, and that it offers a server nothing.
+fn tools_only_request_params() -> InitializeRequestParams {
+    let name = codex_login::default_client::originator().value;
+    InitializeRequestParams::new(
+        ClientCapabilities::default(),
+        Implementation::new(name, env!("CARGO_PKG_VERSION")),
+    )
+}
+
     server_info: Option<Implementation>,
 ) -> McpServerInfo {
     let server_info = server_info.unwrap_or_else(|| Implementation::new(server_name, ""));

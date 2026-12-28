@@ -225,6 +225,7 @@ pub(crate) fn test_mcp_config(codex_home: PathBuf) -> McpConfig {
             discover_local_stdio: false,
             mcp_tool_list_changed: true,
             client_elicitation_capability: ElicitationCapability::default(),
+            tools_only: false,
         },
         apps_mcp_product_sku: None,
         codex_home,

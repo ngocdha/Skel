@@ -425,6 +425,7 @@ impl Session {
                 .config
                 .features
                 .enabled(Feature::McpLazyStdioStartup)
+                && !desired.config.mcp_tools_only
             {
                 McpStartupPolicy::DeferCachedStdio
             } else {

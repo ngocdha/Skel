@@ -558,8 +558,9 @@ impl McpConnectionSet {
                 _ if retry_only => continue,
                 _ => 0,
             };
-            let server =
-                server.with_read_only_mcp_tools(config.client.requires_read_only_mcp_tools);
+            let server = server
+                .with_read_only_mcp_tools(config.client.requires_read_only_mcp_tools)
+                .with_tools_only(config.client.tools_only);
             let registration = config.mcp_server_catalog.server(&server_key);
             let server_name = registration
                 .map_or(server_key.name(), |server| server.name())
@@ -850,6 +851,7 @@ impl McpConnectionSet {
             let connection_pool = runtime_context.connection_pool.as_ref().filter(|_| {
                 // Sharing a signed-in helper requires tracking account changes.
                 discover_local_stdio
+                    && !config.client.tools_only
                     && protocol_mode != McpProtocolMode::Legacy
                     && (auth.is_none() || auth_manager.is_some())
             });
@@ -1108,10 +1110,11 @@ impl McpConnectionSet {
                 auth_manager
                     .as_ref()
                     .filter(|_| {
-                        matches!(
-                            &configured_config.transport,
-                            McpServerTransportConfig::Stdio { .. }
-                        )
+                        !config.client.tools_only
+                            && matches!(
+                                &configured_config.transport,
+                                McpServerTransportConfig::Stdio { .. }
+                            )
                     })
                     .map(|manager| manager.auth_change_state_receiver()),
                 protocol_mode,
