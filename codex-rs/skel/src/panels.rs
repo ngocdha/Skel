@@ -63,19 +63,23 @@ impl Panels {
             if waiting.kind != Kind::Panel {
                 continue;
             }
-            // The questions of a turn count from one.
-            let id = u64::MAX - own.asked.len() as u64;
             // It is read again for the question, which is what a yes is for.
             let ask = match waiting.asks {
-                true => own.extensions.ask(id, Kind::Panel, &waiting.name),
+                true => own.extensions.ask(Kind::Panel, &waiting.name),
                 false => Err(anyhow::anyhow!(waiting.why)),
             };
             match ask {
                 Ok(ask) => {
+                    own.asked.insert(ask.id, waiting.name);
                     told.push(Down::Event(Event::Ask(ask)));
-                    own.asked.insert(id, waiting.name);
                 }
                 Err(err) => session.notes.push(not_loaded(&waiting.name, &err)),
+            }
+        }
+        // What is wrong with the folders themselves. Whoever loads another kind can have told it.
+        for problem in found.problems {
+            if !session.notes.contains(&problem) {
+                session.notes.push(problem);
             }
         }
         (own, told)

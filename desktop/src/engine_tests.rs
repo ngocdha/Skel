@@ -25,8 +25,9 @@ fn stand_in(folder: &Path, script: &str) -> PathBuf {
 }
 
 fn start(program: &Path) -> Engine {
+    let program = Program::now(program.into());
     loop {
-        match Engine::start(program, Arc::new(|| {})) {
+        match Engine::start(&program, Arc::new(|| {})) {
             // Another test's child still has the file as it was written.
             Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy => {}
             started => return started.unwrap(),
@@ -117,6 +118,22 @@ fn an_engine_that_is_let_go_reads_the_end_of_its_input() {
     let lines: Vec<_> = told.lines().collect();
     assert!(lines[0].starts_with(r#"{"hello":{"window":5"#), "{told}");
     assert_eq!(lines[1..], [r#"{"check":{"profile":"p"}}"#, "over"]);
+}
+
+#[test]
+fn an_engine_that_was_changed_since_the_window_began_is_not_started() {
+    let folder = tempfile::tempdir().unwrap();
+    let ran = folder.path().join("ran");
+    let path = stand_in(folder.path(), "exit");
+    let program = Program::now(path.clone());
+    // As a command of a session would put it there.
+    let other = tempfile::tempdir_in(folder.path()).unwrap();
+    let other = stand_in(other.path(), &format!("touch {}", ran.display()));
+    std::fs::rename(other, path).unwrap();
+    let why = Engine::start(&program, Arc::new(|| {})).err().unwrap();
+    assert!(why.to_string().contains("restart the window"), "{why}");
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!ran.exists());
 }
 
 #[test]

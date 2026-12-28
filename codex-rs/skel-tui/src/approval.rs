@@ -281,7 +281,7 @@ fn choices(ask: &Ask, at: usize, width: usize) -> Vec<(usize, Line)> {
     let rows = offered(ask).iter().enumerate().flat_map(|(own, choice)| {
         let choice = match choice {
             Choice::Yes => ask.yes().to_string(),
-            Choice::No => "No".to_string(),
+            Choice::No => ask.no().to_string(),
             Choice::Instead => "No, and say what to do instead".to_string(),
             Choice::Lasting => {
                 let what = ask.lasting.as_deref().unwrap_or_default();

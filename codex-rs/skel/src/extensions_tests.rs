@@ -15,7 +15,7 @@ fn the_list_says_how_each_one_stands_and_what_to_do() {
     put(home.path(), "skill/notes/SKILL.md", "Take notes.\n");
     put(home.path(), "panel/notes/panel.js", "x");
     put(home.path(), "mcp/Bad\u{1b}[2J/a", "x");
-    let ask = all.ask(1, Kind::Skill, "notes").unwrap();
+    let ask = all.ask(Kind::Skill, "notes").unwrap();
     let digest = approvals::shown_digest(&ask).unwrap();
     all.answer(ask.id, digest).unwrap();
     assert_eq!(

@@ -12,6 +12,7 @@ mod keys;
 mod notes;
 mod panel;
 mod prefs;
+mod program;
 mod talk;
 mod theme;
 mod view;

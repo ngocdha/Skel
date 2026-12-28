@@ -237,11 +237,55 @@ fn a_question_about_an_extension_holds_no_turn_up() {
     after(&mut talk, [ask(1)]);
     assert_eq!(talk.attention(), Attention::Asked);
     // The end of the turn takes its own question along and leaves the other. It is told first.
-    assert_eq!(after(&mut talk, [ends(End::Done, &[])]), []);
+    assert_eq!(after(&mut talk, [ends(End::Done, &[])]), [Act::Asked]);
     assert_eq!(talk.front(), Some(1 << 63));
     assert_eq!(talk.attention(), Attention::Done);
     talk.looked();
     assert_eq!(talk.attention(), Attention::Asked);
+}
+
+fn loads(id: u64) -> Event {
+    Event::Ask(Ask {
+        id,
+        title: "Load the panel p?".into(),
+        subject: Subject::Extension {
+            digest: "abc".into(),
+            changes: vec![],
+        },
+        facts: vec![],
+        lasting: None,
+    })
+}
+
+#[test]
+fn what_the_turn_asks_goes_before_a_question_about_an_extension() {
+    let mut talk = talk();
+    let acts = after(&mut talk, [Event::TurnStarted, loads(9)]);
+    assert_eq!(acts, [Act::Asked]);
+    talk.cards[0].drawn(0.0);
+    assert!(!talk.cards[0].settling(5.0));
+    // It takes the place on the screen, so the other one is shown anew after it.
+    assert_eq!(after(&mut talk, [ask(1)]), [Act::Asked]);
+    assert!(talk.cards[1].settling(5.0));
+    // One more of the turn's waits behind the first one, and so does one about an extension.
+    talk.cards[0].drawn(5.0);
+    assert_eq!(after(&mut talk, [ask(2), loads(10)]), []);
+    assert!(!talk.cards[0].settling(9.0));
+    let ids: Vec<_> = talk.cards.iter().map(|card| card.ask.id).collect();
+    assert_eq!(ids, [1, 2, 9, 10]);
+}
+
+#[test]
+fn a_question_about_an_extension_says_nothing_of_the_turn() {
+    let mut talk = talk();
+    let thinks = Event::Preview(Piece::Thinking("t".into()));
+    after(&mut talk, [Event::TurnStarted, thinks, loads(9)]);
+    assert_eq!(talk.doing(2), Some("Thinking"));
+    // A request that is sent again is not through.
+    after(&mut talk, [Event::Retrying(Retry::default()), loads(8)]);
+    assert!(talk.retry(2).is_some());
+    after(&mut talk, [ask(1)]);
+    assert!(talk.retry(2).is_none() && talk.doing(2) == Some("Working"));
 }
 
 #[test]

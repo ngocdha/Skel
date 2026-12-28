@@ -11,7 +11,6 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Child;
-use std::process::Command;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -27,6 +26,8 @@ use skel_events::window;
 use skel_events::window::Down;
 use skel_events::window::Hello;
 use skel_events::window::Up;
+
+use crate::program::Program;
 
 /// The name of the engine's program.
 const PROGRAM: &str = "skel";
@@ -61,13 +62,13 @@ pub struct Engine {
 /// Wakes the window, from any thread.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-/// The engine's program: the one that the person named, the one installed beside this program, or
-/// the one on the path.
-pub fn program(named: Option<PathBuf>) -> Result<PathBuf, String> {
+/// The engine's program, as it is now: the one that the person named, the one installed beside this
+/// program, or the one on the path.
+pub fn program(named: Option<PathBuf>) -> Result<Program, String> {
     let beside = std::env::current_exe().ok();
     let beside = beside.and_then(|own| own.canonicalize().ok());
     let path = std::env::var_os("PATH").unwrap_or_default();
-    find(named, beside.as_deref(), std::env::split_paths(&path))
+    find(named, beside.as_deref(), std::env::split_paths(&path)).map(Program::now)
 }
 
 fn find(
@@ -96,8 +97,9 @@ fn find(
 
 impl Engine {
     /// Starts one. It has said hello before anything else that comes from it.
-    pub fn start(program: &Path, wake: Wake) -> io::Result<Self> {
-        let mut child = Command::new(program)
+    pub fn start(program: &Program, wake: Wake) -> io::Result<Self> {
+        let mut child = program
+            .command()?
             .arg("--window")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

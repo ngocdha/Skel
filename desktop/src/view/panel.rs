@@ -82,7 +82,8 @@ fn view(p: &Pal, panel: &Panel) -> El {
             true
         })
         .on_press(move |app: &mut App, tx: &mut Tx| app.switch_panel(&name, tx));
-    let mut own = col().w_full().px(16.0).gap(4.0);
+    // Accents that are stacked on a letter would else be drawn over whatever is above it.
+    let mut own = col().w_full().px(16.0).gap(4.0).clip_rounded(0.0);
     if let State::Out(why) = &panel.state {
         let why = text(one_row(&format!("Taken out: {why}")))
             .key("out")

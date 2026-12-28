@@ -13,10 +13,7 @@ use std::io;
 use std::io::Read as _;
 use std::io::Write as _;
 use std::os::unix::process::ExitStatusExt as _;
-use std::path::Path;
-use std::path::PathBuf;
 use std::process::Child;
-use std::process::Command;
 use std::process::Stdio;
 use std::sync::mpsc;
 
@@ -30,16 +27,17 @@ use crate::engine::Wake;
 use crate::panel::wire::Input;
 use crate::panel::wire::MOST_SAID;
 use crate::panel::wire::Outcome;
+use crate::program::Program;
 
 /// From the start of one run to that of the next, in seconds.
 const BETWEEN: f64 = 1.0;
 /// The most lines that a panel has.
 const MOST_LINES: usize = 40;
 
-/// The program that runs the scripts. It is installed beside this one.
-pub fn program() -> PathBuf {
+/// The program that runs the scripts, as it is now. It is installed beside this one.
+pub fn program() -> Program {
     let own = std::env::current_exe().unwrap_or_default();
-    own.with_file_name("skel-panel")
+    Program::now(own.with_file_name("skel-panel"))
 }
 
 /// A line of a panel, in the words that a script returns it in, as `{ title: "Tokens" }`.
@@ -120,7 +118,7 @@ impl Panel {
         &mut self,
         now: f64,
         shown: bool,
-        (program, wake): (&Path, &Wake),
+        (program, wake): (&Program, &Wake),
         tx: &mut Tx,
     ) -> bool {
         let over = self.run.as_mut().and_then(Run::over);
@@ -145,7 +143,7 @@ impl Panel {
         match Run::start(program, &input, wake.clone()) {
             Ok(run) => self.run = Some(run),
             Err(err) => {
-                let program = program.display();
+                let program = program.path().display();
                 self.took(Err(format!("{program} does not start: {err}")));
             }
         }
@@ -168,9 +166,10 @@ struct Run {
 }
 
 impl Run {
-    fn start(program: &Path, input: &Input, wake: Wake) -> io::Result<Self> {
+    fn start(program: &Program, input: &Input, wake: Wake) -> io::Result<Self> {
         let input = serde_json::to_vec(input)?;
-        let mut process = Command::new(program)
+        let mut process = program
+            .command()?
             // Keys, for one, are none of its business.
             .env_clear()
             .stdin(Stdio::piped())

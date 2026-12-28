@@ -2,6 +2,7 @@
 //! plugin that is unloaded (`packages/core/tests`), as far as it says something of a panel, which has
 //! no cleanup of its own that could fail.
 
+use session_view::TimelineHost as _;
 use skel_events::Change;
 use skel_events::Edit;
 use skel_events::window;
@@ -48,7 +49,7 @@ fn texts(own: &[&str]) -> Vec<Line> {
 impl Window {
     fn with_panels() -> Self {
         let mut own = Self::opened((1100.0, 760.0), session());
-        own.rt.state.panel_program = FAKE.into();
+        own.rt.state.panel_program = Program::now(FAKE.into());
         own
     }
 
@@ -154,9 +155,31 @@ fn a_panel_that_fails_is_out_until_the_person_switches_it_on() {
         assert_eq!(saw.by(does), ["1", "2"]);
     }
     // The program that would run it is not there.
-    w.rt.state.panel_program = "/nowhere/skel-desktop".into();
+    w.rt.state.panel_program = Program::now("/nowhere/skel-panel".into());
     w.hears(saw.panel("p", "show", 1));
     w.until(|w| matches!(&w.panel("p").state, State::Out(why) if why.contains("does not start")));
+}
+
+#[test]
+fn a_program_that_was_changed_since_the_window_began_runs_no_panel() {
+    let saw = Saw::new();
+    let mut w = Window::with_panels();
+    // A file that was written just now can still be open in the child of another test.
+    let program = saw.0.path().join("skel-panel");
+    std::os::unix::fs::symlink(FAKE, &program).unwrap();
+    w.rt.state.panel_program = Program::now(program.clone());
+    w.hears(saw.panel("p", "show", 1));
+    w.panel_says("p", "1");
+    // As a command of the session would put it there, between one run and the next.
+    let other = saw.0.path().join("other");
+    std::fs::copy(FAKE, &other).unwrap();
+    std::fs::rename(&other, &program).unwrap();
+    w.hears(sees("p", 2));
+    w.waits(1.0);
+    w.until(
+        |w| matches!(&w.panel("p").state, State::Out(why) if why.contains("restart the window")),
+    );
+    assert_eq!(saw.by("p"), ["1"]);
 }
 
 #[test]
@@ -354,7 +377,7 @@ fn what_a_panel_returns_stays_in_its_place_and_is_only_shown() {
         ((1100.0, 760.0), 200),
     ] {
         let mut w = Window::opened(size, session());
-        w.rt.state.panel_program = FAKE.into();
+        w.rt.state.panel_program = Program::now(FAKE.into());
         lists(&mut w.rt, SAVED.len(), true);
         w.hears(saw.panel("p", "hang", 1));
         w.hears(saw.panel("q", "fail", 1));
@@ -404,15 +427,51 @@ fn what_a_panel_returns_stays_in_its_place_and_is_only_shown() {
 }
 
 #[test]
-fn a_question_about_a_panel_outlives_the_turn_beside_it() {
-    let mut w = Window::live();
-    w.is_asked(1, &[]);
+fn accents_that_are_stacked_stay_within_their_panel() {
+    let saw = Saw::new();
+    let mut w = Window::with_panels();
+    for name in ["p", "q", "r"] {
+        w.hears(saw.panel(name, "hang", 1));
+    }
+    // Each piece that is painted over all but the lines of `q`, as far as it is seen.
+    let painted = |w: &mut Window, letter: &str| {
+        let words = vec![Line::Title(letter.into()); 2];
+        w.rt.update(move |app, tx| {
+            app.panels[1].lines = words;
+            tx.instant();
+        });
+        w.waits(0.2);
+        let all = w.rt.elements();
+        let [begins, ends] = ["panel-q", "panel-r"].map(|key| {
+            let own = all.iter().find(|own| own.key.as_deref() == Some(key));
+            own.unwrap_or_else(|| panic!("no {key}")).rect
+        });
+        // From under its name to the name of the next one.
+        let (begins, ends) = (begins[1] + begins[3], ends[1]);
+        let seen = w.rt.instances.iter().filter_map(|own| {
+            let ([x, y, wide, high], [left, top, right, bottom]) = (own.rect, own.clip);
+            let (from, to) = (y.max(top), (y + high).min(bottom));
+            let there = from < to && x.max(left) < (x + wide).min(right) && x < SIDE;
+            let place = [x, from, wide, to].map(|own| own.round() as i32);
+            (there && (from < begins || to > ends)).then_some(place)
+        });
+        seen.collect::<Vec<_>>()
+    };
+    let plain = painted(&mut w, "a");
+    assert!(plain.len() > 5, "{plain:?}");
+    // Above the letter, and below it.
+    let stacked = format!("a{}{}", "\u{301}".repeat(40), "\u{323}".repeat(40));
+    assert_eq!(painted(&mut w, &stacked), plain);
+}
+
+/// The question about a panel that waits for a yes, and the person's answer to it.
+fn loads() -> Event {
     let file = Change {
         path: "panel.js".into(),
         moved_to: None,
         edit: Edit::Added("return []".into()),
     };
-    let about = Ask {
+    Event::Ask(Ask {
         id: u64::MAX,
         title: "Load the panel p?".into(),
         subject: Subject::Extension {
@@ -421,9 +480,26 @@ fn a_question_about_a_panel_outlives_the_turn_beside_it() {
         },
         facts: vec![("allows".into(), "draw a panel".into())],
         lasting: None,
-    };
-    w.happens(Event::Ask(about));
-    let front = |w: &Window| w.rt.state.talk.as_ref().unwrap().front();
+    })
+}
+
+fn loaded(allow: bool) -> Request {
+    Request::Extension {
+        id: u64::MAX,
+        digest: "abc".into(),
+        allow,
+    }
+}
+
+fn front(w: &Window) -> Option<u64> {
+    w.rt.state.talk.as_ref().unwrap().front()
+}
+
+#[test]
+fn a_question_about_a_panel_outlives_the_turn_beside_it() {
+    let mut w = Window::live();
+    w.is_asked(1, &[]);
+    w.happens(loads());
     assert_eq!(front(&w), Some(1));
     // The turn takes its own question along. This one comes to the front, and is read first.
     w.happens(Event::TurnEnded {
@@ -437,11 +513,102 @@ fn a_question_about_a_panel_outlives_the_turn_beside_it() {
     w.waits(1.0);
     assert!(w.has("answer-2") && !w.has("answer-3"));
     w.click("answer-1");
-    let yes = Request::Extension {
-        id: u64::MAX,
-        digest: "abc".into(),
-        allow: true,
-    };
-    assert_eq!(w.told(), [yes]);
+    assert_eq!(w.told(), [loaded(true)]);
     assert_eq!(front(&w), None);
+}
+
+#[test]
+fn a_question_about_a_panel_hides_nothing_of_a_turn() {
+    let waits = |w: &Window| {
+        let app = &w.rt.state;
+        let says = (app.working_label_for(""), app.session_waiting(""));
+        (says.0.is_some(), says.1.is_some())
+    };
+    let (mut w, told) = alerted(EVERY);
+    let project = || "project".to_owned();
+    w.happens(loads());
+    w.is_shown(u64::MAX);
+    // It holds up no turn, which says what it does.
+    w.happens(Event::TurnStarted);
+    assert_eq!(waits(&w), (true, false));
+    looks(&mut w, false);
+    w.waits(2.0);
+    told.take();
+    assert_eq!(w.rt.state.title, "○ working · project");
+    // What the turn asks comes before it, and calls the person.
+    w.happens(ask(1, "ls", &[]));
+    assert_eq!((front(&w), waits(&w)), (Some(1), (false, true)));
+    w.waits(2.0);
+    assert_eq!(told.take(), [Some((Alert::Asked, project()))]);
+    w.is_shown(1);
+    w.waits(1.0);
+    w.click("answer-1");
+    assert_eq!(w.told(), answers(1, true));
+    assert_eq!((front(&w), waits(&w)), (Some(u64::MAX), (true, false)));
+    // So does how the turn ended, though the question still waits.
+    for (end, alert, title) in [
+        (End::Done, Alert::Finished, "✓ done · project"),
+        (End::Failed, Alert::Failed, "✗ failed · project"),
+    ] {
+        w.happens(Event::TurnStarted);
+        told.take();
+        w.happens(Event::TurnEnded {
+            end,
+            unread: vec![],
+        });
+        w.waits(2.0);
+        assert_eq!(told.take(), [Some((alert, project()))]);
+        assert_eq!(w.rt.state.title, title);
+    }
+    // Whoever saw that is told of the question.
+    looks(&mut w, true);
+    assert_eq!(w.rt.state.title, "▲ needs you · project");
+}
+
+#[test]
+fn escape_stops_the_turn_before_it_says_no_to_a_panel() {
+    let mut w = Window::live();
+    w.happens(loads());
+    w.is_shown(u64::MAX);
+    w.waits(1.0);
+    // In the message box, in the list and where nothing has the keys.
+    let places: [fn(&mut App, &mut Tx); 3] = [
+        |app, tx| app.write(tx),
+        |app, tx| {
+            app.edit.focused = false;
+            tx.focus("new-session", true);
+        },
+        |app, tx| {
+            app.edit.focused = false;
+            tx.blur();
+        },
+    ];
+    for place in places {
+        w.rt.update(place);
+        w.waits(0.6);
+        assert!(!w.rt.state.escape_says_no());
+        w.key(Key::Escape);
+        assert_eq!(w.told(), [Request::Interrupt]);
+        assert_eq!(front(&w), Some(u64::MAX));
+    }
+    // From its card it is the no to it, also while a turn runs.
+    w.rt.update(|app, tx| {
+        app.edit.focused = false;
+        tx.focus(CARD, true);
+    });
+    w.waits(1.0);
+    w.key(Key::Escape);
+    assert_eq!(w.told(), [loaded(false)]);
+
+    // With no turn to stop it is that from anywhere, as for any question.
+    w.happens(loads());
+    w.happens(Event::TurnEnded {
+        end: End::Stopped,
+        unread: vec![],
+    });
+    w.is_shown(u64::MAX);
+    w.rt.update(|app, tx| app.write(tx));
+    w.waits(1.0);
+    w.key(Key::Escape);
+    assert_eq!(w.told(), [loaded(false)]);
 }

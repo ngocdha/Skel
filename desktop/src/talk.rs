@@ -140,11 +140,16 @@ impl Talk {
         })
     }
 
-    pub fn attention(&self) -> Attention {
-        // A question about an extension holds no turn up, so it is told after what the turn came to.
+    /// Whether a question holds the turn up. One about an extension does not: the turn goes on.
+    pub fn held_up(&self) -> bool {
         let mut cards = self.cards.iter();
+        cards.any(|card| !card.ask.of_extension())
+    }
+
+    pub fn attention(&self) -> Attention {
+        // What holds nothing up is told after what the turn came to.
         match self.unseen {
-            _ if cards.any(|card| !card.ask.of_extension()) => Attention::Asked,
+            _ if self.held_up() => Attention::Asked,
             _ if self.turn.is_some() => Attention::Working,
             Some(unseen) => unseen,
             None if !self.cards.is_empty() => Attention::Asked,
@@ -203,12 +208,18 @@ impl Talk {
     pub fn happened(&mut self, event: Event, now: i64) -> Vec<Act> {
         let mut acts = vec![];
         self.tell_notes(now);
-        self.does(&event);
+        // The turn goes on beside a question about an extension, which says nothing of it.
+        let beside = matches!(&event, Event::Ask(ask) if ask.of_extension());
+        if !beside {
+            self.does(&event);
+        }
         // Whatever else comes next, it is on its way again or got through.
-        if !matches!(
-            event,
-            Event::Usage(_) | Event::Note(_) | Event::Preview(Piece::Over)
-        ) {
+        if !beside
+            && !matches!(
+                event,
+                Event::Usage(_) | Event::Note(_) | Event::Preview(Piece::Over)
+            )
+        {
             self.retry = None;
         }
         match &event {
@@ -275,11 +286,14 @@ impl Talk {
                 }
             }
             Event::Ask(ask) => {
-                self.cards
-                    .push_back(Card::new(ask.clone(), &self.session.cwd));
-                if self.cards.len() == 1 {
+                let at = ask.place(self.cards.iter().map(|card| &card.ask));
+                if at == 0 {
+                    // It takes the place of another one, which is shown anew after it.
+                    self.cards.iter_mut().for_each(Card::unseen);
                     acts.push(Act::Asked);
                 }
+                let card = Card::new(ask.clone(), &self.session.cwd);
+                self.cards.insert(at, card);
             }
             Event::Withdrawn { id } => {
                 let front = self.front();

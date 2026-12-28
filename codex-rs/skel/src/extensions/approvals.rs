@@ -29,6 +29,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -61,6 +63,10 @@ const RECORD: u32 = 0o600;
 const COPY: u32 = 0o400;
 /// How long another Skel that writes here is waited for.
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// The number of the next question. All of a process take theirs from here, whatever kind they are
+/// about and whoever asks, so that no answer can be for two of them. Those of a turn count from one.
+static NEXT: AtomicU64 = AtomicU64::new(1 << 63);
 
 /// The person's yes, as it is on disk.
 #[derive(Serialize, Deserialize)]
@@ -278,7 +284,8 @@ impl Extensions {
     /// Only a person may be asked, on a screen where they see all of it. No automatic reviewer, no
     /// policy that answers for them, no input that is not a terminal and no run that nobody attends
     /// may say yes: these neither ask nor load what is not approved yet.
-    pub fn ask(&self, id: u64, kind: Kind, name: &str) -> anyhow::Result<Ask> {
+    pub fn ask(&self, kind: Kind, name: &str) -> anyhow::Result<Ask> {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let (why, proposal) = match self.state(kind, name) {
             Ok(_) => bail!("{}/{name} is approved already", kind.word()),
             Err(waiting) => waiting,

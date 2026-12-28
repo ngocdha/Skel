@@ -226,7 +226,7 @@ impl Card {
     pub fn words(&self, choice: Choice) -> String {
         match choice {
             Choice::Yes => self.ask.yes().into(),
-            Choice::No => "No".into(),
+            Choice::No => self.ask.no().into(),
             Choice::Instead => "No, and say what to do instead".into(),
             Choice::Lasting => {
                 let what = self.ask.lasting.as_deref().unwrap_or_default();

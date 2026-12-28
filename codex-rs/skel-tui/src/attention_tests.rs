@@ -196,6 +196,19 @@ fn each_card_calls_once() {
 }
 
 #[test]
+fn how_a_turn_ended_is_told_once_whatever_waits_beside_it() {
+    let now = Instant::now();
+    let mut watch = away(ALL);
+    watch.at(Attention::Done, None, now);
+    assert_eq!(watch.due(now + SECOND), Some(Alert::Finished));
+    // A question about an extension comes to the front, and goes again.
+    for (seconds, card) in [(2, Some(1 << 63)), (4, None)] {
+        watch.at(Attention::Done, card, now + SECOND * seconds);
+        assert_eq!(watch.due(now + SECOND * (seconds + 1)), None);
+    }
+}
+
+#[test]
 fn only_gnu_screen_garbles_a_title() {
     let of = |vars: &[(&str, &str)]| {
         garbles(|name| {

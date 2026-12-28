@@ -238,6 +238,7 @@ wrote or copied, which sees the numbers of the session and shows them under the 
 | --- | --- |
 | One value goes in and one list of lines comes out: titles, texts, rows and bars. The value is a whole snapshot each time. | The script cannot leave its place, cover anything, look like a question or be pressed. If it falls behind it misses nothing. |
 | Each run is a process of its own, with limits that the system holds. | Nothing holds a script inside the window's process, as measured below. |
+| That process can make 18 system calls. Any other is refused, and without this filter no script runs. | The limits stop no call that needs no new file, such as one that removes a file or ends a program. It is for the day that PsychoScript has a hole. |
 | The engine looks the panels up, asks, and hands over the approved copy. The window never reads one from disk. | Trust is decided in one place. |
 | An answer about an extension is a request of its own. It names the digest that was shown. | No answer about a command, no policy and no late click can load one. |
 | The engine asks `holds` before each value that it hands over. | A panel that was revoked goes in the middle of a session. |

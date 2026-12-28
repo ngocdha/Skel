@@ -15,8 +15,8 @@ The archive holds `skel`, `skel-desktop`, `skel-panel`, the desktop entry, the i
 The build needs Rust and a C compiler, and about 9 GB of memory. `~/.local/bin` has to be on the
 `PATH` of your desktop session for the entry to work. To remove it, delete `skel-desktop` and
 `skel-panel` from `~/.local/bin`, `skel-desktop` from `~/.local/share/applications` and
-`~/.local/share/icons/hicolor`, and `~/.config/skel-desktop.json` and
-`~/.local/state/skel-desktop-drafts.json`.
+`~/.local/share/icons/hicolor`, the folder `~/.local/share/doc/skel-desktop`, and
+`~/.config/skel-desktop.json` and `~/.local/state/skel-desktop-drafts.json`.
 
 It is tested on Wayland with a Vulkan driver. Rune also has X11 and drawing on the processor, which
 nobody has tried with it yet.
@@ -105,12 +105,15 @@ the folder. The button with its name switches a panel off and on, and the window
 all that a panel can ask for. `panel.js` returns a list of at most 40 lines:
 
 ```js
-const { context } = session;
-return [
-  { title: "Context" },
-  { row: ["Tokens", `${context.used} of ${context.limit}`] },
-  { bar: context.used / context.limit },
-];
+const { used, limit } = session.context;
+const lines = [{ title: "Context" }];
+// Of some models nobody knows the limit.
+if (limit) {
+  lines.push({ row: ["Tokens", `${used} of ${limit}`] }, { bar: used / limit });
+} else {
+  lines.push({ row: ["Tokens", `${used}`] });
+}
+return lines;
 ```
 
 | A line | What it is |
@@ -186,6 +189,18 @@ crates, unpatched, on the [Rune](https://github.com/anomalyco/rune) revision of 
 `skel-panel`, with limits that the system holds: one second on a processor, two in all and 64 MB.
 Those of PsychoScript itself [do not hold a script](../skel-plan.md#panels). The window has nothing of
 that engine in it, and costs without a panel what it cost before there were any.
+
+PsychoScript gives a script no way out of that process. For the day that it has a hole, the system
+refuses the process every call but 18: for its memory and its clock, to write its answer and to end.
+So it opens, changes and removes no file, starts and ends no other program, and has no network. This
+filter is for x86-64 and 64-bit ARM. **On ARM nobody has tried it yet**, and on any other processor no
+panel runs.
+
+**The window starts `skel` and `skel-panel` only as they were when it began.** Both run outside the
+sandbox, and a command of a session can write their folder if that is in the project or was granted. So
+the window looks at the file right before each start. One that was replaced or written to since is
+refused, with words that say to restart the window, which an update of Skel needs too. That does not
+cover a change in the moment between the look and the start, or one from before the window began.
 
 OpenCode's `composer-input` is not used: it holds uploads and menus for its server, and no message
 box. That one is in `session-view`.
