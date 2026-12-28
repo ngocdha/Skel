@@ -637,9 +637,12 @@ def cut_off(start):
         require(history.count(f'"{words}"') == 1, f"{words!r} was not sent once")
     require("Alpha" not in history, "the model was sent what was cut off")
     require(history.count("Beta begins here") == 1, "a whole answer was not sent once")
-    saved = "".join(p.read_text() for p in s.saved())
+    # The file gets the answer a moment after the screen.
+    end = time.monotonic() + 10
+    while "Gamma is whole." not in (saved := "".join(p.read_text() for p in s.saved())):
+        require(time.monotonic() < end, "the answer was not saved")
+        s.pump(0.05)
     require("Alpha" not in saved, "what was cut off was saved")
-    require("Gamma is whole." in saved, "the answer was not saved")
     s.leave()
     s.clean()
 
