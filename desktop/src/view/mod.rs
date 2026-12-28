@@ -6,6 +6,7 @@ mod dialog;
 pub mod footer;
 mod home;
 mod keys;
+mod panel;
 pub mod parts;
 mod side;
 
@@ -72,6 +73,7 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     // What the person wrote is shown as they wrote it.
     opencode_ui::readability::set_user_markdown(false);
     app.width.set(cx.window_size().0);
+    app.height.set(cx.window_size().1);
     style::set_narrow(!app.wide());
     let p = &pal(app.dark(cx.system_dark()));
     let main = match &app.stage {

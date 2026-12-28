@@ -1,8 +1,8 @@
 """Measure the desktop window against its limits, with a made-up session.
 
-    python3 scripts/measure_desktop.py desktop/target/release/skel-desktop [codex-rs/target/release/skel]
+    python3 scripts/measure_desktop.py desktop/target/release/skel-desktop [PROGRAM...]
 
-It prints JSON lines: the size of both programs in one archive, and the window's memory at rest
+It prints JSON lines: the size of all these programs in one archive, and the window's memory at rest
 and while a long session streams. Memory is Pss, each shared page counted by its share, beside the
 anonymous part, which is the window's own. The window opens on a display that nobody sees.
 """

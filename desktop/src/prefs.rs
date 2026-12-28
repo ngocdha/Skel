@@ -38,6 +38,8 @@ pub struct Prefs {
     pub zoom: u16,
     pub folder: Option<PathBuf>,
     pub profile: Option<String>,
+    /// The names of the panels that the person switched off.
+    pub panels_off: Vec<String>,
 }
 
 impl Default for Prefs {
@@ -47,6 +49,7 @@ impl Default for Prefs {
             zoom: zoom::NORMAL,
             folder: None,
             profile: None,
+            panels_off: vec![],
         }
     }
 }
@@ -65,11 +68,13 @@ impl Prefs {
         let look = own["look"].as_str().unwrap_or_default();
         let look = Look::ALL.into_iter().find(|own| own.name() == look);
         let folder = own["folder"].as_str().map(PathBuf::from);
+        let off = own["panels_off"].as_array().into_iter().flatten();
         Self {
             look: look.unwrap_or_default(),
             zoom: zoom::read(&own["zoom"]),
             folder: folder.filter(|own| own.is_absolute()),
             profile: own["profile"].as_str().map(str::to_owned),
+            panels_off: off.filter_map(|own| Some(own.as_str()?.into())).collect(),
         }
     }
 
@@ -86,6 +91,7 @@ impl Prefs {
             "zoom": self.zoom,
             "folder": self.folder,
             "profile": self.profile,
+            "panels_off": self.panels_off,
         });
         if let Some(folder) = file.parent() {
             let _ = std::fs::create_dir_all(folder);
@@ -114,6 +120,7 @@ mod tests {
                 zoom,
                 folder: Some("/w x".into()),
                 profile: Some("p".into()),
+                panels_off: vec!["usage".into()],
             };
             own.save(Some(&path));
             assert_eq!(Prefs::load(Some(&path)), own);
@@ -131,7 +138,7 @@ mod tests {
             "",
             "{",
             "[]",
-            "{\"look\":3,\"zoom\":\"2\",\"folder\":\"here\",\"profile\":[]}",
+            "{\"look\":3,\"zoom\":\"2\",\"folder\":\"here\",\"profile\":[],\"panels_off\":[1]}",
         ] {
             assert_eq!(Prefs::read(text), Prefs::default(), "{text}");
         }

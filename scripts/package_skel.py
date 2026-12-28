@@ -80,18 +80,21 @@ def third_party(cargo, target, name="skel", workspace=WORKSPACE):
 
 
 def notices(cargo):
-    """The license texts of what the window is built from: OpenCode's crates, Rune and the fonts."""
+    """The license texts of what the window is built from: OpenCode's crates, Rune, PsychoScript and
+    the fonts."""
     metadata = json.loads(output(["cargo", "metadata", *cargo, "--format-version", "1"], cwd=DESKTOP))
     crates = {package["name"]: Path(package["manifest_path"]) for package in metadata["packages"]}
     # Each repository's own files are over its crates.
     opencode = crates["session-view"].parents[2]
     theme = crates["rune-theme-opencode"].parent
     rune = theme.parents[1]
+    psychoscript = crates["psychoscript"].parents[3]
     files = {
         "OPENCODE-LICENSE": opencode / "LICENSE",
         "OPENCODE-NOTICES.md": opencode / "THIRD_PARTY_NOTICES.md",
         "RUNE-LICENSE": rune / "LICENSE",
         "RUNE-NOTICES.md": rune / "THIRD_PARTY_NOTICES.md",
+        "PSYCHOSCRIPT-LICENSE": psychoscript / "LICENSE",
         "Inter-LICENSE.txt": theme / "assets/fonts/Inter-LICENSE.txt",
         "IBMPlexMono-LICENSE.txt": theme / "assets/fonts/IBMPlexMono-LICENSE.txt",
     }
@@ -103,6 +106,8 @@ def desktop_files(cargo, target, binary, window):
     share, doc = "share", "share/doc/skel-desktop"
     files = [("bin/skel", binary.read_bytes(), 0o755)]
     files.append(("bin/skel-desktop", window.read_bytes(), 0o755))
+    # Cargo builds it beside the window, which looks for it there too.
+    files.append(("bin/skel-panel", window.with_name("skel-panel").read_bytes(), 0o755))
     for place, name in (
         ("applications", "skel-desktop.desktop"),
         ("icons/hicolor/scalable/apps", "skel-desktop.svg"),
@@ -114,6 +119,9 @@ def desktop_files(cargo, target, binary, window):
     own = third_party(cargo, target, "skel-desktop", DESKTOP)
     files.append((f"{doc}/THIRD-PARTY-DESKTOP.tsv", own.encode(), 0o644))
     files += [(f"{doc}/{name}", text, 0o644) for name, text in notices(cargo).items()]
+    # A panel comes as its source. It is loaded once a person put it into their home and approved it.
+    for path in sorted((DESKTOP / "panels").glob("*/*")):
+        files.append((f"{doc}/{path.relative_to(DESKTOP)}", path.read_bytes(), 0o644))
     return files
 
 
@@ -130,7 +138,8 @@ def main():
     parser.add_argument(
         "--window",
         type=Path,
-        help="with --desktop, pack this build of the window instead of building one",
+        help="with --desktop, pack this build of the window, and the skel-panel beside it, instead of "
+        "building one",
     )
     parser.add_argument(
         "--out", type=Path, default=ROOT / "dist", help="where to write the archive"

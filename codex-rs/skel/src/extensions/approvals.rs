@@ -30,6 +30,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -62,6 +64,10 @@ const RECORD: u32 = 0o600;
 const COPY: u32 = 0o400;
 /// How long another Skel that writes here is waited for.
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// The number of the next question. All of a process take theirs from here, whatever kind they are
+/// about and whoever asks, so that no answer can be for two of them. Those of a turn count from one.
+static NEXT: AtomicU64 = AtomicU64::new(1 << 63);
 
 /// The person's yes, as it is on disk.
 #[derive(Serialize, Deserialize)]
@@ -109,6 +115,11 @@ impl Approved {
     pub fn files(&self) -> impl Iterator<Item = (&str, &[u8])> {
         let files = self.extension.files().iter();
         files.map(|(path, file)| (path.as_str(), file.bytes.as_slice()))
+    }
+
+    /// The script of a panel.
+    pub fn script(&self) -> Option<&str> {
+        self.extension.script().ok()
     }
 
     /// The program that it may start and its arguments, as [`Right::Run`] has it. `folder` is the one
@@ -175,8 +186,8 @@ pub struct Found {
 /// seen before: ask [`Extensions::holds`] before each use that matters.
 pub struct Extensions {
     home: PathBuf,
-    /// The questions by the number of their [`Ask`]. One that was answered leaves its number.
-    asked: Mutex<BTreeMap<u64, Option<Proposal>>>,
+    /// The questions that wait for an answer, by the number of their [`Ask`].
+    asked: Mutex<BTreeMap<u64, Proposal>>,
 }
 
 impl Extensions {
@@ -270,15 +281,15 @@ impl Extensions {
     }
 
     /// Reads the extension once, and gives the question for a person about exactly those bytes. It
-    /// is kept under `id` until [`Self::answer`], [`Self::forget`] or the end of the session. Whoever
-    /// shows it, here or in another process, sends back that number and the digest that was on the
-    /// screen. Another question with the same number takes its place, but not that of one that was
-    /// answered: a second answer to that would be one to this.
+    /// is kept under a number that no other question of this process gets, until [`Self::answer`] or
+    /// [`Self::forget`]. Whoever shows it, here or in another process, sends back that number and the
+    /// digest that was on the screen.
     ///
     /// Only a person may be asked, on a screen where they see all of it. No automatic reviewer, no
     /// policy that answers for them, no input that is not a terminal and no run that nobody attends
     /// may say yes: these neither ask nor load what is not approved yet.
-    pub fn ask(&self, id: u64, kind: Kind, name: &str) -> anyhow::Result<Ask> {
+    pub fn ask(&self, kind: Kind, name: &str) -> anyhow::Result<Ask> {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let (why, proposal) = match self.state(kind, name) {
             Ok(_) => bail!("{}/{name} is approved already", kind.word()),
             Err(waiting) => waiting,
@@ -286,9 +297,7 @@ impl Extensions {
         let proposal = proposal.with_context(|| one_row(&why))?;
         let ask = proposal.ask(id);
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        let spent = matches!(asked.get(&id), Some(None));
-        ensure!(!spent, "the question {id} was answered already");
-        asked.insert(id, Some(proposal));
+        asked.insert(id, proposal);
         Ok(ask)
     }
 
@@ -310,16 +319,9 @@ impl Extensions {
         self.take(id);
     }
 
-    /// Drops every question, as the session that asked them is over. The next one can count from the
-    /// start.
-    pub fn forget_all(&self) {
-        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        asked.clear();
-    }
-
     fn take(&self, id: u64) -> Option<Proposal> {
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        asked.get_mut(&id)?.take()
+        asked.remove(&id)
     }
 
     fn approve(&self, proposal: &Proposal) -> anyhow::Result<Approved> {

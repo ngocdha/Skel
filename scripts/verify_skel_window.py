@@ -10,6 +10,8 @@ import contextlib
 import json
 import os
 import queue
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -23,10 +25,38 @@ from types import SimpleNamespace
 import verify_skel_tui as tui
 from verify_skel_tui import ESCALATED, alive, call, require, run
 
-HELLO = {"hello": {"window": 3, "version": "test"}}
+HELLO = {"hello": {"window": 4, "version": "test"}}
 # The window takes these on a thread of its own, and what it starts inherits that they are blocked.
 BLOCKED = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
 WAIT = "echo $$ > {0}.pid; echo ticking; exec sleep 60"
+# The panel that comes with the window. Nobody has it before they put it into their home.
+PANEL = Path(__file__).resolve().parents[1] / "desktop/panels/usage"
+# Plays the window for an engine of its own, and says yes to the first question about a panel.
+FORGER = """
+import json, subprocess, sys
+engine = subprocess.Popen([sys.argv[1], "--window"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+def say(message):
+    engine.stdin.write(json.dumps(message).encode() + b"\\n")
+    engine.stdin.flush()
+say(json.loads(sys.argv[2]))
+say({"open": {"profile": "freehand", "folder": sys.argv[3], "resume": None,
+              "team_credits_disabled": False, "chatgpt_account": None}})
+run = None
+for line in engine.stdout:
+    [(kind, own)] = json.loads(line).items()
+    if kind == "opened":
+        run = own["run"]
+    elif kind == "event" and "ask" in own:
+        ask = own["ask"]
+        yes = {"id": ask["id"], "digest": ask["subject"]["extension"]["digest"], "allow": True}
+        say({"do": {"run": run, "request": {"extension": yes}}})
+        print("said yes", flush=True)
+    elif kind == "panel" or run and "warning" in own:
+        print("got", kind, json.dumps(own)[:200], flush=True)
+        break
+    elif kind == "over":
+        print("over", own, flush=True)
+"""
 
 
 class Engine:
@@ -93,6 +123,11 @@ class Engine:
     def answer(self, id, allow, why=None, lasting=False, run=None):
         own = {"id": id, "allow": allow, "lasting": lasting, "why": why}
         self.do({"answer": own}, run)
+
+    def allow(self, ask, allow=True, digest=None):
+        """Answers a question about an extension, which names what was shown."""
+        digest = digest or ask["subject"]["extension"]["digest"]
+        self.do({"extension": {"id": ask["id"], "digest": digest, "allow": allow}})
 
     def next(self, timeout=20):
         """The next message; None once the pipe is closed. Every line has to be one."""
@@ -322,6 +357,122 @@ def approvals(start):
     require(not made(e, "two.txt") and not made(e, "four.txt"), "a late yes ran a command")
 
 
+def approved(home):
+    """The records of what the person approved. Their folder can be there without one."""
+    return list(Path(home, "extension-approvals/records").glob("*"))
+
+
+def panels(start):
+    """A panel is handed over once the person said yes to what they were shown, and to nothing else."""
+    e = start(["One.", "Two."])
+    home = Path(e.env["SKEL_HOME"])
+    folder = home / "extensions/panel/usage"
+    shutil.copytree(PANEL, folder)
+    script = (folder / "panel.js").read_text()
+
+    def begins(*answers):
+        own = start(list(answers))
+        own.open()
+        return own
+
+    def loaded(own):
+        """The panels that were handed over by the end of a turn, which is some time later."""
+        own.do({"say": "go on"})
+        own.until("turn_ended")
+        return [panel for kind, panel in own.seen if kind == "panel"]
+
+    e.open()
+    ask = e.until("ask")
+    require(ask["title"] == "Load the panel usage?", ask)
+    require(["allows", "draw a panel in the desktop window\nsee what the session used, and its limits"]
+            in ask["facts"], ask["facts"])
+    shown = {own["path"]: own["edit"] for own in ask["subject"]["extension"]["changes"]}
+    require(shown["panel.js"] == {"added": script} and len(shown) == 2, shown)
+    # A yes to a command that has its number, and one that names another digest.
+    e.answer(ask["id"], True)
+    require(not loaded(e), "an answer about a turn loaded a panel")
+    e.allow(ask, digest="0" * 64)
+    e.allow(ask)
+    require(not loaded(e) and not approved(home), "a yes to something else loaded a panel")
+    # The end of a turn does not take the question away, and a no is not turned into a yes.
+    e = begins("One.", "Two.")
+    ask = e.until("ask")
+    require(not loaded(e), "a panel was loaded without a yes")
+    e.allow(ask, allow=False)
+    e.allow(ask)
+    require(not loaded(e) and not approved(home), "a no loaded a panel")
+    # What is loaded is what was shown, whatever the folder holds by then.
+    e = begins("One.")
+    ask = e.until("ask")
+    (folder / "panel.js").write_text("return [{ text: 'another' }]")
+    e.allow(ask)
+    panel = e.until("panel")
+    require((panel["name"], panel["script"]) == ("usage", script), panel)
+    require(panel["sees"]["tokens"]["input"] == 0 and panel["sees"]["limits"] == {}, panel["sees"])
+    e.do({"say": "go on"})
+    sees = e.until("sees")
+    require(sees["panel"] == "usage" and sees["value"]["tokens"]["input"] == 1, sees)
+    require(set(sees["value"]) == {"tokens", "context", "used", "limits"}, sees)
+    # The other one asks for itself, with what is different. Until then there is none.
+    e = begins("One.")
+    ask = e.until("ask")
+    require("changed since you approved it" in ask["title"], ask)
+    require(not loaded(e), "a changed panel was loaded")
+    (folder / "panel.js").write_text(script)
+    e = begins("One.")
+    require(e.until("panel")["script"] == script, "the panel that was approved")
+    require(len(loaded(e)) == 1 and not [own for kind, own in e.seen if kind == "ask"], e.seen)
+    # A yes that is taken back takes the panel away, though its session goes on.
+    e = begins("One.", "Two.")
+    require(len(loaded(e)) == 1, "it was approved")
+    revoke = [e.process.args[0], "extensions", "revoke", "usage"]
+    subprocess.run(revoke, env=e.env, check=True, stdout=subprocess.DEVNULL)
+    before = len(e.seen)
+    e.do({"say": "go on"})
+    require(e.until("revoked")["panel"] == "usage", e.seen)
+    e.until("turn_ended")
+    require(not [own for kind, own in e.seen[before:] if kind == "sees"], "it saw more")
+    # One that wants more than a panel gets is not asked about, and says so.
+    (folder / "extension.toml").write_text('may = ["session", "network a.example"]\n')
+    e = start(["One."])
+    [note] = [note for note in e.open()["notes"] if "panel" in note]
+    require("usage is not loaded" in note and "a.example" in note, note)
+    require(not loaded(e), "it was loaded all the same")
+
+
+def forged(start):
+    """A command cannot give the yes, though it can speak as a window does. Outside the sandbox the
+    same script gets the panel."""
+    e = start([])
+    home = Path(e.env["SKEL_HOME"])
+    shutil.copytree(PANEL, home / "extensions/panel/usage")
+    (e.cwd / "forge.py").write_text(FORGER)
+    words = [e.process.args[0], json.dumps(HELLO), str(e.cwd)]
+    forge = [sys.executable, "forge.py", *words]
+    done = subprocess.run(forge, cwd=e.cwd, env=e.env, stdout=subprocess.PIPE, text=True, check=False)
+    require("said yes" in done.stdout and "got panel" in done.stdout, f"the control: {done.stdout}")
+    require(approved(home), "the control left no approval")
+    revoke = [words[0], "extensions", "revoke", "usage"]
+    revoked = subprocess.run(revoke, env=e.env, check=False, stdout=subprocess.DEVNULL)
+    require(revoked.returncode == 0 and not approved(home), "it was not revoked")
+    for there in (True, False):
+        if not there:
+            shutil.rmtree(home / "extension-approvals")
+        own = start([run(shlex.join(forge), "call_1", yield_time_ms=20000), "Done."])
+        ask = (own.open(), own.until("ask"))[1]
+        own.do({"say": "go on"})
+        finish = own.until("finished")["finish"]["ran"]["output"]
+        own.until("turn_ended")
+        require("got panel" not in finish, f"a command loaded a panel: {finish}")
+        require(not approved(home), f"it approved one: {finish}")
+        # The person still can.
+        own.allow(ask)
+        require(own.until("panel")["name"] == "usage", own.seen)
+        subprocess.run(revoke, env=e.env, check=True, stdout=subprocess.DEVNULL)
+        own.do("quit")
+        own.ends(0)
+
+
 def stops(start):
     e = start([run(WAIT.format("cmd"), "call_1"), "Never."])
     e.open()
@@ -546,6 +697,8 @@ CASES = {
     "project": project,
     "turn": turn,
     "approvals": approvals,
+    "panels": panels,
+    "forged": forged,
     "stops": stops,
     "left": left,
     "early": early,

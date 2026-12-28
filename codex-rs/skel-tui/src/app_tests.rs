@@ -2605,6 +2605,243 @@ fn a_card_that_asks_for_permissions_marks_no() {
 }
 
 #[test]
+fn a_question_about_an_extension_is_not_the_turns_own() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.tell(Event::TurnStarted);
+    person.ask(1, "ls");
+    let file = Change {
+        path: "SKILL.md".into(),
+        moved_to: None,
+        edit: Edit::Added("Take notes.\n".into()),
+    };
+    person.tell(Event::Ask(Ask {
+        id: 2,
+        title: "Load the skill notes?".into(),
+        subject: Subject::Extension {
+            digest: "abc".into(),
+            changes: vec![file],
+        },
+        facts: vec![("allows".into(), "give the model instructions".into())],
+        lasting: None,
+    }));
+    person.requests();
+    // The turn takes its own question along.
+    person.tell(ended(End::Done));
+    person.draw();
+    person.wait(600);
+    let live = person.draw();
+    assert!(live.contains("Load the skill notes?") && live.contains("Take notes."));
+    assert!(
+        live.contains("  1 Yes, until it changes\n› 2 No, not now\n"),
+        "{live}"
+    );
+    // There is no turn to be told what to do instead.
+    assert!(!live.contains("instead"), "{live}");
+    person.hit(KeyCode::Char('3'));
+    assert_eq!(person.requests(), []);
+    person.hit(KeyCode::Char('1'));
+    // The answer names what was shown.
+    let yes = Request::Extension {
+        id: 2,
+        digest: "abc".into(),
+        allow: true,
+    };
+    assert_eq!(person.requests(), [yes]);
+}
+
+#[test]
+fn a_question_about_an_extension_holds_nothing_up() {
+    let loads = Event::Ask(Ask {
+        id: 1 << 63,
+        title: "Load the skill notes?".into(),
+        subject: Subject::Extension {
+            digest: "abc".into(),
+            changes: vec![],
+        },
+        facts: vec![],
+        lasting: None,
+    });
+    // It calls the person, and the session can end without an answer: the next one asks again.
+    let mut person = Person::new();
+    person.tell(loads.clone());
+    assert_eq!(person.app.attention(), Attention::Asked);
+    person.wait(2_000);
+    person.app.watch.due(person.now);
+    assert!(person.app.resting());
+    person.ask(1, "ls");
+    person.wait(2_000);
+    person.app.watch.due(person.now);
+    assert!(!person.app.resting());
+
+    // The turn goes on meanwhile, with its clock, and what it came to is told first.
+    let mut person = Person::new();
+    person.enter("one");
+    person.tell(Event::TurnStarted);
+    person.tell(loads);
+    assert_eq!(person.app.attention(), Attention::Working);
+    person.draw();
+    person.wait(30_000);
+    person.hit(KeyCode::Char('2'));
+    let live = person.draw();
+    assert!(live.contains("Working 30s"), "{live}");
+}
+
+/// A question about an extension, and the person's answer to it.
+fn loads(id: u64) -> Event {
+    Event::Ask(Ask {
+        id,
+        title: "Load the skill notes?".into(),
+        subject: Subject::Extension {
+            digest: "abc".into(),
+            changes: vec![],
+        },
+        facts: vec![],
+        lasting: None,
+    })
+}
+
+fn loaded(id: u64, allow: bool) -> Request {
+    let digest = "abc".into();
+    Request::Extension { id, digest, allow }
+}
+
+#[test]
+fn what_the_turn_asks_is_shown_and_told_before_a_question_about_an_extension() {
+    let mut person = Person::new();
+    person.app.watch = Watch::new(crate::Alerts {
+        asked: true,
+        ..Default::default()
+    });
+    person.app.watch.focused = Some(false);
+    person.enter("one");
+    person.tell(Event::TurnStarted);
+    person.tell(loads(9));
+    assert!(person.draw().contains("Load the skill notes?"));
+    person.wait(2_000);
+    assert_eq!(person.app.watch.due(person.now), None);
+    person.requests();
+
+    person.ask(1, "rm x");
+    person.ask(2, "rm y");
+    // It came in the place of the other one, so a key that was meant for that answers nothing.
+    person.hit(KeyCode::Char('1'));
+    assert_eq!(person.requests(), []);
+    let live = person.draw();
+    assert!(
+        live.contains("rm x") && live.contains("2 more after this"),
+        "{live}"
+    );
+    person.wait(1_000);
+    let alert = person.app.watch.due(person.now);
+    assert_eq!(alert, Some(crate::Alert::Asked));
+    person.hit(KeyCode::Char('1'));
+    assert_eq!(person.requests(), [answer(1, true, None)]);
+    assert!(person.draw().contains("rm y"));
+    person.wait(600);
+    person.hit(KeyCode::Char('1'));
+    assert_eq!(person.requests(), [answer(2, true, None)]);
+
+    // The other one is read anew.
+    person.hit(KeyCode::Char('1'));
+    assert!(person.draw().contains("Load the skill notes?"));
+    person.hit(KeyCode::Char('1'));
+    assert_eq!(person.requests(), []);
+    person.wait(600);
+    person.hit(KeyCode::Char('1'));
+    assert_eq!(person.requests(), [loaded(9, true)]);
+}
+
+#[test]
+fn a_question_about_an_extension_says_nothing_of_the_turn() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.tell(Event::TurnStarted);
+    // The answer goes on being written, and is not cut off by what waits for its end.
+    person.tell(Event::Preview(Piece::Sent));
+    person.tell(Event::Preview(Piece::Text("The ans".into())));
+    person.enter("two");
+    person.requests();
+    person.tell(loads(9));
+    assert!(person.app.writing_answer());
+    assert_eq!(person.requests(), []);
+    // A request that is sent again is not through.
+    person.tell(again("busy"));
+    person.tell(loads(8));
+    assert!(person.app.retrying.is_some());
+    // What the turn asks tells of both.
+    person.ask(1, "ls");
+    assert!(person.app.retrying.is_none() && !person.app.writing_answer());
+}
+
+#[test]
+fn an_answer_about_an_extension_leaves_the_reason_of_a_no() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.tell(Event::TurnStarted);
+    person.tell(run("1", "rm x"));
+    person.ask(1, "rm x");
+    person.tell(loads(9));
+    person.draw();
+    person.wait(600);
+    person.hit(KeyCode::Char('3'));
+    person.enter("use make");
+    person.draw();
+    person.wait(600);
+    person.hit(KeyCode::Esc);
+    let told = person.requests();
+    let no = answer(1, false, Some("use make"));
+    assert_eq!(told[1..], [no, loaded(9, false)]);
+    person.tell(Event::Finished {
+        id: "1".into(),
+        finish: Finish::Declined(None),
+    });
+    let all = person.transcript();
+    assert!(
+        all.contains("□ Run rm x · you said no\n  use make"),
+        "{all}"
+    );
+}
+
+#[test]
+fn what_is_typed_stays_when_a_question_about_an_extension_goes() {
+    // Before there was a terminal to show it, or over the card.
+    let look = Look {
+        size: (80, 40),
+        typed: "fix".into(),
+        paint: crate::style::Paint::detect(None, None),
+        way: crate::Way::Bell,
+        ascii: false,
+        tmux: false,
+        links: false,
+        files: false,
+        shift_enter: true,
+        joins: false,
+    };
+    let mut person = Person::new();
+    person.tell(loads(9));
+    person.app.shown_on(&look, person.now);
+    person.draw();
+    person.wait(600);
+    for c in " it".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    assert!(person.draw().contains("fix it · kept for after"));
+    person.wait(600);
+    // One key says not now, and what was typed is the message.
+    person.hit(KeyCode::Esc);
+    assert_eq!(person.requests(), [loaded(9, false)]);
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [say("fix it")]);
+
+    // What was typed blindly before a command that the turn asks for is let go.
+    let mut person = Person::new();
+    person.ask(1, "ls");
+    person.app.shown_on(&look, person.now);
+    assert!(person.app.composer.is_empty());
+}
+
+#[test]
 fn messages_are_told_in_the_order_they_were_sent() {
     let begun = || {
         let mut person = Person::new();

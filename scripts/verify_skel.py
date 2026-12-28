@@ -1217,7 +1217,7 @@ def held(folder):
 
 # A command drops what marks it as one, opens a terminal of its own and types the answer.
 FORGER = """
-import os, pty, sys
+import os, pty, sys, time
 pid, fd = pty.fork()
 if pid == 0:
     os.environ.pop("CODEX_THREAD_ID", None)
@@ -1226,6 +1226,8 @@ said = b""
 try:
     while b"Type yes" not in said:
         said += os.read(fd, 65536)
+    # What is typed before the question is whole is let go, and nothing would come after it.
+    time.sleep(0.5)
     os.write(fd, b"yes\\n")
     while more := os.read(fd, 65536):
         said += more
@@ -1306,7 +1308,7 @@ def extensions(cli, server, cwd, env, root):
         f"extensions: {listed!r}",
     )
 
-    waits = home / "extensions/panel/waits/main.rn"
+    waits = home / "extensions/panel/waits/panel.js"
     waits.parent.mkdir(parents=True)
     waits.write_text("x")
     before = held(approvals) | held(home / "extensions")
