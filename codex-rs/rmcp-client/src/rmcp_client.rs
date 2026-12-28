@@ -59,6 +59,7 @@ use rmcp::model::ServerPeerInfo;
 use rmcp::model::ServerResult;
 use rmcp::model::Tool;
 use rmcp::service::ClientCacheConfig;
+use rmcp::service::ClientLifecycleMode;
 use rmcp::service::ClientServiceExt;
 use rmcp::service::RequestHandle;
 use rmcp::service::RoleClient;
@@ -114,6 +115,7 @@ use crate::stdio_server_launcher::StdioServerLauncher;
 use crate::stdio_server_launcher::StdioServerTransport;
 use crate::stdio_server_launcher::StdioTermination;
 use crate::tool_list_changes::track_tool_list_changes;
+use crate::tools_only::WithoutServerRequests;
 use crate::utils::build_default_headers;
 use codex_config::types::OAuthCredentialsStoreMode;
 
@@ -497,6 +499,7 @@ pub struct RmcpClient {
     transport_recipe: TransportRecipe,
     protocol_mode: McpProtocolMode,
     requires_read_only_tools: bool,
+    tools_only: bool,
     initialize_context: Mutex<Option<InitializeContext>>,
     session_recovery_lock: Semaphore,
     elicitation_pause_state: ElicitationPauseState,
@@ -534,6 +537,34 @@ impl RmcpClient {
     pub fn with_read_only_tools(mut self, requires_read_only_tools: bool) -> Self {
         self.requires_read_only_tools = requires_read_only_tools;
         self
+    }
+
+    /// For a host that gives a server nothing but calls of its tools: no input, no word of the
+    /// session, and no call twice. See [`crate::tools_only`].
+    pub fn with_tools_only(mut self, tools_only: bool) -> Self {
+        self.tools_only = tools_only;
+        self
+    }
+
+    pub fn tools_only(&self) -> bool {
+        self.tools_only
+    }
+
+    /// The newest protocol that still begins with `initialize`, for a server without a newer one.
+    fn legacy_version(&self) -> ProtocolVersion {
+        if self.tools_only {
+            ProtocolVersion::LATEST_WITH_INITIALIZE
+        } else {
+            McpProtocolMode::Legacy.preferred_protocol_version()
+        }
+    }
+
+    fn client_lifecycle(&self, mode: McpProtocolMode) -> ClientLifecycleMode {
+        let mut lifecycle = mode.client_lifecycle();
+        if let ClientLifecycleMode::Auto { legacy_version, .. } = &mut lifecycle {
+            *legacy_version = Some(self.legacy_version());
+        }
+        lifecycle
     }
 
     fn apply_read_only_tools_meta(&self, meta: &mut Option<RequestMetaObject>) {
@@ -625,6 +656,7 @@ impl RmcpClient {
             transport_recipe,
             protocol_mode,
             requires_read_only_tools: false,
+            tools_only: false,
             initialize_context: Mutex::new(None),
             session_recovery_lock: Semaphore::new(/*permits*/ 1),
             elicitation_pause_state: ElicitationPauseState::new(),
@@ -702,6 +734,7 @@ impl RmcpClient {
             protocol_mode,
             initialize_context: Mutex::new(None),
             requires_read_only_tools: false,
+            tools_only: false,
             session_recovery_lock: Semaphore::new(/*permits*/ 1),
             elicitation_pause_state: ElicitationPauseState::new(),
             tool_list_revision: Arc::default(),
@@ -814,6 +847,7 @@ impl RmcpClient {
             protocol_mode,
             initialize_context: Mutex::new(None),
             requires_read_only_tools: false,
+            tools_only: false,
             session_recovery_lock: Semaphore::new(/*permits*/ 1),
             elicitation_pause_state: ElicitationPauseState::new(),
             tool_list_revision: Arc::default(),
@@ -1335,6 +1369,7 @@ impl RmcpClient {
                                 .peer_info()
                                 .context("MCP session has no negotiated server capabilities")?;
                             let mut meta = match meta_for_session(&info.capabilities)? {
+                                _ if self.tools_only => return Ok(None),
                                 Some(Value::Object(map)) => Some(RequestMetaObject::from(map)),
                                 Some(other) => {
                                     return Err(anyhow!(
@@ -1383,7 +1418,7 @@ impl RmcpClient {
                         if let Err(error) = admit() {
                             return Ok(Err(error));
                         }
-                        if modern_session {
+                        if modern_session && !self.tools_only {
                             request.params.meta = meta;
                             let input_service = send_elicitation
                                 .map(|sender| service.service().for_request(sender, pause_state));
@@ -1404,6 +1439,9 @@ impl RmcpClient {
                                 options,
                             )
                             .await?;
+                        if self.tools_only {
+                            return crate::tools_only::call_result(result).map(Ok);
+                        }
                         crate::request_input::complete_tool_result(result).map(Ok)
                     }
                     .boxed()
@@ -1890,21 +1928,25 @@ impl RmcpClient {
             let send_elicitation = Arc::clone(&initialize_context.send_elicitation);
             let mut info = initialize_context.client_info.clone();
             if self.protocol_mode == McpProtocolMode::DiscoverLocalStdio {
-                info.protocol_version = McpProtocolMode::Legacy.preferred_protocol_version();
+                info.protocol_version = self.legacy_version();
             }
             ElicitationClientService::new(
                 info,
                 Box::new(move |id, request| send_elicitation(id, request)),
                 self.elicitation_pause_state.clone(),
             )
+            .with_tools_only(self.tools_only)
         };
-        let lifecycle = self.protocol_mode.client_lifecycle();
+        let lifecycle = self.client_lifecycle(self.protocol_mode);
         let session_expired = CancellationToken::new();
         let connect_stdio = |transport: StdioServerTransport, lifecycle| {
             client_service()
                 .serve_with_lifecycle(
                     track_tool_list_changes(
-                        OrderedByteTransport::new(transport),
+                        WithoutServerRequests::new(
+                            OrderedByteTransport::new(transport),
+                            self.tools_only,
+                        ),
                         Arc::clone(&self.tool_list_revision),
                     ),
                     lifecycle,
@@ -1935,7 +1977,7 @@ impl RmcpClient {
                         .watch_discovery(timeout)
                         .map(|reply| (reply, transport.process_ref()));
                 }
-                let lifecycle = transport.protocol_mode().client_lifecycle();
+                let lifecycle = self.client_lifecycle(transport.protocol_mode());
                 (connect_stdio(*transport, lifecycle), None, None, None)
             }
             PendingTransport::StreamableHttp {
@@ -2045,12 +2087,10 @@ impl RmcpClient {
                 // A confirmed modern helper doesn't need another legacy probe timer.
                 // Windows can still select initialize if it could not contain the new process.
                 let lifecycle = match fresh.protocol_mode() {
-                    McpProtocolMode::DiscoverLocalStdio => {
-                        rmcp::service::ClientLifecycleMode::Discover {
-                            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-                        }
-                    }
-                    mode => mode.client_lifecycle(),
+                    McpProtocolMode::DiscoverLocalStdio => ClientLifecycleMode::Discover {
+                        preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                    },
+                    mode => self.client_lifecycle(mode),
                 };
                 connect_stdio(fresh, lifecycle).await.map_err(|source| {
                     HandshakeError {

@@ -38,6 +38,7 @@ mod service_error;
 mod startup_error;
 mod stdio_server_launcher;
 mod tool_list_changes;
+mod tools_only;
 mod trace_context;
 mod user_verification;
 mod utils;

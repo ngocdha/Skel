@@ -258,11 +258,19 @@ pub(super) async fn sleep_with_retry_deadline(delay: Duration, deadline: Option<
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("handshaking with MCP server failed: {source}")]
+#[error("handshaking with MCP server failed: {}", reason(source))]
 pub(crate) struct HandshakeError {
     #[source]
     pub(super) source: ClientInitializeError,
     pub(crate) status: Option<u16>,
+}
+
+/// Of two attempts, why the second one failed. The library says only that both did.
+fn reason(error: &ClientInitializeError) -> &ClientInitializeError {
+    match error {
+        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => fallback,
+        error => error,
+    }
 }
 
 #[cfg(test)]

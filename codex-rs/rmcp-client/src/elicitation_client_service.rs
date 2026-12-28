@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -62,6 +63,7 @@ pub(crate) struct ElicitationClientService {
     supports_openai_form: bool,
     supports_openai_elicitation_form: bool,
     supports_user_verification: bool,
+    tools_only: bool,
     send_elicitation: Arc<SendElicitation>,
     pause_state: ElicitationPauseState,
     pending_verifications: Arc<Mutex<VerificationCancellations>>,
@@ -140,10 +142,16 @@ impl ElicitationClientService {
             supports_openai_form,
             supports_openai_elicitation_form,
             supports_user_verification,
+            tools_only: false,
             send_elicitation,
             pause_state,
             pending_verifications: Arc::default(),
         }
+    }
+
+    pub(crate) fn with_tools_only(mut self, tools_only: bool) -> Self {
+        self.tools_only = tools_only;
+        self
     }
 
     async fn create_elicitation(
@@ -218,6 +226,11 @@ impl Service<RoleClient> for ElicitationClientService {
         request: ServerRequest,
         context: RequestContext<RoleClient>,
     ) -> Result<ClientResult, rmcp::ErrorData> {
+        if self.tools_only
+            && let Some(refusal) = crate::tools_only::refused(&request)
+        {
+            return Err(refusal);
+        }
         match request {
             ServerRequest::ElicitRequest(request) => {
                 let modern_session = context
@@ -351,6 +364,15 @@ impl Service<RoleClient> for ElicitationClientService {
 
     fn get_info(&self) -> ClientConfig {
         <LoggingClientHandler as Service<RoleClient>>::get_info(&self.handler)
+    }
+
+    /// What a server may answer to `initialize`. One that names a protocol without it is wrong.
+    fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
+        Cow::Borrowed(if self.tools_only {
+            ProtocolVersion::known_up_to(&ProtocolVersion::LATEST_WITH_INITIALIZE)
+        } else {
+            ProtocolVersion::KNOWN_VERSIONS
+        })
     }
 }
 
