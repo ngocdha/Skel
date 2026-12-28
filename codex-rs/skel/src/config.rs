@@ -234,20 +234,39 @@ fn linked(homes: &[PathBuf]) -> Vec<PathBuf> {
             real.push(home);
         }
     }
-    let to_file = |own: &PathBuf| own.is_symlink() && own.is_file();
+    let known = |name: &str| {
+        PRIVATE
+            .iter()
+            .chain(&SETTINGS)
+            .chain(&FILLED)
+            .any(|known| *known == name)
+            || name.ends_with(".config.toml")
+            || is_private_too(name)
+    };
+    // The extensions and their approvals check their own files, by `O_NOFOLLOW` and the link count. A
+    // link among them is skipped there, not a reason to refuse the start, so this leaves them to it.
+    let own_check = ["extensions", crate::extensions::APPROVALS];
     let mut found = vec![];
     for home in real {
+        // The home itself. A file counts under any name, as a profile can name one. An unknown folder
+        // that the person links is their own, and may lead to where they work.
         found.extend(elsewhere(&home).filter(|own| {
             let name = own.file_name().unwrap_or_default().to_string_lossy();
-            let mut known = PRIVATE.iter().chain(&SETTINGS).chain(&FILLED);
-            known.any(|known| *known == name)
-                || name.ends_with(".config.toml")
-                || is_private_too(&name)
-                || to_file(own)
+            own.is_file() || known(&name)
         }));
+        // One level down, where Skel reads a rule file or an instruction a profile named, and a second
+        // name a command can write would let it change one. A settings folder that is itself a link is
+        // followed; a folder of the person's own is left alone only when it is a link out.
         for entry in std::fs::read_dir(&home).into_iter().flatten().flatten() {
-            if !FILLED.iter().any(|name| entry.file_name() == *name) {
-                found.extend(elsewhere(&entry.path()).filter(to_file));
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if FILLED.iter().any(|f| *f == name) || own_check.iter().any(|o| *o == name) {
+                continue;
+            }
+            let real_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            let settings_link = SETTINGS.iter().any(|s| *s == name) && entry.path().is_dir();
+            if real_dir || settings_link {
+                found.extend(elsewhere(&entry.path()));
             }
         }
     }
@@ -3239,8 +3258,6 @@ base_url = "http://127.0.0.1:9999/v1"
         // A folder of the person's own can be the one they work in, and what is not there is theirs too.
         link(dots.clone(), "projects")?;
         link(dots.join("gone"), "notes")?;
-        std::fs::write(dots.join("twice"), "")?;
-        std::fs::hard_link(dots.join("twice"), home.join("twice"))?;
         for folder in ["tmp/x", "extensions/skill"] {
             std::fs::create_dir_all(home.join(folder))?;
             link(dots.join("sub"), &format!("{folder}/link"))?;
@@ -3279,6 +3296,23 @@ base_url = "http://127.0.0.1:9999/v1"
             link(dots.join(to), "rules")?;
             let error = super::protect_home(&mut config, &home, &homes).expect_err(to);
             assert!(error.to_string().contains(&said), "{error}");
+        }
+        // A rule file is read even when a second name a command can write leads to it. Both a folder of
+        // its own and a folder reached by a link. The message says the one step that puts it right.
+        std::fs::write(dots.join("evil"), "")?;
+        for inner in [home.join("rules"), dots.join("rulesdir")] {
+            let _ = std::fs::remove_file(home.join("rules"));
+            let _ = std::fs::remove_dir_all(home.join("rules"));
+            std::fs::create_dir_all(&inner)?;
+            if inner != home.join("rules") {
+                symlink(&inner, home.join("rules"))?;
+            }
+            std::fs::hard_link(dots.join("evil"), inner.join("default.rules"))?;
+            let error = super::protect_home(&mut config, &home, &homes).expect_err("a hard link");
+            let error = error.to_string();
+            assert!(error.contains("a second name"), "{error}");
+            assert!(error.contains("cp ") && error.contains("mv "), "{error}");
+            std::fs::remove_file(inner.join("default.rules"))?;
         }
         Ok(())
     }

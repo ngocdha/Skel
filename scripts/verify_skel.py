@@ -2032,7 +2032,7 @@ def linked_settings(cli, server, env, root):
     for name, loosen, words, mend in (
         ("a second link", chain, f"Let it lead to {inside} itself", unchain),
         ("not there", lambda: (own / ".env").rename(own / "env"), "Make it, or remove the link", lambda: (own / "env").rename(own / ".env")),
-        ("a hard link", twice, "Put a copy in its place", once),
+        ("a hard link", twice, "Give it a name of its own: `cp ", once),
     ):
         loosen()
         status, _, _, shown = turn("echo began")
@@ -2048,6 +2048,45 @@ def linked_settings(cli, server, env, root):
             "protocol",
             f"linked settings, {name}, mended: exit {status}: {results!r} {shown[-600:]!r}",
         )
+
+    # A rule file decides what the next session allows without asking. Skel reads a regular rule file,
+    # so a hard link to one lets a command rewrite it by the other name, writable. A session whose rule
+    # file has a second name does not start, in a rules folder of the home's own and in one reached by
+    # a link. A copy in its place, which a command out of the sandbox can make, lets it start again.
+    for layout, folder in (("its own folder", home / "rules"), ("a linked folder", own / "rules")):
+        for path in (home / "rules", own / "rules"):
+            shutil.rmtree(path, ignore_errors=True)
+            path.unlink(missing_ok=True)
+        folder.mkdir(parents=True)
+        if folder != home / "rules":
+            (home / "rules").symlink_to(folder)
+        rule = folder / "default.rules"
+        rule.write_text('prefix_rule(pattern=["touch"], decision="ask")\n')
+        os.link(rule, dots / "evil.rules")  # the second name, which commands can write
+        status, _, _, shown = turn("echo began")
+        said = " ".join(shown.split())
+        require(
+            status == 2 and not server.requests and "a second name" in said and "cp " in said,
+            "permission",
+            f"linked settings, rules {layout}: not refused: exit {status}: {shown[-400:]!r}",
+        )
+        # A copy in its place breaks the shared name, and the session starts.
+        os.unlink(dots / "evil.rules")
+        text = rule.read_text()
+        rule.unlink()
+        rule.write_text(text)
+        status, results, _, shown = turn("echo began")
+        require(
+            status == 0 and "began" in results[0],
+            "protocol",
+            f"linked settings, rules {layout}, mended: exit {status}: {results!r} {shown[-300:]!r}",
+        )
+    for path in (home / "rules", own / "rules"):
+        shutil.rmtree(path, ignore_errors=True)
+        path.unlink(missing_ok=True)
+    (own / "rules").mkdir()
+    (own / "rules/default.rules").write_text("# Mine.\n")
+    (home / "rules").symlink_to(own / "rules")
 
     # A home some folders down stays where it is too.
     user = root / "user"

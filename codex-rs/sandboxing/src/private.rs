@@ -221,7 +221,7 @@ impl fmt::Display for Loose {
             How::SecondName => write!(
                 f,
                 "{path} has a second name somewhere, a hard link, by which a command could change \
-                 it. Put a copy in its place"
+                 it. Give it a name of its own: `cp {path} {path}.new && mv {path}.new {path}`"
             ),
         }
     }
