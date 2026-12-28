@@ -995,7 +995,23 @@ fn trusted(stream: &tokio::net::UnixStream) -> Option<bool> {
         let pid = peer.pid();
         Some(pid.is_some_and(|pid| same(pid, "user") && same(pid, "pid")))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::c_char;
+        use std::ffi::c_int;
+        unsafe extern "C" {
+            // Not in a header of the system's, but there since its first sandbox.
+            fn sandbox_check(pid: c_int, operation: *const c_char, kind: c_int, ...) -> c_int;
+        }
+        // Without an operation it says whether the process is in a sandbox at all, or gone.
+        // SAFETY: it takes no operation, and so reads nothing of ours.
+        let boxed = |pid: c_int| unsafe { sandbox_check(pid, std::ptr::null(), 0) } != 0;
+        // Where all of Skel is in one, a visitor in it is no command's.
+        // SAFETY: it only reads the number of this process.
+        let own = || boxed(unsafe { libc::getpid() });
+        Some(peer.pid().is_some_and(|pid| !boxed(pid) || own()))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     Some(true)
 }
 
