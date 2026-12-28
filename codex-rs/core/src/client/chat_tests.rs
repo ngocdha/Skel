@@ -633,8 +633,17 @@ fn history_rejects_malformed_tool_groups_and_items() {
             "unsupported message role",
         ),
         (
-            "message interrupts a group",
+            "message after a call that has no reply at all",
             vec![call("fc_chat_g_0_1", "a"), message("user", None, "stop")],
+            "incomplete tool group",
+        ),
+        (
+            "answer of the model inside a group",
+            vec![
+                call("fc_chat_g_0_1", "a"),
+                message("assistant", None, "done"),
+                reply("a", "ok"),
+            ],
             "interrupted or unsupported tool group",
         ),
         (
