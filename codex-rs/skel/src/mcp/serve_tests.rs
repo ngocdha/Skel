@@ -119,6 +119,8 @@ fn what_a_script_and_env_name_is_looked_at_too() {
         ("#!/usr/bin/env both".into(), None),
         (format!("#!{project}/bin/theirs"), Some("leads to")),
         ("#!/usr/bin/env link".into(), Some("leads to")),
+        // Others look a program up in the same way.
+        ("#!/bin/sh link".into(), Some("leads to")),
         ("#!/usr/bin/env theirs".into(), Some("there is no theirs")),
         (
             format!("#!/usr/bin/env {project}/bin/theirs"),

@@ -241,8 +241,9 @@ impl Place<'_> {
     }
 
     /// Fails if one of `words`, a program and its arguments, leads to where a command could change
-    /// it: that would be another server than the approved one. What a script names on its first
-    /// line, and what `env` looks up in `search`, is looked at in the same way.
+    /// it: that would be another server than the approved one. A program such as `env` or `sh` looks
+    /// a bare name up in `search`. That and what a script names on its first line are looked at in the
+    /// same way.
     fn check(&self, words: &[OsString], search: &OsStr, scripts: usize) -> anyhow::Result<()> {
         ensure!(
             scripts > 0,
@@ -269,30 +270,29 @@ impl Place<'_> {
             "there is no program {}",
             program.display()
         );
+        let bare = |word: &&OsString| Path::new(word).components().count() == 1;
+        let found = |word: &OsString| {
+            let mut folders = std::env::split_paths(search);
+            let own =
+                folders.find_map(|folder| Some(folder.join(word)).filter(|own| own.is_file()));
+            own.map(PathBuf::into_os_string)
+        };
+        for program in arguments.iter().filter(bare).filter_map(found) {
+            self.check(&[program], search, scripts - 1)?;
+        }
         if program.file_name() == Some("env".as_ref()) {
-            let option = |word: &OsStr| {
+            // It would say that there is none, and not why.
+            let option = |word: &&OsString| {
                 let word = word.as_encoded_bytes();
                 word.starts_with(b"-") || word.contains(&b'=')
             };
-            let at = arguments.iter().position(|word| !option(word));
-            if let Some(at) = at {
-                let name = Path::new(&arguments[at]);
-                let found = match name.components().count() {
-                    1 => std::env::split_paths(search)
-                        .map(|folder| folder.join(name))
-                        .find(|own| own.is_file()),
-                    _ => Some(self.folder.join(name)),
-                };
-                let found = found.with_context(|| {
-                    format!(
-                        "there is no {} in the folders of PATH where commands of this session cannot \
-                         write",
-                        name.display()
-                    )
-                })?;
-                let mut words = vec![found.into_os_string()];
-                words.extend(arguments[at + 1..].iter().cloned());
-                self.check(&words, search, scripts - 1)?;
+            let name = arguments.iter().find(|word| !option(word));
+            if let Some(name) = name.filter(bare).filter(|name| found(name).is_none()) {
+                bail!(
+                    "there is no {} in the folders of PATH where commands of this session cannot \
+                     write",
+                    name.to_string_lossy()
+                );
             }
         }
         match first_line(&program) {

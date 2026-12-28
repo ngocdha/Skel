@@ -9,6 +9,7 @@ network is contacted.
 import json
 import os
 import pty
+import re
 import shutil
 import signal
 import socket
@@ -133,6 +134,11 @@ def execute(start, script, *options, code=0, prompt="Go."):
     return [json.loads(line) for line in done.stdout.splitlines()], done.stderr
 
 
+def wraps(words):
+    """`words` as they were drawn, on however many rows."""
+    return re.compile(r"\s+".join(map(re.escape, words.split())))
+
+
 def settle(session, words, timeout=20):
     """Waits for a question with `words`, until its answer counts."""
     session.until(words, timeout=timeout)
@@ -159,8 +165,8 @@ def answers(start):
             "Second.",
         ]
     )
-    session.until(READY, "MCP server fake is ready and speaks MCP 2026-07-28")
-    session.until("has no tool gone", "It also has", "secret")
+    session.until(READY, wraps("MCP server fake is ready and speaks MCP 2026-07-28"))
+    session.until(wraps("has no tool gone"), "It also has", "secret")
     session.say("go")
     # All that is sent is there, and nothing hides in it.
     settle(session, "Use echo of the MCP server fake?")
@@ -170,7 +176,7 @@ def answers(start):
     settle(session, '"text": "again"')
     require("4 Yes, for any call of echo of fake" in session.text, session.text[-900:])
     session.key("4")
-    session.until("First.", "allowed until the session ends: any call of echo of fake", OVER)
+    session.until("First.", wraps("allowed until the session ends: any call of echo of fake"), OVER)
     session.forget()
     session.say("more")
     # What the server calls a tool that only reads is asked about, after another one was allowed.
@@ -225,7 +231,7 @@ def changes(start):
     session.key("4")
     settle(session, "Use dies of the MCP server fake?")
     session.key("1")
-    session.until("MCP server fake ended. It is started again", "Same.", OVER)
+    session.until(wraps("MCP server fake ended. It is started again"), "Same.", OVER)
     session.forget()
     session.say("the other")
     settle(session, "Use echo of the MCP server turns?")
@@ -244,7 +250,7 @@ def changes(start):
         settle(session, "Use dies of the MCP server fake?")
         session.forget()
         session.key("1")
-    session.until("stays away now", "Gone.", OVER)
+    session.until(wraps("stays away now"), "Gone.", OVER)
     session.leave()
     require(len(fake.events("start")) == 4, f"{len(fake.events('start'))} starts")
     # Each call was sent once, whatever became of the server.
@@ -369,7 +375,7 @@ def killed(start):
 
         thread = max(session.saved(), key=lambda path: path.stat().st_mtime).stem[-36:]
         again = start(["Looked."], arguments=("resume", thread))
-        again.until("This session ended while a tool of an MCP server ran. Go on?")
+        again.until(wraps("This session ended while a tool of an MCP server ran. Go on?"))
         again.until(f"mcp__{server.name}__wait", "began.txt", "unknown: it ran in whole")
         again.pump(0.8)
         again.key("1")
@@ -402,7 +408,7 @@ def revoked(start):
         session.pump(6)
     session.forget()
     session.say("more")
-    session.until("MCP server fake ended", "did not start", "it is no longer approved", "None.")
+    session.until("MCP server fake ended", "did not start", wraps("it is no longer approved"), "None.")
     require(offered(start, -1) == sorted(OWN), offered(start, -1))
     session.leave()
     require(len(fake.events("start")) == 1, "it started again")
@@ -492,8 +498,9 @@ def unattended(start):
         require(offered(start) == sorted(OWN), f"{more}: {offered(start)}")
         require("nobody is asked about its calls here" in told, told)
         require(not fake.events(), "it was started for nothing")
-        names(start, "fake/echo")
+        names(start, "fake/echo", "fake/ecko")
         records, told = execute(start, steps, "exec")
+        require("`mcp_unattended` names fake/ecko, which no server" in told, told)
         require(offered(start) == sorted([*OWN, "mcp__fake__echo"]), offered(start))
         require("and not write, as nobody is asked here" in told, told)
         got = results(start)
@@ -527,8 +534,9 @@ def read_only(start):
     reads = [name for name in own if name != "apply_patch"]
     require([offered(start, at) for at in range(3)] == [more, reads, more], "the wrong tools")
     starts = len(fake.events("start"))
+    require(starts == 1, f"the mode started it {starts} times")
     session = start(["Done."], arguments=("--read-only",))
-    session.until(READY, "this session has no MCP servers, as it begins read-only")
+    session.until(READY, wraps("this session has no MCP servers, as it begins read-only"))
     session.say("go")
     session.until("Done.", OVER)
     require(offered(start) == reads, offered(start))
@@ -563,10 +571,10 @@ def told(start):
         server.approve()
     session = start(["Done."])
     session.until(READY, "MCP server breaks did not start")
-    session.until("No key was given. Look for one.", "The model is offered none of its tools")
+    session.until(wraps("No key was given. Look for one."), wraps("The model is offered none of its tools"))
     session.say("go")
     session.until("Waiting for the MCP server slow")
-    session.until("MCP server slow is ready and speaks MCP 2025-11-25", timeout=20)
+    session.until(wraps("MCP server slow is ready and speaks MCP 2025-11-25"), timeout=20)
     session.until("Done.", OVER)
     for wrong in ("config.toml", "codex mcp", "startup_timeout"):
         require(wrong not in session.text, f"it said {wrong}")

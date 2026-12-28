@@ -64,6 +64,16 @@ struct Server {
     unsandboxed: bool,
 }
 
+impl Server {
+    /// Whether `tool` is `NAME/TOOL` for one of its own.
+    fn has(&self, name: &str, tool: &str) -> bool {
+        let own = tool
+            .strip_prefix(name)
+            .and_then(|own| own.strip_prefix('/'));
+        own.is_some_and(|own| self.tools.contains(own))
+    }
+}
+
 /// The servers of one session.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Servers {
@@ -99,9 +109,7 @@ impl Servers {
                 true => format!(". Look at it with: skel extensions approve mcp/{name}"),
                 false => String::new(),
             };
-            let why = &waiting.why;
-            own.notes
-                .push(format!("MCP server {name} is not started: {why}{next}"));
+            own.stays_out(name, &format!("{}{next}", waiting.why));
         }
         let approved = found.approved.into_iter();
         let approved: Vec<_> = approved.filter(|own| own.kind() == Kind::Mcp).collect();
@@ -126,15 +134,33 @@ impl Servers {
         let mut servers = HashMap::new();
         let mut names = BTreeSet::new();
         for server in &approved {
-            if let Some(settings) = own.add(server, config, named.as_ref(), &mut names)? {
-                servers.insert(server.name().to_string(), settings);
+            let name = server.name();
+            match own.add(server, config, named.as_ref(), &mut names) {
+                Ok(settings) => {
+                    servers.extend(settings.map(|settings| (name.to_string(), settings)));
+                }
+                Err(err) => own.stays_out(name, &format!("{err:#}")),
             }
+        }
+        // One that no server has is mostly a slip.
+        let has = |tool: &&String| own.own.iter().any(|(name, own)| own.has(name, tool));
+        let slips: Vec<_> = named.iter().flatten().filter(|tool| !has(tool)).collect();
+        for tool in slips {
+            let tool = one_row(tool);
+            let note =
+                format!("`mcp_unattended` names {tool}, which no server that starts here has");
+            own.notes.push(note);
         }
         config
             .mcp_servers
             .set(servers)
-            .context("your organization's policy allows none of these MCP servers")?;
+            .context("your organization's policy refuses these MCP servers")?;
         Ok(own)
+    }
+
+    fn stays_out(&mut self, name: &str, why: &str) {
+        self.notes
+            .push(format!("MCP server {name} is not started: {why}"));
     }
 
     /// The settings that start `server`. `None` if it is of no use to this session.
@@ -158,19 +184,15 @@ impl Servers {
             }
         }
         if !runs {
-            let note = "its extension.toml names no program: \"run PROGRAM\"";
-            self.notes
-                .push(format!("MCP server {name} is not started: {note}"));
-            return Ok(None);
+            anyhow::bail!("its extension.toml names no program: \"run PROGRAM\"");
         }
         if let Some(named) = named {
             let may = |tool: &String| named.contains(&format!("{name}/{tool}"));
             own.kept = own.tools.extract_if(.., |tool| !may(tool)).collect();
             if own.tools.is_empty() {
-                self.notes.push(format!(
-                    "MCP server {name} is not started: nobody is asked about its calls here, and \
-                     `mcp_unattended` under [skel] names none of its tools"
-                ));
+                let why = "nobody is asked about its calls here, and `mcp_unattended` under [skel] \
+                           names none of its tools";
+                self.stays_out(name, why);
                 return Ok(None);
             }
         }

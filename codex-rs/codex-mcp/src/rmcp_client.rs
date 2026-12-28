@@ -893,6 +893,9 @@ impl AsyncManagedClient {
     }
 }
 
+/// Stands before the last that a failed server printed.
+pub(crate) const PRINTED: &str = ". It printed: ";
+
 #[derive(Debug, Clone, thiserror::Error)]
 pub(crate) enum StartupOutcomeError {
     #[error("MCP startup cancelled")]
@@ -923,9 +926,9 @@ impl StartupOutcomeError {
     }
 
     /// Adds what the server printed, which mostly says best what is wrong.
-    fn with_last_words(mut self, printed: Option<String>) -> Self {
+    pub(crate) fn with_last_words(mut self, printed: Option<String>) -> Self {
         if let (Self::Failed { error, .. }, Some(printed)) = (&mut self, printed) {
-            error.push_str(". It printed: ");
+            error.push_str(PRINTED);
             error.push_str(&printed);
         }
         self

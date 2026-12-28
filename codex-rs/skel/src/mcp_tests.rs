@@ -89,6 +89,23 @@ fn a_server_that_failed_says_why_on_one_row() {
 }
 
 #[test]
+fn a_tool_is_named_with_its_server() {
+    let own = server(&["find", "a/b"], &["write"]);
+    assert!(own.has("docs", "docs/find") && own.has("docs", "docs/a/b"));
+    for other in [
+        "docs",
+        "find",
+        "docs/",
+        "docs/fin",
+        "doc/find",
+        "docsfind",
+        "docs/write",
+    ] {
+        assert!(!own.has("docs", other), "{other}");
+    }
+}
+
+#[test]
 fn a_turn_says_that_it_waits_for_a_server() {
     let mut own = servers(server(&["find"], &[]));
     let starting = || update(json!({"state": "starting"}), None, &[]);

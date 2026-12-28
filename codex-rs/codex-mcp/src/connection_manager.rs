@@ -24,6 +24,7 @@ use startup::chatgpt_auth_provider_for_server;
 use startup::emit_update;
 use startup::mcp_init_error_display;
 use startup::mcp_startup_failure_reason;
+use startup::plain_failure;
 use startup::should_share_codex_apps_tools_cache;
 use status::listed_names;
 pub(crate) use tool_catalog::BindingCatalogRevision;
@@ -1244,6 +1245,10 @@ impl McpConnectionSet {
                     let status = match &outcome {
                         Ok(_) => McpStartupStatus::Ready,
                         Err(StartupOutcomeError::Cancelled) => McpStartupStatus::Cancelled,
+                        Err(error) if tools_only => McpStartupStatus::Failed {
+                            error: plain_failure(error, startup_timeout),
+                            reason: None,
+                        },
                         Err(error) => {
                             let reason = mcp_startup_failure_reason(auth_state, error);
                             let error_str = mcp_init_error_display(
