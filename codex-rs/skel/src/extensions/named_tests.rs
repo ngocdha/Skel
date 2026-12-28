@@ -190,11 +190,28 @@ fn a_file_elsewhere_is_known_by_what_is_in_it() {
     assert_eq!(was.values().next().unwrap().size, 3);
     let news = || news(&was, &disk.files(&line)).unwrap_or_default();
     assert_eq!(news(), "");
-    // A command writes to it by another name of the same file.
+    std::fs::write(&tool, "two").unwrap();
+    assert_eq!(news(), format!("{} changed", tool.display()));
+    // By another name of the same file it could change right after somebody looked.
     let same = disk.own.join("same");
     std::fs::hard_link(&tool, &same).unwrap();
-    std::fs::write(&same, "two").unwrap();
-    assert_eq!(news(), format!("{} changed", tool.display()));
+    let why = |path: &Path| {
+        let refused = disk.place().elsewhere(&[path.into()]).unwrap_err();
+        refused.to_string()
+    };
+    let second = format!(
+        "{} has a second name somewhere, a hard link",
+        tool.display()
+    );
+    assert!(why(&tool).starts_with(&second), "{}", why(&tool));
+    // So can one that takes long to read. Its size is known at once.
+    let large = disk.other.join("large");
+    File::create(&large).unwrap().set_len(600 << 20).unwrap();
+    let has = format!(
+        "{} has 600 MB, and more than 512 is too much",
+        large.display()
+    );
+    assert!(why(&large).starts_with(&has), "{}", why(&large));
     std::fs::remove_file(&tool).unwrap();
     assert_eq!(news(), format!("{} is gone", tool.display()));
     // What it leads to counts.

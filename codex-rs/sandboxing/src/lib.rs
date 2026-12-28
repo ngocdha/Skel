@@ -56,6 +56,7 @@ pub use private::How;
 pub use private::Loose;
 pub use private::changed_by_commands;
 pub use private::deny_private;
+pub use private::has_second_name;
 pub use private::hold_read_only;
 pub use private::is_private;
 pub use private::keep_private;

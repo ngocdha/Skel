@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use anyhow::bail;
 use anyhow::ensure;
+use codex_sandboxing::Loose;
 use sha2::Digest as _;
 use sha2::Sha256;
 
@@ -248,7 +249,11 @@ impl Place<'_> {
                     size: 0,
                     digest: [0; 32],
                 },
-                None => Elsewhere::read(&path, found).with_context(|| name.clone())?,
+                None => match Elsewhere::read(&path, found) {
+                    // Where a server would get this one, it is refused.
+                    Err(_) if found && self.every => continue,
+                    own => own?,
+                },
             };
             all.insert(name, now);
         }
@@ -279,15 +284,29 @@ pub(crate) fn gone<'a>(was: &'a Files, now: &'a Files) -> impl Iterator<Item = &
 
 impl Elsewhere {
     fn read(path: &Path, found: bool) -> anyhow::Result<Self> {
-        let mut file = open(path)?.take(MOST_BYTES + 1);
-        let mut digest = Sha256::new();
-        let size = std::io::copy(&mut file, &mut digest)?;
+        let shown = || path.display().to_string();
+        let file = open(path).with_context(shown)?;
+        let own = file.metadata().with_context(shown)?;
+        // Between the look and the start it could change by the other name.
         ensure!(
-            size <= MOST_BYTES,
-            "larger than {} MB, too much to compare at each start. Name the folder that it is in, or \
-             hand its path over in a variable",
+            !codex_sandboxing::has_second_name(&own),
+            Loose {
+                path: path.to_path_buf(),
+                real: path.to_path_buf(),
+                how: codex_sandboxing::How::SecondName,
+            }
+        );
+        ensure!(
+            own.len() <= MOST_BYTES,
+            "{} has {} MB, and more than {} is too much to compare at each start. Name the folder that it \
+             is in, or hand its path over in a variable",
+            path.display(),
+            own.len() >> 20,
             MOST_BYTES >> 20
         );
+        let mut digest = Sha256::new();
+        // It can grow meanwhile, and then it changed.
+        let size = std::io::copy(&mut file.take(MOST_BYTES), &mut digest).with_context(shown)?;
         Ok(Self {
             found,
             leads: None,

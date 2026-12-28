@@ -427,7 +427,7 @@ def outside(start):
     work, apart = start.root / "work", start.root / "apart"
     (work / ".venv").mkdir()
     apart.mkdir()
-    tools, own = ("echo", "dies"), {}
+    tools, own = ("echo", "dies", "write"), {}
     for name in ("granted", "linked", "same"):
         script = apart / f"{name}.py"
         shutil.copy(FAKE, script)
@@ -439,24 +439,29 @@ def outside(start):
         rows = shown.splitlines()[-8:]
         require(any("outside the sandbox" in row for row in rows), rows)
     names(start, *(f"{name}/{one}" for name in own for one in tools))
-    # `uv` and `pnpm` give a file such a second name in the project.
+    # `uv` and `pnpm` give a file such a second name in the project, by which a command can change it at
+    # any moment. So nothing starts it.
     os.link(apart / "linked.py", work / ".venv/linked.py")
-    change = run(f"echo '# More.' >> .venv/linked.py; tail -n 1 {apart}/linked.py")
-    steps = [change, tool("dies", "d1", "linked"), tool("echo", "e1", "linked", text="on"), "Done."]
+    second = f"MCP server linked is not started: it cannot be approved: {apart}/linked.py has a second name"
+    steps = [
+        run(f"echo '# More.' >> .venv/linked.py; tail -n 1 {apart}/linked.py"),
+        tool("write", "w1", "granted", path=f"{apart}/granted.py", text="# More."),
+        tool("dies", "d1", "granted"),
+        tool("echo", "e1", "granted", text="on"),
+        "Done.",
+    ]
     _, told = execute(start, steps, "exec")
-    require("# More." in results(start)["call_1"], results(start))
-    require(f"{apart}/linked.py changed since you approved this server" in told, told[-3000:])
-    require("skel extensions approve mcp/linked" in told, told[-3000:])
-    require(len(own["linked"].events("start")) == 1, "it started again")
+    require("# More." in results(start)["call_1"] and second in told, (results(start), told[-3000:]))
+    # It changed while the session ran, and is not started a second time.
+    require(f"{apart}/granted.py changed since you approved this server" in told, told[-3000:])
+    require("skel extensions approve mcp/granted" in told, told[-3000:])
+    require(len(own["granted"].events("start")) == 1, "it started again")
 
-    # A command that the person let write there does the same, and the next session sees it.
-    with (apart / "granted.py").open("a") as file:
-        file.write("# More.\n")
+    # The next session sees it too.
     _, told = execute(start, ["Done."], "exec")
-    for name in ("granted", "linked"):
-        why = f"MCP server {name} is not started: {apart}/{name}.py changed since you approved it"
-        require(why in told, f"{why}: {told[-3000:]}")
-    require(offered(start) == sorted([*OWN, "mcp__same__dies", "mcp__same__echo"]), offered(start))
+    changed = f"MCP server granted is not started: {apart}/granted.py changed since you approved it"
+    require(changed in told and second in told, told[-3000:])
+    require(offered(start) == sorted([*OWN, *(f"mcp__same__{one}" for one in tools)]), offered(start))
     session = start(["Done."])
     settle(session, "Load the MCP server granted, which changed since you approved it?")
     require(wraps("granted.py changed, and Skel cannot show how").search(session.text), session.text)
@@ -465,13 +470,11 @@ def outside(start):
     session.pump(0.8)
     require("the MCP server granted starts" not in session.text, "one key let it out of the sandbox")
     session.key("\r")
-    session.until("the MCP server granted starts", "MCP server granted is ready")
-    settle(session, "Load the MCP server linked, which changed since you approved it?")
-    session.key("\r")
-    session.until(READY)
+    session.until("the MCP server granted starts", "MCP server granted is ready", READY)
+    require("Load the MCP server linked" not in session.text, session.text[-900:])
     session.leave()
     starts = {name: len(server.events("start")) for name, server in own.items()}
-    require(starts == {"granted": 2, "linked": 1, "same": 3}, starts)
+    require(starts == {"granted": 2, "linked": 0, "same": 3}, starts)
 
 
 def temporary(start):

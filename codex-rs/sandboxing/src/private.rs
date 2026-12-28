@@ -379,7 +379,7 @@ fn can_replace(above: &Path, path: &Path) -> bool {
 
 /// Whether the file is somewhere else too, and this user could change it there. The files of a package
 /// manager can have many names, and are not the user's.
-fn has_second_name(own: &std::fs::Metadata) -> bool {
+pub fn has_second_name(own: &std::fs::Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
