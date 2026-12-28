@@ -17,6 +17,13 @@ updates:
         patterns:
           - "opentelemetry*"
           - "tracing-opentelemetry"
+    ignore:
+      # rmcp hands out its types and still uses 0.2. Remove this once rmcp moves to 0.3.
+      - dependency-name: sse-stream
+        versions: [">=0.3"]
+      # 4 has none of the features Skel stores logins with, and Dependabot's run fails on it.
+      - dependency-name: keyring
+        versions: [">=4"]
   - package-ecosystem: github-actions
     # The first is for the workflows. An action in a folder of its own has to be named.
     directories:

@@ -76,6 +76,21 @@ fn says(rows: &[String], thread: ThreadId, why: &str) -> bool {
         .any(|row| row.contains(&thread) && row.contains(why))
 }
 
+/// A process that starts meanwhile has the lock's file too, until it runs its program.
+#[test]
+fn looking_whether_a_session_runs_does_not_make_it_look_so() {
+    let own = Repository::new();
+    let (home, thread) = (own.home(), ThreadId::new());
+    leave(&home, thread);
+    let starting = || (0..200).for_each(|_| drop(std::process::Command::new("true").status()));
+    std::thread::scope(|scope| {
+        let others = [(); 4].map(|()| scope.spawn(starting));
+        while !others.iter().all(|other| other.is_finished()) {
+            assert!(!held(&home, &thread));
+        }
+    });
+}
+
 #[tokio::test]
 async fn an_old_session_goes_with_all_that_is_beside_it() {
     let own = Repository::new();
