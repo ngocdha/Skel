@@ -426,6 +426,44 @@ fn what_a_panel_returns_stays_in_its_place_and_is_only_shown() {
     }
 }
 
+#[test]
+fn accents_that_are_stacked_stay_within_their_panel() {
+    let saw = Saw::new();
+    let mut w = Window::with_panels();
+    for name in ["p", "q", "r"] {
+        w.hears(saw.panel(name, "hang", 1));
+    }
+    // Each piece that is painted over all but the lines of `q`, as far as it is seen.
+    let painted = |w: &mut Window, letter: &str| {
+        let words = vec![Line::Title(letter.into()); 2];
+        w.rt.update(move |app, tx| {
+            app.panels[1].lines = words;
+            tx.instant();
+        });
+        w.waits(0.2);
+        let all = w.rt.elements();
+        let [begins, ends] = ["panel-q", "panel-r"].map(|key| {
+            let own = all.iter().find(|own| own.key.as_deref() == Some(key));
+            own.unwrap_or_else(|| panic!("no {key}")).rect
+        });
+        // From under its name to the name of the next one.
+        let (begins, ends) = (begins[1] + begins[3], ends[1]);
+        let seen = w.rt.instances.iter().filter_map(|own| {
+            let ([x, y, wide, high], [left, top, right, bottom]) = (own.rect, own.clip);
+            let (from, to) = (y.max(top), (y + high).min(bottom));
+            let there = from < to && x.max(left) < (x + wide).min(right) && x < SIDE;
+            let place = [x, from, wide, to].map(|own| own.round() as i32);
+            (there && (from < begins || to > ends)).then_some(place)
+        });
+        seen.collect::<Vec<_>>()
+    };
+    let plain = painted(&mut w, "a");
+    assert!(plain.len() > 5, "{plain:?}");
+    // Above the letter, and below it.
+    let stacked = format!("a{}{}", "\u{301}".repeat(40), "\u{323}".repeat(40));
+    assert_eq!(painted(&mut w, &stacked), plain);
+}
+
 /// The question about a panel that waits for a yes, and the person's answer to it.
 fn loads() -> Event {
     let file = Change {
