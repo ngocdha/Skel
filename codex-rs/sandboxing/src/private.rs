@@ -247,9 +247,14 @@ pub fn hold_read_only(
     // By their other names too, and those of a link on the way.
     let real = paths.iter().filter_map(|own| own.canonicalize().ok());
     let mut others = other_names(real.chain(paths.iter().flat_map(|own| links(own).0)));
-    // WSL shows the whole disk a second time here. The sandbox covers all of that, and takes no rule
-    // for a part of it.
-    others.retain(|own| !own.starts_with("/mnt/wslg/distro"));
+    // WSLg makes a second mount of the whole disk at /mnt/wslg/distro. The Linux sandbox covers it, and
+    // takes no rule for a part of it, only when it is a second root, the same folder as /. Elsewhere a
+    // mount of the home's parent could sit there, and a grant for /mnt would reach the home, so a name
+    // of it there is kept.
+    #[cfg(target_os = "linux")]
+    if wslg_distro_is_a_second_root() {
+        others.retain(|own| !own.starts_with("/mnt/wslg/distro"));
+    }
     let paths: Vec<_> = paths
         .iter()
         .chain(&others)
@@ -315,6 +320,27 @@ fn can_replace(above: &Path, path: &Path) -> bool {
     return crate::bwrap::current_user_can_replace_child(above, path);
     #[cfg(not(target_os = "linux"))]
     return true;
+}
+
+/// Whether the Linux sandbox hides WSLg's second mount of the disk at `/mnt/wslg/distro`. It does, and
+/// this crate takes no rule for a name of the home there, only when the folder is a second root.
+#[cfg(target_os = "linux")]
+fn wslg_distro_is_a_second_root() -> bool {
+    second_root(Path::new("/mnt/wslg/distro"), Path::new("/"))
+}
+
+/// Whether `distro` is the same folder as `root`, device and inode, as WSLg's second mount of the disk
+/// is. Mirrors `wslg::is_duplicate_root` in `codex-linux-sandbox`, which this crate cannot reach. One
+/// that cannot be looked at is not taken to be a second root, so its name is kept.
+#[cfg(target_os = "linux")]
+fn second_root(distro: &Path, root: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::symlink_metadata(distro), std::fs::metadata(root)) {
+        (Ok(distro), Ok(root)) => {
+            distro.is_dir() && (distro.dev(), distro.ino()) == (root.dev(), root.ino())
+        }
+        _ => false,
+    }
 }
 
 /// Whether the file is somewhere else too, and this user could change it there. The files of a package
