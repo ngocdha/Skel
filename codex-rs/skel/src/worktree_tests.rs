@@ -15,6 +15,8 @@ impl Repository {
         std::fs::create_dir_all(own.work().join("sub")).unwrap();
         std::fs::create_dir(own.home()).unwrap();
         own.git(&["init", "-q", "-b", "main"]);
+        // A commit would start it, and it goes on, with files of its own, after the commit is done.
+        own.git(&["config", "maintenance.auto", "false"]);
         std::fs::write(own.work().join("a.txt"), "one\n").unwrap();
         std::fs::write(own.work().join("sub/b.txt"), "two\n").unwrap();
         std::fs::write(own.work().join(".gitattributes"), "*.txt filter=own\n").unwrap();

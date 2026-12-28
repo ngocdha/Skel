@@ -1784,6 +1784,13 @@ mod tests {
                 .accept()
                 .await
                 .expect("registry request should connect");
+            // An answer that comes before the request fails it without a timeout.
+            let mut request = [0_u8; 4096];
+            let bytes_read = stream
+                .read(&mut request)
+                .await
+                .expect("registry request should arrive before the response");
+            assert_ne!(bytes_read, 0, "registry request should not be empty");
             stream
                 .write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 256\r\n\r\n{",
@@ -1808,10 +1815,13 @@ mod tests {
             Err(error) => error,
         };
 
-        assert!(matches!(
-            error,
-            ExecServerError::EnvironmentRegistryRequest(error) if error.is_timeout()
-        ));
+        assert!(
+            matches!(
+                &error,
+                ExecServerError::EnvironmentRegistryRequest(error) if error.is_timeout()
+            ),
+            "{error:?}"
+        );
     }
 
     #[tokio::test]
