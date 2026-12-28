@@ -36,6 +36,7 @@ jobs:
     outputs:
       suite: ${{ steps.changes.outputs.suite }}
       core: ${{ steps.changes.outputs.core }}
+      licenses: ${{ steps.changes.outputs.licenses }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,6 +78,58 @@ jobs:
         run: python3 scripts/check_skel_graph.py --self-check
       - name: Check the packages
         run: python3 scripts/check_skel_graph.py
+
+  # For Skel and for the desktop window, whose own workflow is not a required check. It builds
+  # nothing. Advisories are left out, as a new one would fail a change that did nothing wrong.
+  licenses:
+    name: Licenses of the crates
+    needs: changes
+    # Skip only on a clear no. GitHub takes a skipped job for one that passed.
+    if: ${{ !cancelled() && needs.changes.outputs.licenses != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        working-directory: codex-rs
+        run: rustup toolchain install
+      - name: Install cargo-deny
+        env:
+          VERSION: "0.22.3"
+          SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+        run: |
+          name="cargo-deny-$VERSION-x86_64-unknown-linux-musl"
+          curl --proto '=https' --tlsv1.2 --retry 3 -fsSL -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$VERSION/$name.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >>"$GITHUB_PATH"
+      - name: Check the check
+        run: python3 scripts/check_licenses.py --self-check
+      # What the other jobs saved. This one saves nothing.
+      - name: Restore Skel's crates
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &crates |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: skel-crates-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('codex-rs/Cargo.lock') }}
+          restore-keys: |
+            skel-crates-${{ runner.os }}-${{ runner.arch }}-
+      - name: Restore the window's crates
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *crates
+          key: skel-desktop-crates-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: |
+            skel-desktop-crates-
+      - name: Check the crates
+        run: python3 scripts/check_licenses.py
 
   # The suite in parts, each on a machine of its own. A part must not count on
   # what another one built.
@@ -186,7 +239,7 @@ jobs:
   # takes for a pass, also when they were skipped because something broke.
   result:
     name: CI result
-    needs: [changes, links, graph, fixtures, crates, sandbox, core, integration]
+    needs: [changes, links, graph, licenses, fixtures, crates, sandbox, core, integration]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -198,6 +251,7 @@ jobs:
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
           jq -e 'def want($run): if $run == "false" then "skipped" else "success" end;
             want(.changes.outputs.suite) as $suite | want(.changes.outputs.core) as $core
+            | want(.changes.outputs.licenses) as $licenses
             | .changes.result == "success" and .links.result == "success"
-              and .integration.result == $core
-              and all(del(.changes, .links, .integration)[]; .result == $suite)' <<<"$NEEDS"
+              and .integration.result == $core and .licenses.result == $licenses
+              and all(del(.changes, .links, .integration, .licenses)[]; .result == $suite)' <<<"$NEEDS"
