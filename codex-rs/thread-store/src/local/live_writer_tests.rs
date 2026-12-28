@@ -8,8 +8,8 @@ use codex_rollout::RolloutItem;
 use tempfile::TempDir;
 use uuid::Uuid;
 
-use super::check_tool_journal;
 use super::is_retried_copy;
+use super::scan_tool_journal;
 use crate::ResumeThreadParams;
 use crate::ThreadPersistenceMetadata;
 use crate::ThreadStore;
@@ -66,9 +66,10 @@ const T1: &str = "2026-12-19T00:00:01.250Z";
 async fn check(home: &TempDir, lines: &[&str]) -> Result<(), String> {
     let path = home.path().join("rollout.jsonl");
     std::fs::write(&path, lines.join("\n") + "\n").unwrap();
-    check_tool_journal(&path)
+    let scan = scan_tool_journal(&path)
         .await
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    scan.finish().map_err(str::to_owned)
 }
 
 #[track_caller]
@@ -124,7 +125,7 @@ async fn torn_writes_are_skipped_because_they_were_never_acknowledged() {
     ]
     .concat();
     std::fs::write(&path, torn).unwrap();
-    check_tool_journal(&path).await.unwrap();
+    scan_tool_journal(&path).await.unwrap().finish().unwrap();
 
     // Without its torn result the group stays open.
     let torn_result = &result[..result.len() - 5];
@@ -135,23 +136,6 @@ async fn torn_writes_are_skipped_because_they_were_never_acknowledged() {
     assert_refused(
         check(&home, &[torn_intent_key, intent]).await,
         "uncertain tool outcome",
-    );
-}
-
-#[tokio::test]
-async fn a_refused_resume_names_the_call_that_has_no_result() {
-    let home = TempDir::new().expect("temp dir");
-    let (intent, result) = (journal(T0, false), journal(T1, true));
-    check(&home, &[&intent, &result]).await.unwrap();
-    assert_eq!(
-        check(&home, &[&intent]).await,
-        Err(
-            "cannot safely resume: uncertain tool outcome: inspect the working tree and resolve \
-             outstanding changes before starting a new thread. No result was recorded for \
-             apply_patch. A leftover `.skel-*.tmp` file beside a patched file is a write that did \
-             not finish. Delete it."
-                .to_owned()
-        )
     );
 }
 
@@ -211,21 +195,10 @@ async fn a_record_written_again_after_a_failed_newline_is_read_once() {
     );
 }
 
-/// A process killed after writing a result, before syncing it, leaves a line
-/// that a power loss can still drop. Resume accepts the line, so it syncs it.
-#[cfg(unix)]
-#[tokio::test]
-async fn resuming_a_journaled_thread_syncs_what_it_accepted() {
-    let home = TempDir::new().unwrap();
-    let uuid = Uuid::from_u128(4040);
-    let path = write_session_file_with_history_mode(
-        home.path(),
-        "2025-01-03T13-00-09",
-        uuid,
-        ThreadHistoryMode::Legacy,
-    )
-    .unwrap();
-    let route = SessionRoute {
+const ROUTE_THREAD: Uuid = Uuid::from_u128(4040);
+
+fn route() -> SessionRoute {
+    SessionRoute {
         version: 1,
         profile: "device".into(),
         provider: "fixture".into(),
@@ -235,45 +208,132 @@ async fn resuming_a_journaled_thread_syncs_what_it_accepted() {
         credential_source: "none".into(),
         policy_sha256: "a".repeat(64),
         policy: None,
-    };
+    }
+}
+
+/// The file of a route-bound thread that ends with `lines`.
+fn bound_thread(home: &TempDir, mode: ThreadHistoryMode, lines: &[String]) -> std::path::PathBuf {
+    let path = write_session_file_with_history_mode(
+        home.path(),
+        "2025-01-03T13-00-09",
+        ROUTE_THREAD,
+        mode,
+    )
+    .unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     let mut header = codex_rollout::parse_rollout_line(text.lines().next().unwrap()).unwrap();
     let RolloutItem::SessionMeta(meta) = &mut header.item else {
         panic!("missing session metadata");
     };
-    meta.meta.route = Some(Box::new(route.clone()));
+    meta.meta.route = Some(Box::new(route()));
     let header = serde_json::to_string(&header).unwrap();
-    let lines = [header, journal(T0, false), journal(T1, true)];
-    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    let mut text = header + "\n";
+    for (at, line) in lines.iter().enumerate() {
+        match mode {
+            ThreadHistoryMode::Paginated => {
+                text += &line.replacen('{', &format!(r#"{{"ordinal":{},"#, at + 1), 1);
+            }
+            _ => text += line,
+        }
+        text.push('\n');
+    }
+    std::fs::write(&path, text).unwrap();
+    path
+}
 
-    let thread_id = ThreadId::from_u128(uuid.as_u128());
-    let store = LocalThreadStore::new(test_config(home.path()), /*state_db*/ None)
-        .with_session_route(
-            route,
-            Arc::new(|_: &SessionRoute| Err("another route".into())),
-            /*allow_legacy*/ false,
+fn bound_store(home: &TempDir) -> LocalThreadStore {
+    LocalThreadStore::new(test_config(home.path()), /*state_db*/ None).with_session_route(
+        route(),
+        Arc::new(|_: &SessionRoute| Err("another route".into())),
+        /*allow_legacy*/ false,
+    )
+}
+
+async fn resume(
+    store: &LocalThreadStore,
+    home: &TempDir,
+    path: &std::path::Path,
+) -> Result<Arc<Vec<RolloutItem>>, String> {
+    let params = ResumeThreadParams {
+        thread_id: ThreadId::from_u128(ROUTE_THREAD.as_u128()),
+        rollout_path: Some(path.to_path_buf()),
+        history: None,
+        history_revision: None,
+        include_archived: false,
+        metadata: ThreadPersistenceMetadata {
+            cwd: Some(home.path().to_path_buf()),
+            model_provider: "fixture".into(),
+            memory_mode: ThreadMemoryMode::Disabled,
+        },
+    };
+    let resumed = store.resume_thread(params).await;
+    resumed.map_err(|err| err.to_string())
+}
+
+/// A patch without a result may have changed files. The host has to say that it asks the person
+/// first, and until then the file stays as the crash left it.
+#[tokio::test]
+async fn a_patch_that_was_cut_off_is_recorded_as_unknown_once_the_host_asks() {
+    for mode in [ThreadHistoryMode::Legacy, ThreadHistoryMode::Paginated] {
+        let home = TempDir::new().unwrap();
+        let torn = journal(T1, true);
+        let lines = [journal(T0, false), torn[..torn.len() - 5].to_owned()];
+        let path = bound_thread(&home, mode, &lines);
+        let before = std::fs::read(&path).unwrap();
+        let refused = resume(&bound_store(&home), &home, &path).await.unwrap_err();
+        assert!(
+            refused.contains("uncertain tool outcome: this session ended while apply_patch ran"),
+            "{refused}"
         );
-    store
-        .resume_thread(ResumeThreadParams {
-            thread_id,
-            rollout_path: Some(path.clone()),
-            history: None,
-            history_revision: None,
-            include_archived: false,
-            metadata: ThreadPersistenceMetadata {
-                cwd: Some(home.path().to_path_buf()),
-                model_provider: "fixture".into(),
-                memory_mode: ThreadMemoryMode::Disabled,
-            },
-        })
-        .await
-        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        for goes_on_from in ["the crash", "a resume in which nothing was said"] {
+            let store = bound_store(&home).going_on_after_cut_off();
+            let history = resume(&store, &home, &path).await.expect(goes_on_from);
+            let RolloutItem::ResponseItem(result) = history.last().unwrap() else {
+                panic!("the history does not end with the result");
+            };
+            let result = serde_json::to_value(&result.item).unwrap();
+            assert_eq!(result["call_id"], "c1");
+            let said = result["output"].as_str().unwrap();
+            assert!(said.starts_with("outcome unknown: "), "{said}");
+            store
+                .shutdown_thread(ThreadId::from_u128(ROUTE_THREAD.as_u128()))
+                .await
+                .unwrap();
+
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(
+                text.matches("outcome unknown: ").count(),
+                1,
+                "{goes_on_from}"
+            );
+            let scan = scan_tool_journal(&path).await.unwrap();
+            scan.finish().unwrap();
+            // Nobody has said anything since, so there is still something to ask.
+            assert!(scan.cut_off().is_some());
+        }
+    }
+}
+
+/// A process killed after writing a result, before syncing it, leaves a line
+/// that a power loss can still drop. Resume accepts the line, so it syncs it.
+#[cfg(unix)]
+#[tokio::test]
+async fn resuming_a_journaled_thread_syncs_what_it_accepted() {
+    let home = TempDir::new().unwrap();
+    let lines = [journal(T0, false), journal(T1, true)];
+    let path = bound_thread(&home, ThreadHistoryMode::Legacy, &lines);
+    let store = bound_store(&home);
+    resume(&store, &home, &path).await.unwrap();
 
     // A sync that is still pending would fail here: it opens the directory.
     let day = path.parent().unwrap();
     let moved = home.path().join("moved");
     std::fs::rename(day, &moved).unwrap();
-    let flushed = store.flush_thread(thread_id).await;
+    let flushed = store
+        .flush_thread(ThreadId::from_u128(ROUTE_THREAD.as_u128()))
+        .await;
     std::fs::rename(moved, day).unwrap();
     flushed.unwrap();
 }

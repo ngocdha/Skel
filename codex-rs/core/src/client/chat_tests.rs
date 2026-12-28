@@ -467,12 +467,45 @@ fn read_call(id: &str) -> Value {
 }
 
 #[test]
+fn a_step_that_a_crash_cut_short_keeps_the_calls_that_were_saved() {
+    let short = vec![
+        message("assistant", Some("msg_chat_g"), "Looking."),
+        call("fc_chat_g_0_3", "a"),
+        call("fc_chat_g_1_3", "b"),
+        reply("a", "not finished"),
+        reply("b", "not finished"),
+    ];
+    let wire = |later: Vec<ResponseItem>| wire_history([short.clone(), later].concat()).unwrap();
+    let answers = |wire: &Value| -> Vec<Value> {
+        let all = wire.as_array().unwrap().iter();
+        all.filter_map(|message| message.get("tool_call_id").cloned())
+            .collect()
+    };
+    for later in [vec![], vec![message("user", None, "Go on.")]] {
+        assert_eq!(answers(&wire(later)), ["a", "b"]);
+    }
+    // The next step has calls of its own.
+    let wire = wire(vec![call("fc_chat_h_0_1", "c"), reply("c", "ok")]);
+    assert_eq!(answers(&wire), ["a", "b", "c"]);
+}
+
+#[test]
 fn history_rejects_malformed_tool_groups_and_items() {
     let cases: Vec<(&str, Vec<ResponseItem>, &str)> = vec![
         (
-            "group ends before its second call",
-            vec![call("fc_chat_g_0_2", "a"), reply("a", "ok")],
+            "group ends before its second call and any reply",
+            vec![call("fc_chat_g_0_2", "a")],
             "incomplete tool group",
+        ),
+        (
+            "group of which a call in the middle is gone",
+            vec![
+                call("fc_chat_g_0_3", "a"),
+                reply("a", "ok"),
+                call("fc_chat_g_2_3", "c"),
+                reply("c", "ok"),
+            ],
+            "inconsistent tool group",
         ),
         (
             "second call has no reply",
@@ -747,7 +780,9 @@ fn history_merges_assistant_text_only_from_the_same_model_step() {
 #[test]
 fn a_thought_goes_to_no_model_and_parts_nothing() {
     let thought = |id: &str| {
-        item(json!({"type":"reasoning","id":id,"summary":[{"type":"summary_text","text":"THOUGHT"}]}))
+        item(
+            json!({"type":"reasoning","id":id,"summary":[{"type":"summary_text","text":"THOUGHT"}]}),
+        )
     };
     let said = || message("assistant", Some("msg_chat_g"), "checking");
     let tail = || vec![call("fc_chat_g_0_1", "a"), reply("a", "ok")];

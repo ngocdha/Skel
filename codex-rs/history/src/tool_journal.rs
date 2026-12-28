@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 
+use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ResponseItem;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -23,6 +24,19 @@ pub struct ToolJournalEntry {
     call_id: String,
     digest: String,
     outcome: bool,
+    /// The result was written by the resume after a crash, in place of the one that was lost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_crash: Option<AfterCrash>,
+}
+
+/// What a resume can say of a call that has no result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterCrash {
+    /// It may have run in whole, in part or not at all.
+    Unknown,
+    /// It never began, or it could change nothing.
+    NothingDone,
 }
 
 impl ToolJournalEntry {
@@ -252,6 +266,7 @@ impl ToolJournalEntry {
                     call_id: call_id.to_owned(),
                     digest,
                     outcome: false,
+                    after_crash: None,
                 })
             })
             .collect()
@@ -371,16 +386,23 @@ pub struct ToolJournalScan {
     steps: HashMap<(String, String), [u8; 32]>,
     latest_step: Option<(String, String)>,
     group: Vec<ToolJournalEntry>,
-    /// What each call of `group` is, in words, for [`Self::unfinished`].
-    calls: Vec<String>,
+    /// The records of `group`, for [`Self::lost_results`].
+    calls: Vec<ResponseItemEnvelope>,
     call_ids: HashSet<String>,
     results: usize,
+    /// The call that a resume had to call unknown, until something is said after it.
+    unknown: Option<ResponseItem>,
 }
 
 impl ToolJournalScan {
     pub fn observe(&mut self, item: &RolloutItem) -> Result<(), &'static str> {
         match item {
-            RolloutItem::ResponseItem(envelope) => self.observe_item(envelope),
+            RolloutItem::ResponseItem(envelope) => {
+                if matches!(&envelope.item, ResponseItem::Message { role, .. } if role == "user") {
+                    self.unknown = None;
+                }
+                self.observe_item(envelope)
+            }
             RolloutItem::Compacted(checkpoint) => {
                 let view = checkpoint
                     .replacement_history
@@ -462,10 +484,14 @@ impl ToolJournalScan {
             let Some(intent) = self.group.get(self.results) else {
                 return Err("unexpected tool outcome");
             };
-            if self.group.len() != intent.count
-                || &intent.clone().into_outcome(&envelope.item)? != entry
-            {
+            // A group that was not written whole never began, and only a resume can answer it.
+            let whole = self.group.len() == intent.count;
+            let expected = Self::entry_with(intent, &envelope.item, entry.after_crash)?;
+            if &expected != entry || !whole && entry.after_crash != Some(AfterCrash::NothingDone) {
                 return Err("tool outcome does not match its group");
+            }
+            if entry.after_crash == Some(AfterCrash::Unknown) {
+                self.unknown = self.calls.get(self.results).map(|call| call.item.clone());
             }
             self.results += 1;
             if self.results == self.group.len() {
@@ -504,7 +530,7 @@ impl ToolJournalScan {
                 return Err("duplicate tool step in rollout");
             }
             self.group.push(entry.clone());
-            self.calls.push(describe_call(&envelope.item));
+            self.calls.push(envelope.clone());
         }
         Ok(())
     }
@@ -521,29 +547,155 @@ impl ToolJournalScan {
 }
 
 impl ToolJournalScan {
-    /// The calls that [`Self::finish`] refuses for, in words for a person: each tool, and for a
-    /// patch the files it names. `None` when every call has its result.
+    /// What a resume has to record, in order, for the calls of a step that a crash cut short: their
+    /// results are lost, and none of them is run again.
     ///
-    /// Calls that change something run one at a time, so of those only the first can have run in
-    /// part. Read-only calls run side by side. The text is short and safe to print, whatever the calls hold.
-    pub fn unfinished(&self) -> Option<String> {
-        let calls = self.calls.get(self.results..).unwrap_or_default();
-        if calls.is_empty() {
-            return None;
-        }
-        let mut text = format!("No result was recorded for {}.", listed(calls, MAX_CALLS));
-        if calls.iter().any(|call| call.starts_with(PATCH_TOOL)) {
-            text.push_str(
-                " A leftover `.skel-*.tmp` file beside a patched file is a write that did not \
-                 finish. Delete it.",
-            );
-        }
-        Some(text)
+    /// Each result is on disk before the next call that can change something begins, so of those only
+    /// the first without a result can have run. The others began at most beside it, which only calls
+    /// that change nothing do. A step whose calls were not all written never began.
+    pub fn lost_results(&self) -> Result<Vec<ResponseItemEnvelope>, &'static str> {
+        let cut_off = self.pending_cut_off().is_some();
+        let lost = self.calls.iter().zip(&self.group).skip(self.results);
+        lost.enumerate()
+            .map(|(at, (call, intent))| {
+                let after = match cut_off && at == 0 {
+                    true => AfterCrash::Unknown,
+                    false => AfterCrash::NothingDone,
+                };
+                let item = lost_result(&call.item, after)?;
+                let entry = Self::entry_with(intent, &item, Some(after))?;
+                let mut result = ResponseItemEnvelope::new(item);
+                let metadata = result.metadata.get_or_insert_default();
+                metadata.tool_journal = Some(Box::new(entry));
+                metadata.step_number = call.metadata.as_ref().and_then(|own| own.step_number);
+                metadata.not_run = after == AfterCrash::NothingDone;
+                Ok(result)
+            })
+            .collect()
+    }
+
+    /// The command or patch that a crash cut off, if nothing was said since: whoever goes on should
+    /// look at what it did first. A resume that recorded it as unknown does not change this.
+    pub fn cut_off(&self) -> Option<CutOff<'_>> {
+        self.pending_cut_off().or(self.unknown.as_ref()).map(CutOff)
+    }
+
+    fn pending_cut_off(&self) -> Option<&ResponseItem> {
+        let whole = self.group.first()?.count == self.group.len();
+        let first = &self.calls.get(self.results)?.item;
+        (whole && !changes_nothing(first)).then_some(first)
+    }
+
+    fn entry_with(
+        intent: &ToolJournalEntry,
+        result: &ResponseItem,
+        after_crash: Option<AfterCrash>,
+    ) -> Result<ToolJournalEntry, &'static str> {
+        let entry = intent.clone().into_outcome(result)?;
+        Ok(ToolJournalEntry {
+            after_crash,
+            ..entry
+        })
     }
 }
 
+/// Whether a call can be asked for again without a thought for what a first one did. A `checkpoint`
+/// replaces the history only after its result is recorded.
+fn changes_nothing(call: &ResponseItem) -> bool {
+    match call {
+        ResponseItem::FunctionCall {
+            name,
+            namespace: None,
+            ..
+        } => matches!(name.as_str(), "read" | "checkpoint"),
+        ResponseItem::ToolSearchCall { .. } => true,
+        _ => false,
+    }
+}
+
+/// The result of a call whose own is lost, as the model gets it.
+fn lost_result(call: &ResponseItem, after: AfterCrash) -> Result<ResponseItem, &'static str> {
+    let text = match after {
+        AfterCrash::NothingDone => NOTHING_DONE.to_owned(),
+        AfterCrash::Unknown if is_patch(call) => format!("{UNKNOWN}{READ_FILES}"),
+        AfterCrash::Unknown => format!("{UNKNOWN}{LOOK_FIRST}"),
+    };
+    let output = FunctionCallOutputPayload::from_text(text);
+    Ok(match call {
+        ResponseItem::FunctionCall { call_id, .. } => ResponseItem::FunctionCallOutput {
+            id: None,
+            call_id: Some(call_id.clone()),
+            name: None,
+            namespace: None,
+            output,
+            internal_chat_message_metadata_passthrough: None,
+        },
+        ResponseItem::CustomToolCall { call_id, .. } => ResponseItem::CustomToolCallOutput {
+            id: None,
+            call_id: call_id.clone(),
+            name: None,
+            output,
+            internal_chat_message_metadata_passthrough: None,
+        },
+        // Its result has no room for words. It found nothing.
+        ResponseItem::ToolSearchCall {
+            call_id, execution, ..
+        } => ResponseItem::ToolSearchOutput {
+            id: None,
+            call_id: call_id.clone(),
+            status: "incomplete".to_owned(),
+            execution: execution.clone(),
+            tools: Vec::new(),
+            internal_chat_message_metadata_passthrough: None,
+        },
+        _ => return Err("expected a direct tool call"),
+    })
+}
+
+const NOTHING_DONE: &str = "not finished: Skel ended before this call had a result. It changed \
+     nothing. Send it again if it is still needed.";
+const UNKNOWN: &str = "outcome unknown: Skel ended while this call ran, and its result is lost. It \
+     may have run in whole, in part or not at all, and Skel does not run it again.";
+const READ_FILES: &str = " Read the files it names before you patch them again.";
+const LOOK_FIRST: &str = " Check what it changed before you repeat any of it.";
+
+/// A call that a crash cut off, for a person.
+#[derive(Clone, Copy, Debug)]
+pub struct CutOff<'a>(&'a ResponseItem);
+
+impl CutOff<'_> {
+    pub fn is_patch(&self) -> bool {
+        is_patch(self.0)
+    }
+
+    /// The whole command, or the tool of another call and, for a patch, its files. A command is as the
+    /// model wrote it.
+    pub fn what(&self) -> String {
+        let command = match self.0 {
+            ResponseItem::FunctionCall {
+                name, arguments, ..
+            } if name == "exec_command" => {
+                serde_json::from_str::<serde_json::Value>(arguments).ok()
+            }
+            _ => None,
+        };
+        let command = command.and_then(|own| Some(own.get("cmd")?.as_str()?.to_owned()));
+        command.unwrap_or_else(|| describe_call(self.0))
+    }
+}
+
+/// In one short line that is safe to print, whatever the call holds.
+impl std::fmt::Display for CutOff<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&describe_call(self.0))
+    }
+}
+
+fn is_patch(call: &ResponseItem) -> bool {
+    matches!(call, ResponseItem::CustomToolCall { name, .. } if name == PATCH_TOOL)
+}
+
 const PATCH_TOOL: &str = "apply_patch";
-const MAX_CALLS: usize = 3;
 const MAX_FILES: usize = 5;
 const MAX_NAME_CHARS: usize = 60;
 
@@ -645,86 +797,191 @@ mod tests {
         serde_json::from_value(json!({"type": kind, "call_id": id, "output": "done"})).unwrap()
     }
 
-    const LEFTOVER: &str = " A leftover `.skel-*.tmp` file beside a patched file is a write \
-                            that did not finish. Delete it.";
+    fn scan_of(records: &[RolloutItem]) -> ToolJournalScan {
+        let mut scan = ToolJournalScan::default();
+        for item in records {
+            scan.observe(item).unwrap();
+        }
+        scan
+    }
+
+    /// The calls as one step, each recorded with the number 7.
+    fn step(calls: &[ResponseItem]) -> Vec<RolloutItem> {
+        let entries = ToolJournalEntry::group("turn", "step", calls.iter()).unwrap();
+        let records = calls.iter().cloned().zip(entries).map(|(call, entry)| {
+            let RolloutItem::ResponseItem(mut envelope) = record(call, entry) else {
+                unreachable!()
+            };
+            envelope.metadata.get_or_insert_default().step_number = Some(7);
+            RolloutItem::ResponseItem(envelope)
+        });
+        records.collect()
+    }
+
+    /// What a resume records, as it reads back, with what each result says.
+    fn recovered(records: &[RolloutItem]) -> (Vec<RolloutItem>, Vec<String>) {
+        let lost = scan_of(records).lost_results().unwrap();
+        let said = lost.iter().map(|own| match &own.item {
+            ResponseItem::FunctionCallOutput { output, .. }
+            | ResponseItem::CustomToolCallOutput { output, .. } => output.to_string(),
+            other => format!("{other:?}"),
+        });
+        let said = said.collect();
+        let records = lost.into_iter().map(|own| {
+            let wire = serde_json::to_string(&RolloutItem::ResponseItem(own)).unwrap();
+            serde_json::from_str(&wire).unwrap()
+        });
+        (records.collect(), said)
+    }
+
+    fn user(text: &str) -> RolloutItem {
+        let item = json!({"type":"message", "role":"user",
+            "content":[{"type":"input_text","text":text}]});
+        RolloutItem::ResponseItem(ResponseItemEnvelope::new(
+            serde_json::from_value(item).unwrap(),
+        ))
+    }
 
     #[test]
-    fn a_missing_result_names_the_call_and_the_files_of_a_patch() {
+    fn only_the_first_call_without_a_result_may_have_run() {
+        let read = |id: &str| {
+            let mut call = call(id, r#"{"path":"a"}"#);
+            let ResponseItem::FunctionCall { name, .. } = &mut call else {
+                unreachable!()
+            };
+            *name = "read".to_owned();
+            call
+        };
+        let patch = "*** Begin Patch\n*** Update File: a.rs\n@@\n-a\n+b\n*** End Patch";
+        let calls = [
+            read("r"),
+            call("a", r#"{"cmd":"make"}"#),
+            patch_call("p", patch),
+            read("s"),
+        ];
+        let mut records = step(&calls);
+        let outputs = [
+            output("function_call_output", "r"),
+            output("function_call_output", "a"),
+            output("custom_tool_call_output", "p"),
+            output("function_call_output", "s"),
+        ];
+        let entries = ToolJournalEntry::group("turn", "step", calls.iter()).unwrap();
+        let cut_off = [None, Some("make"), Some("apply_patch (a.rs)"), None];
+        for (done, cut_off) in cut_off.into_iter().enumerate() {
+            let scan = scan_of(&records);
+            assert!(scan.finish().is_err());
+            assert_eq!(scan.cut_off().map(|own| own.what()).as_deref(), cut_off);
+            let (lost, said) = recovered(&records);
+            assert_eq!(lost.len(), 4 - done);
+            for (at, said) in said.iter().enumerate() {
+                let unknown = at == 0 && cut_off.is_some();
+                assert_eq!(said.starts_with("outcome unknown: "), unknown, "{said}");
+                assert_eq!(said.starts_with("not finished: "), !unknown, "{said}");
+                assert_eq!(said.contains("Read the files"), unknown && done == 2);
+            }
+            for (at, item) in lost.iter().enumerate() {
+                let RolloutItem::ResponseItem(own) = item else {
+                    unreachable!()
+                };
+                let metadata = own.metadata.as_ref().unwrap();
+                assert_eq!(metadata.step_number, Some(7));
+                assert_eq!(metadata.not_run, at != 0 || cut_off.is_none());
+            }
+            // The step is whole then, and stays the one that the resume found.
+            let whole = [records.clone(), lost].concat();
+            let after = scan_of(&whole);
+            assert_eq!(after.finish(), Ok(()));
+            assert!(after.lost_results().unwrap().is_empty());
+            assert_eq!(after.cut_off().map(|own| own.what()).as_deref(), cut_off);
+            let history = envelopes(&whole);
+            assert_eq!(
+                ToolJournalEntry::latest_group(&history),
+                Ok((0..8).collect())
+            );
+            assert_eq!(
+                ToolJournalScan::check_replacement(&history, &history),
+                Ok(())
+            );
+            // Whoever says something has gone on.
+            assert!(
+                scan_of(&[whole, vec![user("go on")]].concat())
+                    .cut_off()
+                    .is_none()
+            );
+
+            let outcome = entries[done].clone().into_outcome(&outputs[done]).unwrap();
+            records.push(record(outputs[done].clone(), outcome));
+        }
+        let scan = scan_of(&records);
+        assert_eq!(scan.finish(), Ok(()));
+        assert!(scan.cut_off().is_none() && scan.lost_results().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_step_that_was_not_written_whole_never_began() {
+        let calls = [call("a", r#"{"cmd":"1"}"#), call("b", r#"{"cmd":"2"}"#)];
+        let torn = step(&calls)[..1].to_vec();
+        assert!(scan_of(&torn).cut_off().is_none());
+        let (lost, said) = recovered(&torn);
+        assert_eq!(said, [NOTHING_DONE]);
+        let whole = [torn.clone(), lost].concat();
+        assert_eq!(scan_of(&whole).finish(), Ok(()));
+        assert_eq!(
+            ToolJournalEntry::latest_group(&envelopes(&whole)),
+            Ok(vec![0, 1])
+        );
+
+        // No other result can close such a step, not even one that calls it unknown.
+        let intent = ToolJournalEntry::group("turn", "step", calls.iter())
+            .unwrap()
+            .remove(0);
+        let done = output("function_call_output", "a");
+        for after in [None, Some(AfterCrash::Unknown)] {
+            let entry = ToolJournalScan::entry_with(&intent, &done, after).unwrap();
+            assert_eq!(
+                scan_of(&torn).observe(&record(done.clone(), entry)),
+                Err("tool outcome does not match its group")
+            );
+        }
+    }
+
+    #[test]
+    fn an_ordinary_record_reads_and_writes_as_before() {
+        let records = pair("{}", "step");
+        let wire = serde_json::to_string(&records[1]).unwrap();
+        assert!(!wire.contains("after_crash"), "{wire}");
+    }
+
+    #[test]
+    fn a_cut_off_call_is_named_in_a_short_safe_line() {
         let patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-a\n+b\n\
                      *** Update File: old.rs\n*** Move to: new.rs\n@@\n-a\n+b\n\
                      *** Add File: notes/\u{1b}[31mred\u{202e}.md\n+*** Add File: not a file\n\
                      *** Delete File: gone.rs\n*** End Patch";
-        let calls = [call("a", r#"{"cmd":"make"}"#), patch_call("b", patch)];
-        let entries = ToolJournalEntry::group("turn", "step", calls.iter()).unwrap();
-        let mut scan = ToolJournalScan::default();
-        assert_eq!(scan.unfinished(), None);
-        for (call, entry) in calls.iter().zip(&entries) {
-            scan.observe(&record(call.clone(), entry.clone())).unwrap();
-        }
-        let files = "apply_patch (src/a.rs, old.rs, new.rs, notes/?[31mred?.md, gone.rs)";
-        assert!(scan.finish().is_err());
+        let named = |call: ResponseItem| scan_of(&step(&[call])).cut_off().unwrap().to_string();
+        assert_eq!(named(call("a", r#"{"cmd":"make"}"#)), "exec_command");
         assert_eq!(
-            scan.unfinished().unwrap(),
-            format!("No result was recorded for exec_command, {files}.{LEFTOVER}")
+            named(patch_call("b", patch)),
+            "apply_patch (src/a.rs, old.rs, new.rs, notes/?[31mred?.md, gone.rs)"
         );
-
-        // The first call has its result, so only the patch is named.
-        let done = output("function_call_output", "a");
-        let outcome = entries[0].clone().into_outcome(&done).unwrap();
-        scan.observe(&record(done, outcome)).unwrap();
-        assert!(scan.finish().is_err());
-        assert_eq!(
-            scan.unfinished().unwrap(),
-            format!("No result was recorded for {files}.{LEFTOVER}")
-        );
-
-        let done = output("custom_tool_call_output", "b");
-        let outcome = entries[1].clone().into_outcome(&done).unwrap();
-        scan.observe(&record(done, outcome)).unwrap();
-        assert_eq!(scan.finish(), Ok(()));
-        assert_eq!(scan.unfinished(), None);
-    }
-
-    #[test]
-    fn the_names_of_unfinished_calls_are_short() {
         let long = "d/".repeat(100);
         let patch: String = (0..9)
             .map(|file| format!("*** Add File: {long}file{file}.rs\n+x\n"))
             .collect();
-        let mut calls = vec![patch_call("p", &patch)];
-        for id in ["a", "b", "c", "d"] {
-            let mut call = call(id, "{}");
-            let ResponseItem::FunctionCall { name, .. } = &mut call else {
-                unreachable!()
-            };
-            *name = "tool_".repeat(100);
-            calls.push(call);
-        }
-        let entries = ToolJournalEntry::group("turn", "step", calls.iter()).unwrap();
-        let mut scan = ToolJournalScan::default();
-        for (call, entry) in calls.iter().zip(entries) {
-            scan.observe(&record(call.clone(), entry)).unwrap();
-        }
-
-        let text = scan.unfinished().unwrap();
+        let text = named(patch_call("p", &patch));
         let tail = &long[long.len() - 52..];
-        assert!(text.starts_with(&format!(
-            "No result was recorded for apply_patch (…{tail}file0.rs, "
-        )));
-        assert!(text.contains(&format!("…{tail}file4.rs and 4 more), tool_")));
-        assert!(text.contains("tool_… and 2 more."));
-        assert!(text.chars().count() < 700, "{text}");
-
-        // No patch, no hint about its temporary files.
-        let call = call("a", "{}");
-        let entry = ToolJournalEntry::group("turn", "step", [&call].into_iter())
-            .unwrap()
-            .remove(0);
-        let mut scan = ToolJournalScan::default();
-        scan.observe(&record(call, entry)).unwrap();
-        assert_eq!(
-            scan.unfinished().unwrap(),
-            "No result was recorded for exec_command."
+        assert!(text.starts_with(&format!("apply_patch (…{tail}file0.rs, ")));
+        assert!(text.ends_with(&format!("…{tail}file4.rs and 4 more)")));
+        let mut call = call("a", "{}");
+        let ResponseItem::FunctionCall { name, .. } = &mut call else {
+            unreachable!()
+        };
+        *name = "tool_".repeat(100);
+        let text = named(call);
+        assert!(
+            text.ends_with("tool_…") && text.chars().count() < 70,
+            "{text}"
         );
     }
 
