@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **On macOS a command no longer outlives a Skel that was killed or crashed.** Without a terminal it
+  went on, with the sandbox and without, and could still write files while a new session worked on
+  the same ones. Linux tells the command itself, which macOS cannot. Now a small shell beside each
+  such command [stops its process group](docs/skel/exec.md#background-servers) when Skel is gone.
+  A server that `--background detached` leaves running stays. Edit to a stock crate: `utils/pty`.
+- **The fixtures pass on macOS again.** `verify_skel.py`, `verify_skel_tui.py` and
+  `verify_skel_window.py` had come to expect bubblewrap's words, `/proc`, a short temporary path and
+  file names whose case counts. One of these stops had hidden the fault above. A fourth, a race
+  in `broken_off`, could fail anywhere.
 - **Panels in the desktop window.** A [panel](docs/skel/desktop.md#panels) is a script of yours that
   shows the numbers of the session under the list of sessions. One comes with the window, with tokens,
   context and money against your ceilings. It is loaded like any other: you copy it into your home, and

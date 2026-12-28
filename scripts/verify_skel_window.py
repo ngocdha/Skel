@@ -591,7 +591,10 @@ def killed(start):
     e.answer(e.until("ask")["id"], True)
     e.until("turn_ended")
     pids = {name: e.pid_in(name) for name in ("piped", "tty", "bare")}
-    for name, pid in {"engine": e.process.pid, **pids}.items():
+    require(all(map(alive, pids.values())), "a command ended by itself")
+    # Only Linux tells which signals another process blocks.
+    masks = {"engine": e.process.pid, **pids} if sys.platform == "linux" else {}
+    for name, pid in masks.items():
         status = Path(f"/proc/{pid}/status").read_text()
         blocked = int(status.split("SigBlk:")[1].split()[0], 16)
         require(not any(blocked >> (own - 1) & 1 for own in BLOCKED), f"{name} hears no signal")

@@ -196,6 +196,8 @@ fn numeric_group_probe_sees_members_after_the_leader_is_reaped() -> io::Result<(
     let mut terminator = super::PipeChildTerminator {
         process_group_id,
         leader: crate::process_group::LeaderPidfd::numeric(),
+        #[cfg(target_os = "macos")]
+        _death_watch: None,
     };
 
     let alive = terminator.group_alive();
