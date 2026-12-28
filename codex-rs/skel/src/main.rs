@@ -32,6 +32,7 @@ mod ssh;
 mod terminal;
 mod tools;
 mod tui;
+mod unseen;
 #[cfg(unix)]
 mod window;
 mod worktree;

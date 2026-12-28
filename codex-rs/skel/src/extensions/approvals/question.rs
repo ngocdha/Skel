@@ -31,6 +31,7 @@ use super::bundle::Right;
 use super::bundle::draws_nothing;
 use super::bundle::is_blank;
 use crate::prune::bytes;
+use crate::unseen;
 
 /// The most that is shown of the change of one file. A person does not read more of it here either.
 pub(super) const MOST_SHOWN: usize = 64 * 1024;
@@ -243,14 +244,14 @@ pub(super) fn is_shown(file: &File) -> bool {
 }
 
 /// `line` without its end, and with whatever would be lost at the end of a row, or push the rest out
-/// of sight, or pass for a space, written out. What does not show at all the interface writes out
-/// itself.
+/// of sight, or pass for a space, or not show at all, written out. What could steer a terminal the
+/// interface writes out itself.
 fn written(line: &[u8]) -> String {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     let mut text = String::with_capacity(line.len());
     for part in line.utf8_chunks() {
         // Whoever splits this into lines would drop one before a line's end.
-        text.push_str(&part.valid().replace('\r', "\\u{d}"));
+        text.push_str(&unseen::written_out(part.valid()).replace('\r', "\\u{d}"));
         for byte in part.invalid() {
             let _ = write!(text, "\\x{byte:02x}");
         }
@@ -453,13 +454,18 @@ const ENDS: [char; 6] = ['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}
 /// What is easily missed among those of `lines` that are new, by their numbers. Each thing is said
 /// once, where it is first, and what can do the most harm before the rest.
 fn look_closely(lines: &[&[u8]], new: impl Iterator<Item = usize>) -> Vec<String> {
-    let (mut ends, mut mixed, mut gap, mut longest) = (None, None, None, (0, 0));
+    let (mut ends, mut unseen, mut mixed, mut gap) = (None, None, None, None);
+    let mut longest = (0, 0);
     let (mut empty, mut next) = (0, 0);
     for at in new {
         // Lines that stayed between two changes are no part of a gap.
         empty = if at == next { empty } else { 0 };
         next = at + 1;
         let text = String::from_utf8_lossy(lines[at]);
+        unseen = unseen.or_else(|| {
+            let number = unseen::first(&text)?;
+            Some(format!("line {next} has {number}, which does not show"))
+        });
         if text.chars().all(is_blank) {
             empty += 1;
             continue;
@@ -483,7 +489,8 @@ fn look_closely(lines: &[&[u8]], new: impl Iterator<Item = usize>) -> Vec<String
     }
     let (size, at) = longest;
     let long = (size > VERY_LONG).then(|| format!("line {at} has {size} characters"));
-    [ends, mixed, gap, long].into_iter().flatten().collect()
+    let all = [ends, unseen, mixed, gap, long];
+    all.into_iter().flatten().collect()
 }
 
 /// Whether a word of `line` has letters of ours beside some of those that can look the same: Greek,

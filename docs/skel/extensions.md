@@ -58,8 +58,8 @@ you are not shown. If you approved an earlier version, you see what is different
   256 KB in all, or 100 files. `extension.toml` comes first, then programs and `SKILL.md`, then the
   rest.
 - **`look closely`** names what is easily missed: a line that reads as before and is not, other line
-  ends, a very long line, text behind many empty lines, and letters of another alphabet in a word or
-  a name.
+  ends, characters that do not show, a very long line, text behind many empty lines, and letters of
+  another alphabet in a word or a name.
 
 The [desktop window](desktop.md#panels) asks the same about a panel or a skill that waits, once the
 session is there. What matters most is at the top there, and a yes counts as one at a terminal does. The

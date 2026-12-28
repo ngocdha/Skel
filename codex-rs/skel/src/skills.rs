@@ -56,6 +56,7 @@ use crate::extensions::Kind;
 use crate::read::ReadOutput;
 use crate::read::page_bytes;
 use crate::read::skill_page;
+use crate::unseen;
 
 /// The tool that reads a skill. Claude Code has a `Skill` of its own, and shows Skel's tools under
 /// their own names.
@@ -369,7 +370,7 @@ pub(crate) fn says(name: &str, main: Option<&[u8]>) -> anyhow::Result<String> {
         header.name
     );
     // The parser has made one line of it. What is hidden in it nobody saw who approved it.
-    let says = header.description.replace(unprintable, "");
+    let says = unseen::left_out(&header.description).replace(unprintable, "");
     ensure!(
         !says.trim().is_empty(),
         "its description has only characters that do not show"
@@ -473,8 +474,8 @@ impl Skill {
                 format!("\n{NOTE}{names}. {place}]")
             }
         };
-        // A person who looked at the skill saw no hidden text, so the model is shown it as numbers.
-        let text = printable(&text.replace("\r\n", "\n"));
+        // The person who approved the skill saw no hidden text but its numbers, and so does the model.
+        let text = printable(&unseen::written_out(&text.replace("\r\n", "\n")));
         let budget = budget.saturating_sub(files.len());
         let page = skill_page(&text, args.offset.unwrap_or(1), budget).await?;
         Ok(match page.ends_with(END) {
