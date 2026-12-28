@@ -363,9 +363,31 @@ pub(crate) enum ClientOperationError {
     #[error(transparent)]
     Validation(anyhow::Error),
     #[error(transparent)]
-    Service(#[from] rmcp::service::ServiceError),
+    Service(rmcp::service::ServiceError),
+    /// What the library says of it is advice for programmers, and a model reads this.
+    #[error("{}", oversized_reply_message(*.0))]
+    ReplyTooLarge(usize),
     #[error("timed out awaiting {label} after {duration:.0?}")]
     Timeout { label: String, duration: Duration },
+}
+
+impl From<rmcp::service::ServiceError> for ClientOperationError {
+    fn from(error: rmcp::service::ServiceError) -> Self {
+        match error {
+            ServiceError::ResponseTooLarge { max_line_length } => {
+                Self::ReplyTooLarge(max_line_length)
+            }
+            error => Self::Service(error),
+        }
+    }
+}
+
+/// What is said of a reply above the `limit` in bytes, whichever transport dropped it.
+pub(crate) fn oversized_reply_message(limit: usize) -> String {
+    let limit_mib = limit / (1024 * 1024);
+    format!(
+        "MCP reply exceeded {limit_mib} MiB and was discarded. The tool may already have completed its action. Request less output."
+    )
 }
 
 fn remaining_operation_timeout(

@@ -284,6 +284,11 @@ async fn stdio_enforces_transport_specific_message_limits() -> anyhow::Result<()
                 .await
                 .expect_err("an oversized reply must fail the pending call");
             assert_eq!(request_error_code(&error), Some("response_too_large"));
+            // A model reads all of it, and not what the library tells programmers.
+            assert_eq!(
+                format!("{error:?}"),
+                "MCP reply exceeded 16 MiB and was discarded. The tool may already have completed its action. Request less output."
+            );
         }
         let result = client
             .list_tools(/*params*/ None, Some(Duration::from_secs(10)))

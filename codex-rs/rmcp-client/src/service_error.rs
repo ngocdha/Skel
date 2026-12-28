@@ -30,9 +30,9 @@ pub fn request_error_code(error: &Error) -> Option<&'static str> {
     Some(match error {
         ClientOperationError::Validation(_) => "request_validation",
         ClientOperationError::Timeout { .. } => "request_timeout",
+        ClientOperationError::ReplyTooLarge(_) => "response_too_large",
         ClientOperationError::Service(error) => match error {
             ServiceError::Timeout { .. } => "request_timeout",
-            ServiceError::ResponseTooLarge { .. } => "response_too_large",
             ServiceError::TransportClosed => "transport_closed",
             ServiceError::TransportSend(_) => "transport_error",
             ServiceError::McpError(_) => "protocol_error",

@@ -13,6 +13,7 @@ use serde_json::Map;
 use serde_json::Value;
 
 use super::MAX_MCP_STDOUT_LINE_BYTES;
+use crate::rmcp_client::oversized_reply_message;
 
 // Bound the bytes scanned, including the buffered prefix. Request timeouts
 // belong to callers, not the shared stdout reader.
@@ -123,13 +124,8 @@ impl OversizedReply {
         }
         let response: Response =
             serde_json::from_slice(&self.envelope).map_err(|_| invalid_envelope())?;
-        let limit_mib = MAX_MCP_STDOUT_LINE_BYTES / (1024 * 1024);
-        let error = ErrorData::internal_error(
-            format!(
-                "MCP reply exceeded {limit_mib} MiB and was discarded. The tool may already have completed its action. Request less output."
-            ),
-            None,
-        );
+        let error =
+            ErrorData::internal_error(oversized_reply_message(MAX_MCP_STDOUT_LINE_BYTES), None);
         let mut line = serde_json::to_vec(&JsonRpcError::new(Some(response.id), error))?;
         line.push(b'\n');
         Ok(line)
