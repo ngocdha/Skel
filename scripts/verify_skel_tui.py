@@ -644,16 +644,24 @@ def cut_off(start):
 
 def broken_off(start):
     """An answer whose connection breaks is written again, and only the whole one is kept."""
+    seen = threading.Event()
+
+    def whole(_request):
+        # Else it may be there before the new try is drawn.
+        seen.wait(timeout=20)
+        return 200, coming(2, "It stops at the last newline.")
+
     s = start(
         [
             lambda _: (200, coming(1, "It stops at the", breaks=True)),
-            lambda _: (200, coming(2, "It stops at the last newline.")),
+            whole,
         ],
         retries=1,
     )
     s.until(READY)
     s.say("why")
     s.until("It stops at the", "Trying again")
+    seen.set()
     s.until("It stops at the last newline.", OVER)
     s.pump(0.3)
     require("cut off" not in s.text, "an answer written again was called cut off")
@@ -1917,7 +1925,8 @@ def project(start):
     (s.cwd / ".codex/config.toml").write_text(settings)
     s = start(["Done."])
     s.until("warning · this project's settings", "Not applied: approval_policy, sandbox_mode")
-    s.until("config.toml: model_instructions_file.")
+    # A long path to the folder breaks the line here.
+    s.until(re.compile(r"config\.toml:\s+model_instructions_file\."))
     s.until(READY)
     s.say("/status")
     s.until("workspace-write", "on-request")
@@ -1959,7 +1968,10 @@ def read_only(start):
     require(not (s.cwd / "two.txt").exists(), "a read-only turn wrote a file")
     last = s.server.requests[-1]
     require(not writes & offered(last), f"read-only offers {offered(last)}")
-    require("Read-only file system" in json.dumps(last["input"]), "the command was not stopped")
+    said = json.dumps(last["input"]).lower()
+    # Bubblewrap, then Seatbelt.
+    refused = ("read-only file system", "operation not permitted")
+    require(any(words in said for words in refused), "the command was not stopped")
     s.say("/status")
     s.until("shift+tab turns it off", "commands change no file")
     # Typed, it does the same as the key.
