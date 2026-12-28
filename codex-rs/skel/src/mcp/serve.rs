@@ -13,6 +13,7 @@ use std::fs::TryLockError;
 use std::io::PipeReader;
 use std::io::Write as _;
 use std::os::fd::AsRawFd as _;
+use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
@@ -103,7 +104,8 @@ struct Temporary {
 impl Temporary {
     fn new(home: &Path, name: &str) -> anyhow::Result<Self> {
         let all = home.join("tmp/mcp");
-        std::fs::create_dir_all(&all)?;
+        let mut own = std::fs::DirBuilder::new();
+        own.recursive(true).mode(0o700).create(&all)?;
         let all = all.canonicalize()?;
         // Whoever was killed left its own behind.
         for left in std::fs::read_dir(&all)?.flatten() {
@@ -133,6 +135,7 @@ impl Temporary {
         bail!("others took it away")
     }
 
+    /// What the server started can still run. This follows no link that it puts in the way.
     fn remove(&self) {
         let _ = std::fs::remove_dir_all(&self.path);
     }
