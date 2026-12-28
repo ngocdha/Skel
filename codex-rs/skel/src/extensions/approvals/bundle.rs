@@ -19,11 +19,12 @@ use sha2::Digest as _;
 use sha2::Sha256;
 use unicode_normalization::UnicodeNormalization as _;
 
-/// Begins the row of bytes. A change to what they mean needs another one, and then every
-/// extension asks again.
-const TAG: &[u8] = b"skel-extension-v1\0";
+/// Begins the row of bytes. What a [`Kind`] and a [`Right`] allow is in Skel and not in the bytes,
+/// so a change to that needs another number here, as a change to the bytes themselves does. Then
+/// every extension asks again. A test holds the words to this number.
+pub(super) const TAG: &[u8] = b"skel-extension-v1\0";
 /// The file in an extension's folder that says what it is and what it may do.
-const ABOUT: &str = "extension.toml";
+pub(super) const ABOUT: &str = "extension.toml";
 /// Files and folders of one extension.
 const MOST_ENTRIES: usize = 2_000;
 const MOST_FILE: u64 = 8 * 1024 * 1024;
@@ -59,52 +60,122 @@ impl Kind {
     }
 }
 
-/// What an extension may do beyond what its kind does. One that Skel does not know is refused, as
-/// nobody could say what a yes to it allows.
+/// What an extension may do beyond what its kind does. There is one only where something enforces
+/// it, and [`Right::offered`] says for which kind. A person reads what the `Display` of each says.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Right {
-    /// See what the session used, and its limits.
+    /// For a panel: the tokens, requests and money that the session of its window used, and its
+    /// ceilings. Nothing that was said in it, no name of a file or a model, and nothing of other
+    /// sessions.
     Session,
-    /// Run this program outside the sandbox.
-    Run(String),
-    /// Connect to this host.
-    Network(String),
-    /// Get the value of this environment variable.
+    /// For an MCP server: Skel starts this program with these arguments, as the person, without a
+    /// sandbox and through no shell. The program is an absolute path, or `./FILE` for one of the
+    /// extension's own, and it starts in the folder of the approved copy, so that no word of it
+    /// is looked up in `PATH` or in a project. Whoever starts it refuses a program that commands
+    /// of the session could write.
+    ///
+    /// From there on nothing holds it back. So there is no right for the network or for files,
+    /// which would promise what nobody keeps.
+    Run(Vec<String>),
+    /// For an MCP server: its program gets the value of this environment variable. Without it the
+    /// program gets the plain ones alone that any program needs, such as `HOME` and `PATH`. That is
+    /// no word on what it finds by itself, as in a file.
     Variable(String),
 }
 
 impl Right {
-    /// Reads `session` or `run PROGRAM`, as `extension.toml` has it.
-    fn parse(text: &str) -> anyhow::Result<Self> {
-        let (name, value) = text.split_once(' ').unwrap_or((text, ""));
-        Self::of(name, value).with_context(|| {
-            format!(
-                "{ABOUT}: {text:?} is no right this Skel knows. There are \"session\", \
-                 \"run PROGRAM\", \"network HOST\" and \"variable NAME\""
-            )
-        })
+    /// How the rights of `kind` are written in `extension.toml`.
+    fn offered(kind: Kind) -> &'static [&'static str] {
+        match kind {
+            Kind::Panel => &["session"],
+            // What it says to the model is all that it is.
+            Kind::Skill => &[],
+            Kind::Mcp => &["run PROGRAM", "variable NAME"],
+        }
     }
 
+    /// Reads a right as `extension.toml` has it, for an extension of `kind` with these files.
+    fn parse(text: &str, kind: Kind, files: &BTreeMap<String, File>) -> anyhow::Result<Self> {
+        let (name, value) = text.split_once(' ').unwrap_or((text, ""));
+        let offered = Self::offered(kind);
+        let known = offered
+            .iter()
+            .any(|own| own.split(' ').next() == Some(name));
+        ensure!(
+            known,
+            "{ABOUT}: {text:?} is nothing that a {} can ask for. {}",
+            kind.word(),
+            match offered {
+                [] => "It asks for nothing".to_string(),
+                offered => format!("There is {}", offered.join(" and ")),
+            }
+        );
+        let own = Self::of(name, value).with_context(|| match name {
+            "run" => format!(
+                "{ABOUT}: {text:?} has to name a program by its whole path, or as ./FILE one of \
+                 the extension's own, and then its arguments, with one space between them. No shell \
+                 reads it, so there are no quotes, and only letters, digits and signs of ASCII"
+            ),
+            "variable" => format!(
+                "{ABOUT}: {text:?} has to be the name of a variable: A-Z, a-z, 0-9 and _. No \
+                 extension gets the key of a model"
+            ),
+            _ => format!("{ABOUT}: {text:?} takes nothing after it"),
+        })?;
+        if let Self::Run(words) = &own {
+            for own in words.iter().filter_map(|word| word.strip_prefix("./")) {
+                let there = files.keys().any(|path| is_in(path, own));
+                ensure!(there, "{ABOUT}: {text:?}: it has no file {own}");
+            }
+            let program = words[0].strip_prefix("./").map(|own| files.get(own));
+            ensure!(
+                program.is_none_or(|own| own.is_some_and(File::runs)),
+                "{ABOUT}: {text:?}: {} is no file that is marked as a program. Do that with chmod u+x",
+                words[0]
+            );
+        }
+        Ok(own)
+    }
+
+    /// The right that [`Self::parts`] took apart. Each is written in one way only, and no two of
+    /// them look alike.
     fn of(name: &str, value: &str) -> Option<Self> {
-        let fits = !value.is_empty()
-            && value.trim() == value
-            && value.chars().count() <= LONGEST
-            && !value.chars().any(misleads);
         match name {
             "session" if value.is_empty() => Some(Self::Session),
-            "run" if fits => Some(Self::Run(value.into())),
-            "network" if fits => Some(Self::Network(value.into())),
-            "variable" if fits => Some(Self::Variable(value.into())),
+            "run" => {
+                let words: Vec<String> = value.split(' ').map(str::to_string).collect();
+                // Quotes would mean nothing, and a person sees the words between two of them.
+                let quote = |c: char| matches!(c, '"' | '\'' | '`' | '\\');
+                let plain = |word: &String| {
+                    !word.is_empty() && word.chars().all(|c| c.is_ascii_graphic() && !quote(c))
+                };
+                let (from, way) = words[0].split_once('/')?;
+                let fits = value.len() <= LONGEST
+                    && words.iter().all(plain)
+                    && matches!(from, "" | ".")
+                    && !way.split('/').any(|step| matches!(step, "" | "." | ".."));
+                fits.then_some(Self::Run(words))
+            }
+            "variable" => {
+                let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                let fits = (1..=LONGEST).contains(&value.len())
+                    && value.chars().all(plain)
+                    && !value.starts_with(|c: char| c.is_ascii_digit())
+                    // Nothing that Skel runs gets one of these.
+                    && !crate::config::CREDENTIALS
+                        .iter()
+                        .any(|key| key.eq_ignore_ascii_case(value));
+                fits.then(|| Self::Variable(value.into()))
+            }
             _ => None,
         }
     }
 
-    fn parts(&self) -> (&'static str, &str) {
+    fn parts(&self) -> (&'static str, String) {
         match self {
-            Self::Session => ("session", ""),
-            Self::Run(value) => ("run", value),
-            Self::Network(value) => ("network", value),
-            Self::Variable(value) => ("variable", value),
+            Self::Session => ("session", String::new()),
+            Self::Run(words) => ("run", words.join(" ")),
+            Self::Variable(value) => ("variable", value.clone()),
         }
     }
 }
@@ -115,6 +186,13 @@ pub struct File {
     /// Its permission bits, 0 where the system has none.
     pub mode: u32,
     pub bytes: Vec<u8>,
+}
+
+impl File {
+    /// Whether one of the bits is set that make it a program.
+    pub(super) fn runs(&self) -> bool {
+        self.mode & 0o111 != 0
+    }
 }
 
 /// An extension whole, in memory. That there is one says nothing of whether it was approved: only
@@ -163,10 +241,18 @@ impl About {
 
 /// Whether a person could not see `c`, or take it for another one.
 fn misleads(c: char) -> bool {
-    skel_events::unprintable(c)
-        || (c.is_whitespace() && c != ' ')
-        // Joiners and the choice of how an emoji is drawn, which `printable` lets through.
-        || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}')
+    skel_events::unprintable(c) || draws_nothing(c) && c != ' '
+}
+
+/// Whether `c` is a blank, or one of those that `printable` lets through and that draw nothing of
+/// their own: joiners and the choice of how an emoji is drawn.
+pub(super) fn draws_nothing(c: char) -> bool {
+    is_blank(c) || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}')
+}
+
+/// Whether `c` is only room. The last one is the empty cell of a drawing in Braille.
+pub(super) fn is_blank(c: char) -> bool {
+    c.is_whitespace() || c == '\u{2800}'
 }
 
 /// Whether `name` can name an extension. It is part of the name of its record.
@@ -182,7 +268,15 @@ fn is_plain(name: &str) -> bool {
         && name != ".."
         && name.trim() == name
         && !name.contains(['/', '\\'])
+        // What follows many blanks is easily missed, and two of them read like one.
+        && !name.contains("  ")
         && !name.chars().any(misleads)
+}
+
+/// Whether `path` is that of the file `own`, or of one in the folder `own`.
+fn is_in(path: &str, own: &str) -> bool {
+    let rest = path.strip_prefix(own);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// `path` as a disk that ignores case, and how an accent is written, has it.
@@ -245,14 +339,23 @@ impl Extension {
             }
         }
         ensure!(!files.is_empty(), "there is no file in it");
-        let about = About::of(&files)?;
-        let rights = about.may.iter().map(|text| Right::parse(text));
         Ok(Self {
             kind,
             name: name.to_string(),
-            rights: rights.collect::<anyhow::Result<_>>()?,
+            rights: Self::asked(kind, &files)?,
             files,
         })
+    }
+
+    /// The rights that the files of an extension of `kind` ask for.
+    fn asked(kind: Kind, files: &BTreeMap<String, File>) -> anyhow::Result<BTreeSet<Right>> {
+        let about = About::of(files)?;
+        let rights = about.may.iter();
+        let rights = rights.map(|text| Right::parse(text, kind, files));
+        let rights = rights.collect::<anyhow::Result<BTreeSet<_>>>()?;
+        let programs = rights.iter().filter(|own| matches!(own, Right::Run(_)));
+        ensure!(programs.count() <= 1, "{ABOUT}: it can start one program");
+        Ok(rights)
     }
 
     pub fn kind(&self) -> Kind {
@@ -269,6 +372,23 @@ impl Extension {
 
     pub fn files(&self) -> &BTreeMap<String, File> {
         &self.files
+    }
+
+    /// What the file at `path` is, if it is one that does something: a program, by its permission
+    /// bits or as the right to `run` names it, or what the model reads first of a skill.
+    pub(super) fn part(&self, path: &str) -> Option<&'static str> {
+        let named = |own: &Right| match own {
+            Right::Run(words) => {
+                let mut words = words.iter().filter_map(|word| word.strip_prefix("./"));
+                words.any(|own| is_in(path, own))
+            }
+            Right::Session | Right::Variable(_) => false,
+        };
+        if self.kind == Kind::Skill && path == "SKILL.md" {
+            return Some("what the model reads");
+        }
+        let runs = self.files.get(path).is_some_and(File::runs);
+        (runs || self.rights.iter().any(named)).then_some("a program")
     }
 
     /// What it says of itself, which nobody checked.
@@ -306,9 +426,9 @@ impl Extension {
         let mut rest = bytes.strip_prefix(TAG)?;
         let kind = Kind::of(text(&mut rest)?)?;
         let name = text(&mut rest)?.to_string();
-        let mut rights = BTreeSet::new();
         for _ in 0..number(&mut rest)? {
-            rights.insert(Right::of(text(&mut rest)?, text(&mut rest)?)?);
+            // The files say them as well, and what follows compares the two.
+            let _ = (take(&mut rest)?, take(&mut rest)?);
         }
         let mut files = BTreeMap::new();
         for _ in 0..number(&mut rest)? {
@@ -323,10 +443,10 @@ impl Extension {
         let own = Self {
             kind,
             name,
-            rights,
+            rights: Self::asked(kind, &files).ok()?,
             files,
         };
-        // Two of the same, another order or something after the end.
+        // Two of the same, another order, other rights or something after the end.
         (is_name(&own.name) && own.encode() == bytes).then_some(own)
     }
 }
@@ -410,6 +530,11 @@ fn mode(own: &std::fs::Metadata) -> anyhow::Result<u32> {
     ensure!(
         mode & 0o7000 == 0,
         "its mode {mode:o} has a set-user, set-group or sticky bit"
+    );
+    ensure!(
+        mode & 0o022 == 0,
+        "others on this machine can write to it, as its mode is {mode:o}. Take that away from the \
+         whole folder with chmod -R go-w"
     );
     Ok(mode)
 }

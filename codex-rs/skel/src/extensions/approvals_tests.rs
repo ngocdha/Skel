@@ -15,7 +15,7 @@ struct Home(TempDir);
 impl Home {
     fn new() -> Self {
         let home = Self(tempfile::tempdir().unwrap());
-        home.write(ABOUT, "description = 'Notes'\nmay = ['session']\n");
+        home.write(ABOUT, "description = 'Notes'\n");
         home.write("SKILL.md", "Take notes.\n");
         home.write("scripts/a.sh", "echo a\n");
         home.write("scripts/b.sh", "echo b\n");
@@ -111,7 +111,7 @@ fn an_extension_waits_until_it_is_approved_and_stays_so_while_nothing_changes() 
     let own = home.approve();
     assert_eq!(own.extension(), &proposal.extension);
     assert_eq!(own.extension().files()["SKILL.md"].bytes, b"Take notes.\n");
-    assert_eq!(own.extension().rights(), &BTreeSet::from([Right::Session]));
+    assert_eq!(own.extension().rights(), &BTreeSet::new());
     assert!(home.is_approved());
     assert_eq!(home.all().look().approved, vec![own]);
 
@@ -123,9 +123,9 @@ fn an_extension_waits_until_it_is_approved_and_stays_so_while_nothing_changes() 
 #[test]
 fn every_kind_of_change_asks_again() {
     type Change = (&'static str, fn(&Home));
-    let changes: [Change; 14] = [
+    let changes: [Change; 13] = [
         ("content", |home| home.write("SKILL.md", "Take notes!\n")),
-        ("a permission bit", |home| mode(&home.at("SKILL.md"), 0o645)),
+        ("a permission bit", |home| mode(&home.at("SKILL.md"), 0o604)),
         ("a script that can run", |home| {
             mode(&home.at("scripts/a.sh"), 0o744)
         }),
@@ -149,16 +149,10 @@ fn every_kind_of_change_asks_again() {
             home.write("scripts/a.sh", "echo a\necho");
             home.write("scripts/b.sh", " b\n");
         }),
-        ("a wider right", |home| {
-            home.write(
-                ABOUT,
-                "description = 'Notes'\nmay = ['session', 'run sh']\n",
-            )
-        }),
-        ("a narrower right", |home| {
+        ("what it says of itself", |home| {
             home.write(ABOUT, "description = 'Notes'\nmay = []\n")
         }),
-        ("no word on its rights", |home| {
+        ("no word on it", |home| {
             std::fs::remove_file(home.at(ABOUT)).unwrap()
         }),
     ];
@@ -417,7 +411,13 @@ fn what_cannot_be_read_honestly_refuses_the_whole_extension() {
     use std::os::unix::net::UnixListener;
 
     type Case = (&'static str, fn(&Home));
-    let cases: [Case; 21] = [
+    let cases: [Case; 25] = [
+        ("SKILL.md: others on this machine can write to it", |home| {
+            mode(&home.at("SKILL.md"), 0o664)
+        }),
+        ("scripts/a.sh: others on this machine can write", |home| {
+            mode(&home.at("scripts/a.sh"), 0o757)
+        }),
         ("SKILL.link: a link", |home| {
             symlink("SKILL.md", home.at("SKILL.link")).unwrap()
         }),
@@ -473,6 +473,12 @@ fn what_cannot_be_read_honestly_refuses_the_whole_extension() {
             home.write("a\u{a0}b", "x")
         }),
         ("characters that do not show", |home| home.write("a ", "x")),
+        ("characters that do not show", |home| {
+            home.write("a  b", "x")
+        }),
+        ("characters that do not show", |home| {
+            home.write("a\u{2800}b", "x")
+        }),
         ("more than 2000 files and folders", |home| {
             for nth in 0..2000 {
                 std::fs::create_dir(home.at(&format!("d{nth}"))).unwrap();
@@ -512,11 +518,6 @@ fn what_cannot_be_read_honestly_refuses_the_whole_extension() {
 #[test]
 fn what_an_extension_says_of_itself_is_read_strictly() {
     for (about, why) in [
-        ("may = ['fly']", "\"fly\" is no right this Skel knows"),
-        ("may = ['run']", "\"run\" is no right"),
-        ("may = ['run  x']", "\"run  x\" is no right"),
-        ("may = ['session x']", "\"session x\" is no right"),
-        ("may = [\"run a\\nb\"]", "is no right"),
         ("may = 'session'", "extension.toml"),
         ("can = ['session']", "extension.toml"),
         ("description = \"a\\nb\"", "one line"),
@@ -527,6 +528,106 @@ fn what_an_extension_says_of_itself_is_read_strictly() {
         let refused = home.refused();
         assert!(refused.contains(why), "{about}: {refused}");
     }
+}
+
+/// The extension of `kind` with the rights `may`, beside a program and a text, or why it is none.
+fn asking(kind: Kind, may: &[&str]) -> Result<BTreeSet<Right>, String> {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("extensions").join(kind.word()).join("own");
+    std::fs::create_dir_all(folder.join("bin")).unwrap();
+    let may: Vec<_> = may.iter().map(|right| format!("{right:?}")).collect();
+    std::fs::write(folder.join(ABOUT), format!("may = [{}]\n", may.join(", "))).unwrap();
+    std::fs::write(folder.join("bin/server"), "#!/bin/sh\n").unwrap();
+    std::fs::write(folder.join("server.js"), "x").unwrap();
+    mode(&folder.join(ABOUT), 0o644);
+    mode(&folder.join("server.js"), 0o644);
+    mode(&folder.join("bin/server"), 0o755);
+    let all = Extensions::of(home.path());
+    let own = all.state(kind, "own").unwrap_err();
+    let proposal = own.proposal.ok_or(own.why)?;
+    Ok(proposal.extension.rights().clone())
+}
+
+#[test]
+fn each_kind_asks_only_for_what_something_enforces() {
+    let words = |text: &str| text.split(' ').map(str::to_string).collect();
+    let session = BTreeSet::from([Right::Session]);
+    assert_eq!(asking(Kind::Panel, &["session"]), Ok(session));
+    for kind in Kind::ALL {
+        assert_eq!(asking(kind, &[]), Ok(BTreeSet::new()));
+        // What nothing would hold back, and what no version of Skel knows.
+        for right in ["network a.example", "network *", "read /etc", "fly", ""] {
+            let refused = asking(kind, &[right]).unwrap_err();
+            assert!(
+                refused.contains("is nothing that a"),
+                "{kind:?} {right}: {refused}"
+            );
+        }
+    }
+    for (kind, right) in [
+        (Kind::Panel, "run /bin/sh"),
+        (Kind::Panel, "variable HOME"),
+        (Kind::Skill, "session"),
+        (Kind::Skill, "run ./bin/server"),
+        (Kind::Mcp, "session"),
+    ] {
+        let refused = asking(kind, &[right]).unwrap_err();
+        assert!(
+            refused.contains("is nothing that a"),
+            "{kind:?} {right}: {refused}"
+        );
+    }
+
+    for own in [
+        "/usr/bin/node ./server.js --port=1",
+        "./bin/server",
+        "./bin/server ./bin",
+    ] {
+        let asked = asking(Kind::Mcp, &[&format!("run {own}"), "variable HOME"]);
+        let all = BTreeSet::from([Right::Run(words(own)), Right::Variable("HOME".into())]);
+        assert_eq!(asked, Ok(all), "{own}");
+    }
+    for (right, why) in [
+        // Looked up somewhere, or in the project.
+        ("run node server.js", "by its whole path"),
+        ("run server.js", "by its whole path"),
+        ("run bin/server", "by its whole path"),
+        ("run ../server", "by its whole path"),
+        ("run ./bin/../server.js", "by its whole path"),
+        ("run /usr/../bin/sh", "by its whole path"),
+        ("run //bin/sh", "by its whole path"),
+        ("run /", "by its whole path"),
+        ("run", "by its whole path"),
+        // What reads like something else.
+        ("run  /bin/sh", "one space between them"),
+        ("run /bin/sh  x", "one space between them"),
+        ("run /bin/sh ", "one space between them"),
+        ("run /bin/\u{455}h", "signs of ASCII"),
+        ("run /bin/sh a\tb", "signs of ASCII"),
+        // No shell reads it, and the person sees the words between two quotes.
+        ("run /bin/sh -c \"a", "there are no quotes"),
+        ("run /bin/sh 'a'", "there are no quotes"),
+        ("run /bin/sh a\\", "there are no quotes"),
+        ("run ./gone", "it has no file gone"),
+        ("run /bin/sh ./gone.js", "it has no file gone.js"),
+        ("run ./server.js", "is no file that is marked as a program"),
+        ("run ./bin", "is no file that is marked as a program"),
+        ("variable A=B", "the name of a variable"),
+        ("variable A B", "the name of a variable"),
+        ("variable 1A", "the name of a variable"),
+        ("variable \u{410}", "the name of a variable"),
+        ("variable", "the name of a variable"),
+        ("variable OPENAI_API_KEY", "the key of a model"),
+        ("variable openai_api_key", "the key of a model"),
+        ("session ", "is nothing that a"),
+    ] {
+        let refused = asking(Kind::Mcp, &[right]).unwrap_err();
+        assert!(refused.contains(why), "{right:?}: {refused}");
+    }
+    let refused = asking(Kind::Panel, &["session x"]).unwrap_err();
+    assert!(refused.contains("takes nothing after it"), "{refused}");
+    let two = asking(Kind::Mcp, &["run /bin/sh", "run /bin/cat"]).unwrap_err();
+    assert!(two.contains("it can start one program"), "{two}");
 }
 
 #[test]
