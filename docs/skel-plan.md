@@ -202,8 +202,8 @@ time, each with an entry of its own here, and until then nothing loads an extens
 
 A step that loads a kind takes an `Approved` and nothing else, sees to every right it has, and asks
 `holds` before a use that a revoke should stop. A program gets its files from `unpack`, which
-compares them with the approved ones at each start, runs in that folder, and is refused if commands
-of the session could write it.
+compares them with the approved ones at each start, and runs in that folder. It is refused if
+commands of the session could write it, a script that it is given or a folder of its `PATH`.
 
 The settings for plugins, hooks, skills and `[mcp_servers]` inherited from Codex still do nothing.
 The code is [extensions.rs](../codex-rs/skel/src/extensions.rs), and

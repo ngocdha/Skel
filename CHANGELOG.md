@@ -13,11 +13,13 @@
   `exec_permission_approvals`, a yes to write access in the home, in `~` or on the whole disk let a
   command change your profiles, make a `.env` and forge the approval of an extension. A yes to the
   whole disk also showed it your keys. Every launch now asks again what is kept, with all grants in,
-  by where each folder leads. That also covers a writable folder that is a link, and the usual
-  `~/.skel` beside another `SKEL_HOME`. A request for the home, your keys or logins is refused before
-  you are asked, and one for a link names the folder it leads to. **A session does not start if its
-  commands could replace a link that leads to the Skel home**, such as `~/.skel` in a session that
-  works in `~`. The message says what to do.
+  by where each folder leads. That also covers a writable folder that is a link, the usual `~/.skel`
+  beside another `SKEL_HOME` and, on Linux, a second mount of the same files. WSL has one of the whole
+  disk, and there the `read` tool could still show your keys. A request for the home, your keys or
+  logins is refused before you are asked, and one for a link names the folder it leads to. **A session
+  does not start if its commands could replace a link that leads to the Skel home**, such as `~/.skel`
+  in a session that works in `~`, also if `SKEL_HOME` names the folder itself. The message says what
+  to do.
 - **No link leads a command out of its sandbox on Linux.** If `TMPDIR` named a folder that was not
   there, in one that commands write, a command could put a link in its place, and the next one had
   write access to whatever it led to. A grant for a folder in the workspace had the same fault. Such
