@@ -4,11 +4,8 @@ name: Skel macOS arm64
 # namespaces, and no signal for the child of a process that was killed. The checks that are the same
 # on every system, such as links, licenses and schemas, are in the Linux workflow alone.
 #
-# On macos-15 and not on macos-26. On 28 December 2026 jobs for the newer image waited for hours, here
-# and in other repositories, while those for this one began in seconds.
-#
-# No check here may be required. GitHub cancels a job for which it finds no Mac in 15 minutes. Such a job
-# says nothing about the change, so no other one makes a failure of that.
+# No check here may be required. GitHub has few Macs for a personal account, whatever the image, and
+# cancels a job for which it finds none in 15 minutes. Such a job says nothing about the change, so no other one makes a failure of that.
 on:
   push:
     branches: [main]
@@ -57,12 +54,12 @@ jobs:
     needs: changes
     # Skip only on a clear no. GitHub takes a skipped job for one that passed.
     if: ${{ !cancelled() && needs.changes.outputs.suite != 'false' }}
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 150
     strategy:
       fail-fast: false
-      # GitHub runs few jobs on Macs at once, and cancels one that found none in 15 minutes. One that
-      # waits for another of these is not asked for yet.
+      # GitHub has few Macs, and cancels a job that found none in 15 minutes. One that waits for
+      # another of these is not asked for yet.
       max-parallel: 2
       matrix:
         include:
@@ -107,7 +104,7 @@ jobs:
     needs: changes
     # Skip only on a clear no. GitHub takes a skipped job for one that passed.
     if: ${{ !cancelled() && needs.changes.outputs.core != 'false' }}
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 150
     strategy:
       fail-fast: false
