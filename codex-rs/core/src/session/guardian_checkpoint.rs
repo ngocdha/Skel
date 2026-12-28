@@ -39,9 +39,11 @@ impl Session {
         let state = self.state.lock().await;
         let history = &state.history;
         let window_ids = state.auto_compact_window_ids();
+        let mut view = history.annotated_items().to_vec();
+        codex_history::ToolJournalEntry::seal_results(&mut view);
         let mut items = vec![RolloutItem::Compacted(Box::new(CompactedItem {
             message: String::new(),
-            replacement_history: Some(history.annotated_items().to_vec()),
+            replacement_history: Some(view),
             guardian_history: guardian_history_checkpoint(&state),
             retained_context: Some(history.retained_context().clone()),
             mcp_resource_origins: None,
