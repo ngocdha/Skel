@@ -43,8 +43,17 @@ pub(crate) struct Named {
     /// The word that does, as it stands there.
     pub(crate) word: OsString,
     pub(crate) path: PathBuf,
-    /// It is told from the folder where the program starts, so it is one of the extension's files.
-    own: bool,
+    how: How,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum How {
+    /// From the folder where the program starts, so it is one of the extension's files.
+    Own,
+    /// By its whole path.
+    Whole,
+    /// By its name, in `PATH`.
+    Found,
 }
 
 /// Files that are not the extension's own, by their paths.
@@ -53,6 +62,8 @@ pub(crate) type Files = BTreeMap<String, Elsewhere>;
 /// Such a file, as it was when somebody looked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Elsewhere {
+    /// It was found by its name, and another time another one can be. So it does nothing if that is so.
+    pub found: bool,
     pub size: u64,
     pub digest: [u8; 32],
 }
@@ -85,7 +96,7 @@ impl Place<'_> {
                 all.push(Named {
                     word: word.clone(),
                     path,
-                    own: false,
+                    how: How::Found,
                 });
             }
         }
@@ -127,11 +138,12 @@ impl Place<'_> {
         let mut paths = vec![];
         let Some(text) = word.to_str() else {
             let path = self.folder.join(word);
-            return vec![Named {
-                word: word.to_owned(),
-                path,
-                own: !Path::new(word).is_absolute(),
-            }];
+            let how = match Path::new(word).is_absolute() {
+                true => How::Whole,
+                false => How::Own,
+            };
+            let word = word.to_owned();
+            return vec![Named { word, path, how }];
         };
         let is_sign = |c: char| !c.is_alphanumeric() && !"/._-~+".contains(c);
         for text in self.readings(text) {
@@ -147,10 +159,10 @@ impl Place<'_> {
         }
         paths.sort();
         paths.dedup();
-        let named = |(path, own)| Named {
+        let named = |(path, how)| Named {
             word: word.to_owned(),
             path,
-            own,
+            how,
         };
         paths.into_iter().map(named).collect()
     }
@@ -166,34 +178,38 @@ impl Place<'_> {
             bytes.push(sign.unwrap_or(*byte));
             rest = &after[if sign.is_some() { 2 } else { 0 }..];
         }
-        let mut all = vec![text.to_string()];
-        all.push(String::from_utf8_lossy(&bytes).into_owned());
+        let decoded = String::from_utf8_lossy(&bytes).into_owned();
+        let mut all = vec![text.to_string(), decoded];
         if let Some(user) = self.user.as_ref().and_then(|own| own.to_str()) {
             let known = |own: &String| own.replace("${HOME}", user).replace("$HOME", user);
-            all.extend(all.iter().map(known).collect::<Vec<_>>());
+            let both = all.iter().flat_map(|own| [own.clone(), known(own)]);
+            all = both.collect();
         }
         all.sort();
         all.dedup();
         all
     }
 
-    /// Where `path` leads from the folder in which the program starts, and whether it stays there. What
-    /// is no file there can still have a whole path in it, as `-I/a` has.
-    fn whole(&self, path: &str) -> Vec<(PathBuf, bool)> {
+    /// Where `path` leads from the folder in which the program starts. What is no file there can still
+    /// have a whole path in it, as `-I/a` has.
+    fn whole(&self, path: &str) -> Vec<(PathBuf, How)> {
         if path.starts_with('/') {
-            return vec![(path.into(), false)];
+            return vec![(path.into(), How::Whole)];
         }
         if let (Some(rest), Some(user)) = (path.strip_prefix('~'), &self.user)
             && (rest.is_empty() || rest.starts_with('/'))
         {
-            return vec![(user.join(rest.trim_start_matches('/')), false)];
+            return vec![(user.join(rest.trim_start_matches('/')), How::Whole)];
         }
         let own = self.folder.join(path);
         let after = path.find('/').filter(|_| own.symlink_metadata().is_err());
-        let after = after.map(|at| (PathBuf::from(&path[at..]), false));
+        let after = after.map(|at| (PathBuf::from(&path[at..]), How::Whole));
         // The first line of a script can lead out of it.
-        let stays = !path.split('/').any(|step| step == "..");
-        std::iter::once((own, stays)).chain(after).collect()
+        let how = match path.split('/').any(|step| step == "..") {
+            true => How::Whole,
+            false => How::Own,
+        };
+        std::iter::once((own, how)).chain(after).collect()
     }
 
     /// The files elsewhere that `words` name, as they are now. Those that only root can change are left
@@ -201,16 +217,19 @@ impl Place<'_> {
     pub(crate) fn elsewhere(&self, words: &[OsString]) -> anyhow::Result<Files> {
         let mut all = Files::new();
         for named in self.names(words)? {
-            if named.own || !named.path.is_file() || is_roots(&named.path) {
+            if named.how == How::Own || !named.path.is_file() || is_roots(&named.path) {
                 continue;
             }
             let path: PathBuf = named.path.components().collect();
             let name = path.to_str();
             let name = name.with_context(|| format!("{}: not UTF-8", path.display()))?;
-            if !all.contains_key(name) {
-                let now = Elsewhere::read(&path).with_context(|| name.to_string())?;
-                all.insert(name.to_string(), now);
+            let found = named.how == How::Found;
+            if let Some(own) = all.get_mut(name) {
+                own.found &= found;
+                continue;
             }
+            let now = Elsewhere::read(&path, found).with_context(|| name.to_string())?;
+            all.insert(name.to_string(), now);
         }
         Ok(all)
     }
@@ -230,15 +249,15 @@ pub(crate) fn news(was: &Files, now: &Files) -> Option<String> {
     gone.map(|path| format!("{path} is gone"))
 }
 
-/// Those of `was` that are not there any more. One that is only not named now, as a program that comes
-/// later in `PATH` than another, does nothing.
+/// Those of `was` that are not there any more.
 pub(crate) fn gone<'a>(was: &'a Files, now: &'a Files) -> impl Iterator<Item = &'a String> {
-    let gone = |path: &&String| !now.contains_key(*path) && !Path::new(path).is_file();
-    was.keys().filter(gone)
+    let missed = was.iter().filter(|(_, own)| !own.found);
+    let missed = missed.map(|(path, _)| path);
+    missed.filter(|path| !now.contains_key(*path) && !Path::new(path).is_file())
 }
 
 impl Elsewhere {
-    fn read(path: &Path) -> anyhow::Result<Self> {
+    fn read(path: &Path, found: bool) -> anyhow::Result<Self> {
         let mut file = open(path)?.take(MOST_BYTES + 1);
         let mut digest = Sha256::new();
         let size = std::io::copy(&mut file, &mut digest)?;
@@ -249,6 +268,7 @@ impl Elsewhere {
             MOST_BYTES >> 20
         );
         Ok(Self {
+            found,
             size,
             digest: digest.finalize().into(),
         })

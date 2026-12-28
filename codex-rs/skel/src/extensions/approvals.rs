@@ -283,7 +283,7 @@ impl Extensions {
         kind: Kind,
         name: &str,
         search: &dyn Fn() -> Option<OsString>,
-    ) -> Result<Approved, (String, Option<Proposal>)> {
+    ) -> Result<Approved, (String, Option<Box<Proposal>>)> {
         let folder = self.folder(kind, name);
         let read = Extension::read(kind, name, &folder).and_then(|mut own| {
             self.keeps_keys(&own)?;
@@ -316,7 +316,7 @@ impl Extensions {
             before,
             folder,
         };
-        Err((why, Some(proposal)))
+        Err((why, Some(Box::new(proposal))))
     }
 
     /// Fails if `own` asks for the variable of a key that a profile here names.
@@ -350,7 +350,7 @@ impl Extensions {
         let proposal = proposal.with_context(|| one_row(&why))?;
         let ask = proposal.ask(id);
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        asked.insert(id, proposal);
+        asked.insert(id, *proposal);
         Ok(ask)
     }
 

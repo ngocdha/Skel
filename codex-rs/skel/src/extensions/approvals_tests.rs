@@ -53,7 +53,7 @@ impl Home {
         let own = found.waiting.pop()?;
         let (_, proposal) = self.all().state(own.kind, &own.name, &|| None).unwrap_err();
         assert_eq!(own.asks, proposal.is_some());
-        proposal
+        proposal.map(|own| *own)
     }
 
     /// Says yes to what `all` asks about the skill.

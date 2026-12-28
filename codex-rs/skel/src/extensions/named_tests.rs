@@ -157,9 +157,21 @@ fn the_files_elsewhere_are_what_runs_and_what_is_named() {
     place.search = std::env::join_paths([first, second]).unwrap();
     let server = ["./server".into()];
     assert_eq!(place.elsewhere(&server).unwrap().len(), 2);
+    let was = place.elsewhere(&server).unwrap();
     place.every = false;
-    assert_eq!(place.elsewhere(&server).unwrap().len(), 1);
+    let now = || place.elsewhere(&server).unwrap();
+    assert_eq!(now().len(), 1);
     assert_eq!(place.missing("./server".as_ref()), None);
+    // The other one does nothing. It can go, but not come first.
+    std::fs::remove_file(disk.other.join("more/node")).unwrap();
+    assert_eq!(news(&was, &now()), None);
+    std::fs::remove_file(disk.other.join("bin/node")).unwrap();
+    disk.program(&disk.other.join("more/node"), "z");
+    let node = disk.other.join("more/node");
+    assert_eq!(
+        news(&was, &now()),
+        Some(format!("{} changed", node.display()))
+    );
     place.search = OsString::new();
     assert_eq!(place.missing("./server".as_ref()), Some("node".into()));
     assert_eq!(place.missing("./whole".as_ref()), None);

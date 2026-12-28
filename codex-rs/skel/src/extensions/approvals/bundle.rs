@@ -581,6 +581,7 @@ impl Extension {
         }
         for (path, own) in &self.elsewhere {
             put(&mut out, path.as_bytes());
+            put(&mut out, &[u8::from(own.found)]);
             put(&mut out, &own.size.to_le_bytes());
             put(&mut out, &own.digest);
         }
@@ -612,9 +613,12 @@ impl Extension {
         if kind == Kind::Mcp {
             for _ in 0..number(&mut rest)? {
                 let path = text(&mut rest)?.to_string();
-                let size = u64::from_le_bytes(take(&mut rest)?.try_into().ok()?);
-                let digest = take(&mut rest)?.try_into().ok()?;
-                elsewhere.insert(path, Elsewhere { size, digest });
+                let own = Elsewhere {
+                    found: take(&mut rest)? == [1],
+                    size: u64::from_le_bytes(take(&mut rest)?.try_into().ok()?),
+                    digest: take(&mut rest)?.try_into().ok()?,
+                };
+                elsewhere.insert(path, own);
             }
         }
         let own = Self {
