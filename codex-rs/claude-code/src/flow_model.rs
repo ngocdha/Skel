@@ -198,7 +198,7 @@ fn parts(line: &Value) -> Vec<String> {
     let mut parts = Vec::new();
     for block in line["message"]["content"].as_array().into_iter().flatten() {
         let text = block["text"].as_str().unwrap_or_default();
-        if let Some((_, past)) = text.split_once("do not repeat them.\n") {
+        if let Some((_, past)) = text.split_once("says that you may.\n") {
             let past: Vec<Value> = serde_json::from_str(past).unwrap_or_default();
             parts.extend(past.iter().map(|m| match m["role"].as_str() {
                 Some("tool") => format!(
@@ -269,12 +269,7 @@ impl State {
                 }
                 self.end_process();
                 self.busy = true;
-                self.flow = Some(Flow::new(
-                    &request,
-                    Policy::NoPlugins,
-                    Login::Plan,
-                    wary,
-                ));
+                self.flow = Some(Flow::new(&request, Policy::NoPlugins, Login::Plan, wary));
                 self.opening = true;
             }
         }
@@ -313,7 +308,11 @@ impl State {
                 if !self.told {
                     self.broken.insert(KNOWN_PAID);
                 }
-                if step.calls.iter().any(|call| self.refused.contains(&call.id)) {
+                if step
+                    .calls
+                    .iter()
+                    .any(|call| self.refused.contains(&call.id))
+                {
                     self.broken.insert(SENT_BACK);
                 }
                 if std::mem::take(&mut self.again) {
@@ -505,9 +504,10 @@ impl State {
                 "content_block": {"type": "tool_use", "id": id, "name": "run"}}),
             ));
             if wrong && index + 1 == ids.len() {
-                self.to_skel
-                    .push_back(stream(json!({"type": "content_block_delta", "index": index,
-                    "delta": {"type": "input_json_delta", "partial_json": "{\"x\":1}"}})));
+                self.to_skel.push_back(stream(
+                    json!({"type": "content_block_delta", "index": index,
+                    "delta": {"type": "input_json_delta", "partial_json": "{\"x\":1}"}}),
+                ));
             }
         }
         if calls == 0 {
@@ -613,9 +613,7 @@ impl Model for Conversation {
         }
         // It only matters to a read that is on its way, so only then is it tried.
         let reads = |line: &Value| line["request"]["subtype"] == "get_usage";
-        if !state.claude.away
-            && state.aways < self.bound.aways
-            && state.to_claude.iter().any(reads)
+        if !state.claude.away && state.aways < self.bound.aways && state.to_claude.iter().any(reads)
         {
             actions.push(Action::PageAway);
         }

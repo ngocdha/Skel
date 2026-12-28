@@ -307,7 +307,7 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
     if !base.is_empty() {
         messages.push(ChatMessage::System { content: base });
     }
-    let mut items = prompt.input[consumed..].iter();
+    let mut items = prompt.input[consumed..].iter().peekable();
     let mut previous_message = None;
     while let Some(item) = items.next() {
         let previous = previous_message.take();
@@ -319,33 +319,18 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
                 ..
             } => {
                 previous_message = item.id().map(ResponseItemId::as_str);
-                let content = content
-                    .iter()
-                    .map(|part| match part {
-                        ContentItem::InputText { text } | ContentItem::OutputText { text, .. } => {
-                            Ok(text.as_str())
-                        }
-                        _ => Err(invalid("only text messages are supported")),
-                    })
-                    .collect::<Result<Vec<_>>>()?
-                    .join("\n");
-                messages.push(match role.as_str() {
-                    "developer" | "system" => ChatMessage::System { content },
-                    "user" => ChatMessage::User { content },
-                    "assistant" => ChatMessage::Assistant {
-                        content: Some(content),
-                        tool_calls: vec![],
-                    },
-                    _ => return Err(invalid("unsupported message role")),
-                });
+                messages.push(chat_message(role, content)?);
             }
             ResponseItem::FunctionCall { .. } | ResponseItem::CustomToolCall { .. } => {
                 let (group, count) = group_start(item)?;
                 let mut calls = Vec::new();
                 let mut results = BTreeMap::new();
+                // What was said, or a stop, between the calls and the results that a resume wrote.
+                let mut held = Vec::new();
                 // Core may persist a result before the next call in the same
                 // batch. Collect by ID, then emit replies in original call order.
-                for entry in std::iter::once(item).chain(items.by_ref()).take(2 * count) {
+                let mut next = Some(item);
+                while let Some(entry) = next {
                     let call = match entry {
                         ResponseItem::FunctionCall {
                             call_id,
@@ -379,6 +364,23 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
                             if results.insert(call_id, tool_text(output)?).is_some() {
                                 return Err(invalid("duplicate tool reply"));
                             }
+                            next = match results.len() == calls.len() {
+                                true if calls.len() == count => None,
+                                // A crash can keep the last calls of a step from being saved. None
+                                // of it began then, and the resume answers those that were.
+                                true => items.next_if(|item| goes_on_with(item)),
+                                false => items.next(),
+                            };
+                            continue;
+                        }
+                        ResponseItem::Message {
+                            role,
+                            content,
+                            encrypted_content: None,
+                            ..
+                        } if role != "assistant" && results.len() < calls.len() => {
+                            held.push(chat_message(role, content)?);
+                            next = items.next();
                             continue;
                         }
                         _ => return Err(invalid("interrupted or unsupported tool group")),
@@ -388,8 +390,9 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
                         return Err(invalid("inconsistent tool group"));
                     }
                     calls.push(call);
+                    next = items.next();
                 }
-                if calls.len() != count || results.len() != count {
+                if results.len() != calls.len() {
                     return Err(invalid("incomplete tool group"));
                 }
                 let replies = calls
@@ -424,6 +427,7 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
                     tool_calls: calls,
                 });
                 messages.extend(replies);
+                messages.extend(held);
             }
             // A thought that Claude Code or a Chat server showed. It is the person's
             // to read, and goes to no model. The text before it still belongs to its
@@ -436,6 +440,39 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
         }
     }
     Ok(messages)
+}
+
+fn chat_message(role: &str, content: &[ContentItem]) -> Result<ChatMessage> {
+    let content = content
+        .iter()
+        .map(|part| match part {
+            ContentItem::InputText { text } | ContentItem::OutputText { text, .. } => {
+                Ok(text.as_str())
+            }
+            _ => Err(invalid("only text messages are supported")),
+        })
+        .collect::<Result<Vec<_>>>()?
+        .join("\n");
+    Ok(match role {
+        "developer" | "system" => ChatMessage::System { content },
+        "user" => ChatMessage::User { content },
+        "assistant" => ChatMessage::Assistant {
+            content: Some(content),
+            tool_calls: vec![],
+        },
+        _ => return Err(invalid("unsupported message role")),
+    })
+}
+
+/// Whether an item after answered calls belongs to their step: a reply, or a call that opens none.
+fn goes_on_with(item: &ResponseItem) -> bool {
+    match item {
+        ResponseItem::FunctionCall { .. } | ResponseItem::CustomToolCall { .. } => {
+            group_start(item).is_err()
+        }
+        ResponseItem::FunctionCallOutput { .. } | ResponseItem::CustomToolCallOutput { .. } => true,
+        _ => false,
+    }
 }
 
 /// The assistant text and calls become a single message on the Chat wire.

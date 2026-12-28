@@ -21,6 +21,9 @@ Copyright (c) 2026 T3 Tools Inc.
 The guard against repeated calls (codex-rs/core/src/session/repeat_guard.rs) is adapted from [Plank](https://github.com/aovestdipaperino/plank) at revision 5b9497790f, licensed under the MIT license.
 Copyright (c) 2026 Enzo Lombardi
 
+What Skel records for a call that a crash cut off (codex-rs/history/src/tool_journal.rs) follows the rules and the recovery tests of [Pi](https://github.com/earendil-works/pi), packages/durable at revision d5c6ac060b, licensed under the MIT license.
+Copyright (c) 2026 Earendil Inc.
+
 Skel's desktop window (desktop) is built with crates of [OpenCode](https://github.com/anomalyco/opencode) at revision 749499592f and with [Rune](https://github.com/anomalyco/rune) at revision 591bc516d5, both licensed under the MIT license. It contains the fonts Inter and IBM Plex Mono, licensed under the SIL Open Font License 1.1. A package of the window has their license texts.
 Copyright (c) 2026 Anomaly
 

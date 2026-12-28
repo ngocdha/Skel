@@ -5,6 +5,7 @@ mod helpers;
 mod history_revision;
 mod list_threads;
 mod live_writer;
+pub use live_writer::scan_tool_journal;
 mod model_context;
 mod move_thread_to_section;
 mod original_history;
@@ -159,6 +160,7 @@ pub struct LocalThreadStore {
     pub(super) route: Option<Box<SessionRoute>>,
     route_check: Option<SessionRouteCheck>,
     allow_legacy_route: bool,
+    goes_on_after_cut_off: bool,
     copies_history: bool,
     pub(super) config: LocalThreadStoreConfig,
     live_recorders: Arc<Mutex<HashMap<ThreadId, LiveRecorderEntry>>>,
@@ -296,6 +298,7 @@ impl LocalThreadStore {
             route: None,
             route_check: None,
             allow_legacy_route: false,
+            goes_on_after_cut_off: false,
             copies_history: true,
             live_recorders: Arc::new(Mutex::new(HashMap::new())),
             pending_thread_metadata:
@@ -315,6 +318,14 @@ impl LocalThreadStore {
     /// them. Whatever needs that copy, such as a fork, makes it from the rollout first.
     pub fn without_history_copy(mut self) -> Self {
         self.copies_history = false;
+        self
+    }
+
+    /// Resume a route-bound thread that a crash ended while a command or a patch ran. What that did
+    /// is recorded as unknown. The host then asks the person before the thread's next turn, or has
+    /// asked already. Without this such a resume is refused.
+    pub fn going_on_after_cut_off(mut self) -> Self {
+        self.goes_on_after_cut_off = true;
         self
     }
 

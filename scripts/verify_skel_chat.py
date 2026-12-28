@@ -1008,19 +1008,19 @@ def check(cli, server, case, root):
             if server.hosted
             else config.replace('"chat"', '"responses"')
         )
-        # Lose only the last outcome, including for a read-only tool.
-        partial = "".join(
-            line
-            for line in text.splitlines(keepends=True)
-            if json.loads(line).get("metadata", {}).get("tool_journal") != journal[-1]
-        )
+        # The file as a crash before the last outcome leaves it. A read can be asked for again, so
+        # then the session goes on.
+        rows = text.splitlines(keepends=True)
+        tags = [json.loads(row).get("metadata", {}).get("tool_journal") for row in rows]
+        partial = "".join(rows[: tags.index(journal[-1])])
+        lost_read = records[count - 1]["payload"].get("name") == "read"
         for settings, history, expected in (
             (changed, text, "settings that the session began with"),
-            (config, partial, "uncertain tool outcome"),
+            (config, partial, None if lost_read else "uncertain tool outcome"),
         ):
             (home / "config.toml").write_text(settings)
             path.write_text(history)
-            attempts = len(server.attempts)
+            attempts, asked = len(server.attempts), len(server.requests)
             result = subprocess.run(
                 cli.args("Confirm.", resume=thread),
                 cwd=cwd,
@@ -1031,6 +1031,19 @@ def check(cli, server, case, root):
                 timeout=20,
                 check=False,
             )
+            if expected is None:
+                told = json.dumps(server.requests[-1]["messages"])
+                require(
+                    result.returncode == 0
+                    and len(server.requests) == asked + 1
+                    and told.count("not finished: ") == 1
+                    and path.read_text().startswith(history),
+                    "resume after a lost read",
+                    f"{case}: {result.returncode} {result.stderr[-300:]} {told[-300:]}",
+                )
+                # The checks below are about the session as it was.
+                server.requests.pop()
+                continue
             require(
                 result.returncode == 2
                 and expected in result.stderr
