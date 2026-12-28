@@ -94,6 +94,17 @@ It never puts the verifier or reference solution in the test checkout.
 The PTY case answers three scripted, fixture-specific approvals. Only run
 the harness against binaries you trust.
 
+## macOS CI
+
+The [macOS workflow](../../.github/workflows/skel-macos.yml) runs the fixtures, the changed crates,
+the Core library and Core's integration tests on GitHub's Apple silicon runners, by the same rule as
+the [Linux one](#linux-ci). It leaves out what no system changes: links, licenses, schemas and the
+build graph. Its one result is **CI result on macOS**.
+
+These are for one system by nature, and have no counterpart on the other: the tests of the Linux
+sandbox itself, a missing bubblewrap, [with_slow_shell.py](../../scripts/with_slow_shell.py), which
+puts other shells in the place of the system's, and on macOS the network checks of the device route.
+
 ## Linux CI
 
 The [Linux workflow](../../.github/workflows/skel-linux.yml) runs on GitHub's
@@ -116,8 +127,8 @@ window, changed. Its parts run at the same time, each on a machine of its own:
   regenerating them changes a checked-in file.
 
 **A missing test is a failure.** The suite names the tests of the three models and fails if one is
-gone or ignored. A fixture script fails if it is missing or says nothing of what it checked, and on
-Linux also if it says that it skipped itself.
+gone or ignored. A fixture script fails if it is missing, says nothing of what it checked or
+says that it skipped itself.
 
 **Links in the documents** are checked on every pull request, also one that changes only
 prose.

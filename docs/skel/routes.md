@@ -275,8 +275,9 @@ commands run. Its Git line and `@` file list still read this machine's folder.
 variable `CODEX_EXEC_SERVER_URL`. To run the whole of Skel elsewhere, use
 [`--ssh`](sessions.md#work-on-another-machine).
 
-`scripts/verify_skel_remote.py` checks this on Linux with a second mount namespace as the
-other machine. It has not run between two real machines, or on macOS.
+`scripts/verify_skel_remote.py` checks this with a part of the same machine as the other one: on
+Linux a second mount namespace, on macOS a process that Skel reaches by a socket alone, while a
+sandbox keeps the project's files from Skel. It has not run between two real machines.
 
 ## Check a response before acting on it
 

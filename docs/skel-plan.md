@@ -193,7 +193,7 @@ in a busy session.
 | 6 | Session list, diffs, themes, profiles and account status |
 | 7 | Desktop entry, install notes, CI for `desktop/` alone, review and a second measurement |
 
-All seven are built on Linux. [The window's own page](skel/desktop.md) has how to install, use
+All seven are built on Linux, and since 28 December 2026 on macOS. [The window's own page](skel/desktop.md) has how to install, use
 and check it, and what it leaves out.
 
 ### Extensions

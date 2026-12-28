@@ -1,6 +1,6 @@
 # The desktop window
 
-`skel-desktop` shows a Skel session in a window on Linux. It only draws. The work is done by
+`skel-desktop` shows a Skel session in a window, on Linux and macOS. It only draws. The work is done by
 `skel --window`, which it starts for each session and which ends with it. The
 [plan](../skel-plan.md#desktop-window) has the decision and the protocol's rules.
 
@@ -8,25 +8,51 @@
 
 ```sh
 just package --desktop          # or: python3 scripts/package_skel.py --desktop
+```
+
+The build needs Rust and a C compiler, and about 9 GB of memory.
+
+### On Linux
+
+```sh
 tar -xzf dist/skel-desktop-*.tar.gz --strip-components=1 -C ~/.local
 ```
 
-The archive holds `skel`, `skel-desktop`, `skel-panel`, the desktop entry, the icon and the licenses.
-The build needs Rust and a C compiler, and about 9 GB of memory. `~/.local/bin` has to be on the
-`PATH` of your desktop session for the entry to work. To remove it, delete `skel-desktop` and
-`skel-panel` from `~/.local/bin`, `skel-desktop` from `~/.local/share/applications` and
-`~/.local/share/icons/hicolor`, the folder `~/.local/share/doc/skel-desktop`, and
-`~/.config/skel-desktop.json` and `~/.local/state/skel-desktop-drafts.json`.
+The archive holds `skel`, `skel-desktop`, `skel-panel`, the desktop entry, the icon and the
+licenses. `~/.local/bin` has to be on the `PATH` of your desktop session for the entry to work. To
+remove it, delete `skel-desktop` and `skel-panel` from `~/.local/bin`, `skel-desktop` from
+`~/.local/share/applications` and `~/.local/share/icons/hicolor`, the folder
+`~/.local/share/doc/skel-desktop`, and `~/.config/skel-desktop.json` and
+`~/.local/state/skel-desktop-drafts.json`.
 
 It is tested on Wayland with a Vulkan driver. Rune also has X11 and drawing on the processor, which
 nobody has tried with it yet.
 
+### On macOS
+
+```sh
+tar -xzf dist/skel-desktop-*.tar.gz --strip-components=1 -C /Applications
+```
+
+The archive holds `Skel.app` for Apple silicon and macOS 13 or later, with `skel`, `skel-panel` and
+the licenses in it. It has an ad hoc signature, which names no developer. An app that you built
+opens without a question. One that came by a browser or a message does not, since Apple has not
+checked it. To have the same `skel` in a terminal, link to it:
+
+```sh
+ln -s /Applications/Skel.app/Contents/MacOS/skel ~/.local/bin/skel
+```
+
+To remove it, delete the app and the two files named [below](#use) it remembers things in.
+
 ## Use
 
-Start it from your desktop, or with `skel-desktop [FOLDER]`. Choose a folder and a
-[profile](README.md#choose-a-route). It runs the `skel` beside it, or else the one on the `PATH`;
-`--engine FILE` names another. It offers the last folder again, but not your home folder, where
-logins are kept.
+Start it from your desktop, or with `skel-desktop [FOLDER]`, which on macOS is in
+`Skel.app/Contents/MacOS`. Choose a folder and a [profile](README.md#choose-a-route). It runs the
+`skel` beside it, or else the one on the `PATH`; `--engine FILE` names another. It offers the last
+folder again, but not your home folder, where logins are kept.
+
+On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
 
 | Key | Does |
 | --- | --- |
@@ -49,14 +75,16 @@ logins are kept.
   that remove and send comments. The session menu copies the last answer. For a pointer only are the
   buttons that copy or fold one part of a session.
 - **Screen readers.** The window tells its parts and what has the keys to AT-SPI, the interface that
-  Linux screen readers use. That was read back by a program; no screen reader was tried yet.
+  Linux screen readers use. That was read back by a program; no screen reader was tried yet. On
+  macOS it tells them to the system's own interface, which nobody has checked, with VoiceOver or
+  without.
 - **Questions** follow the rules of the [terminal interface](README.md#use-the-terminal-interface).
   An answer counts half a second after the question was on the screen, and a yes only once you have
   scrolled through all of it. If you are writing, or go through the changes or the sessions by key,
   the keys stay there. Click an answer, or press Tab until the question has the keys. Esc says no,
   except where you write a comment or a filter.
 - **Size.** The window follows the text size of your system, which is GNOME's
-  `text-scaling-factor`. The keys go from 80 to 200 percent on top of that. A larger size never
+  `text-scaling-factor`, or that of macOS. The keys go from 80 to 200 percent on top of that. A larger size never
   leaves a window fewer than 320 by 380 points, so that a question stays in view.
 - **Sessions.** A list of more than eight has a filter. It keeps those of the 100 newest that have
   every word in what was asked first, the folder or the profile. Esc empties it.
@@ -64,15 +92,18 @@ logins are kept.
   To comment on several lines, mark their numbers first. The comments wait until you send them, and
   go out as one message with the lines they are about.
 - **Notifications** come when Skel needs you, is done or stopped on an error, while the window does
-  not have the focus. They name the folder and nothing else. The settings are the
+  not have the focus. They name the folder and nothing else. On macOS only the app has them, not
+  `skel-desktop` alone, and the system asks you for permission at the first one, which is lost. The settings are the
   terminal's: `notifications` and `notification_condition` under `[tui]`. Your `alert_command` is
   not run.
 - **Drafts.** What you wrote and did not send, comments too, comes back with its session.
 - **Links** in an answer show their whole address and ask before they open.
 - **Closing the window** stops the turn and its commands, and saves the session. It asks first if
-  something runs, and waits for your answer even if that ends meanwhile.
+  something runs, and waits for your answer even if that ends meanwhile. So does Quit in the menu or
+  the Dock of a Mac. When you log out nothing waits for an answer.
 - **Keys of servers.** A program that is started from the desktop does not see what your shell
-  sets. Put the key into `.env` in Skel's home. Sandboxed commands cannot read that file.
+  sets. Put the key into `.env` in Skel's home. Sandboxed commands cannot read that file. The `PATH`
+  of commands is that of a login shell, so on a Mac they find what `~/.zprofile` adds.
 - **Claude and ChatGPT.** The window says whether you are signed in and how to do that in a
   terminal. It never sees a credential. For each session you confirm that paid usage is off, and
   every [check of the engine](claude-code.md#never-spend-claude-credits) stays.
@@ -93,6 +124,8 @@ Like any other it is loaded only once you added and approved it:
 mkdir -p ~/.skel/extensions/panel
 cp -r ~/.local/share/doc/skel-desktop/panels/usage ~/.skel/extensions/panel/
 ```
+
+On macOS it is in `/Applications/Skel.app/Contents/Resources/panels/usage`.
 
 In this repository it is in [`desktop/panels`](../../desktop/panels/usage/panel.js). The next session
 asks whether to load it, and shows what it may do and all of its files. A yes counts once you read to
@@ -156,8 +189,10 @@ python3 scripts/measure_desktop.py desktop/target/release/skel-desktop \
 ```
 
 `verify_desktop.py` clicks and types in the real window against a loopback model, and does one whole
-task without a pointer. It opens on a display of its own, which takes `kwin_wayland` and
+task without a pointer. On Linux it opens on a display of its own, which takes `kwin_wayland` and
 `dbus-run-session`, so CI does not run it. The notification is checked where PyGObject is installed.
+On macOS the windows open on your own display, behind the others, and take no key from you. There
+the notification is not checked.
 With `--claude` it takes a [fixture build](claude-code.md#check-it-offline) and shows every state of an
 account.
 
@@ -171,6 +206,10 @@ Measured on 28 December 2026 on an AMD graphics card (memory is Pss, in MB):
 | Window, ten turns with a real engine | 250 | 118 afterwards, with a panel or without, and up to 170 meanwhile. The engine has 66 |
 | One run of the `usage` panel | 64 | 13, for less than a millisecond |
 
+On 28 December 2026 on an Apple M4 with macOS 27.3 the window's footprint, as Activity Monitor counts
+it, was 58 to 72 MB at rest and 90 MB with the long session streaming. That was the `quick` build, and
+the window was behind others, where it draws less. The size of a release was not measured there.
+
 ## How it is built
 
 `desktop/` is a workspace of its own, and [`skel-events`](../../codex-rs/skel-events/src/lib.rs) is
@@ -181,7 +220,7 @@ crates, unpatched, on the [Rune](https://github.com/anomalyco/rune) revision of 
 | --- | --- |
 | `session-view`, `opencode-code-view`, `opencode-ui`, `opencode-kit`, `opencode-i18n` | The parts above. `opencode-kit` brings an HTTP client, which nothing here starts. |
 | `rune`, `rune-kit`, `rune-knobs`, `rune-theme-opencode` | The toolkit they are written for, its controls and fonts |
-| `rune-notify` | Notifications by D-Bus. It takes only crates of Rune that were there before. |
+| `rune-notify` | Notifications by D-Bus, or by macOS itself. It takes only crates of Rune that were there before. |
 | `libc` | Signals, and a limit on glibc's heaps |
 | `serde`, `serde_json` | The transcript's own format, and what a panel returns |
 | `psychoscript` | Runs the scripts of panels, in `skel-panel` alone. 56 crates come with it, none of them in C |
@@ -195,8 +234,10 @@ that engine in it, and costs without a panel what it cost before there were any.
 PsychoScript gives a script no way out of that process. For the day that it has a hole, the system
 refuses the process every call but 18: for its memory and its clock, to write its answer and to end.
 So it opens, changes and removes no file, starts and ends no other program, and has no network. This
-filter is for x86-64 and 64-bit ARM. **On ARM nobody has tried it yet**, and on any other processor no
-panel runs.
+filter is for x86-64 and 64-bit ARM. **On ARM nobody has tried it yet**, and on any other processor
+no panel runs. On macOS the system's own sandbox does the same, with a list of calls that is a
+little longer. The 64 MB are held there by the program's own allocator for what it asks for in the
+usual way, and by the system for memory that it takes past that.
 
 **The window starts `skel` and `skel-panel` only as they were when it began.** Both run outside the
 sandbox, and a command of a session can write their folder if that is in the project or was granted. So

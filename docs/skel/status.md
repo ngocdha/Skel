@@ -27,7 +27,7 @@ repair on Linux. Skel focuses on DeepSeek and a local model.
 ## Routes and models
 
 Skel has a small [terminal interface](README.md#use-the-terminal-interface)
-of its own, a [desktop window](desktop.md) on Linux, and runs Codex Core through
+of its own, a [desktop window](desktop.md) on Linux and macOS, and runs Codex Core through
 `ThreadManager`. The same engine handles the turn loop, shell commands,
 patch verification, sandbox, approvals and session history across providers.
 Commands can run here or [on another machine](routes.md#run-commands-on-another-machine).

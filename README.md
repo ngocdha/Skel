@@ -81,7 +81,7 @@ sessions are left alone.
   </picture>
 </p>
 
-On Linux, [`skel-desktop`](docs/skel/desktop.md) shows a session in a window: the conversation,
+On Linux and macOS, [`skel-desktop`](docs/skel/desktop.md) shows a session in a window: the conversation,
 commands, changes, approvals and saved sessions. It only draws, and `skel` does the work. Both
 pictures on this page show the real programs with a scripted stand-in for the model.
 
@@ -94,7 +94,7 @@ pictures on this page show the real programs with a scripted stand-in for the mo
 | **Claude and ChatGPT plans.** A few repairs each. Both are experiments | ChatGPT on Linux |
 | **Chat Completions.** Repairs with local models on macOS | A hosted provider. The work is [paused](docs/skel-plan.md#chat-work-is-paused) |
 | **Systems.** macOS on Apple silicon, Linux on x86-64 | Windows. ARM Linux with a live model |
-| **Desktop window.** Linux with Wayland | X11, macOS, Windows |
+| **Desktop window.** Linux with Wayland, macOS on Apple silicon | X11, Windows. A screen reader |
 
 These were small tasks, many of them on earlier builds. Nothing here says that Skel is faster or
 cheaper than another agent. Asked only to look, a small local model sometimes changed files, so
