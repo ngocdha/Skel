@@ -1027,6 +1027,7 @@ def claude(start):
     sent = (root / "tmp/fixture-requests").read_text().splitlines()
     require("over Claude" in sent[-1] and "No such file" in sent[-1], sent[-1][-900:])
     require([name for name, _ in fake.calls()] == ["echo", "read"], fake.calls())
+    require(fake.events("start")[0]["temporary"], "it cannot write its temporary files")
 
 
 CASES = {

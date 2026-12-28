@@ -9,6 +9,7 @@
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs::File;
+use std::fs::TryLockError;
 use std::io::PipeReader;
 use std::io::Write as _;
 use std::os::fd::AsRawFd as _;
@@ -122,7 +123,9 @@ impl Temporary {
             let Ok(lock) = File::open(own.path()) else {
                 continue;
             };
-            if lock.try_lock().is_ok() && own.path().is_dir() {
+            // Not every file system has a lock for a folder. There none is taken away either.
+            let taken = matches!(lock.try_lock(), Err(TryLockError::WouldBlock));
+            if !taken && own.path().is_dir() {
                 let path = own.keep();
                 return Ok(Self { path, _lock: lock });
             }
