@@ -15,11 +15,9 @@ fn the_list_says_how_each_one_stands_and_what_to_do() {
     put(home.path(), "skill/notes/SKILL.md", "Take notes.\n");
     put(home.path(), "panel/notes/main.rn", "x");
     put(home.path(), "mcp/Bad\u{1b}[2J/a", "x");
-    let found = all.look();
-    let Some(proposal) = &found.waiting[1].proposal else {
-        panic!("{found:?}");
-    };
-    all.approve(proposal).unwrap();
+    let ask = all.ask(1, Kind::Skill, "notes").unwrap();
+    let digest = approvals::shown_digest(&ask).unwrap();
+    all.answer(ask.id, digest).unwrap();
     assert_eq!(
         shown(),
         "mcp/Bad\\u{1b}[2J  it cannot be approved: its name has to be 1 to 64 of a-z, 0-9, - and _, \

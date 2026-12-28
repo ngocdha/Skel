@@ -3,6 +3,9 @@
 //!
 //! After `codex-rs/hooks/src/engine/plugin_fingerprint.rs`, but no file is left out here, and what
 //! cannot be told apart by a person or cannot be copied as it is refuses the whole extension.
+//!
+//! Only `approvals` reads one, from a folder or from a copy. Whoever loads an extension gets an
+//! [`Approved`](super::Approved).
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -182,10 +185,10 @@ impl Right {
 
 /// A file of an extension.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct File {
+pub(super) struct File {
     /// Its permission bits, 0 where the system has none.
-    pub mode: u32,
-    pub bytes: Vec<u8>,
+    pub(super) mode: u32,
+    pub(super) bytes: Vec<u8>,
 }
 
 impl File {
@@ -198,7 +201,7 @@ impl File {
 /// An extension whole, in memory. That there is one says nothing of whether it was approved: only
 /// [`Approved`](super::Approved) does.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Extension {
+pub(super) struct Extension {
     kind: Kind,
     name: String,
     rights: BTreeSet<Right>,
@@ -358,19 +361,19 @@ impl Extension {
         Ok(rights)
     }
 
-    pub fn kind(&self) -> Kind {
+    pub(super) fn kind(&self) -> Kind {
         self.kind
     }
 
-    pub fn name(&self) -> &str {
+    pub(super) fn name(&self) -> &str {
         &self.name
     }
 
-    pub fn rights(&self) -> &BTreeSet<Right> {
+    pub(super) fn rights(&self) -> &BTreeSet<Right> {
         &self.rights
     }
 
-    pub fn files(&self) -> &BTreeMap<String, File> {
+    pub(super) fn files(&self) -> &BTreeMap<String, File> {
         &self.files
     }
 
@@ -392,12 +395,22 @@ impl Extension {
     }
 
     /// What it says of itself, which nobody checked.
-    pub fn description(&self) -> String {
+    pub(super) fn description(&self) -> String {
         About::of(&self.files).unwrap_or_default().description
     }
 
+    /// The same with the permission bits that its files get on the disk: a program can be run and
+    /// everything read, by this user alone.
+    pub(super) fn reduced(&self) -> Self {
+        let mut own = self.clone();
+        for file in own.files.values_mut() {
+            file.mode = if file.runs() { 0o500 } else { 0o400 };
+        }
+        own
+    }
+
     /// Names all of it: the kind, the name, the rights, and each file's path, mode and bytes.
-    pub fn digest(&self) -> String {
+    pub(super) fn digest(&self) -> String {
         digest(&self.encode())
     }
 

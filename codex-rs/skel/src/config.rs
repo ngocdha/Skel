@@ -2867,9 +2867,10 @@ base_url = "http://127.0.0.1:9999/v1"
     }
 
     /// What commands need in the home, and what they may see of it.
-    const READABLE: [&str; 6] = [
+    const READABLE: [&str; 7] = [
         "",
         "extensions/skill/notes/SKILL.md",
+        "extension-files/x/server",
         "test.config.toml",
         "tmp/arg0-macos/codex-arg0x/apply_patch",
         "shell_snapshots/x.sh",

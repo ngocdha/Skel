@@ -49,6 +49,9 @@ const VERY_LONG: usize = 2_000;
 /// The blanks in a row that are still drawn as they are, and the empty lines.
 const GAP: usize = 40;
 
+/// The name of the fact that has the digest.
+const DIGEST: &str = "digest";
+
 impl Kind {
     fn called(self) -> &'static str {
         match self {
@@ -84,6 +87,14 @@ impl std::fmt::Display for Right {
             }
         }
     }
+}
+
+/// The digest that an [`Ask`] of [`Extensions::ask`](super::Extensions::ask) shows. A yes goes back
+/// with it.
+pub fn shown_digest(ask: &Ask) -> Option<&str> {
+    let mut facts = ask.facts.iter();
+    let own = facts.find(|(name, _)| name == DIGEST);
+    own.map(|(_, digest)| digest.as_str())
 }
 
 /// Why a change is not shown.
@@ -507,7 +518,7 @@ impl Proposal {
     /// The question for a person, with the number `id`. A yes to it is one for these bytes for as
     /// long as they stay the same, so `lasting` is empty. What comes from the extension is as it is
     /// there: an interface makes it printable, as it does for every [`Ask`].
-    pub fn ask(&self, id: u64) -> Ask {
+    pub(super) fn ask(&self, id: u64) -> Ask {
         let (now, before) = (&self.extension, self.before.as_ref());
         let what = format!("the {} {}", now.kind().called(), now.name());
         let rows = rows(before, now);
@@ -576,7 +587,7 @@ impl Proposal {
         }
         fact("files", counted(&rows, before.is_some(), now));
         fact("folder", self.folder.display().to_string());
-        fact("digest", now.digest());
+        fact(DIGEST, now.digest());
         let but = match hidden {
             0 => String::new(),
             1 => ", though one of its files is not shown here".to_string(),

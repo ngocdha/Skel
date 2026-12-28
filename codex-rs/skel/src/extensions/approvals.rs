@@ -9,6 +9,7 @@
 //! SKEL_HOME/extensions/KIND/NAME/                       the person's folder, only ever read
 //! SKEL_HOME/extension-approvals/copies/DIGEST           what was approved, whole
 //! SKEL_HOME/extension-approvals/records/KIND.NAME.json  which copy that is
+//! SKEL_HOME/extension-files/DIGEST/                     the copy as files, where a kind needs them
 //! ```
 //!
 //! The copy comes first and the record after it, each written beside its place, synced and renamed.
@@ -17,6 +18,7 @@
 mod bundle;
 mod question;
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::fs::TryLockError;
@@ -25,6 +27,8 @@ use std::io::Read as _;
 use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -33,19 +37,28 @@ use anyhow::bail;
 use anyhow::ensure;
 use serde::Deserialize;
 use serde::Serialize;
+use skel_events::Ask;
+use skel_events::one_row;
 
 use bundle::Extension;
 pub use bundle::Kind;
+pub use bundle::Right;
+pub(super) use question::shown_digest;
 
-/// The folders under the home. The sandbox keeps commands from writing both and from reading the
-/// second one: see `PRIVATE` in `config.rs`.
+/// The folders under the home. The sandbox keeps commands from writing any of them and from
+/// reading the second one: see `PRIVATE` in `config.rs`.
 const SOURCES: &str = "extensions";
 pub(crate) const APPROVALS: &str = "extension-approvals";
+const FILES: &str = "extension-files";
 const COPIES: &str = "copies";
 const RECORDS: &str = "records";
 
 const VERSION: u32 = 1;
 const MOST_RECORD: u64 = 4096;
+/// The permission bits of what is kept, and no others: whoever copies a home mostly loses them.
+const FOLDER: u32 = 0o700;
+const RECORD: u32 = 0o600;
+const COPY: u32 = 0o400;
 /// How long another Skel that writes here is waited for.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -54,43 +67,80 @@ const PATIENCE: Duration = Duration::from_secs(10);
 #[serde(deny_unknown_fields)]
 struct Record {
     version: u32,
+    /// Whose yes it is, and on which machine: see [`place`].
+    place: String,
     kind: Kind,
     name: String,
     digest: String,
 }
 
-/// An extension that the person approved, as it is in the approved copy. Only this module makes
-/// one, and only from that copy.
+/// An extension that the person approved, as it is in the approved copy. Only [`Extensions`] makes
+/// one, and only from that copy, so whoever loads an extension takes one of these and nothing else.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Approved(Extension);
+pub struct Approved {
+    extension: Extension,
+    digest: String,
+}
 
 impl Approved {
-    pub fn extension(&self) -> &Extension {
-        &self.0
+    pub fn kind(&self) -> Kind {
+        self.extension.kind()
+    }
+
+    pub fn name(&self) -> &str {
+        self.extension.name()
+    }
+
+    /// What the person said yes to.
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
+    /// What it may do beyond what its kind does. Whoever loads it has to see to each of these, and
+    /// to refuse one that it does not know how to hold to.
+    pub fn rights(&self) -> &BTreeSet<Right> {
+        self.extension.rights()
+    }
+
+    /// Each file's path, with `/` between the names, and its bytes.
+    pub fn files(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        let files = self.extension.files().iter();
+        files.map(|(path, file)| (path.as_str(), file.bytes.as_slice()))
+    }
+
+    /// The program that it may start and its arguments, as [`Right::Run`] has it. `folder` is the one
+    /// from [`Extensions::unpack`], where it has to start.
+    pub fn program(&self, folder: &Path) -> Option<(PathBuf, &[String])> {
+        let words = self.rights().iter().find_map(|own| match own {
+            Right::Run(words) => Some(words),
+            Right::Session | Right::Variable(_) => None,
+        })?;
+        let (program, arguments) = words.split_first()?;
+        // An absolute one stays what it is.
+        Some((folder.join(program.trim_start_matches("./")), arguments))
     }
 }
 
 /// What the person is asked to approve: these bytes, and not what the folder holds by the time
 /// they answer.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Proposal {
-    pub(super) extension: Extension,
+struct Proposal {
+    extension: Extension,
     /// What they approved before, which says what is new.
-    pub(super) before: Option<Extension>,
-    pub(super) folder: PathBuf,
+    before: Option<Extension>,
+    folder: PathBuf,
 }
 
 /// An extension that is not loaded.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Waiting {
     pub kind: Kind,
-    /// As the folder is called, which can be anything: print it with `skel_events::one_row`.
+    /// As the folder is called, on one row and with nothing hidden in it.
     pub name: String,
-    /// Why it is not loaded, for a person. It can quote names from the folder, so print it the
-    /// same way.
+    /// Why it is not loaded, for a person, in the same way.
     pub why: String,
-    /// `None` where it cannot be approved as it is.
-    pub proposal: Option<Proposal>,
+    /// Whether the person can be asked for it as it is.
+    pub asks: bool,
 }
 
 /// What there is in the home.
@@ -98,36 +148,47 @@ pub struct Waiting {
 pub struct Found {
     pub approved: Vec<Approved>,
     pub waiting: Vec<Waiting>,
-    /// What is wrong with the folders themselves. Print it like [`Waiting::why`].
+    /// What is wrong with the folders themselves, each on one row.
     pub problems: Vec<String>,
 }
 
 /// The extensions of one Skel home. No project has any: nothing here takes a project's folder.
+///
+/// A session looks once, as it starts, and loads what is in [`Found::approved`]. What the person
+/// changes in a folder later counts from the next start. What they revoke, or approve anew, can be
+/// seen before: ask [`Extensions::holds`] before each use that matters.
 pub struct Extensions {
     home: PathBuf,
+    /// The questions that wait for an answer, by the number of their [`Ask`].
+    asked: Mutex<BTreeMap<u64, Proposal>>,
 }
 
 impl Extensions {
     pub fn of(home: &Path) -> Self {
         Self {
             home: home.to_path_buf(),
+            asked: Mutex::default(),
         }
     }
 
     /// Where the person puts an extension.
-    pub(super) fn folder(&self, kind: Kind, name: &str) -> PathBuf {
+    fn folder(&self, kind: Kind, name: &str) -> PathBuf {
         self.home.join(SOURCES).join(kind.word()).join(name)
     }
 
-    /// Looks at every extension there is. A session calls this once as it starts, and loads what
-    /// is in `approved` and nothing else.
+    /// Looks at every extension there is.
     pub fn look(&self) -> Found {
         let mut found = Found::default();
         let mut seen = BTreeSet::new();
         for (kind, name) in self.sources(&mut found.problems) {
             match self.state(kind, &name) {
                 Ok(approved) => found.approved.push(approved),
-                Err(waiting) => found.waiting.push(waiting),
+                Err((why, proposal)) => found.waiting.push(Waiting {
+                    kind,
+                    name: one_row(&name),
+                    why: one_row(&why),
+                    asks: proposal.is_some(),
+                }),
             }
             seen.insert((kind, name));
         }
@@ -135,33 +196,38 @@ impl Extensions {
             if !seen.contains(&(kind, name.clone())) {
                 found.waiting.push(Waiting {
                     kind,
+                    name: one_row(&name),
                     why: "you approved it, and its folder is gone. Revoke it to forget that"
                         .to_string(),
-                    name,
-                    proposal: None,
+                    asks: false,
                 });
             }
+        }
+        for problem in &mut found.problems {
+            *problem = one_row(problem);
         }
         found
     }
 
-    /// Whether the extension in this folder is approved as it is now.
-    fn state(&self, kind: Kind, name: &str) -> Result<Approved, Waiting> {
+    /// The extension in this folder if it is approved as it is now, or else why it is not and what
+    /// can be asked for.
+    fn state(&self, kind: Kind, name: &str) -> Result<Approved, (String, Option<Proposal>)> {
         let folder = self.folder(kind, name);
-        let waiting = |why: String, proposal| Waiting {
-            kind,
-            name: name.to_string(),
-            why,
-            proposal,
-        };
-        let extension = match Extension::read(kind, name, &folder) {
+        let read = Extension::read(kind, name, &folder).and_then(|own| {
+            self.keeps_keys(&own)?;
+            Ok(own)
+        });
+        let extension = match read {
             Ok(extension) => extension,
-            Err(err) => return Err(waiting(format!("it cannot be approved: {err:#}"), None)),
+            Err(err) => return Err((format!("it cannot be approved: {err:#}"), None)),
         };
         let (why, before) = match self.saved(kind, name) {
             // The folder only says whether it changed. What is loaded is the copy.
-            Ok(Some(own)) if own.0.digest() == extension.digest() => return Ok(own),
-            Ok(Some(own)) => ("it changed since you approved it".into(), Some(own.0)),
+            Ok(Some(own)) if own.extension == extension => return Ok(own),
+            Ok(Some(own)) => {
+                let why = "it changed since you approved it";
+                (why.into(), Some(own.extension))
+            }
             Ok(None) => ("you have not approved it".into(), None),
             Err(err) => (format!("what you approved cannot be used: {err:#}"), None),
         };
@@ -170,50 +236,154 @@ impl Extensions {
             before,
             folder,
         };
-        Err(waiting(why, Some(proposal)))
+        Err((why, Some(proposal)))
     }
 
-    /// Records a yes to `proposal`. Call it only once a person gave that yes, to the question in
-    /// [`Proposal::ask`]. It returns when the yes is on disk, with what may be loaded.
-    pub fn approve(&self, proposal: &Proposal) -> anyhow::Result<Approved> {
+    /// Fails if `own` asks for the variable of a key that a profile here names.
+    fn keeps_keys(&self, own: &Extension) -> anyhow::Result<()> {
+        for right in own.rights() {
+            if let Right::Variable(name) = right {
+                let keys = crate::config::named_keys(&self.home);
+                ensure!(
+                    !keys.iter().any(|key| key.eq_ignore_ascii_case(name)),
+                    "{name} holds the key of a model, which no extension gets"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads the extension once, and gives the question for a person about exactly those bytes. It
+    /// is kept under `id` until [`Self::answer`] or [`Self::forget`]. Whoever shows it, here or in
+    /// another process, sends back that number and the digest that was on the screen.
+    ///
+    /// Only a person may be asked, on a screen where they see all of it. No automatic reviewer, no
+    /// policy that answers for them, no input that is not a terminal and no run that nobody attends
+    /// may say yes: these neither ask nor load what is not approved yet.
+    pub fn ask(&self, id: u64, kind: Kind, name: &str) -> anyhow::Result<Ask> {
+        let (why, proposal) = match self.state(kind, name) {
+            Ok(_) => bail!("{}/{name} is approved already", kind.word()),
+            Err(waiting) => waiting,
+        };
+        let proposal = proposal.with_context(|| one_row(&why))?;
+        // Without it a yes could not be kept, so nobody is asked for one.
+        place()?;
+        let ask = proposal.ask(id);
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.insert(id, proposal);
+        Ok(ask)
+    }
+
+    /// Records the person's yes to the question `id`, for the bytes with the `digest` that they were
+    /// shown. It returns when the yes is on disk, with what may be loaded. A question is answered
+    /// once, whatever comes of it.
+    pub fn answer(&self, id: u64, digest: &str) -> anyhow::Result<Approved> {
+        let asked = self.take(id);
+        let asked = asked.context("this question was answered already, or never asked")?;
+        ensure!(
+            asked.extension.digest() == digest,
+            "the yes is for another version than the one that was asked for"
+        );
+        self.approve(&asked)
+    }
+
+    /// Drops the question `id`, for a no.
+    pub fn forget(&self, id: u64) {
+        self.take(id);
+    }
+
+    fn take(&self, id: u64) -> Option<Proposal> {
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.remove(&id)
+    }
+
+    fn approve(&self, proposal: &Proposal) -> anyhow::Result<Approved> {
         let extension = &proposal.extension;
         let (kind, name) = (extension.kind(), extension.name());
         let _lock = self.lock()?;
         let bytes = extension.encode();
         let digest = bundle::digest(&bytes);
-        let copy = self.approvals().join(COPIES).join(&digest);
-        if read_own(&copy, bundle::MOST_COPY).ok().as_ref() != Some(&bytes) {
-            replace(&copy, &bytes, 0o400).context("save the approved copy")?;
+        let copy = self.copy(&digest);
+        if read_own(&copy, bundle::MOST_COPY, COPY).ok().as_ref() != Some(&bytes) {
+            replace(&copy, &bytes, COPY).context("save the approved copy")?;
         }
         let record = serde_json::to_vec(&Record {
             version: VERSION,
+            place: place()?,
             kind,
             name: name.to_string(),
             digest,
         })?;
-        replace(&self.record(kind, name), &record, 0o600).context("save the approval")?;
+        replace(&self.record(kind, name), &record, RECORD).context("save the approval")?;
         self.sweep();
         match self.saved(kind, name)? {
-            Some(own) if own.0 == *extension => Ok(own),
+            Some(own) if own.extension == *extension => Ok(own),
             _ => bail!("the approval was not kept"),
         }
     }
 
     /// Forgets a yes. Says whether there was one.
     pub fn revoke(&self, kind: Kind, name: &str) -> anyhow::Result<bool> {
-        if !bundle::is_name(name) || !self.approvals().exists() {
+        let record = self.record(kind, name);
+        let gone = |err: &io::Error| err.kind() == io::ErrorKind::NotFound;
+        if !bundle::is_name(name) || record.symlink_metadata().is_err_and(|err| gone(&err)) {
             return Ok(false);
         }
         let _lock = self.lock()?;
-        let record = self.record(kind, name);
         match std::fs::remove_file(&record) {
             Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(err) if gone(&err) => return Ok(false),
             Err(err) => return Err(err).context("remove the approval"),
         }
         sync_folder(&record)?;
         self.sweep();
         Ok(true)
+    }
+
+    /// Whether the yes to `own` still stands: it was neither revoked nor given to another version
+    /// since. It reads one small file, so it can be asked before each use.
+    pub fn holds(&self, own: &Approved) -> bool {
+        let digest = self.approved(own.kind(), own.name());
+        digest.is_ok_and(|digest| digest.as_deref() == Some(own.digest()))
+    }
+
+    /// Puts the files of `own` on the disk, for a program that reads them there, and gives their
+    /// folder. Its name is the digest, and nobody is to write in it: programs can be run, the rest
+    /// can be read, both by the person alone. Call it at each start. It compares every file with the
+    /// approved one, and writes all of them again if one differs or another came in.
+    ///
+    /// The folder goes when the yes is taken back or given to another version. Stop what runs from
+    /// it once [`Self::holds`] says no.
+    pub fn unpack(&self, own: &Approved) -> anyhow::Result<PathBuf> {
+        let _lock = self.lock()?;
+        ensure!(self.holds(own), "it is no longer approved");
+        let files = self.home.join(FILES);
+        make_folder(&files)?;
+        let folder = files.join(own.digest());
+        let own = own.extension.reduced();
+        let there = Extension::read(own.kind(), own.name(), &folder);
+        if there.ok().as_ref() == Some(&own) {
+            return Ok(folder);
+        }
+        remove_all(&folder)?;
+        let mut new = tempfile::Builder::new();
+        let new = new.prefix(HALF_WRITTEN).tempdir_in(&files)?;
+        let mut folders = BTreeSet::from([PathBuf::new()]);
+        for (path, file) in own.files() {
+            let around = Path::new(path).parent().unwrap_or(Path::new(""));
+            std::fs::create_dir_all(new.path().join(around))?;
+            folders.extend(around.ancestors().map(Path::to_path_buf));
+            let path = new.path().join(path);
+            std::fs::write(&path, &file.bytes)?;
+            set_mode(&path, file.mode)?;
+        }
+        std::fs::rename(new.path(), &folder)?;
+        // Nothing is left where it was made.
+        let _ = new.keep();
+        for own in folders.iter().rev() {
+            set_mode(&folder.join(own), 0o500)?;
+        }
+        Ok(folder)
     }
 
     fn approvals(&self) -> PathBuf {
@@ -223,6 +393,10 @@ impl Extensions {
     fn record(&self, kind: Kind, name: &str) -> PathBuf {
         let file = format!("{}.{name}.json", kind.word());
         self.approvals().join(RECORDS).join(file)
+    }
+
+    fn copy(&self, digest: &str) -> PathBuf {
+        self.approvals().join(COPIES).join(digest)
     }
 
     /// The folders that the person made, by kind and name.
@@ -257,9 +431,9 @@ impl Extensions {
         names.filter_map(own).collect()
     }
 
-    /// What the person approved under this name. `None` if they did not, and an error if there is
-    /// a record or a copy that cannot be relied on, which is no approval either.
-    fn saved(&self, kind: Kind, name: &str) -> anyhow::Result<Option<Approved>> {
+    /// The digest that the person approved under this name. `None` if they did not, and an error if
+    /// there is a record that cannot be relied on, which is no approval either.
+    fn approved(&self, kind: Kind, name: &str) -> anyhow::Result<Option<String>> {
         let record = self.record(kind, name);
         if record
             .symlink_metadata()
@@ -268,26 +442,33 @@ impl Extensions {
             return Ok(None);
         }
         self.guarded()?;
-        let bytes = read_own(&record, MOST_RECORD).context("its record")?;
+        let bytes = read_own(&record, MOST_RECORD, RECORD).context("its record")?;
         let own: Record = serde_json::from_slice(&bytes).context("its record is damaged")?;
         ensure!(
             own.version == VERSION,
             "its record is of another version of Skel"
         );
         ensure!(
+            own.place == place()?,
+            "the yes was given on another machine or by another user"
+        );
+        ensure!(
             own.kind == kind && own.name == name,
             "its record is that of another extension"
         );
-        // It becomes the name of a file.
-        let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+        ensure!(is_digest(&own.digest), "its record is damaged");
+        Ok(Some(own.digest))
+    }
+
+    /// What the person approved under this name, or as [`Self::approved`] has it.
+    fn saved(&self, kind: Kind, name: &str) -> anyhow::Result<Option<Approved>> {
+        let Some(digest) = self.approved(kind, name)? else {
+            return Ok(None);
+        };
+        let copy = self.copy(&digest);
+        let bytes = read_own(&copy, bundle::MOST_COPY, COPY).context("the approved copy")?;
         ensure!(
-            own.digest.len() == 64 && own.digest.chars().all(hex),
-            "its record is damaged"
-        );
-        let copy = self.approvals().join(COPIES).join(&own.digest);
-        let bytes = read_own(&copy, bundle::MOST_COPY).context("the approved copy")?;
-        ensure!(
-            bundle::digest(&bytes) == own.digest,
+            bundle::digest(&bytes) == digest,
             "the approved copy was changed"
         );
         let extension = Extension::decode(&bytes).context("the approved copy cannot be read")?;
@@ -295,28 +476,29 @@ impl Extensions {
             extension.kind() == kind && extension.name() == name,
             "the approved copy is that of another extension"
         );
-        Ok(Some(Approved(extension)))
+        Ok(Some(Approved { extension, digest }))
     }
 
-    /// Fails if another user of this machine could have put an approval here.
+    /// Fails if another user of this machine could have put an approval here, or if this is a copy
+    /// of the folders and not what Skel made.
     fn guarded(&self) -> anyhow::Result<()> {
         let approvals = self.approvals();
-        for folder in [
-            &self.home,
-            &approvals,
-            &approvals.join(COPIES),
-            &approvals.join(RECORDS),
+        for (folder, mode) in [
+            (&self.home, None),
+            (&approvals, Some(FOLDER)),
+            (&approvals.join(COPIES), Some(FOLDER)),
+            (&approvals.join(RECORDS), Some(FOLDER)),
         ] {
             let shown = folder.display();
             let own = folder.symlink_metadata();
             let own = own.with_context(|| shown.to_string())?;
             ensure!(own.is_dir(), "{shown} is not a folder");
-            only_ours(&own).with_context(|| shown.to_string())?;
+            only_ours(&own, mode).with_context(|| shown.to_string())?;
         }
         Ok(())
     }
 
-    /// Lets one process write here at a time, and makes the folders if they are not there.
+    /// Lets one process write here at a time, and makes the folders as they have to be.
     fn lock(&self) -> anyhow::Result<File> {
         let approvals = self.approvals();
         for folder in [
@@ -324,14 +506,7 @@ impl Extensions {
             &approvals.join(COPIES),
             &approvals.join(RECORDS),
         ] {
-            let mut own = std::fs::DirBuilder::new();
-            #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut own, 0o700);
-            match own.create(folder) {
-                Ok(()) => sync_folder(folder)?,
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(err) => return Err(err).with_context(|| folder.display().to_string()),
-            }
+            make_folder(folder).with_context(|| folder.display().to_string())?;
         }
         self.guarded()?;
         let mut own = std::fs::OpenOptions::new();
@@ -339,7 +514,7 @@ impl Extensions {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt as _;
-            own.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+            own.mode(RECORD).custom_flags(libc::O_NOFOLLOW);
         }
         let file = own
             .open(approvals.join("lock"))
@@ -357,32 +532,42 @@ impl Extensions {
         }
     }
 
-    /// Removes the copies that no record names, and what a crash left half written. Whoever calls
-    /// it has the lock. What cannot be removed does no harm: only a record makes a copy count.
+    /// Removes the copies that no record names, their files, and what a crash left half written.
+    /// Whoever calls it has the lock. What cannot be removed does no harm: only a record makes a
+    /// copy count.
     fn sweep(&self) {
+        // All that a record of another version of Skel has to say here.
+        #[derive(Deserialize)]
+        struct Named {
+            digest: String,
+        }
         let approvals = self.approvals();
-        let (copies, records) = (approvals.join(COPIES), approvals.join(RECORDS));
-        let (Ok(copies), Ok(records)) = (std::fs::read_dir(copies), std::fs::read_dir(records))
-        else {
-            return;
+        let all = |folder: PathBuf| {
+            // Behind a link are things of someone else.
+            let own = folder.symlink_metadata().is_ok_and(|own| own.is_dir());
+            let entries = own.then(|| std::fs::read_dir(folder)).into_iter().flatten();
+            entries.flatten().flatten()
         };
         let mut named = BTreeSet::new();
-        for record in records.flatten() {
+        for record in all(approvals.join(RECORDS)) {
             if is_half_written(&record.file_name()) {
                 let _ = std::fs::remove_file(record.path());
-            } else if let Ok(bytes) = read_own(&record.path(), MOST_RECORD)
-                && let Ok(own) = serde_json::from_slice::<Record>(&bytes)
-            {
-                named.insert(own.digest);
+                continue;
             }
+            let own = std::fs::read(record.path()).ok();
+            let own = own.and_then(|own| serde_json::from_slice::<Named>(&own).ok());
+            let Some(own) = own else {
+                // Nobody can tell which copy this one still wants.
+                return;
+            };
+            named.insert(own.digest);
         }
-        for copy in copies.flatten() {
-            if !copy
-                .file_name()
-                .to_str()
-                .is_some_and(|name| named.contains(name))
-            {
-                let _ = std::fs::remove_file(copy.path());
+        let copies = all(approvals.join(COPIES));
+        for own in copies.chain(all(self.home.join(FILES))) {
+            let name = own.file_name();
+            let unnamed = |name: &str| is_digest(name) && !named.contains(name);
+            if is_half_written(&name) || name.to_str().is_some_and(unnamed) {
+                let _ = remove_all(&own.path());
             }
         }
     }
@@ -423,35 +608,135 @@ fn names(folder: &Path, problems: &mut Vec<String>) -> Vec<String> {
     names
 }
 
-/// Reads a file of at most `most` bytes that only this user can have written.
-fn read_own(path: &Path, most: u64) -> anyhow::Result<Vec<u8>> {
+/// Reads a file of at most `most` bytes that only this user can have written, with this `mode`.
+fn read_own(path: &Path, most: u64, mode: u32) -> anyhow::Result<Vec<u8>> {
     let file = bundle::open(path)?;
     let own = file.metadata()?;
     ensure!(own.is_file(), "not a file");
-    only_ours(&own)?;
+    only_ours(&own, Some(mode))?;
     let mut bytes = vec![];
     file.take(most + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= most, "too large");
     Ok(bytes)
 }
 
+/// Fails unless it is this user's and nobody else can write to it, or has exactly this `mode`.
 #[cfg(unix)]
-fn only_ours(own: &std::fs::Metadata) -> anyhow::Result<()> {
+fn only_ours(own: &std::fs::Metadata, mode: Option<u32>) -> anyhow::Result<()> {
     use std::os::unix::fs::MetadataExt as _;
-    // SAFETY: it only reads who this process runs as.
-    let me = unsafe { libc::geteuid() };
-    ensure!(own.uid() == me, "it belongs to another user");
+    ensure!(own.uid() == me(), "it belongs to another user");
+    let now = own.mode() & 0o7777;
     ensure!(
-        own.mode() & 0o022 == 0,
+        now & 0o022 == 0,
         "others on this machine can write to it. Take that away with chmod go-w"
+    );
+    ensure!(
+        mode.is_none_or(|mode| now == mode),
+        "its permission bits are not those that Skel gave it, so it was copied or changed"
     );
     Ok(())
 }
 
 /// Nobody can approve anything on such a system: see `person` in `extensions.rs`.
 #[cfg(not(unix))]
-fn only_ours(_own: &std::fs::Metadata) -> anyhow::Result<()> {
+fn only_ours(_own: &std::fs::Metadata, _mode: Option<u32>) -> anyhow::Result<()> {
     bail!("extensions are not supported on this system")
+}
+
+#[cfg(unix)]
+fn me() -> u32 {
+    // SAFETY: it only reads who this process runs as.
+    unsafe { libc::geteuid() }
+}
+
+/// Names this user of this machine. A yes counts nowhere else, so a home that was copied, cloned or
+/// handed on brings no approvals along. The machine's own ID is nobody's business, so what is kept
+/// is a digest.
+#[cfg(unix)]
+fn place() -> anyhow::Result<String> {
+    let machine = machine().context(
+        "this machine has no ID to tell it from others, which is in /etc/machine-id on Linux",
+    )?;
+    let place = format!("skel-approval\0{machine}\0{}", me());
+    Ok(bundle::digest(place.as_bytes()))
+}
+
+#[cfg(not(unix))]
+fn place() -> anyhow::Result<String> {
+    bail!("extensions are not supported on this system")
+}
+
+#[cfg(target_vendor = "apple")]
+fn machine() -> Option<String> {
+    let mut id = [0u8; 16];
+    let wait = libc::timespec {
+        tv_sec: 5,
+        tv_nsec: 0,
+    };
+    // SAFETY: it writes the 16 bytes that `id` has room for, and reads `wait`.
+    let read = unsafe { libc::gethostuuid(id.as_mut_ptr(), &wait) };
+    (read == 0 && id != [0; 16]).then(|| id.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn machine() -> Option<String> {
+    let files = ["/etc/machine-id", "/var/lib/dbus/machine-id"];
+    let ids = files
+        .iter()
+        .filter_map(|file| std::fs::read_to_string(file).ok());
+    let mut ids = ids.map(|id| id.trim().to_string());
+    // An image that was not started yet has an empty one, or a word in its place.
+    ids.find(|id| {
+        id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()) && *id != "0".repeat(32)
+    })
+}
+
+/// Whether `text` is a digest as [`bundle::digest`] writes one. It becomes the name of a file.
+fn is_digest(text: &str) -> bool {
+    let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+    text.len() == 64 && text.chars().all(hex)
+}
+
+/// Makes `folder` for this user alone. One that is there gets the same permission bits: a yes
+/// mends what a copy of the home lost.
+fn make_folder(folder: &Path) -> anyhow::Result<()> {
+    match std::fs::create_dir(folder) {
+        Ok(()) => sync_folder(folder)?,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            let own = folder.symlink_metadata()?;
+            ensure!(own.is_dir(), "not a folder");
+        }
+        Err(err) => return Err(err.into()),
+    }
+    Ok(set_mode(folder, FOLDER)?)
+}
+
+/// Removes what is at `path`, if anything. In the folders that [`Extensions::unpack`] made nobody
+/// may write, which comes off first. A link is removed and not followed.
+fn remove_all(path: &Path) -> io::Result<()> {
+    let own = match path.symlink_metadata() {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        own => own?,
+    };
+    if !own.is_dir() {
+        return std::fs::remove_file(path);
+    }
+    set_mode(path, FOLDER)?;
+    for entry in std::fs::read_dir(path)? {
+        remove_all(&entry?.path())?;
+    }
+    std::fs::remove_dir(path)
+}
+
+fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+    Ok(())
 }
 
 /// Puts a file of `bytes` at `path`, whole and on disk, or leaves what is there.
@@ -460,14 +745,7 @@ fn replace(path: &Path, bytes: &[u8], mode: u32) -> anyhow::Result<()> {
     let mut own = tempfile::Builder::new();
     let mut own = own.prefix(HALF_WRITTEN).tempfile_in(folder)?;
     own.write_all(bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::Permissions::from_mode(mode);
-        own.as_file().set_permissions(mode)?;
-    }
-    #[cfg(not(unix))]
-    let _ = mode;
+    set_mode(own.path(), mode)?;
     own.as_file().sync_all()?;
     own.persist(path)?;
     let synced = sync_folder(path);

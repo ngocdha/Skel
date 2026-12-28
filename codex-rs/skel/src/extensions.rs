@@ -3,10 +3,18 @@
 //! and only as a person approved them, byte for byte. Nothing uses one yet. Each kind comes with a
 //! consumer of its own, which gets its extensions from [`Extensions::look`].
 //!
-//! A project cannot add, name or approve one, a model has no way to say yes, and a command in the
-//! sandbox can write neither the folders nor the approvals. A command that runs outside the sandbox
-//! has the person's own rights, and nothing here holds against it.
+//! What holds a command back is the sandbox: it lets none write in the Skel home, where both the
+//! extensions and the approvals are, whatever else was granted. Everything else here is against
+//! mistakes. A program that runs outside the sandbox has the person's own rights, and nothing holds
+//! against it.
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "panels, skills and MCP servers are loaded by what comes next"
+    )
+)]
 mod approvals;
 
 use std::io::Write as _;
@@ -22,6 +30,11 @@ pub use approvals::Approved;
 pub use approvals::Extensions;
 pub use approvals::Found;
 pub use approvals::Kind;
+#[expect(
+    unused_imports,
+    reason = "whoever loads an extension sees to its rights"
+)]
+pub use approvals::Right;
 pub use approvals::Waiting;
 
 use crate::Exit;
@@ -40,27 +53,27 @@ pub enum Command {
 
 pub fn run(home: &Path, command: Option<Command>) -> anyhow::Result<()> {
     let extensions = Extensions::of(home);
+    let asks = matches!(command, Some(Command::Approve { .. }));
     match command.unwrap_or(Command::List) {
         Command::List => say(&listed(home, &extensions.look())),
-        Command::Show { name } => match one(home, extensions.look(), &name)? {
-            Ok(own) => say(&format!("{} is approved as it is.\n", id(&own))),
-            Err(own) => match &own.proposal {
-                Some(proposal) => say(&skel_tui::plainly(&proposal.ask(0))),
-                None => bail!("{}/{}: {}", own.kind.word(), own.name, own.why),
-            },
-        },
-        Command::Approve { name } => {
+        Command::Show { name } | Command::Approve { name } => {
             let own = match one(home, extensions.look(), &name)? {
-                Ok(own) => return say(&format!("{} is approved already.\n", id(&own))),
+                Ok(own) => return say(&format!("{} is approved as it is.\n", id(&own))),
                 Err(own) => own,
             };
-            let Some(proposal) = &own.proposal else {
-                bail!("{}/{}: {}", own.kind.word(), own.name, own.why);
-            };
-            if !person(&skel_tui::plainly(&proposal.ask(0)))? {
+            // The only question of this process.
+            let ask = extensions.ask(0, own.kind, &own.name);
+            let ask = ask.with_context(|| format!("{}/{}", own.kind.word(), own.name))?;
+            let shown = skel_tui::plainly(&ask);
+            if !asks {
+                return say(&shown);
+            }
+            if !person(&shown)? {
+                extensions.forget(ask.id);
                 return Err(unanswered("nothing was approved"));
             }
-            let own = extensions.approve(proposal)?;
+            let digest = approvals::shown_digest(&ask).unwrap_or_default();
+            let own = extensions.answer(ask.id, digest)?;
             say(&format!(
                 "Approved {}. Any change to it asks again.\n",
                 id(&own)
@@ -69,7 +82,7 @@ pub fn run(home: &Path, command: Option<Command>) -> anyhow::Result<()> {
         Command::Revoke { name } => {
             // One whose folder is gone has only its record, and that is listed too.
             let (kind, name) = match one(home, extensions.look(), &name)? {
-                Ok(own) => (own.extension().kind(), own.extension().name().to_string()),
+                Ok(own) => (own.kind(), own.name().to_string()),
                 Err(own) => (own.kind, own.name),
             };
             let shown = format!("{}/{name}", kind.word());
@@ -82,7 +95,6 @@ pub fn run(home: &Path, command: Option<Command>) -> anyhow::Result<()> {
 }
 
 fn id(own: &Approved) -> String {
-    let own = own.extension();
     format!("{}/{}", own.kind().word(), own.name())
 }
 
@@ -99,9 +111,9 @@ fn listed(home: &Path, found: &Found) -> String {
         rows.push((id(own), "approved".to_string()));
     }
     for own in &found.waiting {
-        let state = match own.proposal {
-            Some(_) => format!("waits for you: {}", own.why),
-            None => own.why.clone(),
+        let state = match own.asks {
+            true => format!("waits for you: {}", own.why),
+            false => own.why.clone(),
         };
         rows.push((format!("{}/{}", own.kind.word(), own.name), state));
     }
@@ -111,20 +123,15 @@ fn listed(home: &Path, found: &Found) -> String {
         out = one_row(&format!("There are no extensions in {}", folder.display())) + "\n";
     }
     rows.sort();
-    // Measured as it is printed.
-    let rows = rows.into_iter();
-    let rows: Vec<_> = rows.map(|(name, state)| (one_row(&name), state)).collect();
     let widest = rows.iter().map(|(name, _)| name.chars().count()).max();
     let widest = widest.unwrap_or(0) + 2;
     for (name, state) in rows {
-        out += &one_row(&format!("{name:<widest$}{state}"));
-        out.push('\n');
+        out += &format!("{name:<widest$}{state}\n");
     }
     for problem in &found.problems {
-        out += &one_row(&format!("warning: {problem}"));
-        out.push('\n');
+        out += &format!("warning: {problem}\n");
     }
-    if found.waiting.iter().any(|own| own.proposal.is_some()) {
+    if found.waiting.iter().any(|own| own.asks) {
         out += "\nLook at one and answer with: skel extensions approve NAME\n";
     }
     out
@@ -136,7 +143,7 @@ fn one(home: &Path, found: Found, wanted: &str) -> anyhow::Result<Result<Approve
         name == wanted || wanted.split_once('/') == Some((kind.word(), name))
     };
     let approved = found.approved.into_iter();
-    let approved = approved.filter(|own| is(own.extension().kind(), own.extension().name()));
+    let approved = approved.filter(|own| is(own.kind(), own.name()));
     let waiting = found.waiting.into_iter();
     let waiting = waiting.filter(|own| is(own.kind, &own.name));
     let mut all: Vec<_> = approved.map(Ok).chain(waiting.map(Err)).collect();
@@ -156,15 +163,18 @@ fn unanswered(why: &str) -> anyhow::Error {
     Exit { code, error }.into()
 }
 
-/// Shows `question` on the terminal this process belongs to and says whether a person typed yes.
+/// Shows `question` on the terminal this process belongs to and says whether yes was typed there.
 /// Standard input and output do not count: either can be a file, a pipe or a model.
+///
+/// This keeps a script and a model from saying yes by mistake. It proves neither that a person
+/// typed nor that no session runs this: a program can make a terminal of its own, type in it and
+/// drop the variable below. Nothing may rely on it. What a command of a session cannot do is write
+/// the approval.
 #[cfg(unix)]
 fn person(question: &str) -> anyhow::Result<bool> {
     use std::io::BufRead as _;
     use std::os::fd::AsRawFd as _;
 
-    // A command of a session can have a terminal that the model types in. This stops one that does
-    // not try to hide it, and the sandbox stops the others: they cannot write the approval.
     if std::env::var_os(codex_protocol::shell_environment::CODEX_THREAD_ID_ENV_VAR).is_some() {
         return Err(unanswered(
             "a command of a session cannot approve an extension. Run this in a terminal of your own",
