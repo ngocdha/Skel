@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **The settings of another machine no longer start MCP servers.** With
+  [commands on another machine](docs/skel/routes.md#run-commands-on-another-machine), Skel left out
+  the MCP servers in your own files but not those over HTTP in the files there. At each start it
+  connected to every one that the home there named, and to every one in `.codex/config.toml` of a
+  project trusted there, without asking. **Such a project could name any address and any variable of
+  that machine, which was then sent there as a bearer token.** The model was never offered a tool of
+  such a server. Update the Skel that you start; the one on the other machine can stay. Core edits:
+  `config/mod.rs` and `session/mcp_runtime.rs`.
 - **A crate under a license that Skel does not allow now fails CI**, in Skel and in the desktop
   window. The [list](codex-rs/deny.toml) came from stock Codex and nothing checked it.
   [check_licenses.py](scripts/check_licenses.py) does, for every platform and feature and for
