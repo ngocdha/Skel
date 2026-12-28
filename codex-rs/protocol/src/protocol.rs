@@ -4110,6 +4110,11 @@ pub struct McpStartupUpdateEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub protocol_version: Option<String>,
+    /// The tools that such a server says it has, by its own names. Only for a host that offers those
+    /// alone that the person named.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub tools: Vec<String>,
     /// Time spent initializing this server, when reporting a measured startup outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(type = "number | null", optional)]
@@ -6745,6 +6750,7 @@ mod tests {
                     reason: Some(McpStartupFailureReason::ReauthenticationRequired),
                 },
                 protocol_version: None,
+                tools: vec![],
                 duration_ms: Some(1_250),
             }),
         };

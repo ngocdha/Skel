@@ -550,6 +550,16 @@ impl RmcpClient {
         self.tools_only
     }
 
+    /// The end of what a local server wrote to its standard error, as it wrote it. `None` if that
+    /// is nothing.
+    pub async fn printed(&self) -> Option<String> {
+        let TransportRecipe::Stdio { command, .. } = &self.transport_recipe else {
+            return None;
+        };
+        let printed = command.printed().end().await;
+        (!printed.is_empty()).then_some(printed)
+    }
+
     /// The newest protocol that still begins with `initialize`, for a server without a newer one.
     fn legacy_version(&self) -> ProtocolVersion {
         if self.tools_only {

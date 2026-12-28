@@ -34,6 +34,7 @@ mod tests {
             environment_id: None,
             status,
             protocol_version: version.map(Into::into),
+            tools: vec![],
             duration_ms: None,
         };
         let ready = || McpStartupStatus::Ready;

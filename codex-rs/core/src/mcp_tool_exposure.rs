@@ -25,6 +25,7 @@ use tracing::warn;
 const MAX_AGENT_PLUGIN_MCP_SPEC_BYTES: usize = 8_000;
 const MAX_AGENT_PLUGIN_MCP_TOTAL_BYTES: usize = 64_000;
 
+use crate::client::takes_function;
 use crate::config::Config;
 use crate::search_mcp::check_web_run_policy;
 use crate::search_mcp::is_registered_web_run;
@@ -48,6 +49,8 @@ pub(crate) fn mcp_tool_budget(config: &Config, window: Option<i64>) -> usize {
 #[derive(Default)]
 pub(crate) struct McpHandlerCache {
     handlers: Mutex<HashMap<ToolName, Arc<McpHandler>>>,
+    /// Why each plain tool is not offered that the person named, once they were told.
+    left_out: Mutex<HashMap<ToolName, String>>,
 }
 
 /// Shares definitions for already-shared catalogs without keeping completed sessions alive.
@@ -131,12 +134,12 @@ impl McpHandlerCache {
         total_bytes: usize,
         shared_definitions: &SharedMcpDefinitions,
         registry: &mut ToolRegistry,
-    ) -> HashSet<ToolName> {
+    ) -> (HashSet<ToolName>, Vec<String>) {
         let mut handlers = self
             .handlers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        append_mcp_tools(
+        let registered = append_mcp_tools(
             binding.tools(),
             config,
             apps_enabled,
@@ -146,7 +149,55 @@ impl McpHandlerCache {
             &mut handlers,
             shared_definitions,
             registry,
-        )
+        );
+        let left_out: Vec<_> = binding
+            .tools()
+            .iter()
+            .filter(|tool| tool.is_plain() && !registered.contains(&tool.canonical_tool_name()))
+            .collect();
+        let mut told = self
+            .left_out
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        told.retain(|name, _| !registered.contains(name));
+        let news = left_out.into_iter().filter_map(|tool| {
+            let name = tool.canonical_tool_name();
+            let why = why_left_out(handlers.get(&name).map(Arc::as_ref), config, total_bytes);
+            let is_news = told.insert(name, why.clone()).as_ref() != Some(&why);
+            is_news.then(|| {
+                format!(
+                    "the tool {} of the MCP server {} is left out: {why}",
+                    tool.tool.name,
+                    tool.server_name()
+                )
+            })
+        });
+        let news = news.collect();
+        (registered, news)
+    }
+}
+
+/// Whether a request fails as a whole if it offers `handler` to the provider of `config`.
+fn fails_request(handler: &McpHandler, config: &Config) -> bool {
+    config.model_provider.is_stateless()
+        && handler
+            .immutable_spec()
+            .is_some_and(|spec| !takes_function(spec))
+}
+
+fn why_left_out(handler: Option<&McpHandler>, config: &Config, total_bytes: usize) -> String {
+    match handler {
+        None => "what it says of its arguments cannot be read".to_string(),
+        Some(own) if fails_request(own, config) => {
+            "its arguments cannot be put in the way that this provider takes".to_string()
+        }
+        Some(own) if own.agent_plugin_spec_bytes() > Some(MAX_AGENT_PLUGIN_MCP_SPEC_BYTES) => {
+            format!("what it says of itself is longer than {MAX_AGENT_PLUGIN_MCP_SPEC_BYTES} bytes")
+        }
+        Some(_) => format!(
+            "there is no room for it. What the tools of all servers say of themselves goes into \
+             each request, and may take {total_bytes} bytes with this model"
+        ),
     }
 }
 
@@ -239,6 +290,7 @@ fn append_mcp_tools(
         // Keep the original admission order for the eager Code Mode catalog.
         // Overflow can still participate in native search, subject to policy.
         let tool_exposure = match handler.agent_plugin_spec_bytes() {
+            _ if tool.is_plain() && fails_request(&handler, config) => ToolExposure::Hidden,
             None => exposure,
             Some(bytes) if bytes > MAX_AGENT_PLUGIN_MCP_SPEC_BYTES => ToolExposure::Hidden,
             Some(bytes) if bytes <= total_bytes - agent_plugin_bytes => {

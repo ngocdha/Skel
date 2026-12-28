@@ -492,6 +492,7 @@ impl Session {
         required_servers: &[String],
         required_plugins: &HashSet<String>,
     ) -> CodexResult<Arc<codex_mcp::McpBinding>> {
+        self.restart_ended_mcp_servers(turn_context).await;
         let ready_selected_capability_roots =
             Self::ready_selected_capability_roots(selected_capability_roots);
         if self

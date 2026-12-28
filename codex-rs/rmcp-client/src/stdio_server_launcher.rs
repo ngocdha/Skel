@@ -66,7 +66,6 @@ use rmcp::service::RoleClient;
 use rmcp::service::RxJsonRpcMessage;
 use rmcp::service::TxJsonRpcMessage;
 use rmcp::transport::Transport;
-use tokio::io::AsyncBufReadExt;
 use tokio::io::BufReader;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
@@ -79,6 +78,8 @@ use tracing::warn;
 
 use crate::executor_process_transport::ExecutorProcessTransport;
 use crate::local_stdio_transport::LocalStdioTransport;
+use crate::printed::Printed;
+use crate::printed::next_line;
 use crate::program_resolver;
 use crate::protocol_mode::McpProtocolMode;
 use crate::utils::create_env_for_mcp_server;
@@ -111,6 +112,8 @@ pub struct StdioServerCommand {
     cwd: Option<String>,
     protocol_mode: McpProtocolMode,
     replacement_slot: Option<StdioProcessSlot>,
+    /// Of each process that is started with this.
+    printed: Arc<Printed>,
 }
 
 /// A replacement holds the slot from OS spawn through registration. Closing it seals that handoff.
@@ -313,7 +316,12 @@ impl StdioServerCommand {
             cwd,
             protocol_mode,
             replacement_slot: None,
+            printed: Arc::default(),
         }
+    }
+
+    pub(super) fn printed(&self) -> &Printed {
+        &self.printed
     }
 
     /// Registers the replacement with its original client before the native spawn can finish.
@@ -480,6 +488,7 @@ impl LocalStdioServerLauncher {
             cwd,
             protocol_mode,
             replacement_slot,
+            printed,
         } = command;
         let program_name = program.to_string_lossy().into_owned();
         let envs = create_env_for_mcp_server(env, &env_vars).map_err(io::Error::other)?;
@@ -592,8 +601,10 @@ impl LocalStdioServerLauncher {
             let program_name = program_name.clone();
             let (stop_tx, mut stop_rx) = watch::channel(());
             std::mem::drop(tokio::spawn(async move {
+                let _reads = printed.reader();
                 // A non-UTF-8 diagnostic must not close the server's stderr pipe.
-                let mut reader = BufReader::new(stderr).split(b'\n');
+                let mut reader = BufReader::new(stderr);
+                let mut line = Vec::new();
                 // Give queued diagnostics time to reach the logs without waiting
                 // indefinitely for a descendant that still has stderr open.
                 let drain_deadline = tokio::time::sleep(STDERR_READER_DRAIN_GRACE_PERIOD);
@@ -609,16 +620,16 @@ impl LocalStdioServerLauncher {
                                 Instant::now() + STDERR_READER_DRAIN_GRACE_PERIOD
                             );
                         }
-                        line = reader.next_segment() => {
-                            match line {
-                                Ok(Some(line)) => {
-                                    let line = line.strip_suffix(b"\r").unwrap_or(&line);
-                                    info!(
-                                        "MCP server stderr ({program_name}): {}",
-                                        String::from_utf8_lossy(line)
-                                    );
+                        read = next_line(&mut reader, &mut line) => {
+                            match read {
+                                Ok(true) => {
+                                    let text = line.strip_suffix(b"\r").unwrap_or(&line);
+                                    let text = String::from_utf8_lossy(text);
+                                    info!("MCP server stderr ({program_name}): {text}");
+                                    printed.line(&text);
+                                    line.clear();
                                 }
-                                Ok(None) => break,
+                                Ok(false) => break,
                                 Err(error) => {
                                     warn!("Failed to read MCP server stderr ({program_name}): {error}");
                                     break;
@@ -946,6 +957,8 @@ impl ExecutorStdioServerLauncher {
             cwd,
             protocol_mode,
             replacement_slot: _,
+            // The other machine keeps it.
+            printed: _,
         } = command;
         let Some(cwd) = cwd else {
             return Err(io::Error::other(

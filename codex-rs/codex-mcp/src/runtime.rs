@@ -1078,6 +1078,11 @@ impl McpRuntime {
         statuses
     }
 
+    /// The servers that were ready and have ended since, each with the last that it printed.
+    pub async fn ended_servers(&self) -> Vec<(McpServerKey, Option<String>)> {
+        self.current.load_full().connections.ended().await
+    }
+
     pub(crate) fn latest_connections(&self) -> Arc<McpConnectionSet> {
         Arc::clone(&self.current.load().connections)
     }

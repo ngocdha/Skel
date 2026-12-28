@@ -23,6 +23,7 @@ use crate::tools::context::ToolCallOrigin;
 use crate::tools::hook_names::HookToolName;
 use crate::tools::lifecycle::process_mcp_tool_result;
 use crate::tools::sandboxing::ApprovalAction;
+use crate::tools::sandboxing::ExecApprovalRequirement;
 use crate::tools::sandboxing::ToolError;
 use crate::turn_metadata::ExecutionMetadata;
 use crate::turn_milestones::DirectToolStartCandidate;
@@ -1427,6 +1428,8 @@ pub(crate) struct McpToolApprovalMetadata {
     mcp_app_ui: Option<McpAppUi>,
     codex_apps_meta: Option<serde_json::Map<String, serde_json::Value>>,
     openai_file_input_optional_fields: Option<HashMap<String, Vec<String>>>,
+    /// All that the tool says of itself, for a host to which a yes is one for that alone.
+    declaration: Option<String>,
 }
 
 impl McpToolApprovalMetadata {
@@ -1769,6 +1772,9 @@ pub struct McpToolApprovalKey {
     connector_id: Option<String>,
     link_id: Option<String>,
     tool_name: String,
+    /// See [`McpToolApprovalMetadata::declaration`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    declaration: Option<String>,
 }
 
 /// A host opts in by attaching an `Arc<dyn McpToolApprovalStore>` to a persistent thread.
@@ -1847,7 +1853,11 @@ async fn prepare_mcp_tool_approval(
                         .can_set(&ApprovalsReviewer::User)
                         .is_err()
             }));
+    // For such a host a person answers, or a setting that names the tool. No policy does, no hint
+    // of the server's and no reviewer.
+    let tools_only = config.client.tools_only;
     if !strict_auto_review
+        && (!tools_only || policy.mode == AppToolApproval::Approve)
         && mcp_permission_prompt_is_auto_approved(
             config.approval_policy.value(),
             permission_source.profile(),
@@ -1859,7 +1869,7 @@ async fn prepare_mcp_tool_approval(
         return McpToolApprovalRequirement::NotRequired;
     }
 
-    let annotations = metadata.annotations.as_ref();
+    let annotations = metadata.annotations.as_ref().filter(|_| !tools_only);
     if !strict_auto_review && !requires_mcp_tool_approval_for_mode(annotations, policy.mode) {
         return McpToolApprovalRequirement::NotRequired;
     }
@@ -1991,7 +2001,10 @@ async fn maybe_request_mcp_tool_approval(
         } => (*action, strict_auto_review, grant),
     };
     let approval_context = ApprovalContext {
-        exec_requirement: None,
+        exec_requirement: config
+            .client
+            .tools_only
+            .then_some(ExecApprovalRequirement::NeedsHumanApproval { reason: None }),
         review_context: policy.review_context(step_context),
         cancellation_token: Some(cancellation_token.clone()),
         call_id: call_id.to_string(),
@@ -2242,6 +2255,7 @@ fn session_mcp_tool_approval_key(
         connector_id,
         link_id: metadata.and_then(|metadata| metadata.link_id.clone()),
         tool_name: invocation.tool.clone(),
+        declaration: metadata.and_then(|metadata| metadata.declaration.clone()),
     })
 }
 
@@ -2367,7 +2381,8 @@ fn mcp_tool_approval_policy(
         conversation_store,
         encrypted_call,
         // A saved app approval would resolve back to Auto under this host constraint.
-        allow_persistent: !(is_app && call.config().config_layer_stack.app_tool_preapproval_disabled())
+        allow_persistent: !call.config().client.tools_only
+            && !(is_app && call.config().config_layer_stack.app_tool_preapproval_disabled())
             // A bare server name cannot express the exact owner of a scoped tool.
             && !call.is_selected_plugin_server()
             && call
@@ -2401,6 +2416,9 @@ fn mcp_tool_metadata(
     arguments: Option<&JsonValue>,
 ) -> Result<McpToolApprovalMetadata, McpToolAccountError> {
     let server = tool_info.server_name();
+    let declaration = tool_info
+        .is_plain()
+        .then(|| serde_json::json!(tool_info.tool).to_string());
     let tool_info = tool_info.clone();
     let connector_description = (server == CODEX_APPS_MCP_SERVER_NAME)
         .then(|| tool_info.namespace_description.clone())
@@ -2468,6 +2486,7 @@ fn mcp_tool_metadata(
             server,
             &tool_info.openai_file_input_optional_fields,
         ),
+        declaration,
     })
 }
 
@@ -2767,7 +2786,12 @@ fn parse_mcp_tool_approval_elicitation_response(
             response.content.as_ref(),
             response.meta.as_ref(),
         ),
-        ElicitationAction::Decline => ReviewDecision::denied("user rejected MCP tool call"),
+        ElicitationAction::Decline => {
+            // The host can have words for the model beside the no.
+            let said = response.meta.as_ref().and_then(|meta| meta.get("reason"));
+            let said = said.and_then(serde_json::Value::as_str);
+            ReviewDecision::denied(said.unwrap_or("user rejected MCP tool call"))
+        }
         ElicitationAction::Cancel => ReviewDecision::Abort,
         _ => ReviewDecision::Abort,
     }

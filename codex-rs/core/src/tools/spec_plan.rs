@@ -69,6 +69,9 @@ use codex_protocol::openai_models::ConfigShellToolType;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ToolMode;
+use codex_protocol::protocol::Event;
+use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::WarningEvent;
 use codex_tools::IndirectNamespacePrefixes;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::TOOL_SEARCH_TOOL_NAME;
@@ -204,7 +207,7 @@ pub(crate) fn build_tool_router(
     };
     add_core_tool_sources(&context, &mut registry);
 
-    let registered_mcp_tools = session.services.mcp_handler_cache.append_mcp_tools(
+    let (registered_mcp_tools, left_out) = session.services.mcp_handler_cache.append_mcp_tools(
         mcp,
         &turn_context.config,
         apps_enabled,
@@ -217,6 +220,12 @@ pub(crate) fn build_tool_router(
         session.services.mcp_manager.shared_definitions(),
         &mut registry,
     );
+    for message in left_out {
+        let msg = EventMsg::Warning(WarningEvent { message });
+        let id = turn_context.sub_id.clone();
+        // Nobody listens any more if this fails.
+        let _ = session.get_tx_event().try_send(Event { id, msg });
+    }
     apply_mcp_tool_exposure_policy(
         turn_context,
         model_info,

@@ -53,6 +53,10 @@ use futures::future::BoxFuture;
 use serde_json::Map;
 use serde_json::Value;
 
+#[path = "mcp_schema.rs"]
+mod mcp_schema;
+use mcp_schema::simplify;
+
 const LEGACY_MCP_TOOL_NAME_PREFIX: &str = "mcp__";
 const MCP_TOOL_NAME_DELIMITER: &str = "__";
 const MAX_AGENT_PLUGIN_MCP_NAMESPACE_DESCRIPTION_BYTES: usize = 1_000;
@@ -716,6 +720,12 @@ fn create_tool_spec(
     schema_max_bytes: Option<usize>,
 ) -> Result<ToolSpec, serde_json::Error> {
     let tool_name = tool_info.canonical_tool_name();
+    if tool_info.is_plain() {
+        // All of it or nothing: what is too long is left out, and the person is told.
+        let mut tool = mcp_tool_to_responses_api_tool(&tool_name, &tool_info.tool, None)?;
+        simplify(&mut tool.parameters);
+        return Ok(ToolSpec::Function(tool));
+    }
     let tool = if agent_plugin {
         agent_plugin_mcp_tool_to_responses_api_tool(&tool_name, &tool_info.tool)?
     } else {

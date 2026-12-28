@@ -280,6 +280,7 @@ mod input_queue;
 mod mcp;
 mod mcp_prewarm;
 mod mcp_refresh;
+mod mcp_restart;
 mod mcp_runtime;
 mod model_catalog_settings;
 mod model_id_mapping;

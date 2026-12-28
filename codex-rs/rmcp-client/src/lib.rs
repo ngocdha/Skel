@@ -29,6 +29,7 @@ mod oauth_refresh_mode;
 mod ordered_byte_transport;
 mod parent_socket;
 mod perform_oauth_login;
+mod printed;
 mod program_resolver;
 mod protocol_mode;
 mod request_cancellation;

@@ -54,6 +54,7 @@ use crate::mcp::CODEX_APPS_MCP_SERVER_NAME;
 use crate::mcp::ToolPluginContext;
 use crate::openai_docs_source_attribution::maybe_with_openai_docs_source_attribution;
 use crate::pagination::collect_paginated_with_limit;
+use crate::plain_tool::plain_tool;
 use crate::runtime::McpRuntimeContext;
 use crate::runtime::emit_duration;
 use crate::server::EffectiveMcpServer;
@@ -259,6 +260,7 @@ impl CodexAppsStartupReconnect {
                                 .map(str::to_owned),
                             status: McpStartupStatus::Ready,
                             protocol_version: None,
+                            tools: Vec::new(),
                             duration_ms: Some(duration_ms),
                         }),
                     })
@@ -426,9 +428,9 @@ impl ManagedClientStartup {
                 if needs_cleanup {
                     stdio_client = Some(Arc::clone(&client));
                 }
-                start_server_task(
+                let started = start_server_task(
                     server_name.clone(),
-                    client,
+                    Arc::clone(&client),
                     StartServerTaskParams {
                         server_key: server_key.clone(),
                         sharing_declined,
@@ -447,7 +449,13 @@ impl ManagedClientStartup {
                         server_capabilities,
                     },
                 )
-                .await
+                .await;
+                match started {
+                    Err(error) if client.tools_only() => {
+                        Err(error.with_last_words(client.printed().await))
+                    }
+                    started => started,
+                }
             }
             .or_cancel(&cancel_token_for_fut)
             .await
@@ -914,6 +922,15 @@ impl StartupOutcomeError {
         }
     }
 
+    /// Adds what the server printed, which mostly says best what is wrong.
+    fn with_last_words(mut self, printed: Option<String>) -> Self {
+        if let (Self::Failed { error, .. }, Some(printed)) = (&mut self, printed) {
+            error.push_str(". It printed: ");
+            error.push_str(&printed);
+        }
+        self
+    }
+
     pub(crate) fn is_authentication_required(&self) -> bool {
         match self {
             Self::Cancelled => false,
@@ -990,12 +1007,13 @@ pub(crate) async fn list_tools_for_client_uncached(
                 let tools = response
                     .tools
                     .into_iter()
-                    .map(|tool| {
-                        regular_mcp_tool_info_from_listed_tool(
+                    .map(|tool| match client.tools_only() {
+                        true => plain_tool(server_name, tool),
+                        false => regular_mcp_tool_info_from_listed_tool(
                             server_name,
                             server_instructions,
                             tool,
-                        )
+                        ),
                     })
                     .collect();
                 (

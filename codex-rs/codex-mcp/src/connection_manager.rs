@@ -25,6 +25,7 @@ use startup::emit_update;
 use startup::mcp_init_error_display;
 use startup::mcp_startup_failure_reason;
 use startup::should_share_codex_apps_tools_cache;
+use status::listed_names;
 pub(crate) use tool_catalog::BindingCatalogRevision;
 pub use tool_catalog::tool_is_model_visible;
 
@@ -1029,6 +1030,7 @@ impl McpConnectionSet {
                                                 .map(str::to_owned),
                                             status,
                                             protocol_version: None,
+                                            tools: Vec::new(),
                                             duration_ms: None,
                                         },
                                     )
@@ -1162,6 +1164,7 @@ impl McpConnectionSet {
             );
             let tx_event = tx_event.clone().filter(|_| report_startup);
             let submit_id = startup_submit_id.clone();
+            let tools_only = config.client.tools_only;
 
             // Automatic retries report outcomes only. Starting resets the TUI's warning deduplication.
             if !defer_startup && report_startup && !retry_only {
@@ -1185,6 +1188,7 @@ impl McpConnectionSet {
                             environment_id: server_key.scoped_environment_id().map(str::to_owned),
                             status: McpStartupStatus::Starting,
                             protocol_version: None,
+                            tools: Vec::new(),
                             duration_ms: None,
                         },
                     )
@@ -1260,6 +1264,10 @@ impl McpConnectionSet {
                         .and_then(|measurement| measurement.duration_ms_for(&status));
                     let ready = outcome.as_ref().ok();
                     let protocol_version = ready.map(|client| client.protocol_version.to_string());
+                    let tools = match ready.filter(|_| tools_only) {
+                        Some(client) => client.tool_catalog.read(listed_names).await,
+                        None => Vec::new(),
+                    };
                     let _ = emit_update(
                         submit_id.as_str(),
                         tx_event,
@@ -1268,6 +1276,7 @@ impl McpConnectionSet {
                             environment_id: server_key.scoped_environment_id().map(str::to_owned),
                             status,
                             protocol_version,
+                            tools,
                             duration_ms,
                         },
                     )
@@ -1322,6 +1331,7 @@ impl McpConnectionSet {
                             environment_id: server.scoped_environment_id().map(str::to_owned),
                             status: McpStartupStatus::Starting,
                             protocol_version: None,
+                            tools: Vec::new(),
                             duration_ms: None,
                         },
                     )
@@ -1356,6 +1366,7 @@ impl McpConnectionSet {
                             environment_id: key.scoped_environment_id().map(str::to_owned),
                             status: McpStartupStatus::Ready,
                             protocol_version: None,
+                            tools: Vec::new(),
                             duration_ms: None,
                         },
                     )
