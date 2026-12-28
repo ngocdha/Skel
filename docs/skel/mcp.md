@@ -24,7 +24,8 @@ may = [
 
 `./server` lies in the same folder. A program that is installed elsewhere is named by its whole path,
 as in `run /usr/bin/node /opt/tracker/index.js --stdio`. Put a small script into the folder instead of
-`sh -c`, `python -c` or `node -e`, which Skel refuses. Then approve it:
+`sh -c`, `python -c` or `node -e`, which Skel refuses. It knows the usual shells and interpreters only.
+Then approve it:
 
 ```sh
 skel extensions approve mcp/tracker
@@ -75,9 +76,10 @@ With [`--read-only`](exec.md#read-only) and after Shift+Tab the model has no suc
 - **The files that it names elsewhere.** The question shows each file outside the folder that the
   `run` line names, and the interpreter in the first line of a script, also one that `env` finds. If
   one changed since your yes, is new or is gone, the server does not start until you approve it again.
-  Files that only root can change are left out, such as `/usr/bin/node`. A file that the server writes
-  to, such as a database, would ask you each time: name its folder, or hand the path over in a
-  `variable`.
+  Files that only root can change are left out, such as `/usr/bin/node`, and of a link of yours to one,
+  as in a virtual environment, only where it leads counts. A file of yours with a hard link is refused.
+  One that the server writes to, such as a database, would ask you each time: name its folder, or hand
+  the path over in a `variable`.
 - **No program that a command could have changed.** Skel refuses a server if a whole path in these
   lines, whatever stands before it, as in `--config=PATH` or `[PATH,PATH]`, leads to where commands of
   the session can write, such as the project or `/tmp`. It follows links and, on Linux, a second mount
@@ -88,6 +90,7 @@ With [`--read-only`](exec.md#read-only) and after Shift+Tab the model has no suc
   still has the project and the temporary folders alone. If no sandbox can be made, it does not start.
   On Linux the Skel that runs makes it, whatever program is at its path by then.
 - **A temporary folder of its own** as `TMPDIR`, where no command can write. It goes with the server.
+  The session's commands and other servers can read what is in it.
 - **Its end.** It ends with the session. Skel closes its input, and stops it if that is not enough,
   also when Skel itself was killed. Only what an `unsandboxed` server puts out of reach on purpose,
   in a session of its own, can stay.
