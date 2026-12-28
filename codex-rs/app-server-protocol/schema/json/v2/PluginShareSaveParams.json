@@ -34,8 +34,8 @@
         }
       },
       "required": [
-        "principalId",
         "principalType",
+        "principalId",
         "role"
       ],
       "type": "object"

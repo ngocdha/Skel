@@ -222,8 +222,8 @@
       },
       "required": [
         "capabilities",
-        "screenshotUrls",
-        "screenshots"
+        "screenshots",
+        "screenshotUrls"
       ],
       "type": "object"
     },
@@ -353,10 +353,10 @@
         }
       },
       "required": [
-        "name",
-        "principalId",
         "principalType",
-        "role"
+        "principalId",
+        "role",
+        "name"
       ],
       "type": "object"
     },
@@ -392,8 +392,8 @@
             }
           },
           "required": [
-            "path",
-            "type"
+            "type",
+            "path"
           ],
           "title": "LocalPluginSource",
           "type": "object"
@@ -464,8 +464,8 @@
             }
           },
           "required": [
-            "package",
-            "type"
+            "type",
+            "package"
           ],
           "title": "NpmPluginSource",
           "type": "object"
@@ -623,13 +623,13 @@
         }
       },
       "required": [
-        "authPolicy",
-        "enabled",
         "id",
-        "installPolicy",
-        "installed",
         "name",
-        "source"
+        "source",
+        "installed",
+        "enabled",
+        "installPolicy",
+        "authPolicy"
       ],
       "type": "object"
     }

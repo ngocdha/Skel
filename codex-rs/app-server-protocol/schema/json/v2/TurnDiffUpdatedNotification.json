@@ -13,9 +13,9 @@
     }
   },
   "required": [
-    "diff",
     "threadId",
-    "turnId"
+    "turnId",
+    "diff"
   ],
   "title": "TurnDiffUpdatedNotification",
   "type": "object"

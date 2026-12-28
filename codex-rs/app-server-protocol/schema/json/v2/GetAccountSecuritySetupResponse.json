@@ -36,10 +36,10 @@
       },
       "required": [
         "accountId",
-        "action",
-        "description",
+        "userId",
         "title",
-        "userId"
+        "description",
+        "action"
       ],
       "type": "object"
     }

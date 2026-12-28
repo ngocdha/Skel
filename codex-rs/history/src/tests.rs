@@ -1163,7 +1163,11 @@ fn rollout_item_variants_preserve_existing_payload_shapes() -> Result<()> {
 #[test]
 /// Keeps the generated schema aligned with each variant's actual persisted shape.
 fn rollout_item_schema_matches_tagged_payload_and_sibling_metadata() -> Result<()> {
-    let schema = serde_json::to_value(schemars::schema_for!(RolloutItem))?;
+    let schema = serde_json::to_value(
+        codex_protocol::json_schema::draft07()
+            .into_generator()
+            .into_root_schema_for::<RolloutItem>(),
+    )?;
     let variants = schema["oneOf"].as_array().expect("rollout variants");
     assert_eq!(variants.len(), 13);
 

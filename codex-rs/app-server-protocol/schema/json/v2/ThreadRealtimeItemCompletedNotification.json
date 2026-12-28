@@ -40,7 +40,7 @@
           "properties": {
             "index": {
               "format": "uint32",
-              "minimum": 0.0,
+              "minimum": 0,
               "type": "integer"
             },
             "type": {
@@ -52,8 +52,8 @@
             }
           },
           "required": [
-            "index",
-            "type"
+            "type",
+            "index"
           ],
           "title": "InlineVisualizationThreadRealtimeBemItemPresentation",
           "type": "object"
@@ -112,8 +112,8 @@
             }
           },
           "required": [
-            "channels",
-            "type"
+            "type",
+            "channels"
           ],
           "title": "FrameThreadRealtimeItem",
           "type": "object"
@@ -135,22 +135,22 @@
             }
           },
           "required": [
+            "type",
             "role",
-            "text",
-            "type"
+            "text"
           ],
           "title": "TranscriptSegmentThreadRealtimeItem",
           "type": "object"
         },
         {
           "properties": {
-            "item_id": {
+            "itemId": {
               "type": "string"
             },
             "presentation": {
               "$ref": "#/definitions/ThreadRealtimeBemItemPresentation"
             },
-            "turn_id": {
+            "turnId": {
               "type": "string"
             },
             "type": {
@@ -162,10 +162,10 @@
             }
           },
           "required": [
-            "item_id",
-            "presentation",
-            "turn_id",
-            "type"
+            "type",
+            "turnId",
+            "itemId",
+            "presentation"
           ],
           "title": "BemItemPromotedThreadRealtimeItem",
           "type": "object"
@@ -184,33 +184,33 @@
             }
           },
           "required": [
-            "outcome",
-            "type"
+            "type",
+            "outcome"
           ],
           "title": "RealtimeSessionClosedThreadRealtimeItem",
           "type": "object"
         },
         {
           "properties": {
-            "handoff_id": {
+            "handoffId": {
               "type": "string"
             },
             "input": {
               "type": "string"
             },
-            "input_item_id": {
+            "inputItemId": {
               "type": "string"
             },
             "mode": {
               "$ref": "#/definitions/ThreadRealtimeHandoffMode"
             },
-            "source_event_ids": {
+            "sourceEventIds": {
               "items": {
                 "type": "string"
               },
               "type": "array"
             },
-            "turn_id": {
+            "turnId": {
               "type": "string"
             },
             "type": {
@@ -222,13 +222,13 @@
             }
           },
           "required": [
-            "handoff_id",
-            "input",
-            "input_item_id",
+            "type",
+            "handoffId",
+            "turnId",
             "mode",
-            "source_event_ids",
-            "turn_id",
-            "type"
+            "sourceEventIds",
+            "inputItemId",
+            "input"
           ],
           "title": "TurnInputAcceptedThreadRealtimeItem",
           "type": "object"
@@ -238,13 +238,13 @@
             "input": {
               "type": "string"
             },
-            "input_item_id": {
+            "inputItemId": {
               "type": "string"
             },
             "reason": {
               "$ref": "#/definitions/ThreadRealtimeSessionInputReason"
             },
-            "source_event_ids": {
+            "sourceEventIds": {
               "items": {
                 "type": "string"
               },
@@ -259,11 +259,11 @@
             }
           },
           "required": [
-            "input",
-            "input_item_id",
+            "type",
             "reason",
-            "source_event_ids",
-            "type"
+            "sourceEventIds",
+            "inputItemId",
+            "input"
           ],
           "title": "SessionInputSavedThreadRealtimeItem",
           "type": "object"
@@ -338,8 +338,8 @@
     }
   },
   "required": [
-    "item",
-    "threadId"
+    "threadId",
+    "item"
   ],
   "title": "ThreadRealtimeItemCompletedNotification",
   "type": "object"

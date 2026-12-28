@@ -21,8 +21,8 @@
             }
           },
           "required": [
-            "text",
-            "type"
+            "type",
+            "text"
           ],
           "title": "InputTextAgentMessageInputContent",
           "type": "object"
@@ -41,8 +41,8 @@
             }
           },
           "required": [
-            "encrypted_content",
-            "type"
+            "type",
+            "encrypted_content"
           ],
           "title": "EncryptedContentAgentMessageInputContent",
           "type": "object"
@@ -92,9 +92,9 @@
                 }
               },
               "required": [
-                "mcp_elicitations",
+                "sandbox_approval",
                 "rules",
-                "sandbox_approval"
+                "mcp_elicitations"
               ],
               "type": "object"
             }
@@ -135,8 +135,8 @@
             }
           },
           "required": [
-            "text",
-            "type"
+            "type",
+            "text"
           ],
           "title": "InputTextContentItem",
           "type": "object"
@@ -264,8 +264,8 @@
             }
           },
           "required": [
-            "text",
-            "type"
+            "type",
+            "text"
           ],
           "title": "OutputTextContentItem",
           "type": "object"
@@ -302,8 +302,8 @@
             }
           },
           "required": [
-            "text",
-            "type"
+            "type",
+            "text"
           ],
           "title": "InputTextFunctionCallOutputContentItem",
           "type": "object"
@@ -417,8 +417,8 @@
             }
           },
           "required": [
-            "encrypted_content",
-            "type"
+            "type",
+            "encrypted_content"
           ],
           "title": "EncryptedContentFunctionCallOutputContentItem",
           "type": "object"
@@ -449,58 +449,70 @@
     "LocalShellAction": {
       "oneOf": [
         {
+          "allOf": [
+            {
+              "$ref": "#/definitions/LocalShellExecAction"
+            }
+          ],
           "properties": {
-            "command": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "env": {
-              "additionalProperties": {
-                "type": "string"
-              },
-              "type": [
-                "object",
-                "null"
-              ]
-            },
-            "timeout_ms": {
-              "format": "uint64",
-              "minimum": 0.0,
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
             "type": {
               "enum": [
                 "exec"
               ],
               "title": "ExecLocalShellActionType",
               "type": "string"
-            },
-            "user": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "working_directory": {
-              "type": [
-                "string",
-                "null"
-              ]
             }
           },
           "required": [
-            "command",
             "type"
           ],
           "title": "ExecLocalShellAction",
           "type": "object"
         }
       ]
+    },
+    "LocalShellExecAction": {
+      "properties": {
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "timeout_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "user": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "working_directory": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
     },
     "LocalShellStatus": {
       "enum": [
@@ -536,6 +548,13 @@
         }
       ]
     },
+    "OptionalWireItemId": {
+      "description": "Responses and raw item events exchange optional string IDs.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "Personality": {
       "description": "Deprecated: `friendly` and `pragmatic` no longer select a style.",
       "enum": [
@@ -566,8 +585,8 @@
             }
           },
           "required": [
-            "text",
-            "type"
+            "type",
+            "text"
           ],
           "title": "ReasoningTextReasoningItemContent",
           "type": "object"
@@ -586,8 +605,8 @@
             }
           },
           "required": [
-            "text",
-            "type"
+            "type",
+            "text"
           ],
           "title": "TextReasoningItemContent",
           "type": "object"
@@ -610,8 +629,8 @@
             }
           },
           "required": [
-            "text",
-            "type"
+            "type",
+            "text"
           ],
           "title": "SummaryTextReasoningItemReasoningSummary",
           "type": "object"
@@ -623,10 +642,7 @@
         {
           "properties": {
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "role": {
               "type": "string"
@@ -644,9 +660,9 @@
             }
           },
           "required": [
+            "type",
             "role",
-            "tools",
-            "type"
+            "tools"
           ],
           "title": "AdditionalToolsResponseItem",
           "type": "object"
@@ -666,10 +682,7 @@
               ]
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -709,9 +722,9 @@
             }
           },
           "required": [
-            "content",
+            "type",
             "role",
-            "type"
+            "content"
           ],
           "title": "MessageResponseItem",
           "type": "object"
@@ -728,10 +741,7 @@
               "type": "array"
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -755,10 +765,10 @@
             }
           },
           "required": [
+            "type",
             "author",
-            "content",
             "recipient",
-            "type"
+            "content"
           ],
           "title": "AgentMessageResponseItem",
           "type": "object"
@@ -782,10 +792,7 @@
               ]
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -812,8 +819,8 @@
             }
           },
           "required": [
-            "summary",
-            "type"
+            "type",
+            "summary"
           ],
           "title": "ReasoningResponseItem",
           "type": "object"
@@ -837,11 +844,12 @@
               ]
             },
             "id": {
-              "description": "Legacy id field retained for compatibility with older payloads.",
-              "type": [
-                "string",
-                "null"
-              ]
+              "allOf": [
+                {
+                  "$ref": "#/definitions/OptionalWireItemId"
+                }
+              ],
+              "description": "Legacy id field retained for compatibility with older payloads."
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -865,9 +873,9 @@
             }
           },
           "required": [
-            "action",
+            "type",
             "status",
-            "type"
+            "action"
           ],
           "title": "LocalShellCallResponseItem",
           "type": "object"
@@ -896,10 +904,7 @@
               ]
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -935,10 +940,10 @@
             }
           },
           "required": [
-            "arguments",
-            "call_id",
+            "type",
             "name",
-            "type"
+            "arguments",
+            "call_id"
           ],
           "title": "FunctionCallResponseItem",
           "type": "object"
@@ -962,10 +967,7 @@
               "type": "string"
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -992,9 +994,9 @@
             }
           },
           "required": [
-            "arguments",
+            "type",
             "execution",
-            "type"
+            "arguments"
           ],
           "title": "ToolSearchCallResponseItem",
           "type": "object"
@@ -1008,10 +1010,7 @@
               ]
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -1047,8 +1046,8 @@
             }
           },
           "required": [
-            "output",
-            "type"
+            "type",
+            "output"
           ],
           "title": "FunctionCallOutputResponseItem",
           "type": "object"
@@ -1065,10 +1064,7 @@
               ]
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "input": {
               "type": "string"
@@ -1107,10 +1103,10 @@
             }
           },
           "required": [
+            "type",
             "call_id",
-            "input",
             "name",
-            "type"
+            "input"
           ],
           "title": "CustomToolCallResponseItem",
           "type": "object"
@@ -1121,10 +1117,7 @@
               "type": "string"
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -1154,9 +1147,9 @@
             }
           },
           "required": [
+            "type",
             "call_id",
-            "output",
-            "type"
+            "output"
           ],
           "title": "CustomToolCallOutputResponseItem",
           "type": "object"
@@ -1173,10 +1166,7 @@
               "type": "string"
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -1204,10 +1194,10 @@
             }
           },
           "required": [
-            "execution",
+            "type",
             "status",
-            "tools",
-            "type"
+            "execution",
+            "tools"
           ],
           "title": "ToolSearchOutputResponseItem",
           "type": "object"
@@ -1231,10 +1221,7 @@
               ]
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -1275,10 +1262,7 @@
               ]
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -1311,9 +1295,9 @@
             }
           },
           "required": [
-            "result",
+            "type",
             "status",
-            "type"
+            "result"
           ],
           "title": "ImageGenerationCallResponseItem",
           "type": "object"
@@ -1324,10 +1308,7 @@
               "type": "string"
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -1348,8 +1329,8 @@
             }
           },
           "required": [
-            "encrypted_content",
-            "type"
+            "type",
+            "encrypted_content"
           ],
           "title": "CompactionResponseItem",
           "type": "object"
@@ -1369,8 +1350,8 @@
             }
           },
           "required": [
-            "reasoning",
-            "type"
+            "type",
+            "reasoning"
           ],
           "title": "ConfigurationUpdateResponseItem",
           "type": "object"
@@ -1400,10 +1381,7 @@
               ]
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "$ref": "#/definitions/OptionalWireItemId"
             },
             "internal_chat_message_metadata_passthrough": {
               "anyOf": [
@@ -1579,7 +1557,7 @@
         "limit": {
           "description": "Optional turn page size.",
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"

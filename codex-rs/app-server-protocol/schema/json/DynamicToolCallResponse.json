@@ -69,8 +69,8 @@
             }
           },
           "required": [
-            "text",
-            "type"
+            "type",
+            "text"
           ],
           "title": "InputTextDynamicToolCallOutputContentItem",
           "type": "object"
@@ -89,8 +89,8 @@
             }
           },
           "required": [
-            "imageUrl",
-            "type"
+            "type",
+            "imageUrl"
           ],
           "title": "InputImageDynamicToolCallOutputContentItem",
           "type": "object"
@@ -109,8 +109,8 @@
             }
           },
           "required": [
-            "audioUrl",
-            "type"
+            "type",
+            "audioUrl"
           ],
           "title": "InputAudioDynamicToolCallOutputContentItem",
           "type": "object"

@@ -31,10 +31,10 @@
     }
   },
   "required": [
-    "itemId",
-    "startedAtMs",
     "threadId",
-    "turnId"
+    "turnId",
+    "itemId",
+    "startedAtMs"
   ],
   "title": "FileChangeRequestApprovalParams",
   "type": "object"

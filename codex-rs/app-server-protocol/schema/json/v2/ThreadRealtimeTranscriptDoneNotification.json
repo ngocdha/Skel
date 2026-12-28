@@ -14,9 +14,9 @@
     }
   },
   "required": [
+    "threadId",
     "role",
-    "text",
-    "threadId"
+    "text"
   ],
   "title": "ThreadRealtimeTranscriptDoneNotification",
   "type": "object"

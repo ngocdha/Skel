@@ -1,22 +1,21 @@
+use codex_protocol::json_schema::draft2019_09;
+use codex_protocol::json_schema::without_optional_nulls;
 use schemars::JsonSchema;
-use schemars::r#gen::SchemaSettings;
+use schemars::generate::SchemaSettings;
 use serde_json::Map;
 use serde_json::Value;
 
 pub(super) fn input_schema_for<T: JsonSchema>() -> Value {
-    schema_for::<T>(/*option_add_null_type*/ false)
+    schema_for::<T>(without_optional_nulls(draft2019_09()))
 }
 
 pub(super) fn output_schema_for<T: JsonSchema>() -> Value {
-    schema_for::<T>(/*option_add_null_type*/ true)
+    schema_for::<T>(draft2019_09())
 }
 
-fn schema_for<T: JsonSchema>(option_add_null_type: bool) -> Value {
-    let schema = SchemaSettings::draft2019_09()
-        .with(|settings| {
-            settings.inline_subschemas = true;
-            settings.option_add_null_type = option_add_null_type;
-        })
+fn schema_for<T: JsonSchema>(settings: SchemaSettings) -> Value {
+    let schema = settings
+        .with(|settings| settings.inline_subschemas = true)
         .into_generator()
         .into_root_schema_for::<T>();
     let schema_value = serde_json::to_value(schema)

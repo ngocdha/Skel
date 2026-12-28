@@ -101,10 +101,10 @@
         }
       },
       "required": [
-        "grantedAt",
         "id",
         "resetType",
-        "status"
+        "status",
+        "grantedAt"
       ],
       "type": "object"
     },
@@ -293,9 +293,9 @@
       },
       "required": [
         "limit",
+        "used",
         "remainingPercent",
-        "resetsAt",
-        "used"
+        "resetsAt"
       ],
       "type": "object"
     },

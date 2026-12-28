@@ -126,7 +126,7 @@
         },
         "globScanMaxDepth": {
           "format": "uint",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": [
             "integer",
             "null"
@@ -188,10 +188,10 @@
         }
       },
       "required": [
-        "delta",
-        "itemId",
         "threadId",
-        "turnId"
+        "turnId",
+        "itemId",
+        "delta"
       ],
       "type": "object"
     },
@@ -224,14 +224,15 @@
                 1
               ],
               "format": "uint8",
-              "minimum": 0.0,
+              "maximum": 255,
+              "minimum": 0,
               "type": "integer"
             }
           },
           "required": [
             "mode",
-            "trustedContacts",
-            "version"
+            "version",
+            "trustedContacts"
           ],
           "type": "object"
         },
@@ -251,14 +252,15 @@
                 1
               ],
               "format": "uint8",
-              "minimum": 0.0,
+              "maximum": 255,
+              "minimum": 0,
               "type": "integer"
             }
           },
           "required": [
             "mode",
-            "replacement",
-            "version"
+            "version",
+            "replacement"
           ],
           "type": "object"
         },
@@ -278,14 +280,15 @@
                 1
               ],
               "format": "uint8",
-              "minimum": 0.0,
+              "maximum": 255,
+              "minimum": 0,
               "type": "integer"
             }
           },
           "required": [
             "mode",
-            "reason",
-            "version"
+            "version",
+            "reason"
           ],
           "type": "object"
         }
@@ -320,9 +323,6 @@
         "moderated"
       ],
       "type": "object"
-    },
-    "AgentPath": {
-      "type": "string"
     },
     "AnswerAnnotation": {
       "oneOf": [
@@ -692,9 +692,9 @@
                 }
               },
               "required": [
-                "mcp_elicitations",
+                "sandbox_approval",
                 "rules",
-                "sandbox_approval"
+                "mcp_elicitations"
               ],
               "type": "object"
             }
@@ -805,10 +805,10 @@
         }
       },
       "required": [
-        "message",
-        "provider",
         "threadId",
-        "turnId"
+        "turnId",
+        "provider",
+        "message"
       ],
       "type": "object"
     },
@@ -867,18 +867,18 @@
       "properties": {
         "end": {
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "start": {
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         }
       },
       "required": [
-        "end",
-        "start"
+        "start",
+        "end"
       ],
       "type": "object"
     },
@@ -925,7 +925,8 @@
               "properties": {
                 "httpStatusCode": {
                   "format": "uint16",
-                  "minimum": 0.0,
+                  "maximum": 65535,
+                  "minimum": 0,
                   "type": [
                     "integer",
                     "null"
@@ -949,7 +950,8 @@
               "properties": {
                 "httpStatusCode": {
                   "format": "uint16",
-                  "minimum": 0.0,
+                  "maximum": 65535,
+                  "minimum": 0,
                   "type": [
                     "integer",
                     "null"
@@ -973,7 +975,8 @@
               "properties": {
                 "httpStatusCode": {
                   "format": "uint16",
-                  "minimum": 0.0,
+                  "maximum": 65535,
+                  "minimum": 0,
                   "type": [
                     "integer",
                     "null"
@@ -997,7 +1000,8 @@
               "properties": {
                 "httpStatusCode": {
                   "format": "uint16",
-                  "minimum": 0.0,
+                  "maximum": 65535,
+                  "minimum": 0,
                   "type": [
                     "integer",
                     "null"
@@ -1134,10 +1138,10 @@
             }
           },
           "required": [
+            "type",
             "command",
             "name",
-            "path",
-            "type"
+            "path"
           ],
           "title": "ReadCommandAction",
           "type": "object"
@@ -1162,8 +1166,8 @@
             }
           },
           "required": [
-            "command",
-            "type"
+            "type",
+            "command"
           ],
           "title": "ListFilesCommandAction",
           "type": "object"
@@ -1194,8 +1198,8 @@
             }
           },
           "required": [
-            "command",
-            "type"
+            "type",
+            "command"
           ],
           "title": "SearchCommandAction",
           "type": "object"
@@ -1214,8 +1218,8 @@
             }
           },
           "required": [
-            "command",
-            "type"
+            "type",
+            "command"
           ],
           "title": "UnknownCommandAction",
           "type": "object"
@@ -1247,10 +1251,10 @@
         }
       },
       "required": [
-        "capReached",
-        "deltaBase64",
         "processId",
-        "stream"
+        "stream",
+        "deltaBase64",
+        "capReached"
       ],
       "type": "object"
     },
@@ -1289,10 +1293,10 @@
         }
       },
       "required": [
-        "delta",
-        "itemId",
         "threadId",
-        "turnId"
+        "turnId",
+        "itemId",
+        "delta"
       ],
       "type": "object"
     },
@@ -1429,8 +1433,8 @@
             }
           },
           "required": [
-            "text",
-            "type"
+            "type",
+            "text"
           ],
           "title": "InputTextDynamicToolCallOutputContentItem",
           "type": "object"
@@ -1449,8 +1453,8 @@
             }
           },
           "required": [
-            "imageUrl",
-            "type"
+            "type",
+            "imageUrl"
           ],
           "title": "InputImageDynamicToolCallOutputContentItem",
           "type": "object"
@@ -1469,8 +1473,8 @@
             }
           },
           "required": [
-            "audioUrl",
-            "type"
+            "type",
+            "audioUrl"
           ],
           "title": "InputAudioDynamicToolCallOutputContentItem",
           "type": "object"
@@ -1495,8 +1499,8 @@
         }
       },
       "required": [
-        "environmentId",
-        "threadId"
+        "threadId",
+        "environmentId"
       ],
       "type": "object"
     },
@@ -1517,9 +1521,9 @@
       },
       "required": [
         "error",
+        "willRetry",
         "threadId",
-        "turnId",
-        "willRetry"
+        "turnId"
       ],
       "type": "object"
     },
@@ -1578,8 +1582,8 @@
         }
       },
       "required": [
-        "failureStage",
         "itemType",
+        "failureStage",
         "message"
       ],
       "type": "object"
@@ -1658,9 +1662,9 @@
         }
       },
       "required": [
-        "failures",
         "itemType",
-        "successes"
+        "successes",
+        "failures"
       ],
       "type": "object"
     },
@@ -1696,10 +1700,10 @@
         }
       },
       "required": [
-        "delta",
-        "itemId",
         "threadId",
-        "turnId"
+        "turnId",
+        "itemId",
+        "delta"
       ],
       "type": "object"
     },
@@ -1722,10 +1726,10 @@
         }
       },
       "required": [
-        "changes",
-        "itemId",
         "threadId",
-        "turnId"
+        "turnId",
+        "itemId",
+        "changes"
       ],
       "type": "object"
     },
@@ -1753,8 +1757,8 @@
             }
           },
           "required": [
-            "path",
-            "type"
+            "type",
+            "path"
           ],
           "title": "PathFileSystemPath",
           "type": "object"
@@ -1773,8 +1777,8 @@
             }
           },
           "required": [
-            "pattern",
-            "type"
+            "type",
+            "pattern"
           ],
           "title": "GlobPatternFileSystemPath",
           "type": "object"
@@ -1811,8 +1815,8 @@
         }
       },
       "required": [
-        "access",
-        "path"
+        "path",
+        "access"
       ],
       "type": "object"
     },
@@ -1946,9 +1950,9 @@
         }
       },
       "required": [
-        "diff",
+        "path",
         "kind",
-        "path"
+        "diff"
       ],
       "type": "object"
     },
@@ -1968,8 +1972,8 @@
         }
       },
       "required": [
-        "changedPaths",
-        "watchId"
+        "watchId",
+        "changedPaths"
       ],
       "type": "object"
     },
@@ -2003,8 +2007,8 @@
             }
           },
           "required": [
-            "text",
-            "type"
+            "type",
+            "text"
           ],
           "title": "InputTextFunctionCallOutputContentItem",
           "type": "object"
@@ -2118,8 +2122,8 @@
             }
           },
           "required": [
-            "encrypted_content",
-            "type"
+            "type",
+            "encrypted_content"
           ],
           "title": "EncryptedContentFunctionCallOutputContentItem",
           "type": "object"
@@ -2142,7 +2146,7 @@
         "indices": {
           "items": {
             "format": "uint32",
-            "minimum": 0.0,
+            "minimum": 0,
             "type": "integer"
           },
           "type": [
@@ -2161,15 +2165,15 @@
         },
         "score": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         }
       },
       "required": [
-        "file_name",
-        "match_type",
-        "path",
         "root",
+        "path",
+        "match_type",
+        "file_name",
         "score"
       ],
       "type": "object"
@@ -2201,9 +2205,9 @@
         }
       },
       "required": [
-        "files",
+        "sessionId",
         "query",
-        "sessionId"
+        "files"
       ],
       "type": "object"
     },
@@ -2334,10 +2338,10 @@
             }
           },
           "required": [
-            "command",
-            "cwd",
+            "type",
             "source",
-            "type"
+            "command",
+            "cwd"
           ],
           "title": "CommandGuardianApprovalReviewAction",
           "type": "object"
@@ -2368,11 +2372,11 @@
             }
           },
           "required": [
-            "argv",
-            "cwd",
-            "program",
+            "type",
             "source",
-            "type"
+            "program",
+            "argv",
+            "cwd"
           ],
           "title": "ExecveGuardianApprovalReviewAction",
           "type": "object"
@@ -2401,11 +2405,11 @@
             }
           },
           "required": [
+            "type",
             "approvalId",
-            "cwd",
             "processId",
             "stdin",
-            "type"
+            "cwd"
           ],
           "title": "WriteStdinGuardianApprovalReviewAction",
           "type": "object"
@@ -2430,9 +2434,9 @@
             }
           },
           "required": [
+            "type",
             "cwd",
-            "files",
-            "type"
+            "files"
           ],
           "title": "ApplyPatchGuardianApprovalReviewAction",
           "type": "object"
@@ -2444,7 +2448,8 @@
             },
             "port": {
               "format": "uint16",
-              "minimum": 0.0,
+              "maximum": 65535,
+              "minimum": 0,
               "type": "integer"
             },
             "protocol": {
@@ -2462,11 +2467,11 @@
             }
           },
           "required": [
-            "host",
-            "port",
-            "protocol",
+            "type",
             "target",
-            "type"
+            "host",
+            "protocol",
+            "port"
           ],
           "title": "NetworkAccessGuardianApprovalReviewAction",
           "type": "object"
@@ -2506,9 +2511,9 @@
             }
           },
           "required": [
+            "type",
             "server",
-            "toolName",
-            "type"
+            "toolName"
           ],
           "title": "McpToolCallGuardianApprovalReviewAction",
           "type": "object"
@@ -2533,8 +2538,8 @@
             }
           },
           "required": [
-            "permissions",
-            "type"
+            "type",
+            "permissions"
           ],
           "title": "RequestPermissionsGuardianApprovalReviewAction",
           "type": "object"
@@ -2591,8 +2596,8 @@
         }
       },
       "required": [
-        "message",
-        "threadId"
+        "threadId",
+        "message"
       ],
       "type": "object"
     },
@@ -2619,8 +2624,8 @@
         }
       },
       "required": [
-        "run",
-        "threadId"
+        "threadId",
+        "run"
       ],
       "type": "object"
     },
@@ -2694,8 +2699,8 @@
         }
       },
       "required": [
-        "hookRunId",
-        "text"
+        "text",
+        "hookRunId"
       ],
       "type": "object"
     },
@@ -2776,16 +2781,16 @@
         }
       },
       "required": [
-        "displayOrder",
-        "entries",
-        "eventName",
-        "executionMode",
-        "handlerType",
         "id",
+        "eventName",
+        "handlerType",
+        "executionMode",
         "scope",
         "sourcePath",
+        "displayOrder",
+        "status",
         "startedAt",
-        "status"
+        "entries"
       ],
       "type": "object"
     },
@@ -2828,8 +2833,8 @@
         }
       },
       "required": [
-        "run",
-        "threadId"
+        "threadId",
+        "run"
       ],
       "type": "object"
     },
@@ -2865,8 +2870,8 @@
             }
           },
           "required": [
-            "limitId",
-            "type"
+            "type",
+            "limitId"
           ],
           "title": "UsageLimitExceededImageGenerationFailure",
           "type": "object"
@@ -2890,6 +2895,102 @@
       ],
       "type": "object"
     },
+    "ImageGenerationItem": {
+      "anyOf": [
+        {
+          "properties": {
+            "fileId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "fileId"
+          ],
+          "title": "FileIdImageGenerationItem",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "result": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "title": "ResultImageGenerationItem",
+          "type": "object"
+        }
+      ],
+      "description": "Either inline generated-image data or its durable attachment-store identity.\n\n`File` must remain first so rollouts written during the migration, which contain both an empty `result` and a `fileId`, retain the file reference when deserialized.",
+      "properties": {
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ImageGenerationFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "generationId": {
+          "default": null,
+          "description": "Image generation identifier for the generated image, when provided by the image backend.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "imageMetadata": {
+          "additionalProperties": true,
+          "description": "Per-image metadata selected by the backend for the receiving surface.",
+          "type": "object"
+        },
+        "inputImages": {
+          "description": "Observed file inputs for a completed generation, absent on older items.",
+          "items": {
+            "$ref": "#/definitions/ImageGenerationInputImage"
+          },
+          "type": "array"
+        },
+        "revisedPrompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "savedPath": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AbsolutePathBuf"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "transparentBackground": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "status"
+      ],
+      "type": "object"
+    },
     "ItemCompletedNotification": {
       "properties": {
         "completedAtMs": {
@@ -2901,7 +3002,7 @@
           "default": null,
           "description": "Native content tokens for the completed assistant message, including a sampled footer. Null when unavailable. Completion telemetry is not part of the stored thread item.",
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -2918,10 +3019,10 @@
         }
       },
       "required": [
-        "completedAtMs",
         "item",
         "threadId",
-        "turnId"
+        "turnId",
+        "completedAtMs"
       ],
       "type": "object"
     },
@@ -2952,7 +3053,7 @@
           "type": "integer"
         },
         "targetItemId": {
-          "description": "Identifier for the reviewed item or tool call when one exists.\n\nIn most cases, one review maps to one target item. The exceptions are - execve reviews, where a single command may contain multiple execve calls to review (only possible when using the shell_zsh_fork feature) - stdin reviews, which refer to the existing parent command item and have a separate approval ID in the action payload - network policy reviews, where there is no target item\n\nA network call is triggered by a CommandExecution item, so having a target_item_id set to the CommandExecution item would be misleading because the review is about the network call, not the command execution. Therefore, target_item_id is set to None for network policy reviews.",
+          "description": "Identifier for the reviewed item or tool call when one exists.\n\nIn most cases, one review maps to one target item. The exceptions are - execve reviews, where a single command may contain multiple execve   calls to review (only possible when using the shell_zsh_fork feature) - stdin reviews, which refer to the existing parent command item and   have a separate approval ID in the action payload - network policy reviews, where there is no target item\n\nA network call is triggered by a CommandExecution item, so having a target_item_id set to the CommandExecution item would be misleading because the review is about the network call, not the command execution. Therefore, target_item_id is set to None for network policy reviews.",
           "type": [
             "string",
             "null"
@@ -2966,14 +3067,14 @@
         }
       },
       "required": [
-        "action",
+        "threadId",
+        "turnId",
+        "startedAtMs",
         "completedAtMs",
+        "reviewId",
         "decisionSource",
         "review",
-        "reviewId",
-        "startedAtMs",
-        "threadId",
-        "turnId"
+        "action"
       ],
       "type": "object"
     },
@@ -2996,7 +3097,7 @@
           "type": "integer"
         },
         "targetItemId": {
-          "description": "Identifier for the reviewed item or tool call when one exists.\n\nIn most cases, one review maps to one target item. The exceptions are - execve reviews, where a single command may contain multiple execve calls to review (only possible when using the shell_zsh_fork feature) - stdin reviews, which refer to the existing parent command item and have a separate approval ID in the action payload - network policy reviews, where there is no target item\n\nA network call is triggered by a CommandExecution item, so having a target_item_id set to the CommandExecution item would be misleading because the review is about the network call, not the command execution. Therefore, target_item_id is set to None for network policy reviews.",
+          "description": "Identifier for the reviewed item or tool call when one exists.\n\nIn most cases, one review maps to one target item. The exceptions are - execve reviews, where a single command may contain multiple execve   calls to review (only possible when using the shell_zsh_fork feature) - stdin reviews, which refer to the existing parent command item and   have a separate approval ID in the action payload - network policy reviews, where there is no target item\n\nA network call is triggered by a CommandExecution item, so having a target_item_id set to the CommandExecution item would be misleading because the review is about the network call, not the command execution. Therefore, target_item_id is set to None for network policy reviews.",
           "type": [
             "string",
             "null"
@@ -3010,12 +3111,12 @@
         }
       },
       "required": [
-        "action",
-        "review",
-        "reviewId",
-        "startedAtMs",
         "threadId",
-        "turnId"
+        "turnId",
+        "startedAtMs",
+        "reviewId",
+        "review",
+        "action"
       ],
       "type": "object"
     },
@@ -3038,9 +3139,9 @@
       },
       "required": [
         "item",
-        "startedAtMs",
         "threadId",
-        "turnId"
+        "turnId",
+        "startedAtMs"
       ],
       "type": "object"
     },
@@ -3065,8 +3166,8 @@
         }
       },
       "required": [
-        "preferredModelDisplayMode",
-        "resourceUri"
+        "resourceUri",
+        "preferredModelDisplayMode"
       ],
       "type": "object"
     },
@@ -3093,8 +3194,8 @@
         }
       },
       "required": [
-        "notification",
-        "subscriptionId"
+        "subscriptionId",
+        "notification"
       ],
       "type": "object"
     },
@@ -3152,7 +3253,7 @@
         "durationMs": {
           "description": "Elapsed startup time for a measured attempt. Older servers omit this field.",
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -3262,10 +3363,10 @@
         }
       },
       "required": [
-        "itemId",
-        "message",
         "threadId",
-        "turnId"
+        "turnId",
+        "itemId",
+        "message"
       ],
       "type": "object"
     },
@@ -3316,12 +3417,12 @@
       "properties": {
         "lineEnd": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "lineStart": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "note": {
@@ -3332,10 +3433,10 @@
         }
       },
       "required": [
-        "lineEnd",
+        "path",
         "lineStart",
-        "note",
-        "path"
+        "lineEnd",
+        "note"
       ],
       "type": "object"
     },
@@ -3446,11 +3547,11 @@
         }
       },
       "required": [
-        "fromModel",
-        "reason",
         "threadId",
+        "turnId",
+        "fromModel",
         "toModel",
-        "turnId"
+        "reason"
       ],
       "type": "object"
     },
@@ -3488,12 +3589,12 @@
         }
       },
       "required": [
-        "model",
-        "reasons",
-        "showBufferingUi",
         "threadId",
         "turnId",
-        "useCases"
+        "model",
+        "useCases",
+        "reasons",
+        "showBufferingUi"
       ],
       "type": "object"
     },
@@ -3666,10 +3767,10 @@
         }
       },
       "required": [
-        "delta",
-        "itemId",
         "threadId",
-        "turnId"
+        "turnId",
+        "itemId",
+        "delta"
       ],
       "type": "object"
     },
@@ -3738,12 +3839,12 @@
         }
       },
       "required": [
-        "exitCode",
         "processHandle",
-        "stderr",
-        "stderrCapReached",
+        "exitCode",
         "stdout",
-        "stdoutCapReached"
+        "stdoutCapReached",
+        "stderr",
+        "stderrCapReached"
       ],
       "type": "object"
     },
@@ -3772,10 +3873,10 @@
         }
       },
       "required": [
-        "capReached",
-        "deltaBase64",
         "processHandle",
-        "stream"
+        "stream",
+        "deltaBase64",
+        "capReached"
       ],
       "type": "object"
     },
@@ -3816,8 +3917,8 @@
         }
       },
       "required": [
-        "changeType",
-        "projectId"
+        "projectId",
+        "changeType"
       ],
       "type": "object"
     },
@@ -3843,8 +3944,8 @@
       },
       "required": [
         "inputItemId",
-        "labels",
-        "scores"
+        "scores",
+        "labels"
       ],
       "type": "object"
     },
@@ -4025,10 +4126,10 @@
         }
       },
       "required": [
-        "itemId",
-        "summaryIndex",
         "threadId",
-        "turnId"
+        "turnId",
+        "itemId",
+        "summaryIndex"
       ],
       "type": "object"
     },
@@ -4052,11 +4153,11 @@
         }
       },
       "required": [
-        "delta",
-        "itemId",
-        "summaryIndex",
         "threadId",
-        "turnId"
+        "turnId",
+        "itemId",
+        "delta",
+        "summaryIndex"
       ],
       "type": "object"
     },
@@ -4080,11 +4181,11 @@
         }
       },
       "required": [
-        "contentIndex",
-        "delta",
-        "itemId",
         "threadId",
-        "turnId"
+        "turnId",
+        "itemId",
+        "delta",
+        "contentIndex"
       ],
       "type": "object"
     },
@@ -4117,9 +4218,9 @@
         }
       },
       "required": [
-        "installationId",
+        "status",
         "serverName",
-        "status"
+        "installationId"
       ],
       "type": "object"
     },
@@ -4269,8 +4370,8 @@
         }
       },
       "required": [
-        "requestId",
-        "threadId"
+        "threadId",
+        "requestId"
       ],
       "type": "object"
     },
@@ -4346,6 +4447,24 @@
       "description": "Notification emitted when watched local skill files change.\n\nTreat this as an invalidation signal and re-run `skills/list` with the client's current parameters when refreshed skill metadata is needed.",
       "type": "object"
     },
+    "SleepItem": {
+      "description": "Display item emitted by the interruptible `clock.sleep` tool.",
+      "properties": {
+        "durationMs": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "durationMs"
+      ],
+      "type": "object"
+    },
     "SpendControlLimitSnapshot": {
       "properties": {
         "limit": {
@@ -4376,9 +4495,9 @@
       },
       "required": [
         "limit",
+        "used",
         "remainingPercent",
-        "resetsAt",
-        "used"
+        "resetsAt"
       ],
       "type": "object"
     },
@@ -4404,9 +4523,9 @@
         }
       },
       "required": [
-        "startedAtMs",
         "threadId",
-        "turnId"
+        "turnId",
+        "startedAtMs"
       ],
       "type": "object"
     },
@@ -4442,15 +4561,11 @@
                   ]
                 },
                 "agent_path": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/definitions/AgentPath"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ],
-                  "default": null
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "agent_role": {
                   "default": null,
@@ -4468,8 +4583,8 @@
                 }
               },
               "required": [
-                "depth",
-                "parent_thread_id"
+                "parent_thread_id",
+                "depth"
               ],
               "type": "object"
             }
@@ -4514,11 +4629,11 @@
         }
       },
       "required": [
+        "threadId",
+        "turnId",
         "itemId",
         "processId",
-        "stdin",
-        "threadId",
-        "turnId"
+        "stdin"
       ],
       "type": "object"
     },
@@ -4550,19 +4665,19 @@
         "column": {
           "description": "1-based column number (in Unicode scalar values).",
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "line": {
           "description": "1-based line number.",
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         }
       },
       "required": [
-        "column",
-        "line"
+        "line",
+        "column"
       ],
       "type": "object"
     },
@@ -4576,8 +4691,8 @@
         }
       },
       "required": [
-        "end",
-        "start"
+        "start",
+        "end"
       ],
       "type": "object"
     },
@@ -4784,19 +4899,19 @@
         }
       },
       "required": [
-        "cliVersion",
-        "createdAt",
-        "cwd",
-        "ephemeral",
         "id",
-        "modelProvider",
-        "preview",
-        "projectId",
         "sessionId",
-        "source",
+        "preview",
+        "ephemeral",
+        "projectId",
+        "modelProvider",
+        "createdAt",
+        "updatedAt",
         "status",
-        "turns",
-        "updatedAt"
+        "cwd",
+        "cliVersion",
+        "source",
+        "turns"
       ],
       "type": "object"
     },
@@ -4846,11 +4961,11 @@
         }
       },
       "required": [
-        "attachmentId",
+        "threadId",
         "attachmentType",
         "identityKey",
-        "operation",
-        "threadId"
+        "attachmentId",
+        "operation"
       ],
       "type": "object"
     },
@@ -4893,8 +5008,8 @@
         }
       },
       "required": [
-        "cwd",
         "environmentId",
+        "cwd",
         "runtimeWorkspaceRoots"
       ],
       "type": "object"
@@ -4939,12 +5054,12 @@
         }
       },
       "required": [
-        "createdAt",
+        "threadId",
         "objective",
         "status",
-        "threadId",
-        "timeUsedSeconds",
         "tokensUsed",
+        "timeUsedSeconds",
+        "createdAt",
         "updatedAt"
       ],
       "type": "object"
@@ -4987,8 +5102,8 @@
         }
       },
       "required": [
-        "goal",
-        "threadId"
+        "threadId",
+        "goal"
       ],
       "type": "object"
     },
@@ -5031,9 +5146,9 @@
             }
           },
           "required": [
-            "content",
+            "type",
             "id",
-            "type"
+            "content"
           ],
           "title": "UserMessageThreadItem",
           "type": "object"
@@ -5058,9 +5173,9 @@
             }
           },
           "required": [
-            "fragments",
+            "type",
             "id",
-            "type"
+            "fragments"
           ],
           "title": "HookPromptThreadItem",
           "type": "object"
@@ -5136,9 +5251,9 @@
             }
           },
           "required": [
+            "type",
             "id",
-            "text",
-            "type"
+            "text"
           ],
           "title": "AgentMessageThreadItem",
           "type": "object"
@@ -5169,10 +5284,10 @@
             }
           },
           "required": [
+            "type",
             "id",
             "name",
-            "output",
-            "type"
+            "output"
           ],
           "title": "FunctionCallOutputThreadItem",
           "type": "object"
@@ -5195,9 +5310,9 @@
             }
           },
           "required": [
+            "type",
             "id",
-            "text",
-            "type"
+            "text"
           ],
           "title": "PlanThreadItem",
           "type": "object"
@@ -5230,8 +5345,8 @@
             }
           },
           "required": [
-            "id",
-            "type"
+            "type",
+            "id"
           ],
           "title": "ReasoningThreadItem",
           "type": "object"
@@ -5326,12 +5441,12 @@
             }
           },
           "required": [
-            "command",
-            "commandActions",
-            "cwd",
+            "type",
             "id",
+            "command",
+            "cwd",
             "status",
-            "type"
+            "commandActions"
           ],
           "title": "CommandExecutionThreadItem",
           "type": "object"
@@ -5359,10 +5474,10 @@
             }
           },
           "required": [
-            "changes",
+            "type",
             "id",
-            "status",
-            "type"
+            "changes",
+            "status"
           ],
           "title": "FileChangeThreadItem",
           "type": "object"
@@ -5466,12 +5581,12 @@
             }
           },
           "required": [
-            "arguments",
+            "type",
             "id",
             "server",
-            "status",
             "tool",
-            "type"
+            "status",
+            "arguments"
           ],
           "title": "McpToolCallThreadItem",
           "type": "object"
@@ -5526,11 +5641,11 @@
             }
           },
           "required": [
-            "arguments",
+            "type",
             "id",
-            "status",
             "tool",
-            "type"
+            "arguments",
+            "status"
           ],
           "title": "DynamicToolCallThreadItem",
           "type": "object"
@@ -5609,13 +5724,13 @@
             }
           },
           "required": [
-            "agentsStates",
+            "type",
             "id",
-            "receiverThreadIds",
-            "senderThreadId",
-            "status",
             "tool",
-            "type"
+            "status",
+            "senderThreadId",
+            "receiverThreadIds",
+            "agentsStates"
           ],
           "title": "CollabAgentToolCallThreadItem",
           "type": "object"
@@ -5661,42 +5776,22 @@
             }
           },
           "required": [
-            "agentPath",
-            "agentThreadId",
+            "type",
             "id",
             "kind",
-            "type"
+            "agentThreadId",
+            "agentPath"
           ],
           "title": "SubAgentActivityThreadItem",
           "type": "object"
         },
         {
+          "allOf": [
+            {
+              "$ref": "#/definitions/WebSearchItem"
+            }
+          ],
           "properties": {
-            "action": {
-              "anyOf": [
-                {
-                  "$ref": "#/definitions/WebSearchAction"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "id": {
-              "type": "string"
-            },
-            "query": {
-              "type": "string"
-            },
-            "results": {
-              "default": null,
-              "description": "Structured search results returned out-of-band by standalone web search.\n\nThese stay as opaque JSON at the extension/app-server boundary so new result fields and result types can pass through without a Codex release.",
-              "items": true,
-              "type": [
-                "array",
-                "null"
-              ]
-            },
             "type": {
               "enum": [
                 "webSearch"
@@ -5706,8 +5801,6 @@
             }
           },
           "required": [
-            "id",
-            "query",
             "type"
           ],
           "title": "WebSearchThreadItem",
@@ -5730,24 +5823,20 @@
             }
           },
           "required": [
+            "type",
             "id",
-            "path",
-            "type"
+            "path"
           ],
           "title": "ImageViewThreadItem",
           "type": "object"
         },
         {
-          "description": "Display item emitted by the interruptible `clock.sleep` tool.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SleepItem"
+            }
+          ],
           "properties": {
-            "durationMs": {
-              "format": "uint64",
-              "minimum": 0.0,
-              "type": "integer"
-            },
-            "id": {
-              "type": "string"
-            },
             "type": {
               "enum": [
                 "sleep"
@@ -5757,102 +5846,18 @@
             }
           },
           "required": [
-            "durationMs",
-            "id",
             "type"
           ],
           "title": "SleepThreadItem",
           "type": "object"
         },
         {
-          "anyOf": [
+          "allOf": [
             {
-              "properties": {
-                "fileId": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "fileId"
-              ],
-              "title": "FileIdThreadItem",
-              "type": "object"
-            },
-            {
-              "properties": {
-                "result": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "result"
-              ],
-              "title": "ResultThreadItem",
-              "type": "object"
+              "$ref": "#/definitions/ImageGenerationItem"
             }
           ],
-          "description": "Either inline generated-image data or its durable attachment-store identity.\n\n`File` must remain first so rollouts written during the migration, which contain both an empty `result` and a `fileId`, retain the file reference when deserialized.",
           "properties": {
-            "failure": {
-              "anyOf": [
-                {
-                  "$ref": "#/definitions/ImageGenerationFailure"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "generationId": {
-              "default": null,
-              "description": "Image generation identifier for the generated image, when provided by the image backend.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "id": {
-              "type": "string"
-            },
-            "imageMetadata": {
-              "additionalProperties": true,
-              "description": "Per-image metadata selected by the backend for the receiving surface.",
-              "type": "object"
-            },
-            "inputImages": {
-              "description": "Observed file inputs for a completed generation, absent on older items.",
-              "items": {
-                "$ref": "#/definitions/ImageGenerationInputImage"
-              },
-              "type": "array"
-            },
-            "revisedPrompt": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "savedPath": {
-              "anyOf": [
-                {
-                  "$ref": "#/definitions/AbsolutePathBuf"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "status": {
-              "type": "string"
-            },
-            "transparentBackground": {
-              "default": null,
-              "type": [
-                "boolean",
-                "null"
-              ]
-            },
             "type": {
               "enum": [
                 "imageGeneration"
@@ -5862,8 +5867,6 @@
             }
           },
           "required": [
-            "id",
-            "status",
             "type"
           ],
           "title": "ImageGenerationThreadItem",
@@ -5886,9 +5889,9 @@
             }
           },
           "required": [
+            "type",
             "id",
-            "review",
-            "type"
+            "review"
           ],
           "title": "EnteredReviewModeThreadItem",
           "type": "object"
@@ -5910,9 +5913,9 @@
             }
           },
           "required": [
+            "type",
             "id",
-            "review",
-            "type"
+            "review"
           ],
           "title": "ExitedReviewModeThreadItem",
           "type": "object"
@@ -5931,8 +5934,8 @@
             }
           },
           "required": [
-            "id",
-            "type"
+            "type",
+            "id"
           ],
           "title": "ContextCompactionThreadItem",
           "type": "object"
@@ -6032,9 +6035,9 @@
         }
       },
       "required": [
-        "result",
+        "threadId",
         "sourceTurnId",
-        "threadId"
+        "result"
       ],
       "type": "object"
     },
@@ -6051,8 +6054,8 @@
         }
       },
       "required": [
-        "projectId",
-        "threadId"
+        "threadId",
+        "projectId"
       ],
       "type": "object"
     },
@@ -6099,8 +6102,8 @@
         }
       },
       "required": [
-        "readState",
-        "threadId"
+        "threadId",
+        "readState"
       ],
       "type": "object"
     },
@@ -6118,17 +6121,18 @@
         },
         "numChannels": {
           "format": "uint16",
-          "minimum": 0.0,
+          "maximum": 65535,
+          "minimum": 0,
           "type": "integer"
         },
         "sampleRate": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "samplesPerChannel": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -6137,8 +6141,8 @@
       },
       "required": [
         "data",
-        "numChannels",
-        "sampleRate"
+        "sampleRate",
+        "numChannels"
       ],
       "type": "object"
     },
@@ -6181,7 +6185,7 @@
           "properties": {
             "index": {
               "format": "uint32",
-              "minimum": 0.0,
+              "minimum": 0,
               "type": "integer"
             },
             "type": {
@@ -6193,8 +6197,8 @@
             }
           },
           "required": [
-            "index",
-            "type"
+            "type",
+            "index"
           ],
           "title": "InlineVisualizationThreadRealtimeBemItemPresentation",
           "type": "object"
@@ -6230,8 +6234,8 @@
         }
       },
       "required": [
-        "message",
-        "threadId"
+        "threadId",
+        "message"
       ],
       "type": "object"
     },
@@ -6287,8 +6291,8 @@
             }
           },
           "required": [
-            "channels",
-            "type"
+            "type",
+            "channels"
           ],
           "title": "FrameThreadRealtimeItem",
           "type": "object"
@@ -6310,22 +6314,22 @@
             }
           },
           "required": [
+            "type",
             "role",
-            "text",
-            "type"
+            "text"
           ],
           "title": "TranscriptSegmentThreadRealtimeItem",
           "type": "object"
         },
         {
           "properties": {
-            "item_id": {
+            "itemId": {
               "type": "string"
             },
             "presentation": {
               "$ref": "#/definitions/ThreadRealtimeBemItemPresentation"
             },
-            "turn_id": {
+            "turnId": {
               "type": "string"
             },
             "type": {
@@ -6337,10 +6341,10 @@
             }
           },
           "required": [
-            "item_id",
-            "presentation",
-            "turn_id",
-            "type"
+            "type",
+            "turnId",
+            "itemId",
+            "presentation"
           ],
           "title": "BemItemPromotedThreadRealtimeItem",
           "type": "object"
@@ -6359,33 +6363,33 @@
             }
           },
           "required": [
-            "outcome",
-            "type"
+            "type",
+            "outcome"
           ],
           "title": "RealtimeSessionClosedThreadRealtimeItem",
           "type": "object"
         },
         {
           "properties": {
-            "handoff_id": {
+            "handoffId": {
               "type": "string"
             },
             "input": {
               "type": "string"
             },
-            "input_item_id": {
+            "inputItemId": {
               "type": "string"
             },
             "mode": {
               "$ref": "#/definitions/ThreadRealtimeHandoffMode"
             },
-            "source_event_ids": {
+            "sourceEventIds": {
               "items": {
                 "type": "string"
               },
               "type": "array"
             },
-            "turn_id": {
+            "turnId": {
               "type": "string"
             },
             "type": {
@@ -6397,13 +6401,13 @@
             }
           },
           "required": [
-            "handoff_id",
-            "input",
-            "input_item_id",
+            "type",
+            "handoffId",
+            "turnId",
             "mode",
-            "source_event_ids",
-            "turn_id",
-            "type"
+            "sourceEventIds",
+            "inputItemId",
+            "input"
           ],
           "title": "TurnInputAcceptedThreadRealtimeItem",
           "type": "object"
@@ -6413,13 +6417,13 @@
             "input": {
               "type": "string"
             },
-            "input_item_id": {
+            "inputItemId": {
               "type": "string"
             },
             "reason": {
               "$ref": "#/definitions/ThreadRealtimeSessionInputReason"
             },
-            "source_event_ids": {
+            "sourceEventIds": {
               "items": {
                 "type": "string"
               },
@@ -6434,11 +6438,11 @@
             }
           },
           "required": [
-            "input",
-            "input_item_id",
+            "type",
             "reason",
-            "source_event_ids",
-            "type"
+            "sourceEventIds",
+            "inputItemId",
+            "input"
           ],
           "title": "SessionInputSavedThreadRealtimeItem",
           "type": "object"
@@ -6475,8 +6479,8 @@
         }
       },
       "required": [
-        "item",
-        "threadId"
+        "threadId",
+        "item"
       ],
       "type": "object"
     },
@@ -6491,8 +6495,8 @@
         }
       },
       "required": [
-        "item",
-        "threadId"
+        "threadId",
+        "item"
       ],
       "type": "object"
     },
@@ -6507,8 +6511,8 @@
         }
       },
       "required": [
-        "item",
-        "threadId"
+        "threadId",
+        "item"
       ],
       "type": "object"
     },
@@ -6526,9 +6530,9 @@
         }
       },
       "required": [
-        "delta",
+        "threadId",
         "itemId",
-        "threadId"
+        "delta"
       ],
       "type": "object"
     },
@@ -6543,8 +6547,8 @@
         }
       },
       "required": [
-        "audio",
-        "threadId"
+        "threadId",
+        "audio"
       ],
       "type": "object"
     },
@@ -6559,8 +6563,8 @@
         }
       },
       "required": [
-        "sdp",
-        "threadId"
+        "threadId",
+        "sdp"
       ],
       "type": "object"
     },
@@ -6615,9 +6619,9 @@
         }
       },
       "required": [
-        "delta",
+        "threadId",
         "role",
-        "threadId"
+        "delta"
       ],
       "type": "object"
     },
@@ -6636,9 +6640,9 @@
         }
       },
       "required": [
+        "threadId",
         "role",
-        "text",
-        "threadId"
+        "text"
       ],
       "type": "object"
     },
@@ -6691,8 +6695,8 @@
         }
       },
       "required": [
-        "delta",
-        "requestId"
+        "requestId",
+        "delta"
       ],
       "type": "object"
     },
@@ -6710,8 +6714,8 @@
         }
       },
       "required": [
-        "data",
-        "requestId"
+        "requestId",
+        "data"
       ],
       "type": "object"
     },
@@ -6725,8 +6729,8 @@
         }
       },
       "required": [
-        "snippet",
-        "thread"
+        "thread",
+        "snippet"
       ],
       "type": "object"
     },
@@ -6793,8 +6797,8 @@
         }
       },
       "required": [
-        "sectionId",
-        "threadId"
+        "threadId",
+        "sectionId"
       ],
       "type": "object"
     },
@@ -6878,13 +6882,13 @@
         }
       },
       "required": [
+        "cwd",
         "approvalPolicy",
         "approvalsReviewer",
-        "collaborationMode",
-        "cwd",
+        "sandboxPolicy",
         "model",
         "modelProvider",
-        "sandboxPolicy"
+        "collaborationMode"
       ],
       "type": "object"
     },
@@ -6984,8 +6988,8 @@
             }
           },
           "required": [
-            "activeFlags",
-            "type"
+            "type",
+            "activeFlags"
           ],
           "title": "ActiveThreadStatus",
           "type": "object"
@@ -7002,8 +7006,8 @@
         }
       },
       "required": [
-        "status",
-        "threadId"
+        "threadId",
+        "status"
       ],
       "type": "object"
     },
@@ -7024,8 +7028,8 @@
         }
       },
       "required": [
-        "last",
-        "total"
+        "total",
+        "last"
       ],
       "type": "object"
     },
@@ -7043,8 +7047,8 @@
       },
       "required": [
         "threadId",
-        "tokenUsage",
-        "turnId"
+        "turnId",
+        "tokenUsage"
       ],
       "type": "object"
     },
@@ -7093,8 +7097,8 @@
             }
           },
           "required": [
-            "turnId",
-            "type"
+            "type",
+            "turnId"
           ],
           "title": "TurnThreadUnreadPosition",
           "type": "object"
@@ -7130,11 +7134,11 @@
         }
       },
       "required": [
-        "cachedInputTokens",
+        "totalTokens",
         "inputTokens",
+        "cachedInputTokens",
         "outputTokens",
-        "reasoningOutputTokens",
-        "totalTokens"
+        "reasoningOutputTokens"
       ],
       "type": "object"
     },
@@ -7256,9 +7260,9 @@
         }
       },
       "required": [
-        "diff",
         "threadId",
-        "turnId"
+        "turnId",
+        "diff"
       ],
       "type": "object"
     },
@@ -7338,9 +7342,9 @@
         }
       },
       "required": [
-        "metadata",
         "threadId",
-        "turnId"
+        "turnId",
+        "metadata"
       ],
       "type": "object"
     },
@@ -7354,8 +7358,8 @@
         }
       },
       "required": [
-        "status",
-        "step"
+        "step",
+        "status"
       ],
       "type": "object"
     },
@@ -7389,9 +7393,9 @@
         }
       },
       "required": [
-        "plan",
         "threadId",
-        "turnId"
+        "turnId",
+        "plan"
       ],
       "type": "object"
     },
@@ -7443,8 +7447,8 @@
             }
           },
           "required": [
-            "text",
-            "type"
+            "type",
+            "text"
           ],
           "title": "TextUserInput",
           "type": "object"
@@ -7527,8 +7531,8 @@
             }
           },
           "required": [
-            "path",
-            "type"
+            "type",
+            "path"
           ],
           "title": "LocalImageUserInput",
           "type": "object"
@@ -7589,8 +7593,8 @@
             }
           },
           "required": [
-            "path",
-            "type"
+            "type",
+            "path"
           ],
           "title": "LocalAudioUserInput",
           "type": "object"
@@ -7612,9 +7616,9 @@
             }
           },
           "required": [
+            "type",
             "name",
-            "path",
-            "type"
+            "path"
           ],
           "title": "SkillUserInput",
           "type": "object"
@@ -7636,9 +7640,9 @@
             }
           },
           "required": [
+            "type",
             "name",
-            "path",
-            "type"
+            "path"
           ],
           "title": "MentionUserInput",
           "type": "object"
@@ -7765,6 +7769,40 @@
         }
       ]
     },
+    "WebSearchItem": {
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WebSearchAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "results": {
+          "default": null,
+          "description": "Structured search results returned out-of-band by standalone web search.\n\nThese stay as opaque JSON at the extension/app-server boundary so new result fields and result types can pass through without a Codex release.",
+          "items": true,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "query"
+      ],
+      "type": "object"
+    },
     "WindowsSandboxSetupCompletedNotification": {
       "properties": {
         "error": {
@@ -7797,7 +7835,7 @@
       "properties": {
         "extraCount": {
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         },
         "failedScan": {
@@ -7811,9 +7849,9 @@
         }
       },
       "required": [
+        "samplePaths",
         "extraCount",
-        "failedScan",
-        "samplePaths"
+        "failedScan"
       ],
       "type": "object"
     }

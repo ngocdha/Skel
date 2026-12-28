@@ -57,8 +57,8 @@
             }
           },
           "required": [
-            "turnId",
-            "type"
+            "type",
+            "turnId"
           ],
           "title": "TurnThreadUnreadPosition",
           "type": "object"
@@ -75,8 +75,8 @@
     }
   },
   "required": [
-    "readState",
-    "threadId"
+    "threadId",
+    "readState"
   ],
   "title": "ThreadReadStateChangedNotification",
   "type": "object"

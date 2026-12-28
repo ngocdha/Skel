@@ -56,8 +56,8 @@
         }
       },
       "required": [
-        "cached_input_tokens",
         "input_tokens",
+        "cached_input_tokens",
         "output_tokens",
         "reasoning_output_tokens",
         "total_tokens"
@@ -114,11 +114,11 @@
         }
       },
       "required": [
-        "error",
         "hook_event_name",
-        "response_id",
         "status",
-        "token_usage"
+        "error",
+        "token_usage",
+        "response_id"
       ],
       "type": "object"
     }
@@ -133,7 +133,7 @@
     "attempt_number": {
       "description": "One-based attempt number within this generation.",
       "format": "uint32",
-      "minimum": 0.0,
+      "minimum": 0,
       "type": "integer"
     },
     "cwd": {
@@ -164,15 +164,15 @@
     }
   },
   "required": [
-    "attempt_number",
-    "cwd",
     "kind",
-    "model",
     "request_id",
+    "attempt_number",
     "session_id",
     "thread_id",
+    "turn_id",
+    "cwd",
     "transcript_path",
-    "turn_id"
+    "model"
   ],
   "title": "model-request.command.input",
   "type": "object"

@@ -21,7 +21,7 @@
     "durationMs": {
       "description": "Elapsed startup time for a measured attempt. Older servers omit this field.",
       "format": "uint64",
-      "minimum": 0.0,
+      "minimum": 0,
       "type": [
         "integer",
         "null"

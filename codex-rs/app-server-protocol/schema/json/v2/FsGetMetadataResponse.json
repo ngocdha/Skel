@@ -27,7 +27,7 @@
     "sizeBytes": {
       "description": "Size in bytes if the path resolves to a regular file, otherwise null. Older servers omit this field.",
       "format": "uint64",
-      "minimum": 0.0,
+      "minimum": 0,
       "type": [
         "integer",
         "null"
@@ -35,10 +35,10 @@
     }
   },
   "required": [
-    "createdAtMs",
     "isDirectory",
     "isFile",
     "isSymlink",
+    "createdAtMs",
     "modifiedAtMs"
   ],
   "title": "FsGetMetadataResponse",

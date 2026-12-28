@@ -95,9 +95,9 @@
         }
       },
       "required": [
-        "materializedAppIds",
+        "templateId",
         "name",
-        "templateId"
+        "materializedAppIds"
       ],
       "type": "object"
     },
@@ -237,13 +237,13 @@
         }
       },
       "required": [
-        "appTemplates",
-        "apps",
-        "hooks",
         "marketplaceName",
-        "mcpServers",
+        "summary",
         "skills",
-        "summary"
+        "hooks",
+        "apps",
+        "appTemplates",
+        "mcpServers"
       ],
       "type": "object"
     },
@@ -266,8 +266,8 @@
         }
       },
       "required": [
-        "eventName",
-        "key"
+        "key",
+        "eventName"
       ],
       "type": "object"
     },
@@ -429,8 +429,8 @@
       },
       "required": [
         "capabilities",
-        "screenshotUrls",
-        "screenshots"
+        "screenshots",
+        "screenshotUrls"
       ],
       "type": "object"
     },
@@ -521,10 +521,10 @@
         }
       },
       "required": [
-        "name",
-        "principalId",
         "principalType",
-        "role"
+        "principalId",
+        "role",
+        "name"
       ],
       "type": "object"
     },
@@ -560,8 +560,8 @@
             }
           },
           "required": [
-            "path",
-            "type"
+            "type",
+            "path"
           ],
           "title": "LocalPluginSource",
           "type": "object"
@@ -632,8 +632,8 @@
             }
           },
           "required": [
-            "package",
-            "type"
+            "type",
+            "package"
           ],
           "title": "NpmPluginSource",
           "type": "object"
@@ -791,13 +791,13 @@
         }
       },
       "required": [
-        "authPolicy",
-        "enabled",
         "id",
-        "installPolicy",
-        "installed",
         "name",
-        "source"
+        "source",
+        "installed",
+        "enabled",
+        "installPolicy",
+        "authPolicy"
       ],
       "type": "object"
     },
@@ -816,7 +816,7 @@
             },
             "intervalHours": {
               "format": "uint32",
-              "minimum": 0.0,
+              "minimum": 0,
               "type": "integer"
             },
             "type": {
@@ -828,8 +828,8 @@
             }
           },
           "required": [
-            "intervalHours",
-            "type"
+            "type",
+            "intervalHours"
           ],
           "title": "HourlyScheduledTaskSchedule",
           "type": "object"
@@ -848,8 +848,8 @@
             }
           },
           "required": [
-            "time",
-            "type"
+            "type",
+            "time"
           ],
           "title": "DailyScheduledTaskSchedule",
           "type": "object"
@@ -868,8 +868,8 @@
             }
           },
           "required": [
-            "time",
-            "type"
+            "type",
+            "time"
           ],
           "title": "WeekdaysScheduledTaskSchedule",
           "type": "object"
@@ -894,9 +894,9 @@
             }
           },
           "required": [
+            "type",
             "days",
-            "time",
-            "type"
+            "time"
           ],
           "title": "WeeklyScheduledTaskSchedule",
           "type": "object"
@@ -1040,9 +1040,9 @@
         }
       },
       "required": [
+        "name",
         "description",
-        "enabled",
-        "name"
+        "enabled"
       ],
       "type": "object"
     }

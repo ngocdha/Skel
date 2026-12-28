@@ -29,8 +29,8 @@
             }
           },
           "required": [
-            "itemId",
-            "type"
+            "type",
+            "itemId"
           ],
           "title": "ItemThreadItemsListAnchor",
           "type": "object"
@@ -75,7 +75,7 @@
     "limit": {
       "description": "Optional item page size.",
       "format": "uint32",
-      "minimum": 0.0,
+      "minimum": 0,
       "type": [
         "integer",
         "null"

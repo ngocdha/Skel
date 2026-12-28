@@ -48,9 +48,9 @@
                 }
               },
               "required": [
-                "mcp_elicitations",
+                "sandbox_approval",
                 "rules",
-                "sandbox_approval"
+                "mcp_elicitations"
               ],
               "type": "object"
             }
@@ -85,32 +85,69 @@
             }
           },
           "required": [
+            "type",
             "environmentId",
-            "path",
-            "type"
+            "path"
           ],
           "title": "EnvironmentCapabilityRootLocation",
           "type": "object"
         }
       ]
     },
+    "DynamicToolFunctionSpec": {
+      "properties": {
+        "deferLoading": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string"
+        },
+        "inputSchema": true,
+        "name": {
+          "type": "string"
+        },
+        "outputSchema": {
+          "description": "JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode."
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "inputSchema"
+      ],
+      "type": "object"
+    },
+    "DynamicToolNamespaceSpec": {
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/definitions/DynamicToolNamespaceTool"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "tools"
+      ],
+      "type": "object"
+    },
     "DynamicToolNamespaceTool": {
       "oneOf": [
         {
+          "allOf": [
+            {
+              "$ref": "#/definitions/DynamicToolFunctionSpec"
+            }
+          ],
           "properties": {
-            "deferLoading": {
-              "type": "boolean"
-            },
-            "description": {
-              "type": "string"
-            },
-            "inputSchema": true,
-            "name": {
-              "type": "string"
-            },
-            "outputSchema": {
-              "description": "JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode."
-            },
             "type": {
               "enum": [
                 "function"
@@ -120,9 +157,6 @@
             }
           },
           "required": [
-            "description",
-            "inputSchema",
-            "name",
             "type"
           ],
           "title": "FunctionDynamicToolNamespaceTool",
@@ -133,20 +167,12 @@
     "DynamicToolSpec": {
       "oneOf": [
         {
+          "allOf": [
+            {
+              "$ref": "#/definitions/DynamicToolFunctionSpec"
+            }
+          ],
           "properties": {
-            "deferLoading": {
-              "type": "boolean"
-            },
-            "description": {
-              "type": "string"
-            },
-            "inputSchema": true,
-            "name": {
-              "type": "string"
-            },
-            "outputSchema": {
-              "description": "JSON Schema for the `structuredContent` payload. Supply this for tools that return `structuredContent` on success and `errorMessage` on failure in Code Mode."
-            },
             "type": {
               "enum": [
                 "function"
@@ -156,28 +182,18 @@
             }
           },
           "required": [
-            "description",
-            "inputSchema",
-            "name",
             "type"
           ],
           "title": "FunctionDynamicToolSpec",
           "type": "object"
         },
         {
+          "allOf": [
+            {
+              "$ref": "#/definitions/DynamicToolNamespaceSpec"
+            }
+          ],
           "properties": {
-            "description": {
-              "type": "string"
-            },
-            "name": {
-              "type": "string"
-            },
-            "tools": {
-              "items": {
-                "$ref": "#/definitions/DynamicToolNamespaceTool"
-              },
-              "type": "array"
-            },
             "type": {
               "enum": [
                 "namespace"
@@ -187,9 +203,6 @@
             }
           },
           "required": [
-            "description",
-            "name",
-            "tools",
             "type"
           ],
           "title": "NamespaceDynamicToolSpec",
@@ -301,8 +314,8 @@
         }
       },
       "required": [
-        "cwd",
-        "environmentId"
+        "environmentId",
+        "cwd"
       ],
       "type": "object"
     }

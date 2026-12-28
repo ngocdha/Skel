@@ -22,8 +22,8 @@
         }
       },
       "required": [
-        "domains",
-        "enabled"
+        "enabled",
+        "domains"
       ],
       "type": "object"
     },
@@ -121,9 +121,9 @@
                 }
               },
               "required": [
-                "mcp_elicitations",
+                "sandbox_approval",
                 "rules",
-                "sandbox_approval"
+                "mcp_elicitations"
               ],
               "type": "object"
             }
@@ -398,9 +398,9 @@
         }
       },
       "required": [
-        "access",
+        "publisherName",
         "productName",
-        "publisherName"
+        "access"
       ],
       "type": "object"
     },
@@ -702,7 +702,7 @@
             "additionalContextLimit": {
               "description": "Approximate token threshold for spilling this hook's `additionalContext` to disk. `null` uses 2,500 tokens; `0` disables spilling for this hook. The threshold is evaluated against the original context; a spilled preview also includes recovery metadata.",
               "format": "uint",
-              "minimum": 0.0,
+              "minimum": 0,
               "type": [
                 "integer",
                 "null"
@@ -742,7 +742,7 @@
             },
             "timeoutSec": {
               "format": "uint64",
-              "minimum": 0.0,
+              "minimum": 0,
               "type": [
                 "integer",
                 "null"
@@ -757,9 +757,9 @@
             }
           },
           "required": [
-            "async",
+            "type",
             "command",
-            "type"
+            "async"
           ],
           "title": "CommandConfiguredHookHandler",
           "type": "object"
@@ -769,7 +769,7 @@
             "additionalContextLimit": {
               "description": "Approximate token threshold for spilling plaintext `additionalContext` to disk. Defaults to 2,500. For MCP hooks, `0` and values above 10,000 trigger a warning and use 10,000. Command hooks can disable spilling with `0` or set a higher threshold. The MCP ceiling mirrors the current default tool-output budget and may change in the future. Encrypted hook output has a separate byte limit.",
               "format": "uint",
-              "minimum": 0.0,
+              "minimum": 0,
               "type": [
                 "integer",
                 "null"
@@ -804,7 +804,7 @@
             },
             "timeoutSec": {
               "format": "uint64",
-              "minimum": 0.0,
+              "minimum": 0,
               "type": [
                 "integer",
                 "null"
@@ -822,10 +822,10 @@
             }
           },
           "required": [
-            "input",
+            "type",
             "server",
             "tool",
-            "type"
+            "input"
           ],
           "title": "McpToolConfiguredHookHandler",
           "type": "object"
@@ -1020,16 +1020,16 @@
         }
       },
       "required": [
+        "PreToolUse",
         "PermissionRequest",
-        "PostCompact",
         "PostToolUse",
         "PreCompact",
-        "PreToolUse",
+        "PostCompact",
         "SessionStart",
-        "Stop",
+        "UserPromptSubmit",
         "SubagentStart",
         "SubagentStop",
-        "UserPromptSubmit"
+        "Stop"
       ],
       "type": "object"
     },
@@ -1129,7 +1129,8 @@
         },
         "httpPort": {
           "format": "uint16",
-          "minimum": 0.0,
+          "maximum": 65535,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -1154,7 +1155,8 @@
         },
         "socksPort": {
           "format": "uint16",
-          "minimum": 0.0,
+          "maximum": 65535,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -1340,7 +1342,7 @@
         },
         "headers_helper_refresh_interval_ms": {
           "format": "uint64",
-          "minimum": 1.0,
+          "minimum": 1,
           "type": [
             "integer",
             "null"
@@ -1451,7 +1453,7 @@
       "properties": {
         "max_bytes": {
           "format": "uint",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": "integer"
         }
       },

@@ -129,6 +129,9 @@
       "type": "object"
     },
     "AppLinksConfig": {
+      "additionalProperties": {
+        "$ref": "#/definitions/AppLinkConfig"
+      },
       "description": "Account settings for a single app.",
       "type": "object"
     },
@@ -173,6 +176,9 @@
       "type": "object"
     },
     "AppToolsConfig": {
+      "additionalProperties": {
+        "$ref": "#/definitions/AppToolConfig"
+      },
       "type": "object"
     },
     "ApprovalsReviewer": {
@@ -185,6 +191,9 @@
       "type": "string"
     },
     "AppsConfig": {
+      "additionalProperties": {
+        "$ref": "#/definitions/AppConfig"
+      },
       "properties": {
         "_default": {
           "anyOf": [
@@ -271,9 +280,9 @@
                 }
               },
               "required": [
-                "mcp_elicitations",
+                "sandbox_approval",
                 "rules",
-                "sandbox_approval"
+                "mcp_elicitations"
               ],
               "type": "object"
             }
@@ -471,9 +480,9 @@
         }
       },
       "required": [
-        "access",
+        "publisher_name",
         "product_name",
-        "publisher_name"
+        "access"
       ],
       "type": "object"
     },
@@ -714,9 +723,9 @@
         }
       },
       "required": [
-        "config",
         "name",
-        "version"
+        "version",
+        "config"
       ],
       "type": "object"
     },
@@ -757,8 +766,8 @@
             }
           },
           "required": [
-            "file",
-            "type"
+            "type",
+            "file"
           ],
           "title": "PackagedDefaultsConfigLayerSource",
           "type": "object"
@@ -781,9 +790,9 @@
             }
           },
           "required": [
+            "type",
             "domain",
-            "key",
-            "type"
+            "key"
           ],
           "title": "MdmConfigLayerSource",
           "type": "object"
@@ -808,8 +817,8 @@
             }
           },
           "required": [
-            "file",
-            "type"
+            "type",
+            "file"
           ],
           "title": "SystemConfigLayerSource",
           "type": "object"
@@ -834,9 +843,9 @@
             }
           },
           "required": [
+            "type",
             "id",
-            "name",
-            "type"
+            "name"
           ],
           "title": "EnterpriseManagedConfigLayerSource",
           "type": "object"
@@ -868,8 +877,8 @@
             }
           },
           "required": [
-            "file",
-            "type"
+            "type",
+            "file"
           ],
           "title": "UserConfigLayerSource",
           "type": "object"
@@ -889,8 +898,8 @@
             }
           },
           "required": [
-            "dotCodexFolder",
-            "type"
+            "type",
+            "dotCodexFolder"
           ],
           "title": "ProjectConfigLayerSource",
           "type": "object"
@@ -927,8 +936,8 @@
             }
           },
           "required": [
-            "file",
-            "type"
+            "type",
+            "file"
           ],
           "title": "LegacyManagedConfigTomlFromFileConfigLayerSource",
           "type": "object"

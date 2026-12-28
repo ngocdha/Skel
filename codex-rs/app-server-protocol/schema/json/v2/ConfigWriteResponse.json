@@ -42,8 +42,8 @@
             }
           },
           "required": [
-            "file",
-            "type"
+            "type",
+            "file"
           ],
           "title": "PackagedDefaultsConfigLayerSource",
           "type": "object"
@@ -66,9 +66,9 @@
             }
           },
           "required": [
+            "type",
             "domain",
-            "key",
-            "type"
+            "key"
           ],
           "title": "MdmConfigLayerSource",
           "type": "object"
@@ -93,8 +93,8 @@
             }
           },
           "required": [
-            "file",
-            "type"
+            "type",
+            "file"
           ],
           "title": "SystemConfigLayerSource",
           "type": "object"
@@ -119,9 +119,9 @@
             }
           },
           "required": [
+            "type",
             "id",
-            "name",
-            "type"
+            "name"
           ],
           "title": "EnterpriseManagedConfigLayerSource",
           "type": "object"
@@ -153,8 +153,8 @@
             }
           },
           "required": [
-            "file",
-            "type"
+            "type",
+            "file"
           ],
           "title": "UserConfigLayerSource",
           "type": "object"
@@ -174,8 +174,8 @@
             }
           },
           "required": [
-            "dotCodexFolder",
-            "type"
+            "type",
+            "dotCodexFolder"
           ],
           "title": "ProjectConfigLayerSource",
           "type": "object"
@@ -212,8 +212,8 @@
             }
           },
           "required": [
-            "file",
-            "type"
+            "type",
+            "file"
           ],
           "title": "LegacyManagedConfigTomlFromFileConfigLayerSource",
           "type": "object"
@@ -247,9 +247,9 @@
         }
       },
       "required": [
-        "effectiveValue",
         "message",
-        "overridingLayer"
+        "overridingLayer",
+        "effectiveValue"
       ],
       "type": "object"
     },
@@ -288,9 +288,9 @@
     }
   },
   "required": [
-    "filePath",
     "status",
-    "version"
+    "version",
+    "filePath"
   ],
   "title": "ConfigWriteResponse",
   "type": "object"

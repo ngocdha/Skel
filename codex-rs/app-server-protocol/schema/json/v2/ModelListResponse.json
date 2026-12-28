@@ -171,14 +171,14 @@
         }
       },
       "required": [
-        "defaultReasoningEffort",
-        "description",
-        "displayName",
-        "hidden",
         "id",
-        "isDefault",
         "model",
-        "supportedReasoningEfforts"
+        "displayName",
+        "description",
+        "hidden",
+        "supportedReasoningEfforts",
+        "defaultReasoningEffort",
+        "isDefault"
       ],
       "type": "object"
     },
@@ -231,9 +231,9 @@
         }
       },
       "required": [
-        "description",
         "id",
-        "name"
+        "name",
+        "description"
       ],
       "type": "object"
     },
@@ -298,8 +298,8 @@
         }
       },
       "required": [
-        "description",
-        "reasoningEffort"
+        "reasoningEffort",
+        "description"
       ],
       "type": "object"
     }

@@ -24,9 +24,9 @@
         }
       },
       "required": [
-        "callable",
+        "id",
         "enabled",
-        "id"
+        "callable"
       ],
       "type": "object"
     }

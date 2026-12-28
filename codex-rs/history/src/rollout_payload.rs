@@ -260,6 +260,7 @@ pub(super) struct DynamicToolsUpdatedPayload<'a> {
 
 /// The protocol item keeps its wire ID. The optional allocation lets replay resume the sequence.
 #[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "ItemPayload_for_{T}")]
 pub(super) struct ItemPayload<'a, T: Clone> {
     #[serde(flatten)]
     item: Cow<'a, T>,

@@ -21,8 +21,8 @@
     }
   },
   "required": [
-    "server",
     "threadId",
+    "server",
     "tool"
   ],
   "title": "McpServerToolCallParams",

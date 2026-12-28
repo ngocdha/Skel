@@ -22,8 +22,8 @@
     }
   },
   "required": [
-    "dataBase64",
-    "path"
+    "path",
+    "dataBase64"
   ],
   "title": "FsWriteFileParams",
   "type": "object"

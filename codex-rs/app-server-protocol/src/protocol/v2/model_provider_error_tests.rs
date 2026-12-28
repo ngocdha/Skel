@@ -6,7 +6,11 @@ use std::collections::BTreeSet;
 
 #[test]
 fn provider_error_schema_matches_wire_fields() -> anyhow::Result<()> {
-    let schema = serde_json::to_value(schemars::schema_for!(ModelProviderError))?;
+    let schema = serde_json::to_value(
+        codex_protocol::json_schema::draft07()
+            .into_generator()
+            .into_root_schema_for::<ModelProviderError>(),
+    )?;
     for error in [
         ModelProviderError::ModelProviderMismatch {
             model_provider: "old-provider".to_string(),

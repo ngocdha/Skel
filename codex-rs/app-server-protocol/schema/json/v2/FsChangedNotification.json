@@ -21,8 +21,8 @@
     }
   },
   "required": [
-    "changedPaths",
-    "watchId"
+    "watchId",
+    "changedPaths"
   ],
   "title": "FsChangedNotification",
   "type": "object"

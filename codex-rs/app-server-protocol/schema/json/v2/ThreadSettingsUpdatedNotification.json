@@ -68,9 +68,9 @@
                 }
               },
               "required": [
-                "mcp_elicitations",
+                "sandbox_approval",
                 "rules",
-                "sandbox_approval"
+                "mcp_elicitations"
               ],
               "type": "object"
             }
@@ -320,8 +320,8 @@
         }
       },
       "required": [
-        "cwd",
         "environmentId",
+        "cwd",
         "runtimeWorkspaceRoots"
       ],
       "type": "object"
@@ -406,13 +406,13 @@
         }
       },
       "required": [
+        "cwd",
         "approvalPolicy",
         "approvalsReviewer",
-        "collaborationMode",
-        "cwd",
+        "sandboxPolicy",
         "model",
         "modelProvider",
-        "sandboxPolicy"
+        "collaborationMode"
       ],
       "type": "object"
     }

@@ -18,9 +18,9 @@
     }
   },
   "required": [
-    "alreadyAdded",
+    "marketplaceName",
     "installedRoot",
-    "marketplaceName"
+    "alreadyAdded"
   ],
   "title": "MarketplaceAddResponse",
   "type": "object"

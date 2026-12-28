@@ -17,8 +17,8 @@
             }
           },
           "required": [
-            "content",
-            "type"
+            "type",
+            "content"
           ],
           "title": "AddFileChange",
           "type": "object"
@@ -37,8 +37,8 @@
             }
           },
           "required": [
-            "content",
-            "type"
+            "type",
+            "content"
           ],
           "title": "DeleteFileChange",
           "type": "object"
@@ -105,8 +105,8 @@
     }
   },
   "required": [
-    "callId",
     "conversationId",
+    "callId",
     "fileChanges"
   ],
   "title": "ApplyPatchApprovalParams",

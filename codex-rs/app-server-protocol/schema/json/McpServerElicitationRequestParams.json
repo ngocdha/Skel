@@ -113,8 +113,8 @@
         }
       },
       "required": [
-        "enum",
-        "type"
+        "type",
+        "enum"
       ],
       "type": "object"
     },
@@ -229,8 +229,8 @@
         }
       },
       "required": [
-        "properties",
-        "type"
+        "type",
+        "properties"
       ],
       "type": "object"
     },
@@ -280,7 +280,7 @@
         },
         "maxLength": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -288,7 +288,7 @@
         },
         "minLength": {
           "format": "uint32",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -353,7 +353,7 @@
         },
         "maxItems": {
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -361,7 +361,7 @@
         },
         "minItems": {
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -378,8 +378,8 @@
         }
       },
       "required": [
-        "items",
-        "type"
+        "type",
+        "items"
       ],
       "type": "object"
     },
@@ -415,8 +415,8 @@
         }
       },
       "required": [
-        "oneOf",
-        "type"
+        "type",
+        "oneOf"
       ],
       "type": "object"
     },
@@ -434,8 +434,8 @@
         }
       },
       "required": [
-        "enum",
-        "type"
+        "type",
+        "enum"
       ],
       "type": "object"
     },
@@ -462,7 +462,7 @@
         },
         "maxItems": {
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -470,7 +470,7 @@
         },
         "minItems": {
           "format": "uint64",
-          "minimum": 0.0,
+          "minimum": 0,
           "type": [
             "integer",
             "null"
@@ -487,8 +487,8 @@
         }
       },
       "required": [
-        "items",
-        "type"
+        "type",
+        "items"
       ],
       "type": "object"
     },
@@ -524,8 +524,8 @@
         }
       },
       "required": [
-        "enum",
-        "type"
+        "type",
+        "enum"
       ],
       "type": "object"
     }
@@ -548,8 +548,8 @@
         }
       },
       "required": [
-        "message",
         "mode",
+        "message",
         "requestedSchema"
       ],
       "type": "object"
@@ -569,8 +569,8 @@
         "requestedSchema": true
       },
       "required": [
-        "message",
         "mode",
+        "message",
         "requestedSchema"
       ],
       "type": "object"
@@ -590,8 +590,8 @@
         "requestedSchema": true
       },
       "required": [
-        "message",
         "mode",
+        "message",
         "requestedSchema"
       ],
       "type": "object"
@@ -616,10 +616,10 @@
         }
       },
       "required": [
-        "elicitationId",
-        "message",
         "mode",
-        "url"
+        "message",
+        "url",
+        "elicitationId"
       ],
       "type": "object"
     }
@@ -647,8 +647,8 @@
     }
   },
   "required": [
-    "serverName",
-    "threadId"
+    "threadId",
+    "serverName"
   ],
   "title": "McpServerElicitationRequestParams",
   "type": "object"

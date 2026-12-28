@@ -1,6 +1,13 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
+    "ExecPolicyAmendment": {
+      "description": "Proposed execpolicy change to allow commands starting with this prefix.\n\nThe `command` tokens form the prefix that would be added as an execpolicy `prefix_rule(..., decision=\"allow\")`, letting the agent bypass approval for commands that start with this token sequence.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "NetworkPolicyAmendment": {
       "properties": {
         "action": {
@@ -11,8 +18,8 @@
         }
       },
       "required": [
-        "action",
-        "host"
+        "host",
+        "action"
       ],
       "type": "object"
     },
@@ -40,10 +47,7 @@
             "approved_execpolicy_amendment": {
               "properties": {
                 "proposed_execpolicy_amendment": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
+                  "$ref": "#/definitions/ExecPolicyAmendment"
                 }
               },
               "required": [

@@ -30,8 +30,8 @@
     }
   },
   "required": [
-    "destinationPath",
-    "sourcePath"
+    "sourcePath",
+    "destinationPath"
   ],
   "title": "FsCopyParams",
   "type": "object"
