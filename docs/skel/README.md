@@ -64,8 +64,8 @@ a command could make, and a hard link.
 
 **A session keeps to the `skel` it began with** on Linux. It starts its own file again for the sandbox
 of each command, for patches, for [MCP servers](mcp.md), for `/new` and more, and that is the file that
-runs, whatever is at its path by then. So an update leaves running sessions as they are, and a command that can write the folder
-of `skel` puts nothing in its place there.
+runs, whatever is at its path by then. So an update leaves running sessions as they are, and a command
+that can write the folder of `skel` puts nothing in its place there.
 
 For DeepSeek, see [Use DeepSeek](routes.md#use-deepseek). To use a running local Responses server
 with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.
