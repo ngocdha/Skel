@@ -23,7 +23,8 @@ may = [
 ```
 
 `./server` lies in the same folder. A program that is installed elsewhere is named by its whole path,
-as in `run /usr/bin/node /opt/tracker/index.js --stdio`. Then approve it:
+as in `run /usr/bin/node /opt/tracker/index.js --stdio`. Put a small script into the folder instead of
+`sh -c`, `python -c` or `node -e`, which Skel refuses. Then approve it:
 
 ```sh
 skel extensions approve mcp/tracker
@@ -71,15 +72,19 @@ With [`--read-only`](exec.md#read-only) and after Shift+Tab the model has no suc
 
 - **What you approved.** It starts in the approved copy, checked against its digest at each start. Any
   change to the folder asks again. `skel extensions revoke` ends a running server within seconds.
-- **No program that a command could have changed.** Skel refuses a server if a word of its `run`
-  line, or a part of one as in `--config=PATH`, leads to where commands of the session can write,
-  such as the project or `/tmp`. It follows links and, on Linux, a second mount of the same files,
-  and looks at the first line of a script and at what `env` finds there in the same way. Such
-  folders are left out of the `PATH` that a server gets. What counts is what the profile lets
-  commands write. A place that you grant later, in the middle of a session, is not among them.
+- **The files that it names elsewhere.** The question shows each file outside the folder that the
+  `run` line names, and the interpreter in the first line of a script, also one that `env` finds. If
+  one changed since your yes, is new or is gone, the server does not start until you approve it again.
+  Files that only root can change are left out, such as `/usr/bin/node`.
+- **No program that a command could have changed.** Skel refuses a server if a whole path in such a
+  word, whatever stands before it, as in `--config=PATH` or `[PATH,PATH]`, leads to where commands of
+  the session can write, such as the project or `/tmp`. It follows links and, on Linux, a second mount
+  of the same files. Such folders are left out of the `PATH` that a server gets. What counts is what
+  the profile lets commands write, and not what you grant one later.
 - **The sandbox**, as strict as that of the session's commands: Skel's keys and logins stay out of
   sight, and nothing can be written in the Skel home. If the commands have the whole disk, a server
   still has the project and the temporary folders alone. If no sandbox can be made, it does not start.
+- **A temporary folder of its own** as `TMPDIR`, where no command can write. It goes with the server.
 - **Its end.** It ends with the session. Skel closes its input, and stops it if that is not enough,
   also when Skel itself was killed. Only what an `unsandboxed` server puts out of reach on purpose,
   in a session of its own, can stay.
@@ -93,23 +98,29 @@ outcome is unknown.
 
 - **What a server does with what it gets.** With `network` and a token it can do what the token
   allows. The question shows what is sent to it, not what it then does.
-- **What a program loads.** The approval covers the extension's files and the words you saw. It does
-  not cover what a program elsewhere loads, such as the modules of an interpreter, what a variable
-  that you name leads to, or what `npx`, `uvx` and the like fetch at each start. Nor does Skel see
-  that a file has a second name in the project by a hard link, as `pnpm` and `uv` can make them.
-  Install such a server first and name its program, or put what you want to be sure of into the
-  extension.
+- **What a program loads.** The approval covers the extension's files, the words you saw and the files
+  that they name. It does not cover what these load, such as the modules of an interpreter, what is in
+  a folder that you name, what a variable leads to, or what `npx`, `uvx` and the like fetch at each
+  start. `pnpm` and `uv` can give such a module a second name in the project by a hard link, and then
+  a command can change it. Install a server first and name its program, or put what you want to be sure
+  of into the extension.
+- **A change at the very moment of the start.** Skel looks at a file right before it starts the
+  program that reads it.
+- **`/tmp` by its name.** A server that writes there, and not in `TMPDIR`, shares it with commands.
 - **What it says to the model.** The words of a tool and its results are the server's. Skel bounds
   them, takes text alone and gives characters that draw nothing as numbers, as it shows them to you,
   but the text can still try to talk the model into something. Each call of a tool asks you, and each
   command has its sandbox.
+
+If a server writes to a file that its line names, such as a database, each change asks you again. Name
+the folder of the file, or hand the path over in a `variable`.
 
 ## What Skel leaves out
 
 Servers over HTTP with their sign-in, and everything of MCP that is not a tool: a server cannot ask
 you or the model anything, and its instructions, resources, prompts, images and work in the background
 are dropped. `[mcp_servers]` in a settings file does nothing, in yours, a project's or that of another
-machine.
+machine. Yours is still checked with the rest of the file, so a mistake in it stops the start.
 
 Skel speaks MCP 2026-07-28, and the older protocols down to 2024-11-05 with a server that does not
 know it. Such a server can take ten seconds longer to start, if it does not answer to the new one. The

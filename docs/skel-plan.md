@@ -206,7 +206,7 @@ approval. This entry decides the approval and nothing else. [Panels](#panels), [
 | Rule | Why |
 | --- | --- |
 | Extensions are in `SKEL_HOME/extensions` alone. | A project that was cloned must not add, name or approve one. |
-| The digest covers the kind, name, rights, and every file's path, mode and bytes, each with its length before it. | Any change asks again, and nothing can move from one field to another. |
+| The digest covers the kind, name, rights, and every file's path, mode and bytes, each with its length before it. For a server it also covers the files elsewhere that its command line names. | Any change asks again, and nothing can move from one field to another. |
 | The folder is read once. A yes stores those bytes, and only that copy is loaded, checked against the record. | What runs is what was shown, with no gap between check and use. |
 | A question has a number, and a yes goes back with it and the digest that was on the screen. | The one who shows it can be another process, and the folder can change meanwhile. |
 | The question itself says how much of the extension it does not show. | The model will write extensions too, and can hide things in one. |
@@ -215,13 +215,16 @@ approval. This entry decides the approval and nothing else. [Panels](#panels), [
 | A yes is asked for on a terminal, or in the [desktop window](#panels), and no option gives it. | It stops a mistake and a script. It proves no person, so no later step may rely on it. |
 | No automatic reviewer, no `never` policy, no piped input and no unattended run answers. | Each would be a yes that nobody gave. |
 | A right exists only where something enforces it: `session` for a panel, none for a skill, and for an MCP server `run`, `network`, `unsandboxed`, `variable` and `tool`. | A right that nothing holds to is a promise the person relies on. |
-| The words that a person reads for a kind or right, and what these allow, go with the tag of the digest. A change to either takes the next tag. | An old yes must not cover a new meaning. |
+| The words that a person reads for a kind or right, and what these allow, go with the tag of the digest. A change to either takes the next tag for that kind. | An old yes must not cover a new meaning, and one for another kind stays. |
+| What can do the most harm is nearest to the answer: first on a card, last on a terminal. | The list of a server's tools pushed "outside the sandbox" off the screen. |
+| If an extension may leave the sandbox or use the network, a digit only marks an answer and Enter gives it. | The model can ask for two commands right before it, and the same key would allow all three. |
 | A changed extension is not loaded in its old version either. | The person may have changed it for a reason. |
 
 A step that loads a kind takes an `Approved` and nothing else, sees to every right it has, and asks
 `holds` before a use that a revoke should stop. A program gets its files from `unpack`, which
 compares them with the approved ones at each start, and runs in that folder. It is refused if
-commands of the session could write it, a script that it is given or a folder of its `PATH`.
+commands of the session could write it, a script that it is given or a folder of its `PATH`, or if one
+of `elsewhere` changed.
 
 The settings for plugins, hooks, skills and `[mcp_servers]` inherited from Codex still do nothing.
 The code is [extensions.rs](../codex-rs/skel/src/extensions.rs), and
@@ -308,6 +311,9 @@ new is who decides.
 | No tool of a server in a read-only, an ephemeral or a remote session. | Nobody knows what a tool changes, an ephemeral run records no call, and a server here would work on the wrong machine. |
 | The sandbox is that of the session's commands, without the network. `network` and `unsandboxed` are rights that the person reads. | A server then gives the model nothing that a command would not, until somebody says so. |
 | No word of `run`, no first line of a script and no folder of `PATH` may lead to where commands write. | Else a command could become the server, and have its network and its token. |
+| A file elsewhere that one of these names is compared with what it was at the yes, before each start, unless only root can change it ([named.rs](../codex-rs/skel/src/extensions/named.rs)). | A command can still change it: with a grant, from another project, or by a hard link. What an interpreter loads by itself stays open. |
+| Code on the command line is refused, as in `sh -c`. | Nobody would see to what it starts. |
+| Each server has a temporary folder of its own in the Skel home. | Commands write in the one of the session. |
 | Skel starts itself beside each server. That process takes the approval again, makes the sandbox and ends the server when Skel is gone or the yes is. | Each start passes the same checks, also the third one, and nothing outlives a crash. |
 | A call is sent once. A result that a crash took is recorded as unknown. | As for commands. |
 | Only text comes back. | An image that a provider does not take would fail every later request. |

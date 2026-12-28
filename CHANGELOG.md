@@ -7,11 +7,17 @@
   `[mcp_servers]` still does nothing, and the warning about it now says where a server goes.
   - **You approve what runs and which tools exist.** The program, its arguments and variables, and
     each tool by its name are in `extension.toml`. `run` now means the sandbox of the session's
-    commands, without the network. `network`, `unsandboxed` and `tool` are new, so every extension
-    asks again. Skel looks at the approval once more at each start, and refuses a server if a word
-    of its command, the first line of a script or a folder of `PATH` leads to where commands of the
-    session can write, also through a link or a second mount. The terminal interface and the window
-    ask about a server that waits, after the skills, and start it with your yes.
+    commands, without the network. `network`, `unsandboxed` and `tool` are new. What you approved as a
+    panel or a skill stays approved. Skel looks at the approval once more at each start, and refuses a
+    server if a word of its command, the first line of a script or a folder of `PATH` leads to where
+    commands of the session can write, also through a link or a second mount. The terminal interface
+    and the window ask about a server that waits, after the skills, and start it with your yes.
+  - **A yes covers the files that a server's command names elsewhere**, such as a script or an
+    interpreter in your home. The question shows them, and one that changed asks again. Code on the
+    command line, as in `sh -c`, is refused. Each server has a temporary folder of its own.
+  - **What matters most is nearest to the answer**, with all tools of a server in one row. For an
+    extension that may leave the sandbox or use the network, a digit only marks an answer in the
+    terminal interface and the window, and Enter gives it.
   - **Each call asks you**, with the server, the tool and all that is sent. A yes is for once, or for
     that tool until the session ends or the tool says something else of itself. No `never`, no
     `readOnlyHint` and no reviewer answers. Codex runs a tool unasked that calls itself read-only, and
