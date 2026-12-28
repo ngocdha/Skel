@@ -23,6 +23,7 @@ from pathlib import Path
 from verify_skel import linux_descendants
 from verify_skel_chat import DONE, frame
 from verify_skel_tui import OVER, READY, Model, alive, call, main, require, run
+from verify_skel_window import Engine
 
 FAKE = Path(__file__).with_name("skel_fake_mcp.py")
 PYTHON = str(Path(shutil.which("python3", path="/usr/bin:/bin") or sys.executable).resolve())
@@ -533,6 +534,24 @@ def read_only(start):
     require(len(fake.events("start")) == starts, "it was started")
 
 
+def elsewhere(start):
+    """A server of this machine is no part of a session that works on another one."""
+    fake = Server(start)
+    fake.approve()
+    names(start, "fake/echo")
+    other = start.root / "other"
+    other.mkdir()
+    (start.root / "home/environments.toml").write_text(
+        'default = "box"\ninclude_local = false\n[[environments]]\nid = "box"\n'
+        f'program = {json.dumps(start.cli.binary)}\nargs = ["exec-server"]\n'
+        f"env = {{ SKEL_HOME = {json.dumps(str(other))} }}\n"
+    )
+    _, told = execute(start, [run("true"), "Done."], "exec")
+    require(offered(start) == sorted(OWN), offered(start))
+    require("no MCP servers, as its commands and files are on another machine" in told, told)
+    require(not fake.events(), "it was started")
+
+
 def told(start):
     """The person reads why a server is not there, and that one is waited for."""
     breaks = Server(start, "breaks", words=("breaks",))
@@ -641,8 +660,47 @@ def chat(start):
     require([own for own, _ in fake.calls()] == ["echo", "image", "big", "fails"], fake.calls())
 
 
+def window(start):
+    """The window gets the same question, and only an answer to that one counts."""
+    fake = Server(start, tools=("echo", "write"))
+    fake.approve()
+    target = str(fake.work / "wrote.txt")
+    start.server.script = [
+        tool("echo", "c1", text="1"),
+        tool("echo", "c2", text="2"),
+        tool("write", "c3", path=target, text="x"),
+        "Done.",
+    ]
+    start.server.requests, start.server.arrivals = [], []
+    engine = Engine(start.cli, start.root, start.server)
+    try:
+        engine.open()
+        engine.until("note", lambda own: "MCP server fake is ready" in own)
+        engine.do({"say": "go"})
+        ask = engine.until("ask")
+        require(ask["title"] == "Use echo of the MCP server fake?", ask)
+        require(ask["subject"] == {"call": '{\n  "text": "1"\n}'}, ask)
+        # The number of another question, and an answer about an extension with this one's.
+        engine.answer(ask["id"] + 1, True)
+        engine.do({"extension": {"id": ask["id"], "digest": "0" * 64, "allow": True}})
+        engine.pump(0.5)
+        require(not fake.calls(), "another answer let the call through")
+        engine.answer(ask["id"], True, lasting=True)
+        ask = engine.until("ask")
+        require(ask["title"] == "Use write of the MCP server fake?", ask)
+        engine.answer(ask["id"], False, why="not there")
+        engine.until("turn_ended")
+        engine.do("quit")
+        engine.ends(0)
+    finally:
+        engine.close()
+    require(fake.calls() == [("echo", {"text": "1"}), ("echo", {"text": "2"})], fake.calls())
+    require("The user said: not there" in results(start)["c3"], results(start))
+
+
 CASES = {
     "answers": answers,
+    "window": window,
     "chat": chat,
     "changes": changes,
     "refused": refused,
@@ -651,6 +709,7 @@ CASES = {
     "held": held,
     "unattended": unattended,
     "read-only": read_only,
+    "elsewhere": elsewhere,
     "told": told,
     "nothing": nothing,
 }
