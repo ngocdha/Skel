@@ -4,7 +4,7 @@ use std::os::unix::fs::symlink;
 
 use tempfile::TempDir;
 
-use super::super::bundle::Right;
+use super::bundle::Right;
 use super::*;
 
 const ABOUT: &str = "extension.toml";

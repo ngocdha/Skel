@@ -14,6 +14,9 @@
 //! The copy comes first and the record after it, each written beside its place, synced and renamed.
 //! A crash between them leaves a copy that nothing names. The next yes removes it.
 
+mod bundle;
+mod question;
+
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::fs::TryLockError;
@@ -31,9 +34,8 @@ use anyhow::ensure;
 use serde::Deserialize;
 use serde::Serialize;
 
-use super::bundle;
-use super::bundle::Extension;
-use super::bundle::Kind;
+use bundle::Extension;
+pub use bundle::Kind;
 
 /// The folders under the home. The sandbox keeps commands from writing both and from reading the
 /// second one: see `PRIVATE` in `config.rs`.

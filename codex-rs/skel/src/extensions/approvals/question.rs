@@ -13,7 +13,7 @@ use skel_events::Change;
 use skel_events::Edit;
 use skel_events::Subject;
 
-use super::approvals::Proposal;
+use super::Proposal;
 use super::bundle::Extension;
 use super::bundle::File;
 use super::bundle::Kind;

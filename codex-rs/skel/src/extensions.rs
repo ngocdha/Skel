@@ -8,8 +8,6 @@
 //! has the person's own rights, and nothing here holds against it.
 
 mod approvals;
-mod bundle;
-mod question;
 
 use std::io::Write as _;
 use std::path::Path;
@@ -23,8 +21,8 @@ pub(crate) use approvals::APPROVALS;
 pub use approvals::Approved;
 pub use approvals::Extensions;
 pub use approvals::Found;
+pub use approvals::Kind;
 pub use approvals::Waiting;
-use bundle::Kind;
 
 use crate::Exit;
 
