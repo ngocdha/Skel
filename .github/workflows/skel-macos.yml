@@ -55,6 +55,9 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
+      # GitHub has few Macs, and cancels a job that found none in 15 minutes. One that waits for
+      # another of these is not asked for yet.
+      max-parallel: 2
       matrix:
         include:
           - name: Fixtures on macOS
@@ -102,6 +105,7 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         part: ["1/2", "2/2"]
     steps:
