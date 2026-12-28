@@ -298,6 +298,40 @@ def approvals(p):
     require(not p.made("five.txt"), "Escape allowed it")
 
 
+def skills(p):
+    """A skill that waits is read to its end and allowed, and the model has it in the same session."""
+    home = Path(p.env["SKEL_HOME"])
+    with open(home / "freehand.config.toml", "a") as profile:
+        profile.write("[skel]\nskills = true\n")
+    folder = home / "extensions/skill/notes"
+    folder.mkdir(parents=True)
+    rules = "".join(f"Rule {number}.\n" for number in range(60))
+    (folder / "SKILL.md").write_text(f"---\ndescription: Use it for notes.\n---\n{rules}")
+    p.server.script = [tui.call("read_skill", {"skill": "notes"}, "call_1"), "Noted."]
+    p.open()
+    p.start()
+    p.there("ask-card")
+    p.sees("Load the skill notes?")
+    p.sees("read to its end")
+    require(p.shown(label="1 Yes, until it changes"), "the words of the yes")
+    require(not p.shown(key="answer-3"), "an answer that is told to nobody")
+    p.pictures("skill-question")
+    # Nobody has read it yet, and a yes to that is none.
+    p.tap("ask-card")
+    p.keys("1")
+    time.sleep(0.8)
+    require(p.shown(key="ask-card"), "a yes without reading")
+    while not p.shown(text="or a number"):
+        p.keys("PageDown")
+        time.sleep(0.1)
+    p.keys("1")
+    p.sees("the skill notes is on")
+    p.say("take notes")
+    p.sees("Noted.")
+    require("- notes: Use it for notes." in json.dumps(p.server.requests[0]), "the model was not told")
+    p.pictures("skill")
+
+
 def early_keys(p):
     """What is pressed as a question comes up is not meant for it."""
     p.server.script = [run("echo x > never.txt", "call_1", **ESCALATED), "Fine."]
@@ -930,6 +964,7 @@ CASES = {
     "keyboard": keyboard,
     "alerted": alerted,
     "approvals": approvals,
+    "skills": skills,
     "early_keys": early_keys,
     "interrupt": interrupt,
     "background": background,

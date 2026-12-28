@@ -23,7 +23,7 @@ from types import SimpleNamespace
 import verify_skel_tui as tui
 from verify_skel_tui import ESCALATED, alive, call, require, run
 
-HELLO = {"hello": {"window": 3, "version": "test"}}
+HELLO = {"hello": {"window": 4, "version": "test"}}
 # The window takes these on a thread of its own, and what it starts inherits that they are blocked.
 BLOCKED = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
 WAIT = "echo $$ > {0}.pid; echo ticking; exec sleep 60"
@@ -93,6 +93,11 @@ class Engine:
     def answer(self, id, allow, why=None, lasting=False, run=None):
         own = {"id": id, "allow": allow, "lasting": lasting, "why": why}
         self.do({"answer": own}, run)
+
+    def allow(self, ask, allow=True, digest=None):
+        """Answers a question about an extension, which names what was shown."""
+        digest = digest or ask["subject"]["extension"]["digest"]
+        self.do({"extension": {"id": ask["id"], "digest": digest, "allow": allow}})
 
     def next(self, timeout=20):
         """The next message; None once the pipe is closed. Every line has to be one."""
@@ -322,6 +327,71 @@ def approvals(start):
     require(not made(e, "two.txt") and not made(e, "four.txt"), "a late yes ran a command")
 
 
+def skills(start):
+    """A skill that waits is asked about. A yes that names what was shown counts at once, until the
+    model was told which skills there are, and then from the next session on."""
+    e = start([])
+    home = Path(e.env["SKEL_HOME"])
+    with (home / "config.toml").open("a") as file:
+        file.write("\n[skel]\nskills = true\n")
+    for name in ("notes", "other"):
+        folder = home / "extensions/skill" / name
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text("---\ndescription: Use it for notes.\n---\nTake notes.\n")
+
+    def begins(*script):
+        own = start(list(script))
+        notes = own.open()["notes"]
+        return own, notes, own.until("ask")
+
+    def told(own):
+        """Whether the model was told of skills in the first request, and in the last."""
+        requests = own.server.requests
+        return ["<external_skills>" in json.dumps(requests[at]) for at in (0, -1)]
+
+    e, notes, ask = begins("One.")
+    line = "no skill is on, and notes, other wait for your yes: skel extensions approve NAME"
+    require(line in notes and ask["title"] == "Load the skill notes?", (notes, ask))
+    # An answer to a command with its number, one that names something else, and a second try.
+    e.answer(ask["id"], True)
+    e.allow(ask, digest="0" * 64)
+    require("the yes is for another version" in e.until("warning"), e.seen)
+    e.allow(ask)
+    require("not approved" in e.until("warning"), e.seen)
+    e.do({"say": "go on"})
+    e.until("turn_ended")
+    require(told(e) == [False, False], "a yes to something else loaded a skill")
+    # A no is the end of the questions, and the next session asks them again.
+    e, _, ask = begins("One.")
+    e.allow(ask, allow=False)
+    e.do({"say": "go on"})
+    e.until("turn_ended")
+    require(told(e) == [False, False], "a no loaded a skill")
+    require(len([own for kind, own in e.seen if kind == "ask"]) == 1, "it was asked on after a no")
+    # A session takes one with a yes, and the other after its first message.
+    e, _, ask = begins(call("read_skill", {"skill": "notes"}, "call_1"), "Two.", "Three.")
+    e.allow(ask)
+    require(e.until("note") == "the skill notes is on", e.seen)
+    other = e.until("ask")
+    e.do({"say": "take notes"})
+    e.until("turn_ended")
+    require(told(e) == [True, True], "the model was not told of it")
+    [page] = [item["output"] for item in e.sent("function_call_output")][-1:]
+    require("Take notes.\n[End of file]" in page, page)
+    e.allow(other)
+    later = "the skill other is approved, for the sessions that begin after this"
+    require(e.until("note") == later, e.seen)
+    e.do({"say": "go on"})
+    e.until("turn_ended")
+    require("- other: " not in json.dumps(e.server.requests), "the list changed in the middle")
+    e = start(["Four."])
+    require("2 skills are on" in e.open()["notes"], e.seen)
+    e.do({"say": "go on"})
+    e.until("turn_ended")
+    require("- notes: " in json.dumps(e.server.requests[0]), "it is not there from the start")
+    require(not [own for kind, own in e.seen if kind == "ask"], "it was asked about again")
+
+
 def stops(start):
     e = start([run(WAIT.format("cmd"), "call_1"), "Never."])
     e.open()
@@ -546,6 +616,7 @@ CASES = {
     "project": project,
     "turn": turn,
     "approvals": approvals,
+    "skills": skills,
     "stops": stops,
     "left": left,
     "early": early,
