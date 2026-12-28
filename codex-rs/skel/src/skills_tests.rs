@@ -87,13 +87,16 @@ fn deploy(files: &[(&str, &[u8])]) -> Folder {
     (name, all)
 }
 
-/// What the model is told in a session where `before` is on record, and the record after it.
-fn told(skills: &Skills, before: Option<&Value>) -> (Option<String>, Value) {
-    let before = match before {
+/// What the model is told in a session where `before` is on record, and the record after it. The
+/// conversation has the list of then, unless older context was `replaced`.
+fn told_after(skills: &Skills, before: Option<&Value>, replaced: bool) -> (Option<String>, Value) {
+    let Some(section) = skills.section(before) else {
+        return (None, Value::Null);
+    };
+    let (state, told) = section.render_diff(match before.filter(|_| !replaced) {
         Some(before) => PreviousWorldStateSection::Known(before),
         None => PreviousWorldStateSection::Absent,
-    };
-    let (state, told) = section(&skills.standing()).render_diff(before);
+    });
     let told = told.map(|told| {
         assert_eq!(told.role(), "user");
         let (open, close) = told.markers();
@@ -103,6 +106,10 @@ fn told(skills: &Skills, before: Option<&Value>) -> (Option<String>, Value) {
         format!("{open}{text}{close}")
     });
     (told, state.expect("a state"))
+}
+
+fn told(skills: &Skills, before: Option<&Value>) -> (Option<String>, Value) {
+    told_after(skills, before, false)
 }
 
 /// Whether the model is offered the tool.
@@ -427,10 +434,62 @@ async fn a_skill_goes_with_its_approval_and_stays_as_it_was_until_then() {
         // The tools stay as they are, or every request would miss the prompt cache.
         home.revoke("pdf");
         assert!(offered(&skills));
-        let (list, state) = told(&skills, Some(&state));
-        assert_eq!(list.unwrap(), format!("{OPEN}\n{GONE}\n{CLOSE}"));
-        assert_eq!(state, Value::Null);
+        let (list, _) = told(&skills, Some(&state));
+        assert_eq!(
+            list.unwrap(),
+            format!("{OPEN}\n{GONE} {LEFT}: deploy, pdf.\n{CLOSE}")
+        );
     }
+}
+
+#[test]
+fn a_skill_that_is_over_is_named_wherever_older_context_was_replaced() {
+    let home = Home::with([deploy(&[]), alone("pdf", "Use it for PDF files.")]);
+    let skills = home.skills();
+    let (list, state) = told(&skills, None);
+    // As long as nothing changed, what comes after a compaction is the list alone.
+    assert_eq!(
+        told_after(&skills, Some(&state), true),
+        (list, state.clone())
+    );
+
+    // The summary was made of what the model read of it, and nobody told the model of the end before.
+    home.revoke("deploy");
+    let over = format!("{LEFT}: deploy.\n");
+    let (list, state) = told_after(&skills, Some(&state), true);
+    let list = list.unwrap();
+    assert!(list.contains(&over) && list.contains("\n- pdf: "), "{list}");
+    assert!(!list.contains("- deploy") && !list.contains(NEW), "{list}");
+    // It is said once for each conversation: not again beside that list, and after the next one.
+    assert_eq!(told(&skills, Some(&state)), (None, state.clone()));
+    let (again, state) = told_after(&skills, Some(&state), true);
+    assert_eq!(again.unwrap(), list);
+    // So it is in a session that goes on later, also with no skill left.
+    home.revoke("pdf");
+    let later = Skills::none(home.0.path());
+    let (gone, state) = told_after(&later, Some(&state), true);
+    let gone = gone.unwrap();
+    assert_eq!(
+        gone,
+        format!("{OPEN}\n{GONE} {LEFT}: deploy, pdf.\n{CLOSE}")
+    );
+    assert_eq!(told_after(&later, Some(&state), true).0.unwrap(), gone);
+
+    // One that changed is told of once: what the model read since then is the new one.
+    let (_, before) = told(&home_with_deploy(b"one").skills(), None);
+    let changed = home_with_deploy(b"two");
+    let (list, state) = told_after(&changed.skills(), Some(&before), true);
+    assert!(list.unwrap().contains(&format!("{CHANGED}: deploy.\n")));
+    let (list, _) = told_after(&changed.skills(), Some(&state), true);
+    assert!(!list.unwrap().contains(CHANGED));
+    // One that comes back is a new one.
+    let (_, over) = told(&Skills::none(home.0.path()), Some(&before));
+    let (list, _) = told(&changed.skills(), Some(&over));
+    assert!(list.unwrap().contains(&format!("{NEW}: deploy.\n")));
+}
+
+fn home_with_deploy(file: &[u8]) -> Home {
+    Home::with([deploy(&[("a.md", file)])])
 }
 
 #[test]
@@ -531,12 +590,14 @@ fn a_session_is_told_once_and_again_only_of_a_change() {
     assert_ne!(after, state);
     assert_eq!(told(&second, Some(&after)).0, None);
 
-    // Without skills it is told that they are gone, and then nothing is on record.
+    // Without skills it is told once that they are gone.
     let none = Skills::none(home.0.path());
     let (gone, state) = told(&none, Some(&state));
-    assert_eq!(gone.unwrap(), format!("{OPEN}\n{GONE}\n{CLOSE}"));
-    assert_eq!(state, Value::Null);
-    assert_eq!(told(&none, None), (None, Value::Null));
+    assert_eq!(
+        gone.unwrap(),
+        format!("{OPEN}\n{GONE} {LEFT}: deploy, pdf.\n{CLOSE}")
+    );
+    assert_eq!(told(&none, Some(&state)).0, None);
 }
 
 #[test]
@@ -579,6 +640,12 @@ fn the_person_is_told_when_a_session_goes_on_with_other_skills() {
     assert!(own.unlike(&items).unwrap().ends_with("New: deploy, pdf."));
     let items = [full(json!({ "sql": "1" })), full(had())];
     assert_eq!(own.unlike(&items), None);
+    // One that was over by then is no news, and one that is back is new.
+    let mut over = had();
+    over["sql"] = OVER;
+    assert_eq!(own.unlike(&[full(over.clone())]), None);
+    over["pdf"] = OVER;
+    assert!(own.unlike(&[full(over)]).unwrap().ends_with("New: pdf."));
     // Switched off they are all gone.
     let off = Skills::none(home.0.path());
     let said = off.unlike(&[full(had())]).unwrap();
