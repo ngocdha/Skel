@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **On macOS a command no longer outlives a Skel that was killed or crashed.** Without a terminal it
+  went on, with the sandbox and without, and could still write files while a new session worked on
+  the same ones. Linux tells the command itself, which macOS cannot. Now a small shell beside each
+  such command [stops its process group](docs/skel/exec.md#background-servers) when Skel is gone.
+  A server that `--background detached` leaves running stays. Edit to a stock crate: `utils/pty`.
+- **The fixtures pass on macOS again.** `verify_skel.py`, `verify_skel_tui.py` and
+  `verify_skel_window.py` had come to expect bubblewrap's words, `/proc`, a short temporary path and
+  file names whose case counts. One of these stops had hidden the fault above. A fourth, a race
+  in `broken_off`, could fail anywhere.
 - **A session goes on after a crash.** If Skel was killed while a call ran, the session could not be
   resumed any more. Now the resume records the missing result, as "outcome unknown" for a command or
   a patch that may have run and as "not finished" for a call that changed nothing, and nothing runs
