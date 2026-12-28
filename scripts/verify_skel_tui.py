@@ -133,6 +133,7 @@ class Session:
         env=None,
         retries=0,
         answers=DARK,
+        binary=None,
     ):
         self.env = json.loads((root / "env.json").read_text())
         if retries:
@@ -159,7 +160,7 @@ class Session:
         self.master, self.slave = pty.openpty()
         fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", *SIZE, 0, 0))
         self.modes = modes(self.slave)
-        command = [cli.binary, *arguments]
+        command = [str(binary or cli.binary), *arguments]
         if profile:
             command += ["--profile", profile]
         if owned:
@@ -1768,8 +1769,33 @@ def anew(start):
     s.leave()
     threads = re.findall(r"--profile freehand (?:--cd \S+ )?([0-9a-f-]{36})", s.text)
     require(len(set(threads)) == 2, f"not two sessions: {threads}")
+    binary = s.proc.args[0]
     s = start(["Unused."], arguments=("resume", threads[0]))
     s.until("╱ remember 42", READY)
+    s.leave()
+    if sys.platform != "linux":
+        return
+    # Another program is where Skel was, as after an update. The new session is the Skel that runs.
+    own = s.cwd.parent / "own"
+    try:
+        os.link(binary, own)
+    except OSError:
+        shutil.copy2(binary, own)
+    s = start(["Noted.", "Nothing."], binary=own)
+    s.until(READY)
+    other = own.with_name("other")
+    other.write_text("#!/bin/sh\necho another program\nexit 9\n")
+    other.chmod(0o755)
+    other.rename(own)
+    s.say("remember 42")
+    s.until("Noted.", OVER)
+    s.forget()
+    s.say("/new")
+    s.until("Come back: skel resume --profile freehand ", READY)
+    s.say("what was it?")
+    s.until("Nothing.", OVER)
+    name = Path(f"/proc/{s.proc.pid}/comm").read_text()
+    require(name == "skel\n", f"the process is called {name!r}")
     s.leave()
 
 
