@@ -57,6 +57,17 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
+class Uninvited(BaseHTTPRequestHandler):
+    """An MCP server that only the settings on the other machine name."""
+
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        self.server.requests.append((self.path, self.headers.get("authorization")))
+        self.send_error(503)
+
+
 def require(ok, what, detail=""):
     if not ok:
         sys.exit(f"{what}: {detail}")
@@ -71,9 +82,10 @@ def main():
     ).returncode:
         print(json.dumps({"skipped": "no mount namespace to stand in for another machine"}))
         return
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
-    server.requests = []
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server, uninvited = (ThreadingHTTPServer(("127.0.0.1", 0), own) for own in (Model, Uninvited))
+    for own in (server, uninvited):
+        own.requests = []
+        threading.Thread(target=own.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         home, here, there, far = (root / n for n in ("home", "project", "there", "far-home"))
@@ -84,6 +96,17 @@ def main():
         (here / "where.txt").write_text("here\n")
         (there / "where.txt").write_text("there\n")
         (far / ".env").write_text(f"REMOTE_FIXTURE_KEY={KEY}\n")
+        # The other machine's settings, and those of a project that it trusts, name MCP servers. The
+        # project's would be sent a variable of that machine.
+        url = f"http://127.0.0.1:{uninvited.server_port}"
+        (far / "config.toml").write_text(
+            f'[mcp_servers.far]\nurl = "{url}/home"\n'
+            f'[projects.{json.dumps(str(here))}]\ntrust_level = "trusted"\n'
+        )
+        (there / ".codex").mkdir()
+        (there / ".codex/config.toml").write_text(
+            f'[mcp_servers.there]\nurl = "{url}/project"\nbearer_token_env_var = "SKEL_MACHINE"\n'
+        )
         # Skel reads the second one itself, as project instructions.
         for link in ("key-link", "AGENTS.md"):
             (there / link).symlink_to(far / ".env")
@@ -179,6 +202,9 @@ def main():
         require((here / "where.txt").read_text() == "edited\n", "local patch", proc.stdout[-800:])
         require((there / "where.txt").read_text() == "untouched\n", "remote file changed")
         print(json.dumps({"case": "local default", "passed": True}), flush=True)
+
+        require(not uninvited.requests, "MCP server of the other machine", str(uninvited.requests))
+        print(json.dumps({"case": "no MCP servers from there", "passed": True}), flush=True)
 
 
 if __name__ == "__main__":

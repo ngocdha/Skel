@@ -127,6 +127,9 @@ ignore = [
 # More documentation for the licenses section can be found here:
 # https://embarkstudios.github.io/cargo-deny/checks/licenses/cfg.html
 [licenses]
+# What only tests use counts too.
+include-dev = true
+# scripts/check_licenses.py checks codex-rs and desktop against this one list.
 # List of explicitly allowed licenses
 # See https://spdx.org/licenses/ for list of possible licenses
 # [possible values: any SPDX 3.11 short identifier (+ optional exception)].
@@ -162,12 +165,14 @@ allow = [
     # Used by: dunce
     "MIT-0",
     # MPL-2.0 - https://www.mozilla.org/MPL/2.0/
-    # Used by: nucleo-matcher
+    # Copyleft for its own files only: a change to one of them has to be published, Skel's code not.
+    # Used by: nucleo, nucleo-matcher, option-ext, symphonia
     "MPL-2.0",
     # OpenSSL - https://spdx.org/licenses/OpenSSL.html
     # Used by: aws-lc-sys
     "OpenSSL",
     # Unicode-3.0 - https://opensource.org/license/unicode
+    # Permissive, as MIT is: the notice has to stay with the data.
     # Used by: icu_decimal, icu_locale_core, icu_provider
     "Unicode-3.0",
     # Unlicense - https://opensource.org/license/unlicense/
@@ -190,6 +195,15 @@ exceptions = [
     # The bundled Linux TCP stack and its storage library are both 0BSD.
     { allow = ["0BSD"], crate = "managed@0.8.0" },
     { allow = ["0BSD"], crate = "smoltcp@0.14.0" },
+    # Skel's own license, for the crates that have it. No other crate may.
+    { allow = ["LicenseRef-MITNC-1.0"], crate = "skel" },
+    { allow = ["LicenseRef-MITNC-1.0"], crate = "skel-desktop" },
+    { allow = ["LicenseRef-MITNC-1.0"], crate = "skel-events" },
+    { allow = ["LicenseRef-MITNC-1.0"], crate = "skel-tui" },
+    # desktop: the fonts Inter and IBM Plex Mono. A program may contain and sell them, as long as
+    # their license text comes with it, which scripts/package_skel.py packs. Only a changed font has
+    # to stay under the OFL.
+    { allow = ["OFL-1.1"], crate = "rune-text-fonts" },
 ]
 
 # Some crates don't have (easily) machine readable licensing information,
