@@ -10,10 +10,7 @@
 
 #[cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "MCP servers are loaded by what comes next"
-    )
+    expect(dead_code, reason = "MCP servers are loaded by what comes next")
 )]
 mod approvals;
 

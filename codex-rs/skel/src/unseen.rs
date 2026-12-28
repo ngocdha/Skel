@@ -18,7 +18,7 @@ static UNSEEN: LazyLock<Regex> = LazyLock::new(|| {
         # An emoji, with how it is drawn or a skin tone, and others that are joined to it.
         \p{Extended_Pictographic} [\u{fe0e}\u{fe0f}\p{Emoji_Modifier}]?
             (?: \u{200d} \p{Extended_Pictographic} [\u{fe0e}\u{fe0f}\p{Emoji_Modifier}]? )*
-        # A key.
+        # A keycap.
         | [0-9\#*] \u{fe0f} \u{20e3}
         # A letter, or a mark on one, of a script where a joiner changes the shape of those beside it.
         | [ [\p{scx=Arabic} \p{scx=Syriac} \p{scx=Mandaic} \p{scx=Nko} \p{scx=Adlam}
@@ -63,7 +63,7 @@ mod tests {
     #[test]
     fn one_stays_where_the_character_before_it_uses_it() {
         for text in [
-            // A heart, a sign that is no emoji here, a key, a family, and one with a skin tone.
+            // A heart, an arrow drawn as text, two keycaps, a family, and one with a skin tone.
             "\u{2764}\u{fe0f} \u{21a9}\u{fe0e} 1\u{fe0f}\u{20e3} #\u{fe0f}\u{20e3}",
             "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}, \u{1f469}\u{1f3fd}\u{200d}\u{1f4bb}",
             // A heart on fire, a rainbow flag, and someone who runs to the right.

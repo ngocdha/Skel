@@ -51,8 +51,8 @@ The name is that of the folder: `a-z`, `0-9` and single hyphens, 64 at most, and
   numbers there, as they were when you approved it, except where an emoji or a script such as Arabic
   or Hindi uses them.
 - **The files, for commands**, in a folder under `~/.skel/extension-files` that no command in the
-  sandbox can write. Only `danger-full-access` lets commands change them. As a session starts, and
-  whenever the model reads `SKILL.md`, Skel puts back what is not as you approved it.
+  sandbox can write. One outside it can. So as a session starts, and whenever the model reads
+  `SKILL.md`, Skel puts back what is not as you approved it.
 
 **Skel runs nothing of a skill**, and a skill has no rights of its own. When the model runs one of its
 scripts, that is a command like any other, with your sandbox and approvals.

@@ -4,7 +4,7 @@
 //! They come only from `extensions.rs`, each from the copy that the person said yes to. A session
 //! has them as bytes in memory. `read_skill` looks a file up among them by its name, so no call can
 //! name a path, nothing on the disk changes what the model reads, and a skill cannot change itself.
-//! Commands find the same files in a folder that none of them can write.
+//! Commands find the same files in a folder that the sandbox lets none of them write.
 //!
 //! Skel runs nothing of a skill, which has no rights of its own. A command that the model writes
 //! after reading one has the sandbox and the approvals of any other.
