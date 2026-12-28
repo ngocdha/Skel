@@ -53,6 +53,18 @@ If `~/.skel` is a link, even one to the folder that `SKEL_HOME` names, a command
 `~` could put another one in its place. So such a session does not start, and says what to do. In a
 project's folder nothing changes.
 
+**What a link in the home leads to is kept too.** Your `config.toml`, profiles, `AGENTS.md` and `rules`
+can be links, as into a repository of dotfiles. Commands read what they lead to and never change it,
+also in a session that works in that repository, where everything else is as ever. A patch to such a
+file asks you first. Three things nothing can hold, and a session then does not start and says what to
+do: a second link on the way that a command could replace, a link to a file that is not there and that
+a command could make, and a hard link.
+
+**A session keeps to the `skel` it began with** on Linux. It starts its own file again for the sandbox
+of each command, for patches, for `/new` and more, and that is the file that runs, whatever is at its
+path by then. So an update leaves running sessions as they are, and a command that can write the folder
+of `skel` puts nothing in its place there.
+
 For DeepSeek, see [Use DeepSeek](routes.md#use-deepseek). To use a running local Responses server
 with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.
 
@@ -146,6 +158,14 @@ The limits:
   there. One already running can read a file that was made or replaced since,
   such as an `.env` you just saved or a Claude Code login that was renewed.
   Folders such as `chatgpt-auth` stay hidden from it.
+- The same goes for a file that a link in the home leads to. If you replace it, as many editors
+  do when they save, a command that still runs can write the new one.
+- A file that a profile names somewhere else, such as its `model_instructions_file`, is not kept from
+  commands, and neither is a folder of your own that the home has a link to.
+- The next `skel` that you start is whatever is at its path. So is the one that `--ssh` or
+  [`environments.toml`](routes.md#run-commands-on-another-machine) starts on another machine, also
+  after a lost connection, and any other program that Skel finds in your `PATH`, such as `git`. Keep
+  them where no command writes.
 - With [another machine for commands](routes.md#run-commands-on-another-machine), the
   Skel there keeps its own home this way, once it has this version too. This
   machine's files are not there.
