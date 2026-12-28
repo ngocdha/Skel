@@ -93,6 +93,7 @@ const IMAGEGEN_TOOL_NAME: &str = "imagegen";
 #[derive(Clone, Copy)]
 struct CoreToolPlanContext<'a> {
     tool_policy: &'a codex_extension_api::ToolPolicy,
+    can_defer_tools: bool,
     turn_context: &'a TurnContext,
     model_info: &'a ModelInfo,
     environments: &'a TurnEnvironmentSnapshot,
@@ -105,7 +106,7 @@ impl CoreToolPlanContext<'_> {
         let mode = effective_tool_mode(self.turn_context, self.model_info);
         if exec_enabled(mode, registry) && !is_excluded_from_code_mode(self.turn_context, name) {
             ToolExposure::Deferred
-        } else if mode != ToolMode::CodeModeOnly && tool_search_enabled(self.model_info, registry) {
+        } else if mode != ToolMode::CodeModeOnly && self.can_defer_tools {
             ToolExposure::DeferredModelOnly
         } else {
             ToolExposure::DirectModelOnly
@@ -186,8 +187,15 @@ pub(crate) fn build_tool_router(
             /*exec_definitions*/ None,
         );
     }
+    // Don't replace a client search function just to defer tools we can expose directly.
+    let can_defer_tools = tool_search_enabled(model_info, &registry)
+        && !dynamic_tools.iter().any(|tool| match tool {
+            DynamicToolSpec::Function(tool) => tool.name == TOOL_SEARCH_TOOL_NAME,
+            DynamicToolSpec::Namespace(namespace) => namespace.name == TOOL_SEARCH_TOOL_NAME,
+        });
     let context = CoreToolPlanContext {
         tool_policy: &tool_policy,
+        can_defer_tools,
         turn_context,
         model_info,
         environments,
@@ -201,7 +209,7 @@ pub(crate) fn build_tool_router(
         &turn_context.config,
         apps_enabled,
         &mcp.config().mcp_server_catalog,
-        model_info.supports_search_tool,
+        can_defer_tools,
         session.services.mcp_manager.shared_definitions(),
         &mut registry,
     );
@@ -338,6 +346,9 @@ fn apply_mcp_tool_exposure_policy(
         }
     }
 
+    let search_enabled = tool_search_enabled(model_info, registry);
+    let mode = effective_tool_mode(turn_context, model_info);
+    let can_exec = exec_enabled(mode, registry);
     for tool in registry.entries_mut() {
         let tool_name = tool.runtime.tool_name();
         let Some(omitted_exposures) = omitted_exposures_by_tool.get(&tool_name) else {
@@ -367,10 +378,18 @@ fn apply_mcp_tool_exposure_policy(
             exposures = exposures.difference(ToolExposures::DEFERRED | ToolExposures::CODE_MODE);
         }
 
-        exposures = if model_info.supports_search_tool
+        // The deferred namespace list skips `functions`, but Code Mode can still
+        // advertise those tools through ALL_TOOLS.
+        let needs_direct_hint = tool_name.is_default_namespace()
+            && (!can_exec
+                || !exposures.contains(ToolExposures::CODE_MODE)
+                || is_excluded_from_code_mode(turn_context, &tool_name));
+        let prefer_direct = exposures.contains(ToolExposures::DIRECT)
+            && (!tool.exposure.is_deferred() || needs_direct_hint);
+        exposures = if search_enabled
+            && !prefer_direct
             && exposures.contains(ToolExposures::DEFERRED)
-            && (effective_tool_mode(turn_context, model_info) != ToolMode::CodeModeOnly
-                || exposures.contains(ToolExposures::CODE_MODE))
+            && (mode != ToolMode::CodeModeOnly || exposures.contains(ToolExposures::CODE_MODE))
         {
             exposures.difference(ToolExposures::DIRECT)
         } else {
@@ -402,15 +421,16 @@ pub(crate) fn build_core_tool_registry(
     mcp: &codex_mcp::McpBinding,
     wait_for_environment_tool_config: Option<&Arc<crate::WaitForEnvironmentToolConfig>>,
 ) -> ToolRegistry {
+    let mut registry = ToolRegistry::default();
     let context = CoreToolPlanContext {
         tool_policy: &Default::default(),
+        can_defer_tools: tool_search_enabled(model_info, &registry),
         turn_context,
         model_info,
         environments,
         mcp,
         wait_for_environment_tool_config,
     };
-    let mut registry = ToolRegistry::default();
     add_core_tool_sources(&context, &mut registry);
     registry
 }
@@ -1437,7 +1457,7 @@ fn add_core_utility_tools(
     };
     let can_defer_user_messages = catalog_uses_message_user
         && features.enabled(Feature::DeferAsyncUserMessaging)
-        && tool_search_enabled(context.model_info, registry);
+        && context.can_defer_tools;
     let model_only_message_exposure = if can_defer_user_messages {
         ToolExposure::DeferredModelOnly
     } else {
