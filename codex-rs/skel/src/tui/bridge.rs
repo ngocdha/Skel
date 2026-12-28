@@ -47,6 +47,7 @@ use skel_tui::Usage;
 
 use crate::budget::Budget;
 use crate::failure;
+use crate::skills;
 
 /// What an approval's answer goes to.
 #[derive(Clone, Debug)]
@@ -852,7 +853,10 @@ impl Bridge {
                 }
                 let tool = asked_tool(&name, &arguments, &self.commands);
                 // A command and a patch are shown once Core says they began.
-                if matches!(name.as_str(), "read" | "wait_command" | "write_stdin") {
+                if matches!(
+                    name.as_str(),
+                    "read" | "wait_command" | "write_stdin" | skills::TOOL
+                ) {
                     self.show(Event::Started {
                         id: call_id.clone(),
                         tool: tool.clone(),
@@ -924,6 +928,7 @@ impl Bridge {
                 _ if cut || never_ran(&text) => Finish::Stopped(String::new()),
                 _ if output.success == Some(false) => Finish::Failed(said),
                 Tool::Read { .. } => read_finish(&text),
+                Tool::Other { name, .. } if name == SKILL => read_finish(&text),
                 Tool::Other { name, .. } if WAITS.contains(&name.as_str()) => Finish::Done(said),
                 // A command or a patch that never began.
                 _ => Finish::Failed(said),
@@ -1048,6 +1053,7 @@ fn waited_for(name: &str, arguments: &str) -> Option<i32> {
 const WAITS: [&str; 3] = ["Wait", "Send", "Stop"];
 
 const CHECKPOINT: &str = "Checkpoint";
+const SKILL: &str = "Read skill";
 
 /// What a command printed, out of a tool result: without the header above it and
 /// the context meter Skel adds under it for the model.
@@ -1113,6 +1119,17 @@ fn asked_tool(name: &str, arguments: &str, commands: &BTreeMap<String, String>) 
             name: CHECKPOINT.to_string(),
             detail: String::new(),
         },
+        // Not as a read, whose path is taken for one of the person's files.
+        skills::TOOL => match text("skill") {
+            Some(skill) => Tool::Other {
+                name: SKILL.to_string(),
+                detail: match text("file") {
+                    Some(file) => format!("{skill}: {file}"),
+                    None => skill,
+                },
+            },
+            None => other(None),
+        },
         _ => other(None),
     }
 }
@@ -1136,6 +1153,7 @@ fn read_finish(text: &str) -> Finish {
     let lines = content
         .lines()
         .filter(|line| !line.starts_with("[More lines: ") && *line != "[End of file]")
+        .filter(|line| !line.starts_with(skills::NOTE))
         .filter(|line| !is_meter(line))
         .count();
     Finish::Read(match lines {
@@ -2031,6 +2049,46 @@ mod tests {
         assert_eq!(lines(image), "image, 84 KB");
         // A text file can begin with the same words.
         assert_eq!(lines("Image: a (1 bytes)\nmore"), "2 lines");
+    }
+
+    #[test]
+    fn a_skill_that_is_read_is_no_file_of_the_persons() {
+        let read = |arguments: &str, text: &str, success: bool| {
+            let mut bridge = began();
+            let call = json!({"type": "function_call", "name": "read_skill", "call_id": "c",
+                "arguments": arguments});
+            bridge.item("t", serde_json::from_value(call).expect("a call"));
+            let result = json!({"type": "function_call_output", "call_id": "c", "output": text});
+            let mut result = serde_json::from_value(result).expect("a result");
+            if let ResponseItem::FunctionCallOutput { output, .. } = &mut result {
+                output.success = Some(success);
+            }
+            bridge.item("t", result);
+            match &shown(&mut bridge)[..] {
+                [
+                    Event::TurnStarted,
+                    Event::Started { .. },
+                    Event::Started { tool, .. },
+                    Event::Finished { finish, .. },
+                ] => (tool.clone(), finish.clone()),
+                other => panic!("{other:?}"),
+            }
+        };
+        let skill = |detail: &str| Tool::Other {
+            name: "Read skill".into(),
+            detail: detail.into(),
+        };
+        let page = "# How\n\nDo it.\n[End of file]\n[Files of this skill: SKILL.md, a.md]\n\
+                    context: 9 of 99 tokens (9%)";
+        assert_eq!(
+            read(r#"{"skill":"deploy"}"#, page, true),
+            (skill("deploy"), Finish::Read("3 lines".into()))
+        );
+        let why = "read_skill: deploy has no such file. It has: SKILL.md, a.md";
+        assert_eq!(
+            read(r#"{"skill":"deploy","file":"b.md"}"#, why, false),
+            (skill("deploy: b.md"), Finish::Failed(why.into()))
+        );
     }
 
     #[test]
