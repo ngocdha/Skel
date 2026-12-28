@@ -606,14 +606,18 @@ impl App {
     }
 
     fn happened(&mut self, event: Event, now: Instant) -> Option<Action> {
-        // Whatever comes next, the request got through.
-        if !matches!(
-            event,
-            Event::Retrying(_)
-                | Event::Usage(_)
-                | Event::Note(_)
-                | Event::Preview(Piece::Sent | Piece::Over)
-        ) {
+        // The turn goes on beside a question about an extension, which says nothing of it.
+        let beside = matches!(&event, Event::Ask(ask) if ask.of_extension());
+        // Whatever else comes next, the request got through.
+        if !beside
+            && !matches!(
+                event,
+                Event::Retrying(_)
+                    | Event::Usage(_)
+                    | Event::Note(_)
+                    | Event::Preview(Piece::Sent | Piece::Over)
+            )
+        {
             self.retrying = None;
         }
         match event {
@@ -748,12 +752,19 @@ impl App {
                 }
             }
             Event::Ask(ask) => {
-                self.words_over();
+                if !beside {
+                    self.words_over();
+                }
                 // The card says there what its keys do.
                 self.notice = None;
+                let at = ask.place(self.approvals.iter().map(|card| &card.ask));
+                if at == 0 {
+                    // It takes the place of another one, which is shown anew after it.
+                    self.approvals.iter_mut().for_each(Approval::unseen);
+                }
                 let mut card = Approval::new(ask);
                 card.joining(self.composer.joins);
-                self.approvals.push_back(card);
+                self.approvals.insert(at, card);
             }
             Event::Withdrawn { id } => {
                 let unsent = self.unsent(|ask| ask.id == id);
@@ -1139,7 +1150,8 @@ impl App {
             self.note(format!("allowed until the session ends: {what}"));
             self.allowed.push(what);
         }
-        if !facts {
+        // A no about an extension says nothing of a command that was refused just before it.
+        if !facts && !approval.ask.of_extension() {
             self.refused = why.clone();
         }
         if let Subject::Changes(changes) = &approval.ask.subject
@@ -1205,7 +1217,8 @@ impl App {
         }
         self.watch.focused = None;
         self.away = false;
-        if self.approvals.is_empty() && !look.typed.is_empty() {
+        // It can be meant for a question of the turn's, and not for one about an extension.
+        if !self.held_up() && !look.typed.is_empty() {
             match self.composer.is_empty() {
                 true => self.composer.set(&look.typed),
                 false => self.composer.paste_text(&look.typed),

@@ -1272,6 +1272,7 @@ impl App {
             return false;
         }
         let now = self.clock;
+        let says_no = self.escape_says_no();
         let card = self.talk.as_mut().and_then(|talk| talk.cards.front_mut());
         let Some(card) = card else { return false };
         // A page at a time, so that all of it passes before their eyes.
@@ -1293,6 +1294,7 @@ impl App {
             _ if !bare => return false,
             Key::Up => card::Key::Up,
             Key::Down => card::Key::Down,
+            Key::Escape if !own && !says_no => return false,
             Key::Escape => card::Key::Escape,
             // That of a button is the button's. One with shift is a new line, and no answer.
             Key::Enter if ev.mods.shift || !own && tx.focused().is_some() => return false,
@@ -1535,7 +1537,7 @@ impl App {
             DiffAction::Select(range) => self.mark_lines(range, tx),
             DiffAction::Comment(range) => self.comment(range, tx),
             // It is the no of a question that waits, and closes what lies over the session.
-            _ if ev.key == Key::Escape && self.wide() && !self.is_asked() => self.focus(tx),
+            _ if ev.key == Key::Escape && self.wide() && !self.escape_says_no() => self.focus(tx),
             // There is no file or part of one further on. It is no letter of a message for that.
             _ if matches!(&ev.key, Key::Text(own) if "[]jk".contains(own.as_str())) => {}
             _ => return false,
@@ -1544,10 +1546,11 @@ impl App {
         true
     }
 
-    fn is_asked(&self) -> bool {
-        self.talk
-            .as_ref()
-            .is_some_and(|talk| talk.front().is_some())
+    /// Whether Escape is the no of a question from wherever the keys are. While a turn runs beside a
+    /// question about an extension it is that only from its card: elsewhere it stops the turn.
+    pub fn escape_says_no(&self) -> bool {
+        let talk = self.talk.as_ref();
+        talk.is_some_and(|talk| talk.front().is_some() && (talk.held_up() || !talk.running()))
     }
 
     pub fn set_look(&mut self, look: Look, tx: &mut Tx) {
@@ -1852,12 +1855,12 @@ impl session_view::TimelineHost for App {
     }
     fn working_label_for(&self, _: &str) -> Option<&'static str> {
         let talk = self.talk.as_ref()?;
-        // While a question waits, the view says that instead.
-        talk.doing(self.now_ms).filter(|_| talk.front().is_none())
+        // While a question holds it up, the view says that instead.
+        talk.doing(self.now_ms).filter(|_| !talk.held_up())
     }
     fn session_waiting(&self, _: &str) -> Option<Waiting> {
-        let front = self.talk.as_ref()?.front();
-        front.map(|_| Waiting::Approval)
+        let talk = self.talk.as_ref()?;
+        talk.held_up().then_some(Waiting::Approval)
     }
     /// Commands and changes stand open on their own, thoughts are folded, as in the terminal, until
     /// the person wants to see them.
@@ -1959,15 +1962,13 @@ impl ComposerHost for App {
             return true;
         }
         if ev.key == Key::Escape {
-            let asked = self.is_asked();
             match self.changes && !self.wide() {
                 true => self.toggle_changes(tx),
                 false if self.shows_keys() => {
                     self.keys_closed = true;
                     tx.instant();
                 }
-                // It is the no of a question that waits, wherever the keys are.
-                false if asked => drop(self.card_key(ev, tx)),
+                false if self.escape_says_no() => drop(self.card_key(ev, tx)),
                 false => self.interrupt(tx),
             }
             return true;

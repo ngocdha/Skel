@@ -617,6 +617,13 @@ impl Ask {
         }
     }
 
+    /// Where it goes among those that `wait`, the first of which is on the screen. What a turn asks
+    /// comes before every question about an extension, which holds nobody up.
+    pub fn place<'a>(&self, wait: impl Iterator<Item = &'a Self>) -> usize {
+        let last = self.of_extension();
+        wait.take_while(|own| last || !own.of_extension()).count()
+    }
+
     /// What a yes is called that is not [`Self::lasting`]: it says how long it holds.
     pub fn yes(&self) -> &'static str {
         match self.subject {
@@ -624,6 +631,15 @@ impl Ask {
             // Only a request for permissions says all in its facts, and it asks for the turn.
             Subject::Facts => "Yes, for this turn",
             Subject::Extension { .. } => "Yes, until it changes",
+        }
+    }
+
+    /// What a no is called.
+    pub fn no(&self) -> &'static str {
+        match self.subject {
+            // The next session asks again.
+            Subject::Extension { .. } => "No, not now",
+            Subject::Command(_) | Subject::Changes(_) | Subject::Facts => "No",
         }
     }
 }
@@ -1072,7 +1088,7 @@ mod tests {
             (Subject::Facts, "Yes, for this turn"),
         ] {
             let ask = of(subject);
-            assert_eq!(ask.yes(), yes);
+            assert_eq!((ask.yes(), ask.no()), (yes, "No"));
             assert!(!ask.of_extension());
             assert!(matches!(
                 ask.answer(true, false, None),
@@ -1084,6 +1100,7 @@ mod tests {
             changes: vec![],
         });
         assert_eq!(ask.yes(), "Yes, until it changes");
+        assert_eq!(ask.no(), "No, not now");
         assert!(ask.of_extension());
         let answer = Request::Extension {
             id: 1,
@@ -1091,6 +1108,32 @@ mod tests {
             allow: true,
         };
         assert_eq!(ask.answer(true, false, None), answer);
+    }
+
+    #[test]
+    fn what_a_turn_asks_goes_before_what_is_asked_about_an_extension() {
+        let own = |subject| Ask {
+            id: 1,
+            title: String::new(),
+            subject,
+            facts: vec![],
+            lasting: None,
+        };
+        let turn = own(Subject::Command("ls".into()));
+        let extension = own(Subject::Extension {
+            digest: "d".into(),
+            changes: vec![],
+        });
+        let (t, e) = (&turn, &extension);
+        for (wait, of_turn, of_extension) in [
+            (vec![], 0, 0),
+            (vec![e], 0, 1),
+            (vec![t], 1, 1),
+            (vec![t, t, e, e], 2, 4),
+        ] {
+            assert_eq!(turn.place(wait.iter().copied()), of_turn);
+            assert_eq!(extension.place(wait.iter().copied()), of_extension);
+        }
     }
 
     #[test]
