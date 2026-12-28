@@ -65,6 +65,7 @@ use crate::effort::Chosen;
 use crate::preview::Previews;
 use crate::read_only::ReadOnly;
 use crate::recall::Recall;
+use crate::skills::Skills;
 use crate::terminal::Signals;
 use crate::terminal::Stop;
 use crate::terminal::interrupt;
@@ -102,6 +103,8 @@ pub struct Model {
     pub began: Option<String>,
     /// The machine that commands and files are on, if it is not this one.
     pub away: Option<String>,
+    /// How the skills differ from those that the session had, for the person.
+    pub skills: Option<String>,
 }
 
 impl Model {
@@ -130,6 +133,7 @@ impl Model {
             left: None,
             began: None,
             away: None,
+            skills: None,
         }
     }
 }
@@ -438,8 +442,9 @@ pub enum Over {
     Anew,
 }
 
-/// What holds the session back: read-only, its ceilings, and what a crash cut off.
-type Guards = (ReadOnly, Option<Arc<Budget>>, Option<CutOff>);
+/// What holds the session back: read-only, its ceilings, what a crash cut off, and the skills, some of
+/// which can wait for a yes.
+type Guards = (ReadOnly, Option<Arc<Budget>>, Option<CutOff>, Arc<Skills>);
 
 /// Runs the session until the person leaves.
 pub async fn session(
@@ -533,7 +538,7 @@ async fn run(
     session: Session,
     mut previews: Previews,
     (own, chosen, recall): (Settings, Chosen, Recall),
-    (mode, budget, cut_off): Guards,
+    (mode, budget, cut_off, skills): Guards,
     signals: &mut Signals,
     place: Place<'_>,
 ) -> (anyhow::Result<Over>, Option<Last>) {
@@ -589,6 +594,8 @@ async fn run(
     let mut rested = false;
     // The question of a session that was cut off is there before anything comes.
     let mut begun = perform(&mut bridge, thread, &ui, &chosen, (&mode, &folder)).await;
+    // Those about skills come after it. No turn waits for them.
+    about_skills(&skills, &ui, Skills::ask).await;
     let result = loop {
         if let Err(err) = std::mem::replace(&mut begun, Ok(())) {
             break Err(err);
@@ -636,6 +643,12 @@ async fn run(
                 }
                 Some(Request::Resting(rests)) => {
                     resting = rests;
+                    Ok(())
+                }
+                // What they say next has to come after it.
+                Some(Request::Extension { id, digest, allow }) => {
+                    let answer = move |skills: &Skills| skills.answer(id, &digest, allow);
+                    about_skills(&skills, &ui, answer).await;
                     Ok(())
                 }
                 Some(request) => {
@@ -693,6 +706,20 @@ async fn run(
         }
     }
     (result, last)
+}
+
+/// Asks the person about a skill, or takes their answer. Either reads files, or writes them too, so
+/// it has a thread for that.
+async fn about_skills(
+    skills: &Arc<Skills>,
+    ui: &Shown,
+    what: impl FnOnce(&Skills) -> Vec<Event> + Send + 'static,
+) {
+    let skills = Arc::clone(skills);
+    let told = tokio::task::spawn_blocking(move || what(&skills)).await;
+    for event in told.unwrap_or_default() {
+        ui.send(event);
+    }
 }
 
 /// The processes that Core lists: commands that run, and those that ended while something they

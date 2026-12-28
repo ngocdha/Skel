@@ -128,6 +128,11 @@ without a sandbox, a process that leaves it with `setsid` or a double fork
 keeps running after Skel exits, still under the command's sandbox if it had one.
 Under the Linux sandbox it ends with Skel, as its namespace does.
 
+If Skel is killed or crashes, a command that still runs is stopped too. On Linux the kernel
+does it. macOS has nothing for this, so there a small shell waits beside each command that has
+no terminal, and stops its process group when Skel is gone: SIGTERM, then SIGKILL after two
+seconds. You see it in `ps` as `/bin/sh -c read -r over …`. It ends with the command.
+
 Under the Linux sandbox the namespace's first process reports the command's
 exit and then stays until the server ends. A stop asks that process to send
 the server SIGTERM, so it gets the same time to clean up as outside the
@@ -177,7 +182,8 @@ commands or file contents.
 - `tool_calls`: calls by tool, as `exec_command`, `write_stdin`,
   `wait_command`, `read`, `apply_patch`, `checkpoint` and `other`. A patch
   typed as a shell command counts under `exec_command`. A `checkpoint` call
-  counts whether it was accepted or not.
+  counts whether it was accepted or not. `read_skill`, for [skills](skills.md), is there only
+  where it was called.
 - `reads`: `read_tool` counts `read` calls and `shell` counts files read by
   shell commands, as Core parses them. `reads_after_patch` counts the first
   read of a file after a patch changed it.

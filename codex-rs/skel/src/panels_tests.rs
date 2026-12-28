@@ -226,7 +226,7 @@ fn an_answer_is_for_the_panel_that_was_asked_about() {
     home.write("other", MAY, "return ['other']");
     let skill = home.0.path().join("extensions/skill/notes");
     std::fs::create_dir_all(&skill).unwrap();
-    std::fs::write(skill.join("SKILL.md"), "Take notes.\n").unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\ndescription: Notes\n---\n").unwrap();
     let (panels, told, _) = home.begins();
     // Whoever loads skills asks beside this, and gets its own answers.
     let skills = Extensions::of(home.0.path());
@@ -286,7 +286,7 @@ fn skills_and_servers_are_nothing_to_the_window() {
     let home = Home::new();
     let skill = home.0.path().join("extensions/skill/notes");
     std::fs::create_dir_all(&skill).unwrap();
-    std::fs::write(skill.join("SKILL.md"), "Take notes.\n").unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\ndescription: Notes\n---\n").unwrap();
     home.approve();
     let (_, told, notes) = home.begins();
     assert_eq!(told, [usage_panel("return []", 10)]);

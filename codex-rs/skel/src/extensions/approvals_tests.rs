@@ -7,6 +7,9 @@ use tempfile::TempDir;
 use super::bundle::ABOUT;
 use super::*;
 
+/// What begins the SKILL.md of any skill.
+const HEADER: &str = "---\ndescription: Notes\n---\n";
+
 /// A home with the skill `notes`, which has a few files.
 struct Home(TempDir);
 
@@ -34,6 +37,8 @@ impl Home {
     }
 
     fn write(&self, path: &str, text: impl AsRef<[u8]>) {
+        let header = if path == "SKILL.md" { HEADER } else { "" };
+        let text = [header.as_bytes(), text.as_ref()].concat();
         let path = self.at(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, text).unwrap();
@@ -126,7 +131,8 @@ fn an_extension_waits_until_it_is_approved_and_stays_so_while_nothing_changes() 
     assert_eq!(own.digest(), proposal.extension.digest());
     let files: Vec<_> = own.files().collect();
     assert_eq!(files.len(), 4);
-    assert_eq!(files[0], ("SKILL.md", &b"Take notes.\n"[..]));
+    let main = format!("{HEADER}Take notes.\n");
+    assert_eq!(files[0], ("SKILL.md", main.as_bytes()));
     assert!(own.rights().is_empty() && own.program(home.path()).is_none());
     assert!(home.is_approved());
     assert_eq!(home.all().look().approved, vec![own]);
@@ -245,7 +251,7 @@ fn a_yes_is_one_for_the_bytes_that_were_shown() {
     let own = answer(shown.id, old).unwrap();
     assert_eq!(
         own.files().next(),
-        Some(("SKILL.md", &b"Take notes.\n"[..]))
+        Some(("SKILL.md", format!("{HEADER}Take notes.\n").as_bytes()))
     );
     assert_eq!(home.why(), "it changed since you approved it");
     home.write("SKILL.md", "Take notes.\n");
@@ -952,6 +958,10 @@ fn asking(kind: Kind, may: &[&str]) -> Result<BTreeSet<Right>, String> {
     std::fs::write(folder.join(ABOUT), format!("may = [{}]\n", may.join(", "))).unwrap();
     std::fs::write(folder.join("bin/server"), "#!/bin/sh\n").unwrap();
     std::fs::write(folder.join("server.js"), "x").unwrap();
+    if kind == Kind::Skill {
+        std::fs::write(folder.join("SKILL.md"), HEADER).unwrap();
+        mode(&folder.join("SKILL.md"), 0o644);
+    }
     mode(&folder.join(ABOUT), 0o644);
     mode(&folder.join("server.js"), 0o644);
     mode(&folder.join("bin/server"), 0o755);

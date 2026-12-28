@@ -1,7 +1,7 @@
 //! Extensions: what a person can add to Skel, which is panels for the window, skills and MCP
 //! servers. All of them are loaded by one rule, which this module keeps: only from the Skel home,
 //! and only as a person approved them, byte for byte. Each kind comes with a consumer of its own,
-//! which gets its extensions from [`Extensions::look`]. So far there is `panels.rs`.
+//! which gets its extensions from [`Extensions::look`]. So far there are `panels.rs` and `skills.rs`.
 //!
 //! What holds a command back is the sandbox: it lets none write in the Skel home, where both the
 //! extensions and the approvals are, whatever else was granted. Everything else here is against
@@ -10,10 +10,7 @@
 
 #[cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "skills and MCP servers are loaded by what comes next"
-    )
+    expect(dead_code, reason = "MCP servers are loaded by what comes next")
 )]
 mod approvals;
 
