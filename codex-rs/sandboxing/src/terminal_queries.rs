@@ -80,13 +80,16 @@ pub(crate) fn respond_to_terminal_queries(mut spawned: SpawnedProcess) -> Spawne
     tokio::spawn(async move {
         let mut responder = TerminalQueryResponder::default();
         while let Some(bytes) = raw_output_rx.recv().await {
+            // An empty chunk is a mark: what was written before it came before it. The start of a query
+            // that goes on later is still held back.
+            let is_mark = bytes.is_empty();
             let (output, responses) = responder.process(bytes);
             if !responses.is_empty()
                 && let Some(writer) = response_tx.upgrade()
             {
                 let _ = writer.send(responses).await;
             }
-            if !output.is_empty() {
+            if is_mark || !output.is_empty() {
                 let _ = output_tx.send(output).await;
             }
         }

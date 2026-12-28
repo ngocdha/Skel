@@ -35,7 +35,8 @@ pub fn keep_private(source: impl Fn() -> Vec<PathBuf> + Send + Sync + 'static) {
     let _ = SOURCE.set(Box::new(source));
 }
 
-/// What [`keep_private`] named, as it is now, by every name that a mount gives it.
+/// What [`keep_private`] named, as it is now, by every name that a mount gives it. A file on macOS
+/// has further ones, such as `/.vol` and its number. Whoever opens one asks where it is.
 pub fn private_paths() -> Vec<PathBuf> {
     let mut paths = SOURCE.get().map(|source| source()).unwrap_or_default();
     let real = paths.iter().filter_map(|path| path.canonicalize().ok());
@@ -52,7 +53,29 @@ fn other_names(paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
     paths.flat_map(|path| mounts.others(&path)).collect()
 }
 
-#[cfg(not(target_os = "linux"))]
+/// macOS shows what is on its disk for data twice: in its place, as `/Users`, and below this folder.
+/// No link leads there. A path of either kind has the other as well.
+#[cfg(target_os = "macos")]
+const DATA: &str = "/System/Volumes/Data";
+
+#[cfg(target_os = "macos")]
+fn other_names(paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+    use std::os::unix::fs::MetadataExt as _;
+    let file = |path: &Path| {
+        let own = path.symlink_metadata().ok()?;
+        Some((own.dev(), own.ino()))
+    };
+    let other = |path: PathBuf| {
+        let other = match path.strip_prefix(DATA) {
+            Ok(rest) => Path::new("/").join(rest),
+            Err(_) => Path::new(DATA).join(path.strip_prefix("/").ok()?),
+        };
+        (file(&path)? == file(&other)?).then_some(other)
+    };
+    paths.filter_map(other).collect()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn other_names(_paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
     vec![]
 }

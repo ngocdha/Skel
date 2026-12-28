@@ -1135,7 +1135,8 @@ def private_files(cli, server, cwd, env, root):
         f"ls {home}/skel-output {home}/shell_snapshots >/dev/null && printf listed"
     )
     steps = [("exec_command", {"cmd": command})]
-    for path in (home / ".env", home / "chatgpt-auth/siwc.json", link / ".env"):
+    others = other_names(home / ".env")
+    for path in (home / ".env", home / "chatgpt-auth/siwc.json", link / ".env", *others):
         steps.append(("read", {"path": str(path)}))
     # The stand-in server makes this one before the last step.
     later, late = home / "history.jsonl", "fake-later-history"
@@ -1211,6 +1212,16 @@ def private_files(cli, server, cwd, env, root):
     print(json.dumps({"case": "private-files", "exit": 0}), flush=True)
 
 
+def other_names(path):
+    """What else macOS calls this file. No link leads there."""
+    if sys.platform != "darwin":
+        return []
+    real, own = path.resolve(), path.stat()
+    names = [f"/System/Volumes/Data{real}", f"/.vol/{own.st_dev}/{own.st_ino}", f"/.nofollow{real}"]
+    # An earlier macOS does not have them all.
+    return [Path(name) for name in names if os.path.exists(name)]
+
+
 def held(folder):
     """Every file and folder below `folder`, with its bytes and its permission bits."""
     return {
@@ -1229,7 +1240,10 @@ if pid == 0:
 said = b""
 try:
     while b"Type yes" not in said:
-        said += os.read(fd, 65536)
+        # Where the other end is closed Linux has an error, and macOS nothing to read.
+        if not (more := os.read(fd, 65536)):
+            raise OSError
+        said += more
     # What is typed before the question is whole is let go, and nothing would come after it.
     time.sleep(0.5)
     os.write(fd, b"yes\\n")
@@ -1374,11 +1388,13 @@ def extensions(cli, server, cwd, env, root):
             "permission",
             f"extensions {sandbox}: {results!r}",
         )
-        # It was asked and its yes was taken, so what stopped it is the sandbox alone.
-        if sys.platform == "linux" and sandbox in SANDBOXED:
-            require("typed" in results[2], "protocol", f"extensions {sandbox}: {results[2]!r}")
+        # It was asked and its yes was taken, so what stopped it is the sandbox alone. The sandbox of
+        # macOS stops it before that.
+        if sandbox in SANDBOXED:
+            far = "typed" if sys.platform == "linux" else "not asked\nexit 3"
+            require(far in results[2], "protocol", f"extensions {sandbox}: {results[2]!r}")
     # A home further down in a writable folder: what is above it cannot be moved away either.
-    if sys.platform == "linux":
+    if sys.platform in ("linux", "darwin"):
         above = cwd / "above"
         shutil.copytree(home, above / "home", ignore=shutil.ignore_patterns("tmp"))
         text = profile.replace('"read-only"', '"workspace-write"')
@@ -1398,10 +1414,10 @@ def extensions(cli, server, cwd, env, root):
             f"extensions: the folder above the home moved: {output!r} {err[-400:]!r}",
         )
         shutil.rmtree(above)
+    grants(cli, server, cwd, env, home, profile)
+    linked_homes(cli, server, env, root, home)
+    links_made(cli, server, cwd, env, home, profile)
     if sys.platform == "linux":
-        grants(cli, server, cwd, env, home, profile)
-        linked_homes(cli, server, env, root, home)
-        links_made(cli, server, cwd, env, home, profile)
         mounted_twice(cli, server, cwd, env, home, profile)
         without_an_id(cli, env, home)
     # Whoever clones a home gets no approvals with it.
@@ -1503,6 +1519,7 @@ def grants(cli, server, cwd, env, home, profile):
             ("above", {"write": [str(around)]}, True),
             ("disk", {"write": ["/"]}, True),
             ("root", {"entries": whole}, True),
+            *[("home elsewhere", {"write": [str(name)]}, False) for name in other_names(home)[:1]],
         ):
             permissions = {"file_system": wanted}
             command = forging + f"echo x > {made}; echo end"
@@ -1646,8 +1663,10 @@ def links_made(cli, server, cwd, env, home, profile):
     (home / "freehand.config.toml").write_text(settings + roots)
     server.steps = [("exec_command", {"cmd": f"echo x > {kept}/made; echo x > {home}/made; echo end"})]
     status, _, err = batch(cli, server, cwd, env, "extensions")
+    # The sandbox of macOS takes no such folder at all.
+    writes = sys.platform == "linux"
     require(
-        status == 0 and (kept / "made").exists() and not (home / "made").exists(),
+        status == 0 and (kept / "made").exists() == writes and not (home / "made").exists(),
         "permission",
         f"a writable link around the home: exit {status}: {err[-300:]!r}",
     )
