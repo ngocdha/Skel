@@ -223,8 +223,13 @@ Nothing below needs this repository's CI or its maintainer.
   packages Skel reaches with the [recorded list](skel-members.tsv) and
   prints any difference. `python3 scripts/agent_dependency_graph.py skel`
   recounts them against the [recorded graph](dependency-graph.txt).
-- **Known advisories.** With [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)
-  installed, `(cd codex-rs && cargo deny check advisories)` checks the lock
+- **Licenses.** `python3 scripts/check_licenses.py` fails if a crate of Skel or of the desktop
+  window has a license that [deny.toml](../../codex-rs/deny.toml) does not allow, or none. It
+  needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny), and CI runs it. Before a license
+  joins the list, look at which crate brings it: prefer an exception for that crate, and add no
+  copyleft. It sees crates only, not the C sources in `codex-rs/vendor`.
+- **Known advisories.** CI does not check these, as a new one would block changes that have nothing
+  to do with it. With cargo-deny installed, `(cd codex-rs && cargo deny check advisories)` checks the lock
   file against the RustSec database. [deny.toml](../../codex-rs/deny.toml)
   lists each accepted advisory with its reason. That list came from stock
   Codex and still names crates Skel has deleted.

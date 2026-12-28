@@ -122,6 +122,11 @@ Linux also if it says that it skipped itself.
 **Links in the documents** are checked on every pull request, also one that changes only
 prose.
 
+**Licenses of the crates**, by [check_licenses.py](../../scripts/check_licenses.py), are checked
+when a `Cargo.toml`, a lock file, the list or the check changes, in `codex-rs` or in `desktop`. It
+fails on a crate whose license [deny.toml](../../codex-rs/deny.toml) does not allow, and shows that
+on planted crates first.
+
 **Core integration tests** run beside them, on a pull request that changes Core or a
 crate below it, and on `main`. They notice changes to how Core runs turns, stops and
 approvals that the suite does not.
