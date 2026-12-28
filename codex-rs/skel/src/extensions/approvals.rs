@@ -108,6 +108,11 @@ impl Approved {
         files.map(|(path, file)| (path.as_str(), file.bytes.as_slice()))
     }
 
+    /// The script of a panel.
+    pub fn script(&self) -> Option<&str> {
+        self.extension.script().ok()
+    }
+
     /// The program that it may start and its arguments, as [`Right::Run`] has it. `folder` is the one
     /// from [`Extensions::unpack`], where it has to start.
     pub fn program(&self, folder: &Path) -> Option<(PathBuf, &[String])> {

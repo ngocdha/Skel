@@ -142,7 +142,7 @@ impl Live {
                 };
                 self.show(Event::Finished { id, finish });
             }
-            Request::Alert(_) | Request::Resting(_) => {}
+            Request::Extension { .. } | Request::Alert(_) | Request::Resting(_) => {}
             Request::Quit | Request::Anew | Request::Lost => return Err(Over::Left),
         }
         Ok(())

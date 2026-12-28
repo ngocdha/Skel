@@ -593,12 +593,37 @@ pub struct Ask {
 }
 
 impl Ask {
+    /// Whether it is about an extension, and not about what a turn does. It goes on waiting when a
+    /// turn ends, and nobody is there to be told what to do instead.
+    pub fn of_extension(&self) -> bool {
+        matches!(self.subject, Subject::Extension { .. })
+    }
+
+    /// The person's answer to it.
+    pub fn answer(&self, allow: bool, lasting: bool, why: Option<String>) -> Request {
+        let id = self.id;
+        match &self.subject {
+            Subject::Extension { digest, .. } => Request::Extension {
+                id,
+                digest: digest.clone(),
+                allow,
+            },
+            _ => Request::Answer {
+                id,
+                allow,
+                lasting,
+                why,
+            },
+        }
+    }
+
     /// What a yes is called that is not [`Self::lasting`]: it says how long it holds.
     pub fn yes(&self) -> &'static str {
         match self.subject {
             Subject::Command(_) | Subject::Call(_) | Subject::Changes(_) => "Yes, this once",
             // Only a request for permissions says all in its facts, and it asks for the turn.
             Subject::Facts => "Yes, for this turn",
+            Subject::Extension { .. } => "Yes, until it changes",
         }
     }
 }
@@ -612,6 +637,13 @@ pub enum Subject {
     Changes(Vec<Change>),
     /// The facts say it all.
     Facts,
+    /// Something that a person added to Skel would be loaded. The facts say what it may do.
+    Extension {
+        /// It names all of the extension, as it is shown here.
+        digest: String,
+        /// Its files, or what is new in them since the last yes.
+        changes: Vec<Change>,
+    },
 }
 
 /// What the person wants.
@@ -635,6 +667,13 @@ pub enum Request {
         lasting: bool,
         /// What the person said beside a no.
         why: Option<String>,
+    },
+    /// The answer to a question about an extension. It names what was shown, so it is a yes to that
+    /// and to nothing else, and no answer about a turn can be one.
+    Extension {
+        id: u64,
+        digest: String,
+        allow: bool,
     },
     /// The person looks elsewhere and was alerted. The caller may do so in ways of its own.
     Alert(Alert),
@@ -907,6 +946,13 @@ mod tests {
             ask(Subject::Call("{}".into()), Some("this tool")),
             ask(Subject::Changes(changes()), None),
             ask(Subject::Facts, None),
+            ask(
+                Subject::Extension {
+                    digest: "d".into(),
+                    changes: changes(),
+                },
+                None,
+            ),
             Event::Withdrawn { id: 1 },
             Event::Note("n".into()),
             Event::Effort("high".into()),
@@ -980,6 +1026,11 @@ mod tests {
                 lasting: false,
                 why: Some("not that".into()),
             },
+            Request::Extension {
+                id: u64::MAX,
+                digest: "d".into(),
+                allow: true,
+            },
             Request::Alert(Alert::Asked),
             Request::Alert(Alert::Finished),
             Request::Alert(Alert::Failed),
@@ -1007,6 +1058,42 @@ mod tests {
             ..Session::default()
         };
         returns([Session::default(), full]);
+    }
+
+    #[test]
+    fn a_yes_says_how_long_it_holds() {
+        let of = |subject| Ask {
+            id: 1,
+            title: String::new(),
+            subject,
+            facts: vec![],
+            lasting: None,
+        };
+        for (subject, yes) in [
+            (Subject::Command("ls".into()), "Yes, this once"),
+            (Subject::Changes(vec![]), "Yes, this once"),
+            (Subject::Facts, "Yes, for this turn"),
+        ] {
+            let ask = of(subject);
+            assert_eq!(ask.yes(), yes);
+            assert!(!ask.of_extension());
+            assert!(matches!(
+                ask.answer(true, false, None),
+                Request::Answer { id: 1, .. }
+            ));
+        }
+        let ask = of(Subject::Extension {
+            digest: "d".into(),
+            changes: vec![],
+        });
+        assert_eq!(ask.yes(), "Yes, until it changes");
+        assert!(ask.of_extension());
+        let answer = Request::Extension {
+            id: 1,
+            digest: "d".into(),
+            allow: true,
+        };
+        assert_eq!(ask.answer(true, false, None), answer);
     }
 
     #[test]

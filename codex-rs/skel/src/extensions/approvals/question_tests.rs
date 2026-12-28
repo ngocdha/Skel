@@ -50,7 +50,7 @@ fn fact<'a>(ask: &'a Ask, name: &str) -> Option<&'a str> {
 
 fn changes(ask: &Ask) -> &[Change] {
     match &ask.subject {
-        Subject::Changes(changes) => changes,
+        Subject::Extension { changes, .. } => changes,
         _ => &[],
     }
 }
@@ -306,7 +306,7 @@ fn a_change_is_shown_by_its_own_length_and_not_by_that_of_the_file() {
             )
         ]
     );
-    assert_eq!(ask.subject, Subject::Facts);
+    assert_eq!(changes(&ask), []);
 }
 
 #[test]

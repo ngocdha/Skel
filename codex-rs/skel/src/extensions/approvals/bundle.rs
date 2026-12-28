@@ -14,6 +14,7 @@ use std::io::Read as _;
 use std::path::Path;
 
 use anyhow::Context;
+use anyhow::bail;
 use anyhow::ensure;
 use codex_config::TomlValue;
 use serde::Deserialize;
@@ -22,12 +23,16 @@ use sha2::Digest as _;
 use sha2::Sha256;
 use unicode_normalization::UnicodeNormalization as _;
 
+use super::question;
+
 /// Begins the row of bytes. What a [`Kind`] and a [`Right`] allow is in Skel and not in the bytes,
 /// so a change to that needs another number here, as a change to the bytes themselves does. Then
 /// every extension asks again. A test holds the words to this number.
 pub(super) const TAG: &[u8] = b"skel-extension-v2\0";
 /// The file in an extension's folder that says what it is and what it may do.
 pub(super) const ABOUT: &str = "extension.toml";
+/// What a panel runs.
+const SCRIPT: &str = "panel.js";
 /// Files and folders of one extension.
 const MOST_ENTRIES: usize = 2_000;
 const MOST_FILE: u64 = 8 * 1024 * 1024;
@@ -372,12 +377,16 @@ impl Extension {
             }
         }
         ensure!(!files.is_empty(), "there is no file in it");
-        Ok(Self {
+        let own = Self {
             kind,
             name: name.to_string(),
             rights: Self::asked(kind, &files)?,
             files,
-        })
+        };
+        if kind == Kind::Panel {
+            own.script()?;
+        }
+        Ok(own)
     }
 
     /// The rights that the files of an extension of `kind` ask for.
@@ -405,6 +414,24 @@ impl Extension {
 
     pub(super) fn files(&self) -> &BTreeMap<String, File> {
         &self.files
+    }
+
+    /// What a panel runs. An error says why it is no panel: a file that nothing would use, or a script
+    /// that the question would not show.
+    pub(super) fn script(&self) -> anyhow::Result<&str> {
+        let mut names = self.files.keys();
+        if let Some(other) = names.find(|own| ![ABOUT, SCRIPT].contains(&own.as_str())) {
+            bail!("{other}: a panel has {SCRIPT} and {ABOUT}, and no other file");
+        }
+        let script = self.files.get(SCRIPT);
+        let script = script.with_context(|| format!("a panel needs the file {SCRIPT}"))?;
+        let text = std::str::from_utf8(&script.bytes).ok();
+        let short = |own: &&str| own.len() <= question::MOST_SHOWN;
+        let text = text.filter(|own| short(own) && question::is_shown(script));
+        text.with_context(|| {
+            let most = question::MOST_SHOWN >> 10;
+            format!("{SCRIPT}: it has to be text of at most {most} KB, so that you see all of it")
+        })
     }
 
     /// What the file at `path` is, if it is one that does something: a program, by its permission

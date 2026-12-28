@@ -2605,6 +2605,89 @@ fn a_card_that_asks_for_permissions_marks_no() {
 }
 
 #[test]
+fn a_question_about_an_extension_is_not_the_turns_own() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.tell(Event::TurnStarted);
+    person.ask(1, "ls");
+    let file = Change {
+        path: "SKILL.md".into(),
+        moved_to: None,
+        edit: Edit::Added("Take notes.\n".into()),
+    };
+    person.tell(Event::Ask(Ask {
+        id: 2,
+        title: "Load the skill notes?".into(),
+        subject: Subject::Extension {
+            digest: "abc".into(),
+            changes: vec![file],
+        },
+        facts: vec![("allows".into(), "give the model instructions".into())],
+        lasting: None,
+    }));
+    person.requests();
+    // The turn takes its own question along.
+    person.tell(ended(End::Done));
+    person.draw();
+    person.wait(600);
+    let live = person.draw();
+    assert!(live.contains("Load the skill notes?") && live.contains("Take notes."));
+    assert!(
+        live.contains("  1 Yes, until it changes\n› 2 No\n"),
+        "{live}"
+    );
+    // There is no turn to be told what to do instead.
+    assert!(!live.contains("instead"), "{live}");
+    person.hit(KeyCode::Char('3'));
+    assert_eq!(person.requests(), []);
+    person.hit(KeyCode::Char('1'));
+    // The answer names what was shown.
+    let yes = Request::Extension {
+        id: 2,
+        digest: "abc".into(),
+        allow: true,
+    };
+    assert_eq!(person.requests(), [yes]);
+}
+
+#[test]
+fn a_question_about_an_extension_holds_nothing_up() {
+    let loads = Event::Ask(Ask {
+        id: 1 << 63,
+        title: "Load the skill notes?".into(),
+        subject: Subject::Extension {
+            digest: "abc".into(),
+            changes: vec![],
+        },
+        facts: vec![],
+        lasting: None,
+    });
+    // It calls the person, and the session can end without an answer: the next one asks again.
+    let mut person = Person::new();
+    person.tell(loads.clone());
+    assert_eq!(person.app.attention(), Attention::Asked);
+    person.wait(2_000);
+    person.app.watch.due(person.now);
+    assert!(person.app.resting());
+    person.ask(1, "ls");
+    person.wait(2_000);
+    person.app.watch.due(person.now);
+    assert!(!person.app.resting());
+
+    // The turn goes on meanwhile, with its clock, and what it came to is told first.
+    let mut person = Person::new();
+    person.enter("one");
+    person.tell(Event::TurnStarted);
+    person.tell(loads);
+    assert_eq!(person.app.attention(), Attention::Working);
+    person.draw();
+    person.wait(30_000);
+    person.hit(KeyCode::Char('2'));
+    let live = person.draw();
+    assert!(live.contains("Working 30s"), "{live}");
+}
+
+#[test]
 fn messages_are_told_in_the_order_they_were_sent() {
     let begun = || {
         let mut person = Person::new();

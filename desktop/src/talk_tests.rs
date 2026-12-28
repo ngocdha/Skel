@@ -218,6 +218,33 @@ fn a_turn_that_ended_is_news_until_someone_looks() {
 }
 
 #[test]
+fn a_question_about_an_extension_holds_no_turn_up() {
+    let loads = Event::Ask(Ask {
+        id: 1 << 63,
+        title: "Load the skill notes?".into(),
+        subject: Subject::Extension {
+            digest: "abc".into(),
+            changes: vec![],
+        },
+        facts: vec![],
+        lasting: None,
+    });
+    let mut talk = talk();
+    after(&mut talk, [loads]);
+    assert_eq!(talk.attention(), Attention::Asked);
+    after(&mut talk, [Event::TurnStarted]);
+    assert_eq!(talk.attention(), Attention::Working);
+    after(&mut talk, [ask(1)]);
+    assert_eq!(talk.attention(), Attention::Asked);
+    // The end of the turn takes its own question along and leaves the other. It is told first.
+    assert_eq!(after(&mut talk, [ends(End::Done, &[])]), []);
+    assert_eq!(talk.front(), Some(1 << 63));
+    assert_eq!(talk.attention(), Attention::Done);
+    talk.looked();
+    assert_eq!(talk.attention(), Attention::Asked);
+}
+
+#[test]
 fn only_changes_that_were_made_are_listed() {
     let mut talk = talk();
     let patch = |id: &str, path: &str| Event::Started {

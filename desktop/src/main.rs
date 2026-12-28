@@ -10,6 +10,7 @@ mod engine;
 mod feed;
 mod keys;
 mod notes;
+mod panel;
 mod prefs;
 mod talk;
 mod theme;

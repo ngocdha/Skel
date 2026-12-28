@@ -133,7 +133,7 @@ pub fn plainly(ask: &Ask) -> String {
 fn plainly_at(ask: &Ask, width: usize) -> String {
     let mut ask = ask.clone();
     ask.facts.reverse();
-    if let Subject::Changes(changes) = &mut ask.subject {
+    if let Subject::Changes(changes) | Subject::Extension { changes, .. } = &mut ask.subject {
         changes.reverse();
     }
     let rows = body(&ask, Path::new(""), width).into_iter();
@@ -154,7 +154,9 @@ fn parts(ask: &Ask, cwd: &Path, width: usize) -> (Vec<Line>, Vec<Line>) {
             .lines()
             .flat_map(|line| continued(line, width, |row| Line::from(row)))
             .collect(),
-        Subject::Changes(changes) => tool::patched(changes, cwd, width, None, true),
+        Subject::Changes(changes) | Subject::Extension { changes, .. } => {
+            tool::patched(changes, cwd, width, None, true)
+        }
         Subject::Facts => vec![],
     };
     // The footer names the session's own folder: here only another one is worth a row.
@@ -266,6 +268,8 @@ fn plainly_coloured(row: &str) -> Line {
 /// The choices there are for `ask`.
 fn offered(ask: &Ask) -> &'static [Choice] {
     match ask.lasting {
+        // No turn waits for what to do instead.
+        _ if ask.of_extension() => &CHOICES[..2],
         Some(_) => &CHOICES,
         None => &CHOICES[..3],
     }
@@ -591,7 +595,10 @@ mod tests {
             moved_to: None,
             edit: crate::Edit::Added("x\n".into()),
         };
-        let subject = Subject::Changes(vec![added("/run.sh"), added("/notes.md")]);
+        let subject = Subject::Extension {
+            digest: "d".into(),
+            changes: vec![added("/run.sh"), added("/notes.md")],
+        };
         let text = plainly_at(&Ask { subject, ..ask }, 30);
         let at = |what: &str| text.find(what).expect(what);
         assert!(

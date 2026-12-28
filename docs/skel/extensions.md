@@ -2,9 +2,9 @@
 
 Part of [Skel's guide](README.md).
 
-An extension is something you add to Skel: a panel for the window, a skill or an MCP server.
-**This version only has the approval. Nothing loads an extension yet**; each kind follows with a
-page of its own.
+An extension is something you add to Skel: a [panel](desktop.md#panels) for the window, a skill or an
+MCP server. **So far only panels are loaded.** For the other two there is the approval, and nothing
+that uses it yet.
 
 Skel loads an extension only if you approved it, byte for byte. Any change asks again.
 
@@ -60,6 +60,9 @@ you are not shown. If you approved an earlier version, you see what is different
   ends, a very long line, text behind many empty lines, and letters of another alphabet in a word or
   a name.
 
+The [desktop window](desktop.md#panels) asks the same about a panel that waits, once the session is
+there. What matters most is at the top there, and a yes counts as one at a terminal does.
+
 ## What a yes covers
 
 - **Everything.** The kind, the name, the rights, and each file's path, permission bits and bytes.
@@ -68,7 +71,8 @@ you are not shown. If you approved an earlier version, you see what is different
   `~/.skel/extension-approvals`. It loads this copy, checked against its SHA-256, and never the folder.
 - **Until something changes.** A changed extension is not loaded, in its old version either, until you
   approve the new one. One whose folder is gone is not loaded. A damaged approval is none. A session
-  looks at the folder once, as it starts.
+  looks at the folder once, as it starts, so a change counts from the next one on. What you revoke
+  goes sooner: a panel with the next numbers that it would get.
 - **You, on this machine.** A home that you clone, or copy to another machine, brings no approvals
   along. Approve them again there.
 

@@ -11,11 +11,12 @@ just package --desktop          # or: python3 scripts/package_skel.py --desktop
 tar -xzf dist/skel-desktop-*.tar.gz --strip-components=1 -C ~/.local
 ```
 
-The archive holds `skel`, `skel-desktop`, the desktop entry, the icon and the licenses. The build
-needs Rust and a C compiler, and about 9 GB of memory. `~/.local/bin` has to be on the `PATH` of
-your desktop session for the entry to work. To remove it, delete `skel-desktop` from
-`~/.local/bin`, `~/.local/share/applications` and `~/.local/share/icons/hicolor`, and
-`~/.config/skel-desktop.json` and `~/.local/state/skel-desktop-drafts.json`.
+The archive holds `skel`, `skel-desktop`, `skel-panel`, the desktop entry, the icon and the licenses.
+The build needs Rust and a C compiler, and about 9 GB of memory. `~/.local/bin` has to be on the
+`PATH` of your desktop session for the entry to work. To remove it, delete `skel-desktop` and
+`skel-panel` from `~/.local/bin`, `skel-desktop` from `~/.local/share/applications` and
+`~/.local/share/icons/hicolor`, and `~/.config/skel-desktop.json` and
+`~/.local/state/skel-desktop-drafts.json`.
 
 It is tested on Wayland with a Vulkan driver. Rune also has X11 and drawing on the processor, which
 nobody has tried with it yet.
@@ -77,8 +78,59 @@ logins are kept.
   every [check of the engine](claude-code.md#never-spend-claude-credits) stays.
 
 What it remembers is in `~/.config/skel-desktop.json`: the theme, the size, the last folder and
-profile. The 24 newest drafts are in `~/.local/state/skel-desktop-drafts.json`, for you alone,
-unless `persistence` under `[history]` is `"none"`.
+profile, and the panels you switched off. The 24 newest drafts are in
+`~/.local/state/skel-desktop-drafts.json`, for you alone, unless `persistence` under `[history]` is
+`"none"`.
+
+## Panels
+
+A panel is a small script of yours that shows something of the session under the list of sessions. It
+only shows: it has no buttons and changes nothing. One comes with the window, `usage`, with the
+tokens, the context and the money that the session used against your [ceilings](exec.md#ceilings).
+Like any other it is loaded only once you added and approved it:
+
+```sh
+mkdir -p ~/.skel/extensions/panel
+cp -r ~/.local/share/doc/skel-desktop/panels/usage ~/.skel/extensions/panel/
+```
+
+In this repository it is in [`desktop/panels`](../../desktop/panels/usage/panel.js). The next session
+asks whether to load it, and shows what it may do and all of its files. A yes counts once you read to
+the end, and holds until the panel changes. After a no the next session asks again, until you delete
+the folder. The button with its name switches a panel off and on, and the window remembers that.
+`skel extensions` approves and revokes panels in a terminal, also while a window shows one, and
+[Extensions](extensions.md) has the rules.
+
+**To write one**, make a folder with two files. `extension.toml` says `may = ["session"]`, which is
+all that a panel can ask for. `panel.js` returns a list of at most 40 lines:
+
+```js
+const { context } = session;
+return [
+  { title: "Context" },
+  { row: ["Tokens", `${context.used} of ${context.limit}`] },
+  { bar: context.used / context.limit },
+];
+```
+
+| A line | What it is |
+| --- | --- |
+| `{ title: "…" }`, `{ text: "…" }` | Words |
+| `{ row: ["name", "value"] }` | A name, and a value at the end of the row. Both are text |
+| `{ bar: 0.4 }` | A share from 0 to 1. From 0.85 on it has the colour of a warning |
+
+| In `session` | What it is |
+| --- | --- |
+| `tokens` | `input`, `cached`, `output` and `thinking`, for the whole session |
+| `context` | The tokens `used` in it now, and the `limit` at which older context is replaced, or `null` |
+| `used`, `limits` | `tokens`, and with a ceiling or a price also `requests` and `spend_usd`. `limits` has those that are set |
+
+The script runs anew each time the session used more, at most once a second and only while the list
+is open. It gets nothing but that value, and keeps nothing from one run to the next: there are no
+files, network, programs, clock, timers or random numbers. It has 50 ms, 8 MB and 16 KB for what it
+returns. One that fails is taken out, with a line that says why, until you switch it on again or
+start another session. The language is [PsychoScript](https://github.com/anomalyco/psychoscript),
+JavaScript without a few parts such as `eval`.
 
 ## Not in the window
 
@@ -94,7 +146,8 @@ recorded. Use the terminal interface for those.
 python3 scripts/verify_skel_window.py --binary codex-rs/target/debug/skel
 python3 scripts/verify_desktop.py --window desktop/target/debug/skel-desktop \
     --binary codex-rs/target/debug/skel --pictures pictures
-python3 scripts/measure_desktop.py desktop/target/release/skel-desktop codex-rs/target/release/skel
+python3 scripts/measure_desktop.py desktop/target/release/skel-desktop \
+    desktop/target/release/skel-panel codex-rs/target/release/skel
 ```
 
 `verify_desktop.py` clicks and types in the real window against a loopback model, and does one whole
@@ -103,14 +156,15 @@ task without a pointer. It opens on a display of its own, which takes `kwin_wayl
 With `--claude` it takes a [fixture build](claude-code.md#check-it-offline) and shows every state of an
 account.
 
-Measured on 27 December 2026 on an AMD graphics card (memory is Pss, in MB):
+Measured on 28 December 2026 on an AMD graphics card (memory is Pss, in MB):
 
 | | Limit | Measured |
 | --- | --- | --- |
-| Both programs, compressed | 100 MiB | 63.2 MiB |
-| Window at rest | 150 | 74; 90 on the first run, which compiles for the graphics card |
-| Window, long made-up session streaming | 250 | 91; 144 on the first run |
-| Window, ten turns with a real engine | 250 | 120, and 45 for the engine |
+| All three programs, compressed | 100 MiB | 67.7 MiB, of which `skel-panel` is 3 |
+| Window at rest | 150 | 73; up to 102 on the first run, which compiles for the graphics card |
+| Window, long made-up session streaming | 250 | 90; up to 175 on the first run |
+| Window, ten turns with a real engine | 250 | 118 afterwards, with a panel or without, and up to 170 meanwhile. The engine has 66 |
+| One run of the `usage` panel | 64 | 13, for less than a millisecond |
 
 ## How it is built
 
@@ -124,12 +178,18 @@ crates, unpatched, on the [Rune](https://github.com/anomalyco/rune) revision of 
 | `rune`, `rune-kit`, `rune-knobs`, `rune-theme-opencode` | The toolkit they are written for, its controls and fonts |
 | `rune-notify` | Notifications by D-Bus. It takes only crates of Rune that were there before. |
 | `libc` | Signals, and a limit on glibc's heaps |
-| `serde_json` | The transcript's own format |
+| `serde`, `serde_json` | The transcript's own format, and what a panel returns |
+| `psychoscript` | Runs the scripts of panels, in `skel-panel` alone. 56 crates come with it, none of them in C |
 | `ring`, `zstd` (C) | Only through `opencode-kit`'s HTTP client. They go when it has a feature to leave that out. |
+
+**No script runs in the window.** Each run of a panel is a process of its own, the small program
+`skel-panel`, with limits that the system holds: one second on a processor, two in all and 64 MB.
+Those of PsychoScript itself [do not hold a script](../skel-plan.md#panels). The window has nothing of
+that engine in it, and costs without a panel what it cost before there were any.
 
 OpenCode's `composer-input` is not used: it holds uploads and menus for its server, and no message
 box. That one is in `session-view`.
 
 To move to another OpenCode commit, change the revision in [`Cargo.toml`](../../desktop/Cargo.toml),
-take the Rune revision from its `packages/desktop/Cargo.toml`, start from its `Cargo.lock` and run
-the checks above.
+take the Rune revision from its `packages/desktop/Cargo.toml` and the PsychoScript revision from
+Rune's `Cargo.toml`, start from its `Cargo.lock` and run the checks above.

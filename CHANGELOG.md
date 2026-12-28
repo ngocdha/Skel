@@ -11,14 +11,6 @@
   exit code 2 unless it has `--confirm-cut-off`. The rule and its test cases come from Pi. Two edits to Core: the store can be
   told that its host asks, and a Chat history may hold fewer calls of a step than it was sent with,
   as long as each has its answer.
-- **The settings of another machine no longer start MCP servers.** With
-  [commands on another machine](docs/skel/routes.md#run-commands-on-another-machine), Skel left out
-  the MCP servers in your own files but not those over HTTP in the files there. At each start it
-  connected to every one that the home there named, and to every one in `.codex/config.toml` of a
-  project trusted there, without asking. **Such a project could name any address and any variable of
-  that machine, which was then sent there as a bearer token.** The model was never offered a tool of
-  such a server. Update the Skel that you start; the one on the other machine can stay. Core edits:
-  `config/mod.rs` and `session/mcp_runtime.rs`.
 - **The MCP code that Skel keeps switched off is made ready. Skel still starts no MCP server.**
   Upstream's fixes to it could wait while it was off, and are needed before that changes. The rest
   adopts [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28), the release that
@@ -68,16 +60,17 @@
     here: a client refuses what a server asks by itself in 2026-07-28
     ([rust-sdk#1665](https://github.com/modelcontextprotocol/rust-sdk/pull/1665)). Skel has that in a
     stricter form. The others can wait until it starts servers over HTTP, as many concern sign-in.
-- **A crate under a license that Skel does not allow now fails CI**, in Skel and in the desktop
-  window. The [list](codex-rs/deny.toml) came from stock Codex and nothing checked it.
-  [check_licenses.py](scripts/check_licenses.py) does, for every platform and feature and for
-  tests, and first shows on planted crates that a GPL one is refused. No crate had to go. The list
-  gained the Open Font License for the crate with the window's fonts alone, and Skel's own license
-  for its own crates.
-- **One approval for everything you can add to Skel.** Panels, skills and MCP servers will come one
+- **Panels in the desktop window.** A [panel](docs/skel/desktop.md#panels) is a script of yours that
+  shows the numbers of the session under the list of sessions. One comes with the window, with tokens,
+  context and money against your ceilings. It is loaded like any other: you copy it into your home, and
+  the next session asks. A script gets one value and returns lines. It runs in a process of its own,
+  with no files or network, and one that hangs is ended after a second and taken out while the window
+  goes on. The window protocol is now 4, so `skel` and `skel-desktop` have to be of the same build.
+  A question about an extension offers "Yes, until it changes" and no, in the terminal interface too.
+- **One approval for everything you can add to Skel.** Panels, skills and MCP servers come one
   at a time, and all of them through `skel extensions`, which lists, shows, approves and revokes
-  [extensions](docs/skel/extensions.md). **Nothing loads one yet.** A yes covers the kind, the name,
-  what the extension may do and every file with its permission bits, for you on this machine. Any
+  [extensions](docs/skel/extensions.md). **So far only panels are loaded.** A yes covers the kind, the
+  name, what the extension may do and every file with its permission bits, for you on this machine. Any
   change asks again and shows what is different, what is easily missed in it and how much is not
   shown. Skel keeps a copy of what you approved, which is all it will ever load. A project cannot add
   an extension.
@@ -97,6 +90,20 @@
   code from Codex: in `codex-sandboxing` `launch.rs`, `linux.rs`, `manager.rs` and
   `policy_transforms.rs`, in `codex-linux-sandbox` `bwrap.rs` and `linux_run_main.rs`, which has the
   new option `--steady-roots`, and in Core the handlers of `request_permissions` and `exec_command`.
+- **The settings of another machine no longer start MCP servers.** With
+  [commands on another machine](docs/skel/routes.md#run-commands-on-another-machine), Skel left out
+  the MCP servers in your own files but not those over HTTP in the files there. At each start it
+  connected to every one that the home there named, and to every one in `.codex/config.toml` of a
+  project trusted there, without asking. **Such a project could name any address and any variable of
+  that machine, which was then sent there as a bearer token.** The model was never offered a tool of
+  such a server. Update the Skel that you start; the one on the other machine can stay. Core edits:
+  `config/mod.rs` and `session/mcp_runtime.rs`.
+- **A crate under a license that Skel does not allow now fails CI**, in Skel and in the desktop
+  window. The [list](codex-rs/deny.toml) came from stock Codex and nothing checked it.
+  [check_licenses.py](scripts/check_licenses.py) does, for every platform and feature and for
+  tests, and first shows on planted crates that a GPL one is refused. No crate had to go. The list
+  gained the Open Font License for the crate with the window's fonts alone, and Skel's own license
+  for its own crates.
 - **`--read-only` makes a run change nothing, and Shift+Tab does it in the terminal interface.**
   Asked only to look, a small model sometimes edited files, and the advice was to switch profiles.
   Now [one option](docs/skel/exec.md#read-only) holds whatever the profile allows: commands have

@@ -15,8 +15,8 @@ warning. For `notify`, see `alert_command` under `[skel]`.
 
 Automatic approval review and required unsupported integrations fail closed.
 
-Panels, skills and MCP servers are to come as [extensions](extensions.md) that you
-approve. Those of these settings stay off.
+Skills and MCP servers are to come as [extensions](extensions.md) that you approve, as
+[panels](desktop.md#panels) of the desktop window did. Those of these settings stay off.
 
 Skel offers no skills. No extension in it shows one to the model, so it
 does not copy the bundled skills into its home or scan the skill folders,

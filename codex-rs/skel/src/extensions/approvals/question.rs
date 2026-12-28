@@ -33,7 +33,7 @@ use super::bundle::is_blank;
 use crate::prune::bytes;
 
 /// The most that is shown of the change of one file. A person does not read more of it here either.
-const MOST_SHOWN: usize = 64 * 1024;
+pub(super) const MOST_SHOWN: usize = 64 * 1024;
 /// The same for all files of one question.
 const MOST_TOGETHER: usize = 256 * 1024;
 /// The files whose change is shown. Among more than these, one is lost on whoever looks.
@@ -48,9 +48,6 @@ const LONG: usize = 300;
 const VERY_LONG: usize = 2_000;
 /// The blanks in a row that are still drawn as they are, and the empty lines.
 const GAP: usize = 40;
-
-/// The name of the fact that has the digest.
-const DIGEST: &str = "digest";
 
 impl Kind {
     fn called(self) -> &'static str {
@@ -105,9 +102,10 @@ impl std::fmt::Display for Right {
 /// The digest that an [`Ask`] of [`Extensions::ask`](super::Extensions::ask) shows. A yes goes back
 /// with it.
 pub fn shown_digest(ask: &Ask) -> Option<&str> {
-    let mut facts = ask.facts.iter();
-    let own = facts.find(|(name, _)| name == DIGEST);
-    own.map(|(_, digest)| digest.as_str())
+    match &ask.subject {
+        Subject::Extension { digest, .. } => Some(digest),
+        _ => None,
+    }
 }
 
 /// Why a change is not shown.
@@ -236,6 +234,11 @@ fn lines(file: &File) -> Option<Vec<&[u8]>> {
     });
     let text = odd.sum::<usize>() * 10 <= file.bytes.len() + 100;
     text.then(|| file.bytes.split_inclusive(|byte| *byte == b'\n').collect())
+}
+
+/// Whether the question about it shows all of `file`, if it is new.
+pub(super) fn is_shown(file: &File) -> bool {
+    lines(file).is_some_and(|lines| whole(&lines).is_some())
 }
 
 /// `line` without its end, and with whatever would be lost at the end of a row, or push the rest out
@@ -600,7 +603,8 @@ impl Proposal {
         }
         fact("files", counted(&rows, before.is_some(), now));
         fact("folder", self.folder.display().to_string());
-        fact(DIGEST, now.digest());
+        let digest = now.digest();
+        fact("digest", digest.clone());
         let but = match hidden {
             0 => String::new(),
             1 => ", though one of its files is not shown here".to_string(),
@@ -612,10 +616,7 @@ impl Proposal {
                 None => format!("Load {what}{but}?"),
                 Some(_) => format!("Load {what}, which changed since you approved it{but}?"),
             },
-            subject: match changes.is_empty() {
-                true => Subject::Facts,
-                false => Subject::Changes(changes),
-            },
+            subject: Subject::Extension { digest, changes },
             facts,
             lasting: None,
         }

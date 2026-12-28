@@ -13,7 +13,7 @@ fn the_list_says_how_each_one_stands_and_what_to_do() {
     let shown = || listed(home.path(), &all.look());
     assert!(shown().starts_with("There are no extensions in "));
     put(home.path(), "skill/notes/SKILL.md", "Take notes.\n");
-    put(home.path(), "panel/notes/main.rn", "x");
+    put(home.path(), "panel/notes/panel.js", "x");
     put(home.path(), "mcp/Bad\u{1b}[2J/a", "x");
     let ask = all.ask(1, Kind::Skill, "notes").unwrap();
     let digest = approvals::shown_digest(&ask).unwrap();
@@ -39,7 +39,7 @@ fn a_name_that_two_kinds_have_needs_its_kind() {
             .unwrap()
             .is_err_and(|own| own.kind == Kind::Skill)
     );
-    put(home.path(), "panel/notes/main.rn", "x");
+    put(home.path(), "panel/notes/panel.js", "x");
     let err = found("notes").unwrap_err().to_string();
     assert!(err.contains("put the kind before it"), "{err}");
     assert!(

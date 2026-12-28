@@ -15,6 +15,8 @@ mod failure;
 mod hygiene;
 mod init;
 mod mcp;
+#[cfg(unix)]
+mod panels;
 mod preview;
 mod profile;
 mod prompt;

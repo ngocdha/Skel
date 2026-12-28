@@ -59,6 +59,9 @@ use crate::engine;
 use crate::engine::Engine;
 use crate::engine::Word;
 use crate::notes::Notes;
+use crate::panel;
+use crate::panel::Panel;
+use crate::panel::State;
 use crate::prefs::Look;
 use crate::prefs::Prefs;
 use crate::talk::Act;
@@ -136,6 +139,7 @@ pub struct App {
     pub clock: f64,
     pub now_ms: i64,
     pub width: Cell<f32>,
+    pub height: Cell<f32>,
     pub fit: zoom::Fit,
     pub view: ViewState,
     pub popup: Popup<App>,
@@ -162,6 +166,9 @@ pub struct App {
     engine: Option<Engine>,
     pub stage: Stage,
     pub talk: Option<Talk>,
+    /// The panels of the session that is open, and the program that runs their scripts.
+    pub panels: Vec<Panel>,
+    panel_program: PathBuf,
     /// What was asked to be opened, to open it again.
     opened: Option<Open>,
     /// What a session that goes on was called in the list.
@@ -234,6 +241,7 @@ impl App {
             clock: 0.0,
             now_ms: now_ms(),
             width: Cell::new(1100.0),
+            height: Cell::new(760.0),
             fit: zoom::Fit::default(),
             view: ViewState::default(),
             popup: Popup::default(),
@@ -262,6 +270,8 @@ impl App {
             engine: None,
             stage: Stage::Home,
             talk: None,
+            panels: vec![],
+            panel_program: panel::program(),
             opened: None,
             name: None,
             over: None,
@@ -874,6 +884,7 @@ impl App {
         }
         self.tell(None);
         self.watch = Watch::default();
+        self.panels.clear();
         if let Some(talk) = self.talk.take() {
             let name = talk.feed.name().to_owned();
             session_view::forget_sessions(std::slice::from_ref(&name));
@@ -1039,6 +1050,42 @@ impl App {
         self.focus(tx);
     }
 
+    // ---- the panels ------------------------------------------------------------------------
+
+    /// Runs the panels that are on the screen, each when there is something new for it to see.
+    fn run_panels(&mut self, tx: &mut Tx) -> bool {
+        let Some(wake) = self.wake.clone().filter(|_| !self.panels.is_empty()) else {
+            return false;
+        };
+        let shown = self.stage == Stage::Live && self.side_open();
+        let host = (self.panel_program.as_path(), &wake);
+        let mut changed = false;
+        for own in &mut self.panels {
+            if own.poll(self.clock, shown, host, tx) {
+                changed = true;
+                if let State::Out(why) = &own.state {
+                    let said = format!("The panel {} was taken out: {why}", own.name);
+                    tx.announce(said, LiveRegion::Polite);
+                }
+            }
+        }
+        changed
+    }
+
+    /// The person switches the panel `name` off, or on again. That is kept for the next session.
+    pub fn switch_panel(&mut self, name: &str, tx: &mut Tx) {
+        let Some(own) = self.panels.iter_mut().find(|own| own.name == name) else {
+            return;
+        };
+        own.switch();
+        self.prefs.panels_off.retain(|off| off != name);
+        if own.state == State::Off {
+            self.prefs.panels_off.push(name.into());
+        }
+        self.save_prefs();
+        tx.instant();
+    }
+
     /// Whether the session is being left, which takes until it is saved.
     pub fn is_leaving(&self) -> bool {
         self.leaving
@@ -1113,6 +1160,17 @@ impl App {
                             .and_then(|talk| words::branch(&talk.session.cwd));
                     }
                 }
+                Word::Says(Down::Panel(own)) => {
+                    let on = !self.prefs.panels_off.contains(&own.name);
+                    self.panels.push(Panel::new(own, on));
+                }
+                Word::Says(Down::Sees { panel, value }) => {
+                    let own = self.panels.iter_mut().find(|own| own.name == panel);
+                    own.into_iter().for_each(|own| own.sees(value.clone()));
+                }
+                Word::Says(Down::Revoked { panel }) => {
+                    self.panels.retain(|own| own.name != panel);
+                }
                 Word::Says(Down::Standing { profile, standing }) => {
                     self.standings.insert(profile, Known::Is(standing));
                 }
@@ -1141,6 +1199,7 @@ impl App {
         if let Some(engine) = self.engine.take() {
             engine.leave();
         }
+        self.panels.clear();
         let now = self.now_ms;
         let acts = self.talk.as_mut().map(|talk| talk.lost(now));
         self.act(acts.unwrap_or_default(), tx);
@@ -1559,6 +1618,7 @@ impl App {
     pub fn quit(&mut self) {
         self.keep_draft();
         self.tell(None);
+        self.panels.clear();
         self.leaving = true;
         self.send(Request::Quit);
         for engine in [self.engine.take(), self.desk.take()].into_iter().flatten() {
@@ -1625,6 +1685,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     let before = std::mem::replace(&mut app.clock, now);
     app.now_ms = now_ms();
     let mut changed = app.hear_desk() | app.hear_engine(tx) | app.come(tx);
+    changed |= app.run_panels(tx);
     app.settle_filter(tx);
     changed |= app.count_down(tx);
     // A question that something lay over is read once more when that is gone.

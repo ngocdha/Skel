@@ -141,10 +141,13 @@ impl Talk {
     }
 
     pub fn attention(&self) -> Attention {
+        // A question about an extension holds no turn up, so it is told after what the turn came to.
+        let mut cards = self.cards.iter();
         match self.unseen {
-            _ if !self.cards.is_empty() => Attention::Asked,
+            _ if cards.any(|card| !card.ask.of_extension()) => Attention::Asked,
             _ if self.turn.is_some() => Attention::Working,
             Some(unseen) => unseen,
+            None if !self.cards.is_empty() => Attention::Asked,
             None => Attention::Idle,
         }
     }
@@ -343,9 +346,10 @@ impl Talk {
 
     fn ended(&mut self, end: End, unread: &[String]) -> Vec<Act> {
         let mut acts = vec![];
-        if !self.cards.is_empty() {
-            // No answer to them counts any more.
-            self.cards.clear();
+        let front = self.front();
+        // No answer to the turn's own counts any more.
+        self.cards.retain(|card| card.ask.of_extension());
+        if self.front() != front {
             acts.push(Act::Asked);
         }
         self.turn = None;
