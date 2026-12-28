@@ -5,4 +5,4 @@
 /**
  * Presence alone matters. Connection details stay on the source item.
  */
-export type SiteMcpConnection = Record<string, never>;
+export type SiteMcpConnection = Record<symbol, never>;
