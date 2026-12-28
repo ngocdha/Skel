@@ -2,7 +2,7 @@
 
     python3 scripts/ci_changes.py
 
-Writes `suite=` and `core=`, each `true` or `false`, for the workflow's other jobs, and
+Writes `suite=`, `core=` and `licenses=`, each `true` or `false`, for the workflow's other jobs, and
 prints the files behind a yes. It says false only when it has read the change and nothing
 in it matters to those tests. It needs a checkout with two commits.
 
@@ -32,6 +32,11 @@ CORE = (
     ".github/actions/setup-skel-linux/",
     ".github/workflows/skel-linux.yml",
 )
+LICENSES = (
+    "scripts/check_licenses.py",
+    "scripts/ci_changes.py",
+    ".github/workflows/skel-linux.yml",
+)
 
 
 def needs_suite(path):
@@ -48,6 +53,15 @@ def needs_suite(path):
 
 def needs_core(path):
     return path.startswith(CORE) and not path.startswith(NOT_CORE)
+
+
+def needs_licenses(path):
+    """Whether this can change which crates either workspace uses, or how they are judged."""
+    folder, _, name = path.partition("/")
+    return path in LICENSES or (
+        folder in ("codex-rs", "desktop")
+        and name.rpartition("/")[2] in ("Cargo.lock", "Cargo.toml", "deny.toml")
+    )
 
 
 def changed_files():
@@ -75,7 +89,11 @@ def main():
     if not files:
         print("No list of changed files, so all tests run.")
     lines = []
-    for name, needs in (("suite", needs_suite), ("core", needs_core)):
+    for name, needs in (
+        ("suite", needs_suite),
+        ("core", needs_core),
+        ("licenses", needs_licenses),
+    ):
         matter = [path for path in files or () if needs(path)]
         run = not files or bool(matter)
         lines.append(f"{name}={str(run).lower()}\n")
