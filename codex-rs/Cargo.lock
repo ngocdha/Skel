@@ -4561,6 +4561,7 @@ dependencies = [
  "codex-utils-rustls-provider",
  "ctor 0.6.3",
  "futures",
+ "libc",
  "notify",
  "opentelemetry",
  "opentelemetry_sdk",

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Core's tests reach no other host on Linux.** 57 of the integration tests looked for `chatgpt.com` and
+  3 for `api.openai.com`, none for what it checks, and a slow answer failed CI. The test support now
+  finds no name of another host. Edit to a stock crate: `core_test_support`.
 - **MCP servers.** Skel starts [servers on your machine](docs/skel/mcp.md) that you approved as
   extensions, and the model gets their tools. This reverses the choice to clear every server.
   `[mcp_servers]` still does nothing, and the warning about it now says where a server goes.

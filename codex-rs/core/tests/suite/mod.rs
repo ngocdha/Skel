@@ -172,6 +172,8 @@ mod multi_agent_restore;
 #[path = "multi_agent_v1_ownership_tests.rs"]
 mod multi_agent_v1_ownership;
 mod network_approval;
+#[cfg(target_os = "linux")]
+mod offline;
 mod openai_file_mcp;
 mod otel;
 mod output_token_replay;
