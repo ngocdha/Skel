@@ -76,6 +76,12 @@ impl Panels {
                 Err(err) => session.notes.push(not_loaded(&waiting.name, &err)),
             }
         }
+        // What is wrong with the folders themselves. Whoever loads another kind can have told it.
+        for problem in found.problems {
+            if !session.notes.contains(&problem) {
+                session.notes.push(problem);
+            }
+        }
         (own, told)
     }
 

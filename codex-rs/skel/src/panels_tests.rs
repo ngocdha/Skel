@@ -263,6 +263,25 @@ fn a_panel_that_cannot_be_loaded_says_why() {
 }
 
 #[test]
+fn a_folder_of_panels_that_is_not_looked_into_is_told_of_once() {
+    let home = Home::new();
+    let panels = home.0.path().join("extensions/panel");
+    let elsewhere = home.0.path().join("elsewhere");
+    std::fs::rename(&panels, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &panels).unwrap();
+    let why = format!("{} is a link, and is not followed", panels.display());
+    // Also where whoever loads another kind looked before.
+    for notes in [vec![], vec![why.clone()]] {
+        let mut session = Session {
+            notes,
+            ..Session::default()
+        };
+        let (_, told) = Panels::look(home.0.path(), &mut session, None);
+        assert_eq!((told, session.notes), (vec![], vec![why.clone()]));
+    }
+}
+
+#[test]
 fn skills_and_servers_are_nothing_to_the_window() {
     let home = Home::new();
     let skill = home.0.path().join("extensions/skill/notes");
