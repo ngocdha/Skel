@@ -55,6 +55,7 @@ CRATES = [
     "codex-plugin-materialization",
     "codex-prompts",
     "codex-protocol",
+    "codex-rmcp-client",
     "codex-rollout",
     "codex-rollout-trace",
     "codex-sandboxing",
