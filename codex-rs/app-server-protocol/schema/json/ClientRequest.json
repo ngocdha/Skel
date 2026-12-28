@@ -40,8 +40,8 @@
         }
       },
       "required": [
-        "value",
-        "kind"
+        "kind",
+        "value"
       ],
       "type": "object"
     },
@@ -68,8 +68,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "InputTextAgentMessageInputContent",
           "type": "object"
@@ -88,8 +88,8 @@
             }
           },
           "required": [
-            "type",
-            "encrypted_content"
+            "encrypted_content",
+            "type"
           ],
           "title": "EncryptedContentAgentMessageInputContent",
           "type": "object"
@@ -216,9 +216,9 @@
                 }
               },
               "required": [
-                "sandbox_approval",
+                "mcp_elicitations",
                 "rules",
-                "mcp_elicitations"
+                "sandbox_approval"
               ],
               "type": "object"
             }
@@ -252,8 +252,8 @@
         }
       },
       "required": [
-        "start",
-        "end"
+        "end",
+        "start"
       ],
       "type": "object"
     },
@@ -290,9 +290,9 @@
             }
           },
           "required": [
-            "type",
             "environmentId",
-            "path"
+            "path",
+            "type"
           ],
           "title": "EnvironmentCapabilityRootLocation",
           "type": "object"
@@ -487,8 +487,8 @@
         }
       },
       "required": [
-        "rows",
-        "cols"
+        "cols",
+        "rows"
       ],
       "type": "object"
     },
@@ -583,8 +583,8 @@
       },
       "required": [
         "keyPath",
-        "value",
-        "mergeStrategy"
+        "mergeStrategy",
+        "value"
       ],
       "type": "object"
     },
@@ -628,8 +628,8 @@
       },
       "required": [
         "keyPath",
-        "value",
-        "mergeStrategy"
+        "mergeStrategy",
+        "value"
       ],
       "type": "object"
     },
@@ -680,8 +680,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "InputTextContentItem",
           "type": "object"
@@ -809,8 +809,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "OutputTextContentItem",
           "type": "object"
@@ -851,9 +851,9 @@
         }
       },
       "required": [
-        "name",
         "description",
-        "inputSchema"
+        "inputSchema",
+        "name"
       ],
       "type": "object"
     },
@@ -873,8 +873,8 @@
         }
       },
       "required": [
-        "name",
         "description",
+        "name",
         "tools"
       ],
       "type": "object"
@@ -1074,8 +1074,8 @@
         }
       },
       "required": [
-        "providerId",
-        "itemTypeResults"
+        "itemTypeResults",
+        "providerId"
       ],
       "type": "object"
     },
@@ -1135,9 +1135,9 @@
         }
       },
       "required": [
+        "failures",
         "itemType",
-        "successes",
-        "failures"
+        "successes"
       ],
       "type": "object"
     },
@@ -1178,8 +1178,8 @@
         }
       },
       "required": [
-        "itemType",
         "failureStage",
+        "itemType",
         "message"
       ],
       "type": "object"
@@ -1246,8 +1246,8 @@
         }
       },
       "required": [
-        "itemType",
-        "description"
+        "description",
+        "itemType"
       ],
       "type": "object"
     },
@@ -1388,8 +1388,8 @@
         }
       },
       "required": [
-        "sourcePath",
-        "destinationPath"
+        "destinationPath",
+        "sourcePath"
       ],
       "type": "object"
     },
@@ -1529,8 +1529,8 @@
         }
       },
       "required": [
-        "watchId",
-        "path"
+        "path",
+        "watchId"
       ],
       "type": "object"
     },
@@ -1551,8 +1551,8 @@
         }
       },
       "required": [
-        "path",
-        "dataBase64"
+        "dataBase64",
+        "path"
       ],
       "type": "object"
     },
@@ -1586,8 +1586,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "InputTextFunctionCallOutputContentItem",
           "type": "object"
@@ -1701,8 +1701,8 @@
             }
           },
           "required": [
-            "type",
-            "encrypted_content"
+            "encrypted_content",
+            "type"
           ],
           "title": "EncryptedContentFunctionCallOutputContentItem",
           "type": "object"
@@ -2114,8 +2114,8 @@
             }
           },
           "required": [
-            "type",
-            "apiKey"
+            "apiKey",
+            "type"
           ],
           "title": "ApiKeyLoginAccountParams",
           "type": "object"
@@ -2196,9 +2196,9 @@
             }
           },
           "required": [
-            "type",
             "accessToken",
-            "chatgptAccountId"
+            "chatgptAccountId",
+            "type"
           ],
           "title": "ChatgptAuthTokensLoginAccountParams",
           "type": "object"
@@ -2232,9 +2232,9 @@
             }
           },
           "required": [
-            "type",
             "apiKey",
-            "region"
+            "region",
+            "type"
           ],
           "title": "AmazonBedrockLoginAccountParams",
           "type": "object"
@@ -2277,10 +2277,10 @@
             }
           },
           "required": [
-            "type",
             "accessKeyId",
+            "region",
             "secretAccessKey",
-            "region"
+            "type"
           ],
           "title": "AmazonBedrockAccessKeysLoginAccountParams",
           "type": "object"
@@ -2520,8 +2520,8 @@
         }
       },
       "required": [
-        "threadId",
         "server",
+        "threadId",
         "tool"
       ],
       "type": "object"
@@ -3003,8 +3003,8 @@
         }
       },
       "required": [
-        "principalType",
         "principalId",
+        "principalType",
         "role"
       ],
       "type": "object"
@@ -3040,8 +3040,8 @@
         }
       },
       "required": [
-        "remotePluginId",
         "discoverability",
+        "remotePluginId",
         "shareTargets"
       ],
       "type": "object"
@@ -3113,8 +3113,8 @@
         }
       },
       "required": [
-        "rows",
-        "cols"
+        "cols",
+        "rows"
       ],
       "type": "object"
     },
@@ -3206,8 +3206,8 @@
             }
           },
           "required": [
-            "type",
-            "providerId"
+            "providerId",
+            "type"
           ],
           "title": "BedrockProviderSettingsPatch",
           "type": "object"
@@ -3246,8 +3246,8 @@
             }
           },
           "required": [
-            "type",
-            "providerId"
+            "providerId",
+            "type"
           ],
           "title": "GcpProviderSettingsPatch",
           "type": "object"
@@ -3290,8 +3290,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "ReasoningTextReasoningItemContent",
           "type": "object"
@@ -3310,8 +3310,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "TextReasoningItemContent",
           "type": "object"
@@ -3334,8 +3334,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "SummaryTextReasoningItemReasoningSummary",
           "type": "object"
@@ -3416,9 +3416,9 @@
             }
           },
           "required": [
-            "type",
             "role",
-            "tools"
+            "tools",
+            "type"
           ],
           "title": "AdditionalToolsResponseItem",
           "type": "object"
@@ -3478,9 +3478,9 @@
             }
           },
           "required": [
-            "type",
+            "content",
             "role",
-            "content"
+            "type"
           ],
           "title": "MessageResponseItem",
           "type": "object"
@@ -3521,10 +3521,10 @@
             }
           },
           "required": [
-            "type",
             "author",
+            "content",
             "recipient",
-            "content"
+            "type"
           ],
           "title": "AgentMessageResponseItem",
           "type": "object"
@@ -3575,8 +3575,8 @@
             }
           },
           "required": [
-            "type",
-            "summary"
+            "summary",
+            "type"
           ],
           "title": "ReasoningResponseItem",
           "type": "object"
@@ -3629,9 +3629,9 @@
             }
           },
           "required": [
-            "type",
+            "action",
             "status",
-            "action"
+            "type"
           ],
           "title": "LocalShellCallResponseItem",
           "type": "object"
@@ -3696,10 +3696,10 @@
             }
           },
           "required": [
-            "type",
-            "name",
             "arguments",
-            "call_id"
+            "call_id",
+            "name",
+            "type"
           ],
           "title": "FunctionCallResponseItem",
           "type": "object"
@@ -3750,9 +3750,9 @@
             }
           },
           "required": [
-            "type",
+            "arguments",
             "execution",
-            "arguments"
+            "type"
           ],
           "title": "ToolSearchCallResponseItem",
           "type": "object"
@@ -3802,8 +3802,8 @@
             }
           },
           "required": [
-            "type",
-            "output"
+            "output",
+            "type"
           ],
           "title": "FunctionCallOutputResponseItem",
           "type": "object"
@@ -3859,10 +3859,10 @@
             }
           },
           "required": [
-            "type",
             "call_id",
+            "input",
             "name",
-            "input"
+            "type"
           ],
           "title": "CustomToolCallResponseItem",
           "type": "object"
@@ -3903,9 +3903,9 @@
             }
           },
           "required": [
-            "type",
             "call_id",
-            "output"
+            "output",
+            "type"
           ],
           "title": "CustomToolCallOutputResponseItem",
           "type": "object"
@@ -3950,10 +3950,10 @@
             }
           },
           "required": [
-            "type",
-            "status",
             "execution",
-            "tools"
+            "status",
+            "tools",
+            "type"
           ],
           "title": "ToolSearchOutputResponseItem",
           "type": "object"
@@ -4051,9 +4051,9 @@
             }
           },
           "required": [
-            "type",
+            "result",
             "status",
-            "result"
+            "type"
           ],
           "title": "ImageGenerationCallResponseItem",
           "type": "object"
@@ -4085,8 +4085,8 @@
             }
           },
           "required": [
-            "type",
-            "encrypted_content"
+            "encrypted_content",
+            "type"
           ],
           "title": "CompactionResponseItem",
           "type": "object"
@@ -4106,8 +4106,8 @@
             }
           },
           "required": [
-            "type",
-            "reasoning"
+            "reasoning",
+            "type"
           ],
           "title": "ConfigurationUpdateResponseItem",
           "type": "object"
@@ -4310,8 +4310,8 @@
         }
       },
       "required": [
-        "threadId",
-        "target"
+        "target",
+        "threadId"
       ],
       "type": "object"
     },
@@ -4349,8 +4349,8 @@
             }
           },
           "required": [
-            "type",
-            "branch"
+            "branch",
+            "type"
           ],
           "title": "BaseBranchReviewTarget",
           "type": "object"
@@ -4377,8 +4377,8 @@
             }
           },
           "required": [
-            "type",
-            "sha"
+            "sha",
+            "type"
           ],
           "title": "CommitReviewTarget",
           "type": "object"
@@ -4398,8 +4398,8 @@
             }
           },
           "required": [
-            "type",
-            "instructions"
+            "instructions",
+            "type"
           ],
           "title": "CustomReviewTarget",
           "type": "object"
@@ -4562,8 +4562,8 @@
         }
       },
       "required": [
-        "path",
-        "cwd"
+        "cwd",
+        "path"
       ],
       "type": "object"
     },
@@ -4716,8 +4716,8 @@
         }
       },
       "required": [
-        "threadId",
-        "event"
+        "event",
+        "threadId"
       ],
       "type": "object"
     },
@@ -4747,10 +4747,10 @@
         }
       },
       "required": [
-        "threadId",
         "attachmentType",
         "identityKey",
-        "payload"
+        "payload",
+        "threadId"
       ],
       "type": "object"
     },
@@ -4831,9 +4831,9 @@
         }
       },
       "required": [
-        "threadId",
         "attachmentType",
-        "identityKey"
+        "identityKey",
+        "threadId"
       ],
       "type": "object"
     },
@@ -5087,8 +5087,8 @@
         }
       },
       "required": [
-        "threadId",
-        "items"
+        "items",
+        "threadId"
       ],
       "type": "object"
     },
@@ -5113,8 +5113,8 @@
             }
           },
           "required": [
-            "type",
-            "itemId"
+            "itemId",
+            "type"
           ],
           "title": "ItemThreadItemsListAnchor",
           "type": "object"
@@ -5499,8 +5499,8 @@
       },
       "required": [
         "data",
-        "sampleRate",
-        "numChannels"
+        "numChannels",
+        "sampleRate"
       ],
       "type": "object"
     },
@@ -5572,8 +5572,8 @@
             }
           },
           "required": [
-            "type",
-            "sdp"
+            "sdp",
+            "type"
           ],
           "title": "WebrtcThreadRealtimeStartTransport",
           "type": "object"
@@ -5593,8 +5593,8 @@
             }
           },
           "required": [
-            "type",
-            "callId"
+            "callId",
+            "type"
           ],
           "title": "ExistingCallThreadRealtimeStartTransport",
           "type": "object"
@@ -5751,8 +5751,8 @@
         }
       },
       "required": [
-        "threadId",
-        "beforeTurnId"
+        "beforeTurnId",
+        "threadId"
       ],
       "type": "object"
     },
@@ -5864,8 +5864,8 @@
         }
       },
       "required": [
-        "threadId",
-        "sectionId"
+        "sectionId",
+        "threadId"
       ],
       "type": "object"
     },
@@ -5893,8 +5893,8 @@
         }
       },
       "required": [
-        "sectionId",
-        "name"
+        "name",
+        "sectionId"
       ],
       "type": "object"
     },
@@ -5908,8 +5908,8 @@
         }
       },
       "required": [
-        "threadId",
-        "name"
+        "name",
+        "threadId"
       ],
       "type": "object"
     },
@@ -5932,8 +5932,8 @@
         }
       },
       "required": [
-        "threadId",
-        "command"
+        "command",
+        "threadId"
       ],
       "type": "object"
     },
@@ -6185,8 +6185,8 @@
         }
       },
       "required": [
-        "environmentId",
-        "cwd"
+        "cwd",
+        "environmentId"
       ],
       "type": "object"
     },
@@ -6387,8 +6387,8 @@
         }
       },
       "required": [
-        "threadId",
-        "input"
+        "input",
+        "threadId"
       ],
       "type": "object"
     },
@@ -6415,9 +6415,9 @@
         }
       },
       "required": [
-        "threadId",
+        "expectedTurnId",
         "input",
-        "expectedTurnId"
+        "threadId"
       ],
       "type": "object"
     },
@@ -6470,8 +6470,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "TextUserInput",
           "type": "object"
@@ -6554,8 +6554,8 @@
             }
           },
           "required": [
-            "type",
-            "path"
+            "path",
+            "type"
           ],
           "title": "LocalImageUserInput",
           "type": "object"
@@ -6616,8 +6616,8 @@
             }
           },
           "required": [
-            "type",
-            "path"
+            "path",
+            "type"
           ],
           "title": "LocalAudioUserInput",
           "type": "object"
@@ -6639,9 +6639,9 @@
             }
           },
           "required": [
-            "type",
             "name",
-            "path"
+            "path",
+            "type"
           ],
           "title": "SkillUserInput",
           "type": "object"
@@ -6663,9 +6663,9 @@
             }
           },
           "required": [
-            "type",
             "name",
-            "path"
+            "path",
+            "type"
           ],
           "title": "MentionUserInput",
           "type": "object"
@@ -6720,8 +6720,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "InitializeRequest",
@@ -6745,8 +6745,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/startRequest",
@@ -6769,8 +6769,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/resumeRequest",
@@ -6793,8 +6793,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/forkRequest",
@@ -6817,8 +6817,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/archiveRequest",
@@ -6841,8 +6841,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/deleteRequest",
@@ -6865,8 +6865,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/unsubscribeRequest",
@@ -6889,8 +6889,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/name/setRequest",
@@ -6913,8 +6913,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/goal/setRequest",
@@ -6937,8 +6937,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/goal/getRequest",
@@ -6961,8 +6961,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/goal/clearRequest",
@@ -6985,8 +6985,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/metadata/updateRequest",
@@ -7009,8 +7009,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/attachment/addRequest",
@@ -7033,8 +7033,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/attachment/listRequest",
@@ -7057,8 +7057,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/attachmentOwner/listRequest",
@@ -7081,8 +7081,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/attachment/removeRequest",
@@ -7105,8 +7105,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/section/moveRequest",
@@ -7129,8 +7129,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/unarchiveRequest",
@@ -7153,8 +7153,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/compact/startRequest",
@@ -7177,8 +7177,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/shellCommandRequest",
@@ -7201,8 +7201,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/approveGuardianDeniedActionRequest",
@@ -7225,8 +7225,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/revertRequest",
@@ -7249,8 +7249,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/listRequest",
@@ -7273,8 +7273,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "ThreadSection/listRequest",
@@ -7297,8 +7297,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "ThreadSection/createRequest",
@@ -7321,8 +7321,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "ThreadSection/updateRequest",
@@ -7345,8 +7345,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "ThreadSection/deleteRequest",
@@ -7369,8 +7369,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/loaded/listRequest",
@@ -7393,8 +7393,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/readRequest",
@@ -7417,8 +7417,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/turns/listRequest",
@@ -7441,8 +7441,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/items/listRequest",
@@ -7466,8 +7466,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Thread/injectItemsRequest",
@@ -7490,8 +7490,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Skills/listRequest",
@@ -7514,8 +7514,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Skills/extraRoots/setRequest",
@@ -7538,8 +7538,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Hooks/listRequest",
@@ -7562,8 +7562,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Marketplace/addRequest",
@@ -7586,8 +7586,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Marketplace/removeRequest",
@@ -7610,8 +7610,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Marketplace/upgradeRequest",
@@ -7634,8 +7634,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Plugin/listRequest",
@@ -7658,8 +7658,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Plugin/installedRequest",
@@ -7682,8 +7682,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Plugin/reconcileRequest",
@@ -7706,8 +7706,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Plugin/readRequest",
@@ -7730,8 +7730,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Plugin/skill/readRequest",
@@ -7754,8 +7754,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Plugin/share/saveRequest",
@@ -7778,8 +7778,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Plugin/share/updateTargetsRequest",
@@ -7802,8 +7802,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Plugin/share/listRequest",
@@ -7826,8 +7826,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Plugin/share/checkoutRequest",
@@ -7850,8 +7850,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Plugin/share/deleteRequest",
@@ -7874,8 +7874,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "App/readRequest",
@@ -7898,8 +7898,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "App/listRequest",
@@ -7922,8 +7922,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "App/installedRequest",
@@ -7946,8 +7946,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Fs/readFileRequest",
@@ -7970,8 +7970,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Fs/writeFileRequest",
@@ -7994,8 +7994,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Fs/createDirectoryRequest",
@@ -8018,8 +8018,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Fs/getMetadataRequest",
@@ -8042,8 +8042,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Fs/readDirectoryRequest",
@@ -8066,8 +8066,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Fs/removeRequest",
@@ -8090,8 +8090,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Fs/copyRequest",
@@ -8114,8 +8114,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Fs/watchRequest",
@@ -8138,8 +8138,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Fs/unwatchRequest",
@@ -8162,8 +8162,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Skills/config/writeRequest",
@@ -8186,8 +8186,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Plugin/installRequest",
@@ -8210,8 +8210,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Plugin/uninstallRequest",
@@ -8234,8 +8234,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Turn/startRequest",
@@ -8258,8 +8258,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Turn/steerRequest",
@@ -8282,8 +8282,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Turn/interruptRequest",
@@ -8306,8 +8306,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Review/startRequest",
@@ -8330,8 +8330,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Model/listRequest",
@@ -8361,8 +8361,8 @@
         }
       },
       "required": [
-        "method",
-        "id"
+        "id",
+        "method"
       ],
       "title": "Account/gatewayOAuth/readRequest",
       "type": "object"
@@ -8391,8 +8391,8 @@
         }
       },
       "required": [
-        "method",
-        "id"
+        "id",
+        "method"
       ],
       "title": "Account/gatewayOAuth/loginRequest",
       "type": "object"
@@ -8414,8 +8414,8 @@
         }
       },
       "required": [
-        "method",
-        "id"
+        "id",
+        "method"
       ],
       "title": "Account/gatewayOAuth/cancelRequest",
       "type": "object"
@@ -8437,8 +8437,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "ModelProvider/listRequest",
@@ -8461,8 +8461,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "ModelProvider/config/writeRequest",
@@ -8485,8 +8485,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "ModelProvider/default/setRequest",
@@ -8509,8 +8509,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "ModelProvider/capabilities/readRequest",
@@ -8533,8 +8533,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "ExperimentalFeature/listRequest",
@@ -8557,8 +8557,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "PermissionProfile/listRequest",
@@ -8581,8 +8581,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "ExperimentalFeature/enablement/setRequest",
@@ -8605,8 +8605,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "McpServer/oauth/loginRequest",
@@ -8629,8 +8629,8 @@
         }
       },
       "required": [
-        "method",
-        "id"
+        "id",
+        "method"
       ],
       "title": "Config/mcpServer/reloadRequest",
       "type": "object"
@@ -8652,8 +8652,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "McpServerStatus/listRequest",
@@ -8676,8 +8676,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "McpServer/resource/readRequest",
@@ -8700,8 +8700,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "McpServer/tool/callRequest",
@@ -8724,8 +8724,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "WindowsSandbox/setupStartRequest",
@@ -8748,8 +8748,8 @@
         }
       },
       "required": [
-        "method",
-        "id"
+        "id",
+        "method"
       ],
       "title": "WindowsSandbox/readinessRequest",
       "type": "object"
@@ -8771,8 +8771,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Account/login/startRequest",
@@ -8795,8 +8795,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Account/login/cancelRequest",
@@ -8819,8 +8819,8 @@
         }
       },
       "required": [
-        "method",
-        "id"
+        "id",
+        "method"
       ],
       "title": "Account/logoutRequest",
       "type": "object"
@@ -8842,8 +8842,8 @@
         }
       },
       "required": [
-        "method",
-        "id"
+        "id",
+        "method"
       ],
       "title": "Account/securitySetup/readRequest",
       "type": "object"
@@ -8872,8 +8872,8 @@
         }
       },
       "required": [
-        "method",
-        "id"
+        "id",
+        "method"
       ],
       "title": "Account/rateLimits/readRequest",
       "type": "object"
@@ -8895,8 +8895,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Account/rateLimitResetCredit/consumeRequest",
@@ -8926,8 +8926,8 @@
         }
       },
       "required": [
-        "method",
-        "id"
+        "id",
+        "method"
       ],
       "title": "Account/usage/readRequest",
       "type": "object"
@@ -8949,8 +8949,8 @@
         }
       },
       "required": [
-        "method",
-        "id"
+        "id",
+        "method"
       ],
       "title": "Account/workspaceMessages/readRequest",
       "type": "object"
@@ -8972,8 +8972,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Account/sendAddCreditsNudgeEmailRequest",
@@ -8996,8 +8996,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Feedback/uploadRequest",
@@ -9020,8 +9020,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Feedback/saveRequest",
@@ -9045,8 +9045,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Command/execRequest",
@@ -9070,8 +9070,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Command/exec/writeRequest",
@@ -9095,8 +9095,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Command/exec/terminateRequest",
@@ -9120,8 +9120,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Command/exec/resizeRequest",
@@ -9144,8 +9144,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Config/readRequest",
@@ -9168,8 +9168,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "ExternalAgentConfig/detectRequest",
@@ -9192,8 +9192,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "ExternalAgentConfig/importRequest",
@@ -9216,8 +9216,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "ExternalAgentConfig/import/recordHistoryRequest",
@@ -9240,8 +9240,8 @@
         }
       },
       "required": [
-        "method",
-        "id"
+        "id",
+        "method"
       ],
       "title": "ExternalAgentConfig/import/readHistoriesRequest",
       "type": "object"
@@ -9263,8 +9263,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Config/value/writeRequest",
@@ -9287,8 +9287,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Config/batchWriteRequest",
@@ -9311,8 +9311,8 @@
         }
       },
       "required": [
-        "method",
-        "id"
+        "id",
+        "method"
       ],
       "title": "ConfigRequirements/readRequest",
       "type": "object"
@@ -9334,8 +9334,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Account/readRequest",
@@ -9358,8 +9358,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "FuzzyFileSearchRequest",

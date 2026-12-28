@@ -279,9 +279,9 @@
   },
   "required": [
     "error",
-    "willRetry",
     "threadId",
-    "turnId"
+    "turnId",
+    "willRetry"
   ],
   "title": "ErrorNotification",
   "type": "object"

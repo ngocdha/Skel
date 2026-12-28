@@ -25,10 +25,10 @@
         }
       },
       "required": [
-        "principalType",
+        "name",
         "principalId",
-        "role",
-        "name"
+        "principalType",
+        "role"
       ],
       "type": "object"
     },
@@ -61,8 +61,8 @@
     }
   },
   "required": [
-    "principals",
-    "discoverability"
+    "discoverability",
+    "principals"
   ],
   "title": "PluginShareUpdateTargetsResponse",
   "type": "object"

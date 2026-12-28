@@ -18,8 +18,8 @@
         }
       },
       "required": [
-        "host",
-        "action"
+        "action",
+        "host"
       ],
       "type": "object"
     },

@@ -19,8 +19,8 @@
     }
   },
   "required": [
-    "projectId",
-    "changeType"
+    "changeType",
+    "projectId"
   ],
   "title": "ProjectChangedNotification",
   "type": "object"

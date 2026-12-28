@@ -29,11 +29,11 @@
     }
   },
   "required": [
-    "session_id",
-    "transcript_path",
     "cwd",
     "hook_event_name",
-    "reason"
+    "reason",
+    "session_id",
+    "transcript_path"
   ],
   "title": "session-end.command.input",
   "type": "object"

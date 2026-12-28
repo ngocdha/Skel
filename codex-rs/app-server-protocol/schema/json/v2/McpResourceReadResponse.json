@@ -21,8 +21,8 @@
             }
           },
           "required": [
-            "uri",
-            "text"
+            "text",
+            "uri"
           ],
           "type": "object"
         },
@@ -44,8 +44,8 @@
             }
           },
           "required": [
-            "uri",
-            "blob"
+            "blob",
+            "uri"
           ],
           "type": "object"
         }

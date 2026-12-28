@@ -9,8 +9,8 @@
     }
   },
   "required": [
-    "threadId",
-    "event"
+    "event",
+    "threadId"
   ],
   "title": "ThreadApproveGuardianDeniedActionParams",
   "type": "object"

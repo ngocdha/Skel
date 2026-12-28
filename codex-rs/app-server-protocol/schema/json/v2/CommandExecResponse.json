@@ -18,8 +18,8 @@
   },
   "required": [
     "exitCode",
-    "stdout",
-    "stderr"
+    "stderr",
+    "stdout"
   ],
   "title": "CommandExecResponse",
   "type": "object"

@@ -18,8 +18,8 @@
         }
       },
       "required": [
-        "value",
-        "kind"
+        "kind",
+        "value"
       ],
       "type": "object"
     },
@@ -44,8 +44,8 @@
         }
       },
       "required": [
-        "start",
-        "end"
+        "end",
+        "start"
       ],
       "type": "object"
     },
@@ -105,8 +105,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "TextUserInput",
           "type": "object"
@@ -189,8 +189,8 @@
             }
           },
           "required": [
-            "type",
-            "path"
+            "path",
+            "type"
           ],
           "title": "LocalImageUserInput",
           "type": "object"
@@ -251,8 +251,8 @@
             }
           },
           "required": [
-            "type",
-            "path"
+            "path",
+            "type"
           ],
           "title": "LocalAudioUserInput",
           "type": "object"
@@ -274,9 +274,9 @@
             }
           },
           "required": [
-            "type",
             "name",
-            "path"
+            "path",
+            "type"
           ],
           "title": "SkillUserInput",
           "type": "object"
@@ -298,9 +298,9 @@
             }
           },
           "required": [
-            "type",
             "name",
-            "path"
+            "path",
+            "type"
           ],
           "title": "MentionUserInput",
           "type": "object"
@@ -330,9 +330,9 @@
     }
   },
   "required": [
-    "threadId",
+    "expectedTurnId",
     "input",
-    "expectedTurnId"
+    "threadId"
   ],
   "title": "TurnSteerParams",
   "type": "object"

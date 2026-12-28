@@ -157,11 +157,11 @@
         }
       },
       "required": [
+        "authStatus",
         "name",
-        "tools",
-        "resources",
         "resourceTemplates",
-        "authStatus"
+        "resources",
+        "tools"
       ],
       "type": "object"
     },
@@ -249,8 +249,8 @@
         }
       },
       "required": [
-        "uriTemplate",
-        "name"
+        "name",
+        "uriTemplate"
       ],
       "type": "object"
     },
@@ -285,8 +285,8 @@
         }
       },
       "required": [
-        "name",
-        "inputSchema"
+        "inputSchema",
+        "name"
       ],
       "type": "object"
     }

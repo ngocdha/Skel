@@ -17,9 +17,9 @@
     }
   },
   "required": [
-    "samplePaths",
     "extraCount",
-    "failedScan"
+    "failedScan",
+    "samplePaths"
   ],
   "title": "WindowsWorldWritableWarningNotification",
   "type": "object"

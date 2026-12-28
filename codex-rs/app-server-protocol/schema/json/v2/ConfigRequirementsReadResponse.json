@@ -22,8 +22,8 @@
         }
       },
       "required": [
-        "enabled",
-        "domains"
+        "domains",
+        "enabled"
       ],
       "type": "object"
     },
@@ -121,9 +121,9 @@
                 }
               },
               "required": [
-                "sandbox_approval",
+                "mcp_elicitations",
                 "rules",
-                "mcp_elicitations"
+                "sandbox_approval"
               ],
               "type": "object"
             }
@@ -398,9 +398,9 @@
         }
       },
       "required": [
-        "publisherName",
+        "access",
         "productName",
-        "access"
+        "publisherName"
       ],
       "type": "object"
     },
@@ -757,9 +757,9 @@
             }
           },
           "required": [
-            "type",
+            "async",
             "command",
-            "async"
+            "type"
           ],
           "title": "CommandConfiguredHookHandler",
           "type": "object"
@@ -822,10 +822,10 @@
             }
           },
           "required": [
-            "type",
+            "input",
             "server",
             "tool",
-            "input"
+            "type"
           ],
           "title": "McpToolConfiguredHookHandler",
           "type": "object"
@@ -1020,16 +1020,16 @@
         }
       },
       "required": [
-        "PreToolUse",
         "PermissionRequest",
+        "PostCompact",
         "PostToolUse",
         "PreCompact",
-        "PostCompact",
+        "PreToolUse",
         "SessionStart",
-        "UserPromptSubmit",
+        "Stop",
         "SubagentStart",
         "SubagentStop",
-        "Stop"
+        "UserPromptSubmit"
       ],
       "type": "object"
     },

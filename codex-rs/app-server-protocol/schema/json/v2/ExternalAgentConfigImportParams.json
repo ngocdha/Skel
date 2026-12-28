@@ -39,8 +39,8 @@
         }
       },
       "required": [
-        "itemType",
-        "description"
+        "description",
+        "itemType"
       ],
       "type": "object"
     },
@@ -175,8 +175,8 @@
         }
       },
       "required": [
-        "path",
-        "cwd"
+        "cwd",
+        "path"
       ],
       "type": "object"
     },

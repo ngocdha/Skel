@@ -16,10 +16,10 @@
     }
   },
   "required": [
-    "threadId",
-    "turnId",
     "itemId",
-    "summaryIndex"
+    "summaryIndex",
+    "threadId",
+    "turnId"
   ],
   "title": "ReasoningSummaryPartAddedNotification",
   "type": "object"

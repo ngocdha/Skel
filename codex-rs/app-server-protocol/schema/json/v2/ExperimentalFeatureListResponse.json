@@ -46,10 +46,10 @@
         }
       },
       "required": [
-        "name",
-        "stage",
+        "defaultEnabled",
         "enabled",
-        "defaultEnabled"
+        "name",
+        "stage"
       ],
       "type": "object"
     },

@@ -9,8 +9,8 @@
     }
   },
   "required": [
-    "threadId",
-    "name"
+    "name",
+    "threadId"
   ],
   "title": "ThreadSetNameParams",
   "type": "object"

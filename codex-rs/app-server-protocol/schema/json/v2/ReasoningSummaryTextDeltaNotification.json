@@ -19,11 +19,11 @@
     }
   },
   "required": [
-    "threadId",
-    "turnId",
-    "itemId",
     "delta",
-    "summaryIndex"
+    "itemId",
+    "summaryIndex",
+    "threadId",
+    "turnId"
   ],
   "title": "ReasoningSummaryTextDeltaNotification",
   "type": "object"

@@ -45,10 +45,10 @@
     }
   },
   "required": [
-    "processId",
-    "stream",
+    "capReached",
     "deltaBase64",
-    "capReached"
+    "processId",
+    "stream"
   ],
   "title": "CommandExecOutputDeltaNotification",
   "type": "object"

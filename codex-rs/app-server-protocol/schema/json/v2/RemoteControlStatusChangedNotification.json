@@ -30,9 +30,9 @@
     }
   },
   "required": [
-    "status",
+    "installationId",
     "serverName",
-    "installationId"
+    "status"
   ],
   "title": "RemoteControlStatusChangedNotification",
   "type": "object"

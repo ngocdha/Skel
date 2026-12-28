@@ -15,8 +15,8 @@
         }
       },
       "required": [
-        "path",
-        "message"
+        "message",
+        "path"
       ],
       "type": "object"
     },
@@ -58,8 +58,8 @@
             }
           },
           "required": [
-            "handlerType",
-            "command"
+            "command",
+            "handlerType"
           ],
           "type": "object"
         },
@@ -186,15 +186,15 @@
         }
       },
       "required": [
-        "key",
-        "eventName",
-        "timeoutSec",
-        "sourcePath",
-        "source",
+        "currentHash",
         "displayOrder",
         "enabled",
+        "eventName",
         "isManaged",
-        "currentHash",
+        "key",
+        "source",
+        "sourcePath",
+        "timeoutSec",
         "trustStatus"
       ],
       "type": "object"
@@ -250,9 +250,9 @@
       },
       "required": [
         "cwd",
+        "errors",
         "hooks",
-        "warnings",
-        "errors"
+        "warnings"
       ],
       "type": "object"
     }

@@ -13,9 +13,9 @@
     }
   },
   "required": [
-    "threadId",
     "attachmentType",
-    "identityKey"
+    "identityKey",
+    "threadId"
   ],
   "title": "ThreadAttachmentRemoveParams",
   "type": "object"

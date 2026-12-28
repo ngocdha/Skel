@@ -22,8 +22,8 @@
     }
   },
   "required": [
-    "watchId",
-    "path"
+    "path",
+    "watchId"
   ],
   "title": "FsWatchParams",
   "type": "object"

@@ -82,8 +82,8 @@
             }
           },
           "required": [
-            "type",
-            "path"
+            "path",
+            "type"
           ],
           "title": "PathFileSystemPath",
           "type": "object"
@@ -102,8 +102,8 @@
             }
           },
           "required": [
-            "type",
-            "pattern"
+            "pattern",
+            "type"
           ],
           "title": "GlobPatternFileSystemPath",
           "type": "object"
@@ -140,8 +140,8 @@
         }
       },
       "required": [
-        "path",
-        "access"
+        "access",
+        "path"
       ],
       "type": "object"
     },
@@ -322,10 +322,10 @@
             }
           },
           "required": [
-            "type",
-            "source",
             "command",
-            "cwd"
+            "cwd",
+            "source",
+            "type"
           ],
           "title": "CommandGuardianApprovalReviewAction",
           "type": "object"
@@ -356,11 +356,11 @@
             }
           },
           "required": [
-            "type",
-            "source",
-            "program",
             "argv",
-            "cwd"
+            "cwd",
+            "program",
+            "source",
+            "type"
           ],
           "title": "ExecveGuardianApprovalReviewAction",
           "type": "object"
@@ -389,11 +389,11 @@
             }
           },
           "required": [
-            "type",
             "approvalId",
+            "cwd",
             "processId",
             "stdin",
-            "cwd"
+            "type"
           ],
           "title": "WriteStdinGuardianApprovalReviewAction",
           "type": "object"
@@ -418,9 +418,9 @@
             }
           },
           "required": [
-            "type",
             "cwd",
-            "files"
+            "files",
+            "type"
           ],
           "title": "ApplyPatchGuardianApprovalReviewAction",
           "type": "object"
@@ -451,11 +451,11 @@
             }
           },
           "required": [
-            "type",
-            "target",
             "host",
+            "port",
             "protocol",
-            "port"
+            "target",
+            "type"
           ],
           "title": "NetworkAccessGuardianApprovalReviewAction",
           "type": "object"
@@ -495,9 +495,9 @@
             }
           },
           "required": [
-            "type",
             "server",
-            "toolName"
+            "toolName",
+            "type"
           ],
           "title": "McpToolCallGuardianApprovalReviewAction",
           "type": "object"
@@ -522,8 +522,8 @@
             }
           },
           "required": [
-            "type",
-            "permissions"
+            "permissions",
+            "type"
           ],
           "title": "RequestPermissionsGuardianApprovalReviewAction",
           "type": "object"
@@ -639,12 +639,12 @@
     }
   },
   "required": [
-    "threadId",
-    "turnId",
-    "startedAtMs",
-    "reviewId",
+    "action",
     "review",
-    "action"
+    "reviewId",
+    "startedAtMs",
+    "threadId",
+    "turnId"
   ],
   "title": "ItemGuardianApprovalReviewStartedNotification",
   "type": "object"

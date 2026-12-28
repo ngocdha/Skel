@@ -30,10 +30,10 @@
         }
       },
       "required": [
-        "importId",
         "completedAtMs",
-        "successes",
-        "failures"
+        "failures",
+        "importId",
+        "successes"
       ],
       "type": "object"
     },
@@ -74,8 +74,8 @@
         }
       },
       "required": [
-        "itemType",
         "failureStage",
+        "itemType",
         "message"
       ],
       "type": "object"
@@ -175,8 +175,8 @@
     }
   },
   "required": [
-    "data",
-    "connectors"
+    "connectors",
+    "data"
   ],
   "title": "ExternalAgentConfigImportHistoriesReadResponse",
   "type": "object"

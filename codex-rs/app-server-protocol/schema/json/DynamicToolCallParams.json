@@ -41,11 +41,11 @@
     }
   },
   "required": [
-    "threadId",
-    "turnId",
+    "arguments",
     "callId",
+    "threadId",
     "tool",
-    "arguments"
+    "turnId"
   ],
   "title": "DynamicToolCallParams",
   "type": "object"

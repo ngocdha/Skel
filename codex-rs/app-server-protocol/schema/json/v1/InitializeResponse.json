@@ -28,10 +28,10 @@
     }
   },
   "required": [
-    "userAgent",
     "codexHome",
     "platformFamily",
-    "platformOs"
+    "platformOs",
+    "userAgent"
   ],
   "title": "InitializeResponse",
   "type": "object"

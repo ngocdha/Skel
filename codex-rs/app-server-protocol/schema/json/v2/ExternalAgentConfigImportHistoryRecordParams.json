@@ -57,9 +57,9 @@
         }
       },
       "required": [
+        "failures",
         "itemType",
-        "successes",
-        "failures"
+        "successes"
       ],
       "type": "object"
     },
@@ -100,8 +100,8 @@
         }
       },
       "required": [
-        "itemType",
         "failureStage",
+        "itemType",
         "message"
       ],
       "type": "object"
@@ -136,8 +136,8 @@
     }
   },
   "required": [
-    "providerId",
-    "itemTypeResults"
+    "itemTypeResults",
+    "providerId"
   ],
   "title": "ExternalAgentConfigImportHistoryRecordParams",
   "type": "object"

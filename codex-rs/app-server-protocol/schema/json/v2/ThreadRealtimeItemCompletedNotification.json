@@ -52,8 +52,8 @@
             }
           },
           "required": [
-            "type",
-            "index"
+            "index",
+            "type"
           ],
           "title": "InlineVisualizationThreadRealtimeBemItemPresentation",
           "type": "object"
@@ -112,8 +112,8 @@
             }
           },
           "required": [
-            "type",
-            "channels"
+            "channels",
+            "type"
           ],
           "title": "FrameThreadRealtimeItem",
           "type": "object"
@@ -135,9 +135,9 @@
             }
           },
           "required": [
-            "type",
             "role",
-            "text"
+            "text",
+            "type"
           ],
           "title": "TranscriptSegmentThreadRealtimeItem",
           "type": "object"
@@ -162,10 +162,10 @@
             }
           },
           "required": [
-            "type",
-            "turnId",
             "itemId",
-            "presentation"
+            "presentation",
+            "turnId",
+            "type"
           ],
           "title": "BemItemPromotedThreadRealtimeItem",
           "type": "object"
@@ -184,8 +184,8 @@
             }
           },
           "required": [
-            "type",
-            "outcome"
+            "outcome",
+            "type"
           ],
           "title": "RealtimeSessionClosedThreadRealtimeItem",
           "type": "object"
@@ -222,13 +222,13 @@
             }
           },
           "required": [
-            "type",
             "handoffId",
-            "turnId",
+            "input",
+            "inputItemId",
             "mode",
             "sourceEventIds",
-            "inputItemId",
-            "input"
+            "turnId",
+            "type"
           ],
           "title": "TurnInputAcceptedThreadRealtimeItem",
           "type": "object"
@@ -259,11 +259,11 @@
             }
           },
           "required": [
-            "type",
+            "input",
+            "inputItemId",
             "reason",
             "sourceEventIds",
-            "inputItemId",
-            "input"
+            "type"
           ],
           "title": "SessionInputSavedThreadRealtimeItem",
           "type": "object"
@@ -338,8 +338,8 @@
     }
   },
   "required": [
-    "threadId",
-    "item"
+    "item",
+    "threadId"
   ],
   "title": "ThreadRealtimeItemCompletedNotification",
   "type": "object"

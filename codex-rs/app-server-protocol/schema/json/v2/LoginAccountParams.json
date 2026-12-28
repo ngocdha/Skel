@@ -31,8 +31,8 @@
         }
       },
       "required": [
-        "type",
-        "apiKey"
+        "apiKey",
+        "type"
       ],
       "title": "ApiKeyv2::LoginAccountParams",
       "type": "object"
@@ -113,9 +113,9 @@
         }
       },
       "required": [
-        "type",
         "accessToken",
-        "chatgptAccountId"
+        "chatgptAccountId",
+        "type"
       ],
       "title": "ChatgptAuthTokensv2::LoginAccountParams",
       "type": "object"
@@ -149,9 +149,9 @@
         }
       },
       "required": [
-        "type",
         "apiKey",
-        "region"
+        "region",
+        "type"
       ],
       "title": "AmazonBedrockv2::LoginAccountParams",
       "type": "object"
@@ -194,10 +194,10 @@
         }
       },
       "required": [
-        "type",
         "accessKeyId",
+        "region",
         "secretAccessKey",
-        "region"
+        "type"
       ],
       "title": "AmazonBedrockAccessKeysv2::LoginAccountParams",
       "type": "object"

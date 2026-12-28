@@ -21,8 +21,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "InputTextAgentMessageInputContent",
           "type": "object"
@@ -41,8 +41,8 @@
             }
           },
           "required": [
-            "type",
-            "encrypted_content"
+            "encrypted_content",
+            "type"
           ],
           "title": "EncryptedContentAgentMessageInputContent",
           "type": "object"
@@ -92,9 +92,9 @@
                 }
               },
               "required": [
-                "sandbox_approval",
+                "mcp_elicitations",
                 "rules",
-                "mcp_elicitations"
+                "sandbox_approval"
               ],
               "type": "object"
             }
@@ -135,8 +135,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "InputTextContentItem",
           "type": "object"
@@ -264,8 +264,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "OutputTextContentItem",
           "type": "object"
@@ -302,8 +302,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "InputTextFunctionCallOutputContentItem",
           "type": "object"
@@ -417,8 +417,8 @@
             }
           },
           "required": [
-            "type",
-            "encrypted_content"
+            "encrypted_content",
+            "type"
           ],
           "title": "EncryptedContentFunctionCallOutputContentItem",
           "type": "object"
@@ -585,8 +585,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "ReasoningTextReasoningItemContent",
           "type": "object"
@@ -605,8 +605,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "TextReasoningItemContent",
           "type": "object"
@@ -629,8 +629,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "SummaryTextReasoningItemReasoningSummary",
           "type": "object"
@@ -660,9 +660,9 @@
             }
           },
           "required": [
-            "type",
             "role",
-            "tools"
+            "tools",
+            "type"
           ],
           "title": "AdditionalToolsResponseItem",
           "type": "object"
@@ -722,9 +722,9 @@
             }
           },
           "required": [
-            "type",
+            "content",
             "role",
-            "content"
+            "type"
           ],
           "title": "MessageResponseItem",
           "type": "object"
@@ -765,10 +765,10 @@
             }
           },
           "required": [
-            "type",
             "author",
+            "content",
             "recipient",
-            "content"
+            "type"
           ],
           "title": "AgentMessageResponseItem",
           "type": "object"
@@ -819,8 +819,8 @@
             }
           },
           "required": [
-            "type",
-            "summary"
+            "summary",
+            "type"
           ],
           "title": "ReasoningResponseItem",
           "type": "object"
@@ -873,9 +873,9 @@
             }
           },
           "required": [
-            "type",
+            "action",
             "status",
-            "action"
+            "type"
           ],
           "title": "LocalShellCallResponseItem",
           "type": "object"
@@ -940,10 +940,10 @@
             }
           },
           "required": [
-            "type",
-            "name",
             "arguments",
-            "call_id"
+            "call_id",
+            "name",
+            "type"
           ],
           "title": "FunctionCallResponseItem",
           "type": "object"
@@ -994,9 +994,9 @@
             }
           },
           "required": [
-            "type",
+            "arguments",
             "execution",
-            "arguments"
+            "type"
           ],
           "title": "ToolSearchCallResponseItem",
           "type": "object"
@@ -1046,8 +1046,8 @@
             }
           },
           "required": [
-            "type",
-            "output"
+            "output",
+            "type"
           ],
           "title": "FunctionCallOutputResponseItem",
           "type": "object"
@@ -1103,10 +1103,10 @@
             }
           },
           "required": [
-            "type",
             "call_id",
+            "input",
             "name",
-            "input"
+            "type"
           ],
           "title": "CustomToolCallResponseItem",
           "type": "object"
@@ -1147,9 +1147,9 @@
             }
           },
           "required": [
-            "type",
             "call_id",
-            "output"
+            "output",
+            "type"
           ],
           "title": "CustomToolCallOutputResponseItem",
           "type": "object"
@@ -1194,10 +1194,10 @@
             }
           },
           "required": [
-            "type",
-            "status",
             "execution",
-            "tools"
+            "status",
+            "tools",
+            "type"
           ],
           "title": "ToolSearchOutputResponseItem",
           "type": "object"
@@ -1295,9 +1295,9 @@
             }
           },
           "required": [
-            "type",
+            "result",
             "status",
-            "result"
+            "type"
           ],
           "title": "ImageGenerationCallResponseItem",
           "type": "object"
@@ -1329,8 +1329,8 @@
             }
           },
           "required": [
-            "type",
-            "encrypted_content"
+            "encrypted_content",
+            "type"
           ],
           "title": "CompactionResponseItem",
           "type": "object"
@@ -1350,8 +1350,8 @@
             }
           },
           "required": [
-            "type",
-            "reasoning"
+            "reasoning",
+            "type"
           ],
           "title": "ConfigurationUpdateResponseItem",
           "type": "object"

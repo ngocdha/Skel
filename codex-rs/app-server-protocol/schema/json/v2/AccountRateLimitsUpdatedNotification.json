@@ -207,9 +207,9 @@
       },
       "required": [
         "limit",
-        "used",
         "remainingPercent",
-        "resetsAt"
+        "resetsAt",
+        "used"
       ],
       "type": "object"
     },

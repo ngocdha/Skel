@@ -14,9 +14,9 @@
     }
   },
   "required": [
+    "startedAtMs",
     "threadId",
-    "turnId",
-    "startedAtMs"
+    "turnId"
   ],
   "title": "StrictReviewRequiredNotification",
   "type": "object"

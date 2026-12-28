@@ -15,10 +15,10 @@
     }
   },
   "required": [
-    "threadId",
-    "turnId",
+    "delta",
     "itemId",
-    "delta"
+    "threadId",
+    "turnId"
   ],
   "title": "CommandExecutionOutputDeltaNotification",
   "type": "object"

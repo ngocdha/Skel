@@ -95,9 +95,9 @@
         }
       },
       "required": [
-        "templateId",
+        "materializedAppIds",
         "name",
-        "materializedAppIds"
+        "templateId"
       ],
       "type": "object"
     },
@@ -237,13 +237,13 @@
         }
       },
       "required": [
-        "marketplaceName",
-        "summary",
-        "skills",
-        "hooks",
-        "apps",
         "appTemplates",
-        "mcpServers"
+        "apps",
+        "hooks",
+        "marketplaceName",
+        "mcpServers",
+        "skills",
+        "summary"
       ],
       "type": "object"
     },
@@ -266,8 +266,8 @@
         }
       },
       "required": [
-        "key",
-        "eventName"
+        "eventName",
+        "key"
       ],
       "type": "object"
     },
@@ -429,8 +429,8 @@
       },
       "required": [
         "capabilities",
-        "screenshots",
-        "screenshotUrls"
+        "screenshotUrls",
+        "screenshots"
       ],
       "type": "object"
     },
@@ -521,10 +521,10 @@
         }
       },
       "required": [
-        "principalType",
+        "name",
         "principalId",
-        "role",
-        "name"
+        "principalType",
+        "role"
       ],
       "type": "object"
     },
@@ -560,8 +560,8 @@
             }
           },
           "required": [
-            "type",
-            "path"
+            "path",
+            "type"
           ],
           "title": "LocalPluginSource",
           "type": "object"
@@ -632,8 +632,8 @@
             }
           },
           "required": [
-            "type",
-            "package"
+            "package",
+            "type"
           ],
           "title": "NpmPluginSource",
           "type": "object"
@@ -791,13 +791,13 @@
         }
       },
       "required": [
-        "id",
-        "name",
-        "source",
-        "installed",
+        "authPolicy",
         "enabled",
+        "id",
         "installPolicy",
-        "authPolicy"
+        "installed",
+        "name",
+        "source"
       ],
       "type": "object"
     },
@@ -828,8 +828,8 @@
             }
           },
           "required": [
-            "type",
-            "intervalHours"
+            "intervalHours",
+            "type"
           ],
           "title": "HourlyScheduledTaskSchedule",
           "type": "object"
@@ -848,8 +848,8 @@
             }
           },
           "required": [
-            "type",
-            "time"
+            "time",
+            "type"
           ],
           "title": "DailyScheduledTaskSchedule",
           "type": "object"
@@ -868,8 +868,8 @@
             }
           },
           "required": [
-            "type",
-            "time"
+            "time",
+            "type"
           ],
           "title": "WeekdaysScheduledTaskSchedule",
           "type": "object"
@@ -894,9 +894,9 @@
             }
           },
           "required": [
-            "type",
             "days",
-            "time"
+            "time",
+            "type"
           ],
           "title": "WeeklyScheduledTaskSchedule",
           "type": "object"
@@ -1040,9 +1040,9 @@
         }
       },
       "required": [
-        "name",
         "description",
-        "enabled"
+        "enabled",
+        "name"
       ],
       "type": "object"
     }

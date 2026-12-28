@@ -16,10 +16,10 @@
     }
   },
   "required": [
-    "threadId",
-    "turnId",
+    "delta",
     "itemId",
-    "delta"
+    "threadId",
+    "turnId"
   ],
   "title": "PlanDeltaNotification",
   "type": "object"

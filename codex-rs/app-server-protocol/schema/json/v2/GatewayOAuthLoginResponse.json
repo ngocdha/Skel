@@ -15,8 +15,8 @@
       },
       "required": [
         "loginId",
-        "verificationUrl",
-        "userCode"
+        "userCode",
+        "verificationUrl"
       ],
       "type": "object"
     }

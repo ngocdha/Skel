@@ -530,11 +530,11 @@
         }
       },
       "required": [
+        "access_key_id",
         "placeholder_access_key_id",
         "region",
-        "service",
-        "access_key_id",
-        "secret_access_key"
+        "secret_access_key",
+        "service"
       ],
       "type": "object"
     },
@@ -794,9 +794,9 @@
         }
       },
       "required": [
-        "publisher_name",
+        "access",
         "product_name",
-        "access"
+        "publisher_name"
       ],
       "type": "object"
     },
@@ -2351,8 +2351,8 @@
       },
       "required": [
         "authorization_url",
-        "token_url",
-        "client_id"
+        "client_id",
+        "token_url"
       ],
       "type": "object"
     },
@@ -2414,9 +2414,9 @@
         }
       },
       "required": [
-        "sandbox_approval",
+        "mcp_elicitations",
         "rules",
-        "mcp_elicitations"
+        "sandbox_approval"
       ],
       "type": "object"
     },
@@ -2448,8 +2448,8 @@
         }
       },
       "required": [
-        "min_total_section_tokens",
-        "max_section_entry_tokens"
+        "max_section_entry_tokens",
+        "min_total_section_tokens"
       ],
       "type": "object"
     },
@@ -2688,8 +2688,8 @@
             }
           },
           "required": [
-            "mode",
-            "limit"
+            "limit",
+            "mode"
           ],
           "type": "object"
         },
@@ -2710,8 +2710,8 @@
             }
           },
           "required": [
-            "mode",
-            "limit"
+            "limit",
+            "mode"
           ],
           "type": "object"
         }
@@ -2850,8 +2850,8 @@
             }
           },
           "required": [
-            "type",
-            "command"
+            "command",
+            "type"
           ],
           "type": "object"
         },
@@ -2905,9 +2905,9 @@
             }
           },
           "required": [
-            "type",
             "server",
-            "tool"
+            "tool",
+            "type"
           ],
           "type": "object"
         },
@@ -3259,8 +3259,8 @@
         }
       },
       "required": [
-        "issuer",
-        "client_id"
+        "client_id",
+        "issuer"
       ],
       "type": "object"
     },
@@ -3948,10 +3948,10 @@
         }
       },
       "required": [
+        "action",
         "host",
         "methods",
-        "path_prefixes",
-        "action"
+        "path_prefixes"
       ],
       "type": "object"
     },
@@ -5837,8 +5837,8 @@
         }
       },
       "required": [
-        "type",
-        "id"
+        "id",
+        "type"
       ],
       "type": "object"
     },
@@ -5853,8 +5853,8 @@
         }
       },
       "required": [
-        "type",
-        "id"
+        "id",
+        "type"
       ],
       "type": "object"
     },

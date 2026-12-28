@@ -9,8 +9,8 @@
     }
   },
   "required": [
-    "threadId",
-    "environmentId"
+    "environmentId",
+    "threadId"
   ],
   "title": "EnvironmentConnectionNotification",
   "type": "object"

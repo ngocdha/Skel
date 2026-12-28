@@ -28,8 +28,8 @@
     }
   },
   "required": [
-    "requestId",
-    "delta"
+    "delta",
+    "requestId"
   ],
   "title": "ThreadSampleTextDeltaNotification",
   "type": "object"

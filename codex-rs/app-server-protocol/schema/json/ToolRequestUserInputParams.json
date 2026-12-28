@@ -12,8 +12,8 @@
         }
       },
       "required": [
-        "label",
-        "description"
+        "description",
+        "label"
       ],
       "type": "object"
     },
@@ -48,8 +48,8 @@
         }
       },
       "required": [
-        "id",
         "header",
+        "id",
         "question"
       ],
       "type": "object"
@@ -87,11 +87,11 @@
     }
   },
   "required": [
-    "threadId",
-    "turnId",
+    "isBlocking",
     "itemId",
     "questions",
-    "isBlocking"
+    "threadId",
+    "turnId"
   ],
   "title": "ToolRequestUserInputParams",
   "type": "object"

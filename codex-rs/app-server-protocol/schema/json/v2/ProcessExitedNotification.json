@@ -36,12 +36,12 @@
     }
   },
   "required": [
-    "processHandle",
     "exitCode",
-    "stdout",
-    "stdoutCapReached",
+    "processHandle",
     "stderr",
-    "stderrCapReached"
+    "stderrCapReached",
+    "stdout",
+    "stdoutCapReached"
   ],
   "title": "ProcessExitedNotification",
   "type": "object"

@@ -113,8 +113,8 @@
         }
       },
       "required": [
-        "type",
-        "enum"
+        "enum",
+        "type"
       ],
       "type": "object"
     },
@@ -229,8 +229,8 @@
         }
       },
       "required": [
-        "type",
-        "properties"
+        "properties",
+        "type"
       ],
       "type": "object"
     },
@@ -378,8 +378,8 @@
         }
       },
       "required": [
-        "type",
-        "items"
+        "items",
+        "type"
       ],
       "type": "object"
     },
@@ -415,8 +415,8 @@
         }
       },
       "required": [
-        "type",
-        "oneOf"
+        "oneOf",
+        "type"
       ],
       "type": "object"
     },
@@ -434,8 +434,8 @@
         }
       },
       "required": [
-        "type",
-        "enum"
+        "enum",
+        "type"
       ],
       "type": "object"
     },
@@ -487,8 +487,8 @@
         }
       },
       "required": [
-        "type",
-        "items"
+        "items",
+        "type"
       ],
       "type": "object"
     },
@@ -524,8 +524,8 @@
         }
       },
       "required": [
-        "type",
-        "enum"
+        "enum",
+        "type"
       ],
       "type": "object"
     }
@@ -548,8 +548,8 @@
         }
       },
       "required": [
-        "mode",
         "message",
+        "mode",
         "requestedSchema"
       ],
       "type": "object"
@@ -569,8 +569,8 @@
         "requestedSchema": true
       },
       "required": [
-        "mode",
         "message",
+        "mode",
         "requestedSchema"
       ],
       "type": "object"
@@ -590,8 +590,8 @@
         "requestedSchema": true
       },
       "required": [
-        "mode",
         "message",
+        "mode",
         "requestedSchema"
       ],
       "type": "object"
@@ -616,10 +616,10 @@
         }
       },
       "required": [
-        "mode",
+        "elicitationId",
         "message",
-        "url",
-        "elicitationId"
+        "mode",
+        "url"
       ],
       "type": "object"
     }
@@ -647,8 +647,8 @@
     }
   },
   "required": [
-    "threadId",
-    "serverName"
+    "serverName",
+    "threadId"
   ],
   "title": "McpServerElicitationRequestParams",
   "type": "object"

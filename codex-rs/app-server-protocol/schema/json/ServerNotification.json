@@ -188,10 +188,10 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
+        "delta",
         "itemId",
-        "delta"
+        "threadId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -231,8 +231,8 @@
           },
           "required": [
             "mode",
-            "version",
-            "trustedContacts"
+            "trustedContacts",
+            "version"
           ],
           "type": "object"
         },
@@ -259,8 +259,8 @@
           },
           "required": [
             "mode",
-            "version",
-            "replacement"
+            "replacement",
+            "version"
           ],
           "type": "object"
         },
@@ -287,8 +287,8 @@
           },
           "required": [
             "mode",
-            "version",
-            "reason"
+            "reason",
+            "version"
           ],
           "type": "object"
         }
@@ -692,9 +692,9 @@
                 }
               },
               "required": [
-                "sandbox_approval",
+                "mcp_elicitations",
                 "rules",
-                "mcp_elicitations"
+                "sandbox_approval"
               ],
               "type": "object"
             }
@@ -805,10 +805,10 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
+        "message",
         "provider",
-        "message"
+        "threadId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -877,8 +877,8 @@
         }
       },
       "required": [
-        "start",
-        "end"
+        "end",
+        "start"
       ],
       "type": "object"
     },
@@ -1138,10 +1138,10 @@
             }
           },
           "required": [
-            "type",
             "command",
             "name",
-            "path"
+            "path",
+            "type"
           ],
           "title": "ReadCommandAction",
           "type": "object"
@@ -1166,8 +1166,8 @@
             }
           },
           "required": [
-            "type",
-            "command"
+            "command",
+            "type"
           ],
           "title": "ListFilesCommandAction",
           "type": "object"
@@ -1198,8 +1198,8 @@
             }
           },
           "required": [
-            "type",
-            "command"
+            "command",
+            "type"
           ],
           "title": "SearchCommandAction",
           "type": "object"
@@ -1218,8 +1218,8 @@
             }
           },
           "required": [
-            "type",
-            "command"
+            "command",
+            "type"
           ],
           "title": "UnknownCommandAction",
           "type": "object"
@@ -1251,10 +1251,10 @@
         }
       },
       "required": [
-        "processId",
-        "stream",
+        "capReached",
         "deltaBase64",
-        "capReached"
+        "processId",
+        "stream"
       ],
       "type": "object"
     },
@@ -1293,10 +1293,10 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
+        "delta",
         "itemId",
-        "delta"
+        "threadId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -1433,8 +1433,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "InputTextDynamicToolCallOutputContentItem",
           "type": "object"
@@ -1453,8 +1453,8 @@
             }
           },
           "required": [
-            "type",
-            "imageUrl"
+            "imageUrl",
+            "type"
           ],
           "title": "InputImageDynamicToolCallOutputContentItem",
           "type": "object"
@@ -1473,8 +1473,8 @@
             }
           },
           "required": [
-            "type",
-            "audioUrl"
+            "audioUrl",
+            "type"
           ],
           "title": "InputAudioDynamicToolCallOutputContentItem",
           "type": "object"
@@ -1499,8 +1499,8 @@
         }
       },
       "required": [
-        "threadId",
-        "environmentId"
+        "environmentId",
+        "threadId"
       ],
       "type": "object"
     },
@@ -1521,9 +1521,9 @@
       },
       "required": [
         "error",
-        "willRetry",
         "threadId",
-        "turnId"
+        "turnId",
+        "willRetry"
       ],
       "type": "object"
     },
@@ -1582,8 +1582,8 @@
         }
       },
       "required": [
-        "itemType",
         "failureStage",
+        "itemType",
         "message"
       ],
       "type": "object"
@@ -1662,9 +1662,9 @@
         }
       },
       "required": [
+        "failures",
         "itemType",
-        "successes",
-        "failures"
+        "successes"
       ],
       "type": "object"
     },
@@ -1700,10 +1700,10 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
+        "delta",
         "itemId",
-        "delta"
+        "threadId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -1726,10 +1726,10 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
+        "changes",
         "itemId",
-        "changes"
+        "threadId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -1757,8 +1757,8 @@
             }
           },
           "required": [
-            "type",
-            "path"
+            "path",
+            "type"
           ],
           "title": "PathFileSystemPath",
           "type": "object"
@@ -1777,8 +1777,8 @@
             }
           },
           "required": [
-            "type",
-            "pattern"
+            "pattern",
+            "type"
           ],
           "title": "GlobPatternFileSystemPath",
           "type": "object"
@@ -1815,8 +1815,8 @@
         }
       },
       "required": [
-        "path",
-        "access"
+        "access",
+        "path"
       ],
       "type": "object"
     },
@@ -1950,9 +1950,9 @@
         }
       },
       "required": [
-        "path",
+        "diff",
         "kind",
-        "diff"
+        "path"
       ],
       "type": "object"
     },
@@ -1972,8 +1972,8 @@
         }
       },
       "required": [
-        "watchId",
-        "changedPaths"
+        "changedPaths",
+        "watchId"
       ],
       "type": "object"
     },
@@ -2007,8 +2007,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "InputTextFunctionCallOutputContentItem",
           "type": "object"
@@ -2122,8 +2122,8 @@
             }
           },
           "required": [
-            "type",
-            "encrypted_content"
+            "encrypted_content",
+            "type"
           ],
           "title": "EncryptedContentFunctionCallOutputContentItem",
           "type": "object"
@@ -2170,10 +2170,10 @@
         }
       },
       "required": [
-        "root",
-        "path",
-        "match_type",
         "file_name",
+        "match_type",
+        "path",
+        "root",
         "score"
       ],
       "type": "object"
@@ -2205,9 +2205,9 @@
         }
       },
       "required": [
-        "sessionId",
+        "files",
         "query",
-        "files"
+        "sessionId"
       ],
       "type": "object"
     },
@@ -2338,10 +2338,10 @@
             }
           },
           "required": [
-            "type",
-            "source",
             "command",
-            "cwd"
+            "cwd",
+            "source",
+            "type"
           ],
           "title": "CommandGuardianApprovalReviewAction",
           "type": "object"
@@ -2372,11 +2372,11 @@
             }
           },
           "required": [
-            "type",
-            "source",
-            "program",
             "argv",
-            "cwd"
+            "cwd",
+            "program",
+            "source",
+            "type"
           ],
           "title": "ExecveGuardianApprovalReviewAction",
           "type": "object"
@@ -2405,11 +2405,11 @@
             }
           },
           "required": [
-            "type",
             "approvalId",
+            "cwd",
             "processId",
             "stdin",
-            "cwd"
+            "type"
           ],
           "title": "WriteStdinGuardianApprovalReviewAction",
           "type": "object"
@@ -2434,9 +2434,9 @@
             }
           },
           "required": [
-            "type",
             "cwd",
-            "files"
+            "files",
+            "type"
           ],
           "title": "ApplyPatchGuardianApprovalReviewAction",
           "type": "object"
@@ -2467,11 +2467,11 @@
             }
           },
           "required": [
-            "type",
-            "target",
             "host",
+            "port",
             "protocol",
-            "port"
+            "target",
+            "type"
           ],
           "title": "NetworkAccessGuardianApprovalReviewAction",
           "type": "object"
@@ -2511,9 +2511,9 @@
             }
           },
           "required": [
-            "type",
             "server",
-            "toolName"
+            "toolName",
+            "type"
           ],
           "title": "McpToolCallGuardianApprovalReviewAction",
           "type": "object"
@@ -2538,8 +2538,8 @@
             }
           },
           "required": [
-            "type",
-            "permissions"
+            "permissions",
+            "type"
           ],
           "title": "RequestPermissionsGuardianApprovalReviewAction",
           "type": "object"
@@ -2596,8 +2596,8 @@
         }
       },
       "required": [
-        "threadId",
-        "message"
+        "message",
+        "threadId"
       ],
       "type": "object"
     },
@@ -2624,8 +2624,8 @@
         }
       },
       "required": [
-        "threadId",
-        "run"
+        "run",
+        "threadId"
       ],
       "type": "object"
     },
@@ -2699,8 +2699,8 @@
         }
       },
       "required": [
-        "text",
-        "hookRunId"
+        "hookRunId",
+        "text"
       ],
       "type": "object"
     },
@@ -2781,16 +2781,16 @@
         }
       },
       "required": [
-        "id",
+        "displayOrder",
+        "entries",
         "eventName",
-        "handlerType",
         "executionMode",
+        "handlerType",
+        "id",
         "scope",
         "sourcePath",
-        "displayOrder",
-        "status",
         "startedAt",
-        "entries"
+        "status"
       ],
       "type": "object"
     },
@@ -2833,8 +2833,8 @@
         }
       },
       "required": [
-        "threadId",
-        "run"
+        "run",
+        "threadId"
       ],
       "type": "object"
     },
@@ -2870,8 +2870,8 @@
             }
           },
           "required": [
-            "type",
-            "limitId"
+            "limitId",
+            "type"
           ],
           "title": "UsageLimitExceededImageGenerationFailure",
           "type": "object"
@@ -3019,10 +3019,10 @@
         }
       },
       "required": [
+        "completedAtMs",
         "item",
         "threadId",
-        "turnId",
-        "completedAtMs"
+        "turnId"
       ],
       "type": "object"
     },
@@ -3067,14 +3067,14 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
-        "startedAtMs",
+        "action",
         "completedAtMs",
-        "reviewId",
         "decisionSource",
         "review",
-        "action"
+        "reviewId",
+        "startedAtMs",
+        "threadId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -3111,12 +3111,12 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
-        "startedAtMs",
-        "reviewId",
+        "action",
         "review",
-        "action"
+        "reviewId",
+        "startedAtMs",
+        "threadId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -3139,9 +3139,9 @@
       },
       "required": [
         "item",
+        "startedAtMs",
         "threadId",
-        "turnId",
-        "startedAtMs"
+        "turnId"
       ],
       "type": "object"
     },
@@ -3166,8 +3166,8 @@
         }
       },
       "required": [
-        "resourceUri",
-        "preferredModelDisplayMode"
+        "preferredModelDisplayMode",
+        "resourceUri"
       ],
       "type": "object"
     },
@@ -3194,8 +3194,8 @@
         }
       },
       "required": [
-        "subscriptionId",
-        "notification"
+        "notification",
+        "subscriptionId"
       ],
       "type": "object"
     },
@@ -3363,10 +3363,10 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
         "itemId",
-        "message"
+        "message",
+        "threadId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -3433,10 +3433,10 @@
         }
       },
       "required": [
-        "path",
-        "lineStart",
         "lineEnd",
-        "note"
+        "lineStart",
+        "note",
+        "path"
       ],
       "type": "object"
     },
@@ -3547,11 +3547,11 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
         "fromModel",
+        "reason",
+        "threadId",
         "toModel",
-        "reason"
+        "turnId"
       ],
       "type": "object"
     },
@@ -3589,12 +3589,12 @@
         }
       },
       "required": [
+        "model",
+        "reasons",
+        "showBufferingUi",
         "threadId",
         "turnId",
-        "model",
-        "useCases",
-        "reasons",
-        "showBufferingUi"
+        "useCases"
       ],
       "type": "object"
     },
@@ -3767,10 +3767,10 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
+        "delta",
         "itemId",
-        "delta"
+        "threadId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -3839,12 +3839,12 @@
         }
       },
       "required": [
-        "processHandle",
         "exitCode",
-        "stdout",
-        "stdoutCapReached",
+        "processHandle",
         "stderr",
-        "stderrCapReached"
+        "stderrCapReached",
+        "stdout",
+        "stdoutCapReached"
       ],
       "type": "object"
     },
@@ -3873,10 +3873,10 @@
         }
       },
       "required": [
-        "processHandle",
-        "stream",
+        "capReached",
         "deltaBase64",
-        "capReached"
+        "processHandle",
+        "stream"
       ],
       "type": "object"
     },
@@ -3917,8 +3917,8 @@
         }
       },
       "required": [
-        "projectId",
-        "changeType"
+        "changeType",
+        "projectId"
       ],
       "type": "object"
     },
@@ -3944,8 +3944,8 @@
       },
       "required": [
         "inputItemId",
-        "scores",
-        "labels"
+        "labels",
+        "scores"
       ],
       "type": "object"
     },
@@ -4126,10 +4126,10 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
         "itemId",
-        "summaryIndex"
+        "summaryIndex",
+        "threadId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -4153,11 +4153,11 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
-        "itemId",
         "delta",
-        "summaryIndex"
+        "itemId",
+        "summaryIndex",
+        "threadId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -4181,11 +4181,11 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
-        "itemId",
+        "contentIndex",
         "delta",
-        "contentIndex"
+        "itemId",
+        "threadId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -4218,9 +4218,9 @@
         }
       },
       "required": [
-        "status",
+        "installationId",
         "serverName",
-        "installationId"
+        "status"
       ],
       "type": "object"
     },
@@ -4370,8 +4370,8 @@
         }
       },
       "required": [
-        "threadId",
-        "requestId"
+        "requestId",
+        "threadId"
       ],
       "type": "object"
     },
@@ -4460,8 +4460,8 @@
         }
       },
       "required": [
-        "id",
-        "durationMs"
+        "durationMs",
+        "id"
       ],
       "type": "object"
     },
@@ -4495,9 +4495,9 @@
       },
       "required": [
         "limit",
-        "used",
         "remainingPercent",
-        "resetsAt"
+        "resetsAt",
+        "used"
       ],
       "type": "object"
     },
@@ -4523,9 +4523,9 @@
         }
       },
       "required": [
+        "startedAtMs",
         "threadId",
-        "turnId",
-        "startedAtMs"
+        "turnId"
       ],
       "type": "object"
     },
@@ -4583,8 +4583,8 @@
                 }
               },
               "required": [
-                "parent_thread_id",
-                "depth"
+                "depth",
+                "parent_thread_id"
               ],
               "type": "object"
             }
@@ -4629,11 +4629,11 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
         "itemId",
         "processId",
-        "stdin"
+        "stdin",
+        "threadId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -4676,8 +4676,8 @@
         }
       },
       "required": [
-        "line",
-        "column"
+        "column",
+        "line"
       ],
       "type": "object"
     },
@@ -4691,8 +4691,8 @@
         }
       },
       "required": [
-        "start",
-        "end"
+        "end",
+        "start"
       ],
       "type": "object"
     },
@@ -4899,19 +4899,19 @@
         }
       },
       "required": [
-        "id",
-        "sessionId",
-        "preview",
-        "ephemeral",
-        "projectId",
-        "modelProvider",
-        "createdAt",
-        "updatedAt",
-        "status",
-        "cwd",
         "cliVersion",
+        "createdAt",
+        "cwd",
+        "ephemeral",
+        "id",
+        "modelProvider",
+        "preview",
+        "projectId",
+        "sessionId",
         "source",
-        "turns"
+        "status",
+        "turns",
+        "updatedAt"
       ],
       "type": "object"
     },
@@ -4961,11 +4961,11 @@
         }
       },
       "required": [
-        "threadId",
+        "attachmentId",
         "attachmentType",
         "identityKey",
-        "attachmentId",
-        "operation"
+        "operation",
+        "threadId"
       ],
       "type": "object"
     },
@@ -5008,8 +5008,8 @@
         }
       },
       "required": [
-        "environmentId",
         "cwd",
+        "environmentId",
         "runtimeWorkspaceRoots"
       ],
       "type": "object"
@@ -5054,12 +5054,12 @@
         }
       },
       "required": [
-        "threadId",
+        "createdAt",
         "objective",
         "status",
-        "tokensUsed",
+        "threadId",
         "timeUsedSeconds",
-        "createdAt",
+        "tokensUsed",
         "updatedAt"
       ],
       "type": "object"
@@ -5102,8 +5102,8 @@
         }
       },
       "required": [
-        "threadId",
-        "goal"
+        "goal",
+        "threadId"
       ],
       "type": "object"
     },
@@ -5146,9 +5146,9 @@
             }
           },
           "required": [
-            "type",
+            "content",
             "id",
-            "content"
+            "type"
           ],
           "title": "UserMessageThreadItem",
           "type": "object"
@@ -5173,9 +5173,9 @@
             }
           },
           "required": [
-            "type",
+            "fragments",
             "id",
-            "fragments"
+            "type"
           ],
           "title": "HookPromptThreadItem",
           "type": "object"
@@ -5251,9 +5251,9 @@
             }
           },
           "required": [
-            "type",
             "id",
-            "text"
+            "text",
+            "type"
           ],
           "title": "AgentMessageThreadItem",
           "type": "object"
@@ -5284,10 +5284,10 @@
             }
           },
           "required": [
-            "type",
             "id",
             "name",
-            "output"
+            "output",
+            "type"
           ],
           "title": "FunctionCallOutputThreadItem",
           "type": "object"
@@ -5310,9 +5310,9 @@
             }
           },
           "required": [
-            "type",
             "id",
-            "text"
+            "text",
+            "type"
           ],
           "title": "PlanThreadItem",
           "type": "object"
@@ -5345,8 +5345,8 @@
             }
           },
           "required": [
-            "type",
-            "id"
+            "id",
+            "type"
           ],
           "title": "ReasoningThreadItem",
           "type": "object"
@@ -5441,12 +5441,12 @@
             }
           },
           "required": [
-            "type",
-            "id",
             "command",
+            "commandActions",
             "cwd",
+            "id",
             "status",
-            "commandActions"
+            "type"
           ],
           "title": "CommandExecutionThreadItem",
           "type": "object"
@@ -5474,10 +5474,10 @@
             }
           },
           "required": [
-            "type",
-            "id",
             "changes",
-            "status"
+            "id",
+            "status",
+            "type"
           ],
           "title": "FileChangeThreadItem",
           "type": "object"
@@ -5581,12 +5581,12 @@
             }
           },
           "required": [
-            "type",
+            "arguments",
             "id",
             "server",
-            "tool",
             "status",
-            "arguments"
+            "tool",
+            "type"
           ],
           "title": "McpToolCallThreadItem",
           "type": "object"
@@ -5641,11 +5641,11 @@
             }
           },
           "required": [
-            "type",
-            "id",
-            "tool",
             "arguments",
-            "status"
+            "id",
+            "status",
+            "tool",
+            "type"
           ],
           "title": "DynamicToolCallThreadItem",
           "type": "object"
@@ -5724,13 +5724,13 @@
             }
           },
           "required": [
-            "type",
+            "agentsStates",
             "id",
-            "tool",
-            "status",
-            "senderThreadId",
             "receiverThreadIds",
-            "agentsStates"
+            "senderThreadId",
+            "status",
+            "tool",
+            "type"
           ],
           "title": "CollabAgentToolCallThreadItem",
           "type": "object"
@@ -5776,11 +5776,11 @@
             }
           },
           "required": [
-            "type",
+            "agentPath",
+            "agentThreadId",
             "id",
             "kind",
-            "agentThreadId",
-            "agentPath"
+            "type"
           ],
           "title": "SubAgentActivityThreadItem",
           "type": "object"
@@ -5823,9 +5823,9 @@
             }
           },
           "required": [
-            "type",
             "id",
-            "path"
+            "path",
+            "type"
           ],
           "title": "ImageViewThreadItem",
           "type": "object"
@@ -5889,9 +5889,9 @@
             }
           },
           "required": [
-            "type",
             "id",
-            "review"
+            "review",
+            "type"
           ],
           "title": "EnteredReviewModeThreadItem",
           "type": "object"
@@ -5913,9 +5913,9 @@
             }
           },
           "required": [
-            "type",
             "id",
-            "review"
+            "review",
+            "type"
           ],
           "title": "ExitedReviewModeThreadItem",
           "type": "object"
@@ -5934,8 +5934,8 @@
             }
           },
           "required": [
-            "type",
-            "id"
+            "id",
+            "type"
           ],
           "title": "ContextCompactionThreadItem",
           "type": "object"
@@ -6035,9 +6035,9 @@
         }
       },
       "required": [
-        "threadId",
+        "result",
         "sourceTurnId",
-        "result"
+        "threadId"
       ],
       "type": "object"
     },
@@ -6054,8 +6054,8 @@
         }
       },
       "required": [
-        "threadId",
-        "projectId"
+        "projectId",
+        "threadId"
       ],
       "type": "object"
     },
@@ -6102,8 +6102,8 @@
         }
       },
       "required": [
-        "threadId",
-        "readState"
+        "readState",
+        "threadId"
       ],
       "type": "object"
     },
@@ -6141,8 +6141,8 @@
       },
       "required": [
         "data",
-        "sampleRate",
-        "numChannels"
+        "numChannels",
+        "sampleRate"
       ],
       "type": "object"
     },
@@ -6197,8 +6197,8 @@
             }
           },
           "required": [
-            "type",
-            "index"
+            "index",
+            "type"
           ],
           "title": "InlineVisualizationThreadRealtimeBemItemPresentation",
           "type": "object"
@@ -6234,8 +6234,8 @@
         }
       },
       "required": [
-        "threadId",
-        "message"
+        "message",
+        "threadId"
       ],
       "type": "object"
     },
@@ -6291,8 +6291,8 @@
             }
           },
           "required": [
-            "type",
-            "channels"
+            "channels",
+            "type"
           ],
           "title": "FrameThreadRealtimeItem",
           "type": "object"
@@ -6314,9 +6314,9 @@
             }
           },
           "required": [
-            "type",
             "role",
-            "text"
+            "text",
+            "type"
           ],
           "title": "TranscriptSegmentThreadRealtimeItem",
           "type": "object"
@@ -6341,10 +6341,10 @@
             }
           },
           "required": [
-            "type",
-            "turnId",
             "itemId",
-            "presentation"
+            "presentation",
+            "turnId",
+            "type"
           ],
           "title": "BemItemPromotedThreadRealtimeItem",
           "type": "object"
@@ -6363,8 +6363,8 @@
             }
           },
           "required": [
-            "type",
-            "outcome"
+            "outcome",
+            "type"
           ],
           "title": "RealtimeSessionClosedThreadRealtimeItem",
           "type": "object"
@@ -6401,13 +6401,13 @@
             }
           },
           "required": [
-            "type",
             "handoffId",
-            "turnId",
+            "input",
+            "inputItemId",
             "mode",
             "sourceEventIds",
-            "inputItemId",
-            "input"
+            "turnId",
+            "type"
           ],
           "title": "TurnInputAcceptedThreadRealtimeItem",
           "type": "object"
@@ -6438,11 +6438,11 @@
             }
           },
           "required": [
-            "type",
+            "input",
+            "inputItemId",
             "reason",
             "sourceEventIds",
-            "inputItemId",
-            "input"
+            "type"
           ],
           "title": "SessionInputSavedThreadRealtimeItem",
           "type": "object"
@@ -6479,8 +6479,8 @@
         }
       },
       "required": [
-        "threadId",
-        "item"
+        "item",
+        "threadId"
       ],
       "type": "object"
     },
@@ -6495,8 +6495,8 @@
         }
       },
       "required": [
-        "threadId",
-        "item"
+        "item",
+        "threadId"
       ],
       "type": "object"
     },
@@ -6511,8 +6511,8 @@
         }
       },
       "required": [
-        "threadId",
-        "item"
+        "item",
+        "threadId"
       ],
       "type": "object"
     },
@@ -6530,9 +6530,9 @@
         }
       },
       "required": [
-        "threadId",
+        "delta",
         "itemId",
-        "delta"
+        "threadId"
       ],
       "type": "object"
     },
@@ -6547,8 +6547,8 @@
         }
       },
       "required": [
-        "threadId",
-        "audio"
+        "audio",
+        "threadId"
       ],
       "type": "object"
     },
@@ -6563,8 +6563,8 @@
         }
       },
       "required": [
-        "threadId",
-        "sdp"
+        "sdp",
+        "threadId"
       ],
       "type": "object"
     },
@@ -6619,9 +6619,9 @@
         }
       },
       "required": [
-        "threadId",
+        "delta",
         "role",
-        "delta"
+        "threadId"
       ],
       "type": "object"
     },
@@ -6640,9 +6640,9 @@
         }
       },
       "required": [
-        "threadId",
         "role",
-        "text"
+        "text",
+        "threadId"
       ],
       "type": "object"
     },
@@ -6695,8 +6695,8 @@
         }
       },
       "required": [
-        "requestId",
-        "delta"
+        "delta",
+        "requestId"
       ],
       "type": "object"
     },
@@ -6714,8 +6714,8 @@
         }
       },
       "required": [
-        "requestId",
-        "data"
+        "data",
+        "requestId"
       ],
       "type": "object"
     },
@@ -6729,8 +6729,8 @@
         }
       },
       "required": [
-        "thread",
-        "snippet"
+        "snippet",
+        "thread"
       ],
       "type": "object"
     },
@@ -6797,8 +6797,8 @@
         }
       },
       "required": [
-        "threadId",
-        "sectionId"
+        "sectionId",
+        "threadId"
       ],
       "type": "object"
     },
@@ -6882,13 +6882,13 @@
         }
       },
       "required": [
-        "cwd",
         "approvalPolicy",
         "approvalsReviewer",
-        "sandboxPolicy",
+        "collaborationMode",
+        "cwd",
         "model",
         "modelProvider",
-        "collaborationMode"
+        "sandboxPolicy"
       ],
       "type": "object"
     },
@@ -6988,8 +6988,8 @@
             }
           },
           "required": [
-            "type",
-            "activeFlags"
+            "activeFlags",
+            "type"
           ],
           "title": "ActiveThreadStatus",
           "type": "object"
@@ -7006,8 +7006,8 @@
         }
       },
       "required": [
-        "threadId",
-        "status"
+        "status",
+        "threadId"
       ],
       "type": "object"
     },
@@ -7028,8 +7028,8 @@
         }
       },
       "required": [
-        "total",
-        "last"
+        "last",
+        "total"
       ],
       "type": "object"
     },
@@ -7047,8 +7047,8 @@
       },
       "required": [
         "threadId",
-        "turnId",
-        "tokenUsage"
+        "tokenUsage",
+        "turnId"
       ],
       "type": "object"
     },
@@ -7097,8 +7097,8 @@
             }
           },
           "required": [
-            "type",
-            "turnId"
+            "turnId",
+            "type"
           ],
           "title": "TurnThreadUnreadPosition",
           "type": "object"
@@ -7134,11 +7134,11 @@
         }
       },
       "required": [
-        "totalTokens",
-        "inputTokens",
         "cachedInputTokens",
+        "inputTokens",
         "outputTokens",
-        "reasoningOutputTokens"
+        "reasoningOutputTokens",
+        "totalTokens"
       ],
       "type": "object"
     },
@@ -7260,9 +7260,9 @@
         }
       },
       "required": [
+        "diff",
         "threadId",
-        "turnId",
-        "diff"
+        "turnId"
       ],
       "type": "object"
     },
@@ -7342,9 +7342,9 @@
         }
       },
       "required": [
+        "metadata",
         "threadId",
-        "turnId",
-        "metadata"
+        "turnId"
       ],
       "type": "object"
     },
@@ -7358,8 +7358,8 @@
         }
       },
       "required": [
-        "step",
-        "status"
+        "status",
+        "step"
       ],
       "type": "object"
     },
@@ -7393,9 +7393,9 @@
         }
       },
       "required": [
+        "plan",
         "threadId",
-        "turnId",
-        "plan"
+        "turnId"
       ],
       "type": "object"
     },
@@ -7447,8 +7447,8 @@
             }
           },
           "required": [
-            "type",
-            "text"
+            "text",
+            "type"
           ],
           "title": "TextUserInput",
           "type": "object"
@@ -7531,8 +7531,8 @@
             }
           },
           "required": [
-            "type",
-            "path"
+            "path",
+            "type"
           ],
           "title": "LocalImageUserInput",
           "type": "object"
@@ -7593,8 +7593,8 @@
             }
           },
           "required": [
-            "type",
-            "path"
+            "path",
+            "type"
           ],
           "title": "LocalAudioUserInput",
           "type": "object"
@@ -7616,9 +7616,9 @@
             }
           },
           "required": [
-            "type",
             "name",
-            "path"
+            "path",
+            "type"
           ],
           "title": "SkillUserInput",
           "type": "object"
@@ -7640,9 +7640,9 @@
             }
           },
           "required": [
-            "type",
             "name",
-            "path"
+            "path",
+            "type"
           ],
           "title": "MentionUserInput",
           "type": "object"
@@ -7849,9 +7849,9 @@
         }
       },
       "required": [
-        "samplePaths",
         "extraCount",
-        "failedScan"
+        "failedScan",
+        "samplePaths"
       ],
       "type": "object"
     }

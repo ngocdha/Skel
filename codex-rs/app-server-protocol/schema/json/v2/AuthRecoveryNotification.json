@@ -15,10 +15,10 @@
     }
   },
   "required": [
-    "threadId",
-    "turnId",
+    "message",
     "provider",
-    "message"
+    "threadId",
+    "turnId"
   ],
   "title": "AuthRecoveryNotification",
   "type": "object"

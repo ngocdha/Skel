@@ -43,8 +43,8 @@
     }
   },
   "required": [
-    "sectionId",
-    "name"
+    "name",
+    "sectionId"
   ],
   "title": "ThreadSectionUpdateParams",
   "type": "object"

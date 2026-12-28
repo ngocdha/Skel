@@ -41,10 +41,10 @@
         }
       },
       "required": [
-        "root",
-        "path",
-        "match_type",
         "file_name",
+        "match_type",
+        "path",
+        "root",
         "score"
       ],
       "type": "object"

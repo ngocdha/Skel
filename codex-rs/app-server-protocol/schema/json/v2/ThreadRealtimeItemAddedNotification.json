@@ -8,8 +8,8 @@
     }
   },
   "required": [
-    "threadId",
-    "item"
+    "item",
+    "threadId"
   ],
   "title": "ThreadRealtimeItemAddedNotification",
   "type": "object"

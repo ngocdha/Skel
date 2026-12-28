@@ -42,9 +42,9 @@
     }
   },
   "required": [
+    "errors",
     "selectedMarketplaces",
-    "upgradedRoots",
-    "errors"
+    "upgradedRoots"
   ],
   "title": "MarketplaceUpgradeResponse",
   "type": "object"

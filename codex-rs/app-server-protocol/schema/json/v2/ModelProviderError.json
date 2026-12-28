@@ -19,9 +19,9 @@
         }
       },
       "required": [
-        "type",
+        "currentModelProvider",
         "modelProvider",
-        "currentModelProvider"
+        "type"
       ],
       "title": "ModelProviderMismatchv2::ModelProviderError",
       "type": "object"
@@ -40,8 +40,8 @@
         }
       },
       "required": [
-        "type",
-        "modelProvider"
+        "modelProvider",
+        "type"
       ],
       "title": "ModelProviderNotConfiguredv2::ModelProviderError",
       "type": "object"
@@ -63,9 +63,9 @@
         }
       },
       "required": [
-        "type",
         "modelProvider",
-        "requiredModelProvider"
+        "requiredModelProvider",
+        "type"
       ],
       "title": "ModelProviderPolicyConflictv2::ModelProviderError",
       "type": "object"

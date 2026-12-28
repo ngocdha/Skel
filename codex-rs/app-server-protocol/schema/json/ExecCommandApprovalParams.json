@@ -24,10 +24,10 @@
             }
           },
           "required": [
-            "type",
             "cmd",
             "name",
-            "path"
+            "path",
+            "type"
           ],
           "title": "ReadParsedCommand",
           "type": "object"
@@ -52,8 +52,8 @@
             }
           },
           "required": [
-            "type",
-            "cmd"
+            "cmd",
+            "type"
           ],
           "title": "ListFilesParsedCommand",
           "type": "object"
@@ -84,8 +84,8 @@
             }
           },
           "required": [
-            "type",
-            "cmd"
+            "cmd",
+            "type"
           ],
           "title": "SearchParsedCommand",
           "type": "object"
@@ -104,8 +104,8 @@
             }
           },
           "required": [
-            "type",
-            "cmd"
+            "cmd",
+            "type"
           ],
           "title": "UnknownParsedCommand",
           "type": "object"
@@ -154,9 +154,9 @@
     }
   },
   "required": [
-    "conversationId",
     "callId",
     "command",
+    "conversationId",
     "cwd",
     "parsedCmd"
   ],

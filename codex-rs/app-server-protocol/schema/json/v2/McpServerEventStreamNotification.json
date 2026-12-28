@@ -24,8 +24,8 @@
     }
   },
   "required": [
-    "subscriptionId",
-    "notification"
+    "notification",
+    "subscriptionId"
   ],
   "title": "McpServerEventStreamNotification",
   "type": "object"

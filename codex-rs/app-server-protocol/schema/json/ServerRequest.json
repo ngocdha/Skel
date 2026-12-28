@@ -111,8 +111,8 @@
         }
       },
       "required": [
-        "conversationId",
         "callId",
+        "conversationId",
         "fileChanges"
       ],
       "type": "object"
@@ -171,10 +171,10 @@
             }
           },
           "required": [
-            "type",
             "command",
             "name",
-            "path"
+            "path",
+            "type"
           ],
           "title": "ReadCommandAction",
           "type": "object"
@@ -199,8 +199,8 @@
             }
           },
           "required": [
-            "type",
-            "command"
+            "command",
+            "type"
           ],
           "title": "ListFilesCommandAction",
           "type": "object"
@@ -231,8 +231,8 @@
             }
           },
           "required": [
-            "type",
-            "command"
+            "command",
+            "type"
           ],
           "title": "SearchCommandAction",
           "type": "object"
@@ -251,8 +251,8 @@
             }
           },
           "required": [
-            "type",
-            "command"
+            "command",
+            "type"
           ],
           "title": "UnknownCommandAction",
           "type": "object"
@@ -465,10 +465,10 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
         "itemId",
-        "startedAtMs"
+        "startedAtMs",
+        "threadId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -506,11 +506,11 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
+        "arguments",
         "callId",
+        "threadId",
         "tool",
-        "arguments"
+        "turnId"
       ],
       "type": "object"
     },
@@ -559,9 +559,9 @@
         }
       },
       "required": [
-        "conversationId",
         "callId",
         "command",
+        "conversationId",
         "cwd",
         "parsedCmd"
       ],
@@ -583,8 +583,8 @@
             }
           },
           "required": [
-            "type",
-            "content"
+            "content",
+            "type"
           ],
           "title": "AddFileChange",
           "type": "object"
@@ -603,8 +603,8 @@
             }
           },
           "required": [
-            "type",
-            "content"
+            "content",
+            "type"
           ],
           "title": "DeleteFileChange",
           "type": "object"
@@ -669,10 +669,10 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
         "itemId",
-        "startedAtMs"
+        "startedAtMs",
+        "threadId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -700,8 +700,8 @@
             }
           },
           "required": [
-            "type",
-            "path"
+            "path",
+            "type"
           ],
           "title": "PathFileSystemPath",
           "type": "object"
@@ -720,8 +720,8 @@
             }
           },
           "required": [
-            "type",
-            "pattern"
+            "pattern",
+            "type"
           ],
           "title": "GlobPatternFileSystemPath",
           "type": "object"
@@ -758,8 +758,8 @@
         }
       },
       "required": [
-        "path",
-        "access"
+        "access",
+        "path"
       ],
       "type": "object"
     },
@@ -995,8 +995,8 @@
         }
       },
       "required": [
-        "type",
-        "enum"
+        "enum",
+        "type"
       ],
       "type": "object"
     },
@@ -1111,8 +1111,8 @@
         }
       },
       "required": [
-        "type",
-        "properties"
+        "properties",
+        "type"
       ],
       "type": "object"
     },
@@ -1260,8 +1260,8 @@
         }
       },
       "required": [
-        "type",
-        "items"
+        "items",
+        "type"
       ],
       "type": "object"
     },
@@ -1297,8 +1297,8 @@
         }
       },
       "required": [
-        "type",
-        "oneOf"
+        "oneOf",
+        "type"
       ],
       "type": "object"
     },
@@ -1316,8 +1316,8 @@
         }
       },
       "required": [
-        "type",
-        "enum"
+        "enum",
+        "type"
       ],
       "type": "object"
     },
@@ -1369,8 +1369,8 @@
         }
       },
       "required": [
-        "type",
-        "items"
+        "items",
+        "type"
       ],
       "type": "object"
     },
@@ -1406,8 +1406,8 @@
         }
       },
       "required": [
-        "type",
-        "enum"
+        "enum",
+        "type"
       ],
       "type": "object"
     },
@@ -1430,8 +1430,8 @@
             }
           },
           "required": [
-            "mode",
             "message",
+            "mode",
             "requestedSchema"
           ],
           "type": "object"
@@ -1451,8 +1451,8 @@
             "requestedSchema": true
           },
           "required": [
-            "mode",
             "message",
+            "mode",
             "requestedSchema"
           ],
           "type": "object"
@@ -1472,8 +1472,8 @@
             "requestedSchema": true
           },
           "required": [
-            "mode",
             "message",
+            "mode",
             "requestedSchema"
           ],
           "type": "object"
@@ -1498,10 +1498,10 @@
             }
           },
           "required": [
-            "mode",
+            "elicitationId",
             "message",
-            "url",
-            "elicitationId"
+            "mode",
+            "url"
           ],
           "type": "object"
         }
@@ -1529,8 +1529,8 @@
         }
       },
       "required": [
-        "threadId",
-        "serverName"
+        "serverName",
+        "threadId"
       ],
       "type": "object"
     },
@@ -1568,8 +1568,8 @@
         }
       },
       "required": [
-        "host",
-        "action"
+        "action",
+        "host"
       ],
       "type": "object"
     },
@@ -1603,10 +1603,10 @@
             }
           },
           "required": [
-            "type",
             "cmd",
             "name",
-            "path"
+            "path",
+            "type"
           ],
           "title": "ReadParsedCommand",
           "type": "object"
@@ -1631,8 +1631,8 @@
             }
           },
           "required": [
-            "type",
-            "cmd"
+            "cmd",
+            "type"
           ],
           "title": "ListFilesParsedCommand",
           "type": "object"
@@ -1663,8 +1663,8 @@
             }
           },
           "required": [
-            "type",
-            "cmd"
+            "cmd",
+            "type"
           ],
           "title": "SearchParsedCommand",
           "type": "object"
@@ -1683,8 +1683,8 @@
             }
           },
           "required": [
-            "type",
-            "cmd"
+            "cmd",
+            "type"
           ],
           "title": "UnknownParsedCommand",
           "type": "object"
@@ -1728,12 +1728,12 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
-        "itemId",
-        "startedAtMs",
         "cwd",
-        "permissions"
+        "itemId",
+        "permissions",
+        "startedAtMs",
+        "threadId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -1788,8 +1788,8 @@
         }
       },
       "required": [
-        "label",
-        "description"
+        "description",
+        "label"
       ],
       "type": "object"
     },
@@ -1826,11 +1826,11 @@
         }
       },
       "required": [
-        "threadId",
-        "turnId",
+        "isBlocking",
         "itemId",
         "questions",
-        "isBlocking"
+        "threadId",
+        "turnId"
       ],
       "type": "object"
     },
@@ -1865,8 +1865,8 @@
         }
       },
       "required": [
-        "id",
         "header",
+        "id",
         "question"
       ],
       "type": "object"
@@ -1892,8 +1892,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Item/commandExecution/requestApprovalRequest",
@@ -1917,8 +1917,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Item/fileChange/requestApprovalRequest",
@@ -1942,8 +1942,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Item/tool/requestUserInputRequest",
@@ -1967,8 +1967,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "McpServer/elicitation/requestRequest",
@@ -1992,8 +1992,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Item/permissions/requestApprovalRequest",
@@ -2017,8 +2017,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Item/tool/callRequest",
@@ -2041,8 +2041,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Account/chatgptAuthTokens/refreshRequest",
@@ -2066,8 +2066,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "Attestation/generateRequest",
@@ -2091,8 +2091,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "ApplyPatchApprovalRequest",
@@ -2116,8 +2116,8 @@
         }
       },
       "required": [
-        "method",
         "id",
+        "method",
         "params"
       ],
       "title": "ExecCommandApprovalRequest",

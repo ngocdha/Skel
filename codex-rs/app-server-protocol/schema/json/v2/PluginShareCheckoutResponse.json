@@ -33,12 +33,12 @@
     }
   },
   "required": [
-    "remotePluginId",
+    "marketplaceName",
+    "marketplacePath",
     "pluginId",
     "pluginName",
     "pluginPath",
-    "marketplaceName",
-    "marketplacePath"
+    "remotePluginId"
   ],
   "title": "PluginShareCheckoutResponse",
   "type": "object"

@@ -280,9 +280,9 @@
                 }
               },
               "required": [
-                "sandbox_approval",
+                "mcp_elicitations",
                 "rules",
-                "mcp_elicitations"
+                "sandbox_approval"
               ],
               "type": "object"
             }
@@ -480,9 +480,9 @@
         }
       },
       "required": [
-        "publisher_name",
+        "access",
         "product_name",
-        "access"
+        "publisher_name"
       ],
       "type": "object"
     },
@@ -723,9 +723,9 @@
         }
       },
       "required": [
+        "config",
         "name",
-        "version",
-        "config"
+        "version"
       ],
       "type": "object"
     },
@@ -766,8 +766,8 @@
             }
           },
           "required": [
-            "type",
-            "file"
+            "file",
+            "type"
           ],
           "title": "PackagedDefaultsConfigLayerSource",
           "type": "object"
@@ -790,9 +790,9 @@
             }
           },
           "required": [
-            "type",
             "domain",
-            "key"
+            "key",
+            "type"
           ],
           "title": "MdmConfigLayerSource",
           "type": "object"
@@ -817,8 +817,8 @@
             }
           },
           "required": [
-            "type",
-            "file"
+            "file",
+            "type"
           ],
           "title": "SystemConfigLayerSource",
           "type": "object"
@@ -843,9 +843,9 @@
             }
           },
           "required": [
-            "type",
             "id",
-            "name"
+            "name",
+            "type"
           ],
           "title": "EnterpriseManagedConfigLayerSource",
           "type": "object"
@@ -877,8 +877,8 @@
             }
           },
           "required": [
-            "type",
-            "file"
+            "file",
+            "type"
           ],
           "title": "UserConfigLayerSource",
           "type": "object"
@@ -898,8 +898,8 @@
             }
           },
           "required": [
-            "type",
-            "dotCodexFolder"
+            "dotCodexFolder",
+            "type"
           ],
           "title": "ProjectConfigLayerSource",
           "type": "object"
@@ -936,8 +936,8 @@
             }
           },
           "required": [
-            "type",
-            "file"
+            "file",
+            "type"
           ],
           "title": "LegacyManagedConfigTomlFromFileConfigLayerSource",
           "type": "object"

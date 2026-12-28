@@ -18,8 +18,8 @@
     }
   },
   "required": [
-    "threadId",
-    "command"
+    "command",
+    "threadId"
   ],
   "title": "ThreadShellCommandParams",
   "type": "object"

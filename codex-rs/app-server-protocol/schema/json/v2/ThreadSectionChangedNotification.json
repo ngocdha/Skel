@@ -14,8 +14,8 @@
     }
   },
   "required": [
-    "threadId",
-    "sectionId"
+    "sectionId",
+    "threadId"
   ],
   "title": "ThreadSectionChangedNotification",
   "type": "object"

@@ -45,13 +45,13 @@
     }
   },
   "required": [
-    "session_id",
-    "turn_id",
-    "transcript_path",
     "cwd",
     "hook_event_name",
     "model",
-    "trigger"
+    "session_id",
+    "transcript_path",
+    "trigger",
+    "turn_id"
   ],
   "title": "post-compact.command.input",
   "type": "object"

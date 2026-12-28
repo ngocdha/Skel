@@ -43,11 +43,11 @@
         }
       },
       "required": [
-        "totalTokens",
-        "inputTokens",
         "cachedInputTokens",
+        "inputTokens",
         "outputTokens",
-        "reasoningOutputTokens"
+        "reasoningOutputTokens",
+        "totalTokens"
       ],
       "type": "object"
     }
@@ -85,9 +85,9 @@
     }
   },
   "required": [
+    "responseId",
     "threadId",
-    "turnId",
-    "responseId"
+    "turnId"
   ],
   "title": "RawResponseCompletedNotification",
   "type": "object"

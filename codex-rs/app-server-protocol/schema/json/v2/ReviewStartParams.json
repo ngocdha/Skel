@@ -41,8 +41,8 @@
             }
           },
           "required": [
-            "type",
-            "branch"
+            "branch",
+            "type"
           ],
           "title": "BaseBranchReviewTarget",
           "type": "object"
@@ -69,8 +69,8 @@
             }
           },
           "required": [
-            "type",
-            "sha"
+            "sha",
+            "type"
           ],
           "title": "CommitReviewTarget",
           "type": "object"
@@ -90,8 +90,8 @@
             }
           },
           "required": [
-            "type",
-            "instructions"
+            "instructions",
+            "type"
           ],
           "title": "CustomReviewTarget",
           "type": "object"
@@ -120,8 +120,8 @@
     }
   },
   "required": [
-    "threadId",
-    "target"
+    "target",
+    "threadId"
   ],
   "title": "ReviewStartParams",
   "type": "object"

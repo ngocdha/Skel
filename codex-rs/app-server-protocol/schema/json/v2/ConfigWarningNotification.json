@@ -17,8 +17,8 @@
         }
       },
       "required": [
-        "line",
-        "column"
+        "column",
+        "line"
       ],
       "type": "object"
     },
@@ -32,8 +32,8 @@
         }
       },
       "required": [
-        "start",
-        "end"
+        "end",
+        "start"
       ],
       "type": "object"
     }

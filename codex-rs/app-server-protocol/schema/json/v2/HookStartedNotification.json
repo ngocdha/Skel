@@ -138,16 +138,16 @@
         }
       },
       "required": [
-        "id",
+        "displayOrder",
+        "entries",
         "eventName",
-        "handlerType",
         "executionMode",
+        "handlerType",
+        "id",
         "scope",
         "sourcePath",
-        "displayOrder",
-        "status",
         "startedAt",
-        "entries"
+        "status"
       ],
       "type": "object"
     },
@@ -193,8 +193,8 @@
     }
   },
   "required": [
-    "threadId",
-    "run"
+    "run",
+    "threadId"
   ],
   "title": "HookStartedNotification",
   "type": "object"

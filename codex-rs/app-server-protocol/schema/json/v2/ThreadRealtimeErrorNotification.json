@@ -10,8 +10,8 @@
     }
   },
   "required": [
-    "threadId",
-    "message"
+    "message",
+    "threadId"
   ],
   "title": "ThreadRealtimeErrorNotification",
   "type": "object"

@@ -14,10 +14,10 @@
     }
   },
   "required": [
-    "threadId",
     "attachmentType",
     "identityKey",
-    "payload"
+    "payload",
+    "threadId"
   ],
   "title": "ThreadAttachmentAddParams",
   "type": "object"

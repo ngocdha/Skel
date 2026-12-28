@@ -42,7 +42,8 @@ fn keep_shape(settings: SchemaSettings) -> SchemaSettings {
     settings.with_transform(KeepShape)
 }
 
-/// Writes a fixed value as an `enum` of one, and a paragraph of a description on one line.
+/// Writes a fixed value as an `enum` of one, a paragraph of a description on one line, and the
+/// required fields in alphabetical order.
 #[derive(Clone, Debug)]
 struct KeepShape;
 
@@ -52,6 +53,9 @@ impl Transform for KeepShape {
             && let Some(value) = schema.remove("const")
         {
             schema.insert("enum".to_string(), Value::Array(vec![value]));
+        }
+        if let Some(Value::Array(required)) = schema.get_mut("required") {
+            required.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
         }
         if let Some(Value::String(description)) = schema.get_mut("description") {
             *description = description
@@ -124,6 +128,7 @@ mod tests {
         nested: Option<Nested>,
         #[schemars(schema_with = "one_or_null")]
         kept: Option<u8>,
+        first: bool,
     }
 
     #[derive(JsonSchema)]
@@ -149,11 +154,12 @@ mod tests {
                 "title": "Sample",
                 "description": "One paragraph on two lines.",
                 "type": "object",
-                "required": ["kept"],
+                "required": ["first", "kept"],
                 "properties": {
                     "text": {"type": "string"},
                     "nested": {"$ref": "#/definitions/Nested"},
                     "kept": {"type": ["integer", "null"], "const": 1},
+                    "first": {"type": "boolean"},
                 },
                 "definitions": {
                     "Nested": {

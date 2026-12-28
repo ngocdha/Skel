@@ -56,8 +56,8 @@
         }
       },
       "required": [
-        "input_tokens",
         "cached_input_tokens",
+        "input_tokens",
         "output_tokens",
         "reasoning_output_tokens",
         "total_tokens"
@@ -114,11 +114,11 @@
         }
       },
       "required": [
-        "hook_event_name",
-        "status",
         "error",
-        "token_usage",
-        "response_id"
+        "hook_event_name",
+        "response_id",
+        "status",
+        "token_usage"
       ],
       "type": "object"
     }
@@ -164,15 +164,15 @@
     }
   },
   "required": [
-    "kind",
-    "request_id",
     "attempt_number",
+    "cwd",
+    "kind",
+    "model",
+    "request_id",
     "session_id",
     "thread_id",
-    "turn_id",
-    "cwd",
     "transcript_path",
-    "model"
+    "turn_id"
   ],
   "title": "model-request.command.input",
   "type": "object"

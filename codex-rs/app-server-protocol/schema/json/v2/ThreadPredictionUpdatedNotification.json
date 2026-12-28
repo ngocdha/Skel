@@ -56,9 +56,9 @@
     }
   },
   "required": [
-    "threadId",
+    "result",
     "sourceTurnId",
-    "result"
+    "threadId"
   ],
   "title": "ThreadPredictionUpdatedNotification",
   "type": "object"

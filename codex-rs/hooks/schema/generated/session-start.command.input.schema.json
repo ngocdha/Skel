@@ -48,13 +48,13 @@
     }
   },
   "required": [
-    "session_id",
-    "transcript_path",
     "cwd",
     "hook_event_name",
     "model",
     "permission_mode",
-    "source"
+    "session_id",
+    "source",
+    "transcript_path"
   ],
   "title": "session-start.command.input",
   "type": "object"

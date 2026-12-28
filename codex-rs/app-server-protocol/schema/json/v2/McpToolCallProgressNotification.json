@@ -15,10 +15,10 @@
     }
   },
   "required": [
-    "threadId",
-    "turnId",
     "itemId",
-    "message"
+    "message",
+    "threadId",
+    "turnId"
   ],
   "title": "McpToolCallProgressNotification",
   "type": "object"

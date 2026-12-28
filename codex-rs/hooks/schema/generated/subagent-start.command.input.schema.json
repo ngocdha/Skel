@@ -48,15 +48,15 @@
     }
   },
   "required": [
-    "session_id",
-    "turn_id",
-    "transcript_path",
+    "agent_id",
+    "agent_type",
     "cwd",
     "hook_event_name",
     "model",
     "permission_mode",
-    "agent_id",
-    "agent_type"
+    "session_id",
+    "transcript_path",
+    "turn_id"
   ],
   "title": "subagent-start.command.input",
   "type": "object"

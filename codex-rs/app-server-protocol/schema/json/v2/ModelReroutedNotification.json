@@ -26,11 +26,11 @@
     }
   },
   "required": [
-    "threadId",
-    "turnId",
     "fromModel",
+    "reason",
+    "threadId",
     "toModel",
-    "reason"
+    "turnId"
   ],
   "title": "ModelReroutedNotification",
   "type": "object"

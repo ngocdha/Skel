@@ -44,9 +44,9 @@
     }
   },
   "required": [
-    "target",
+    "authUrl",
     "status",
-    "authUrl"
+    "target"
   ],
   "title": "StartupGatewayOAuthChangedNotification",
   "type": "object"

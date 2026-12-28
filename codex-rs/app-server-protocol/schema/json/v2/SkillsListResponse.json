@@ -32,8 +32,8 @@
         }
       },
       "required": [
-        "path",
-        "message"
+        "message",
+        "path"
       ],
       "type": "object"
     },
@@ -153,11 +153,11 @@
         }
       },
       "required": [
-        "name",
         "description",
+        "enabled",
+        "name",
         "path",
-        "scope",
-        "enabled"
+        "scope"
       ],
       "type": "object"
     },
@@ -229,8 +229,8 @@
       },
       "required": [
         "cwd",
-        "skills",
-        "errors"
+        "errors",
+        "skills"
       ],
       "type": "object"
     }

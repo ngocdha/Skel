@@ -55,8 +55,8 @@
     }
   },
   "required": [
-    "authPolicy",
-    "appsNeedingAuth"
+    "appsNeedingAuth",
+    "authPolicy"
   ],
   "title": "PluginInstallResponse",
   "type": "object"

@@ -29,11 +29,11 @@
     }
   },
   "required": [
-    "threadId",
+    "attachmentId",
     "attachmentType",
     "identityKey",
-    "attachmentId",
-    "operation"
+    "operation",
+    "threadId"
   ],
   "title": "ThreadAttachmentUpdatedNotification",
   "type": "object"

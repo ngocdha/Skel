@@ -13,8 +13,8 @@
       },
       "required": [
         "keyPath",
-        "value",
-        "mergeStrategy"
+        "mergeStrategy",
+        "value"
       ],
       "type": "object"
     },

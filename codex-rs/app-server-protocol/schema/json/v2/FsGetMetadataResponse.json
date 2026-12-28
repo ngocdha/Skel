@@ -35,10 +35,10 @@
     }
   },
   "required": [
+    "createdAtMs",
     "isDirectory",
     "isFile",
     "isSymlink",
-    "createdAtMs",
     "modifiedAtMs"
   ],
   "title": "FsGetMetadataResponse",

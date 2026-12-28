@@ -23,11 +23,11 @@
         }
       },
       "required": [
-        "id",
-        "hasMcps",
         "hasApps",
         "hasHooks",
-        "hasSkills"
+        "hasMcps",
+        "hasSkills",
+        "id"
       ],
       "type": "object"
     }
@@ -58,8 +58,8 @@
   },
   "required": [
     "changedPlugins",
-    "failedRemotePluginIds",
-    "failedMaterializationRemotePluginIds"
+    "failedMaterializationRemotePluginIds",
+    "failedRemotePluginIds"
   ],
   "title": "PluginReconcileResponse",
   "type": "object"

@@ -89,9 +89,9 @@
         }
       },
       "required": [
-        "threadId",
         "estimatedUsageCreditsMicros",
-        "groups"
+        "groups",
+        "threadId"
       ],
       "type": "object"
     },

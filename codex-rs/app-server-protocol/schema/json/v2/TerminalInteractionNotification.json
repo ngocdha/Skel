@@ -18,11 +18,11 @@
     }
   },
   "required": [
-    "threadId",
-    "turnId",
     "itemId",
     "processId",
-    "stdin"
+    "stdin",
+    "threadId",
+    "turnId"
   ],
   "title": "TerminalInteractionNotification",
   "type": "object"

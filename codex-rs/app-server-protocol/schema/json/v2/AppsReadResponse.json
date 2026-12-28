@@ -32,8 +32,8 @@
         }
       },
       "required": [
-        "name",
-        "description"
+        "description",
+        "name"
       ],
       "type": "object"
     },

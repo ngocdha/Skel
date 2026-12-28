@@ -35,8 +35,8 @@
       },
       "required": [
         "data",
-        "sampleRate",
-        "numChannels"
+        "numChannels",
+        "sampleRate"
       ],
       "type": "object"
     }
@@ -51,8 +51,8 @@
     }
   },
   "required": [
-    "threadId",
-    "audio"
+    "audio",
+    "threadId"
   ],
   "title": "ThreadRealtimeOutputAudioDeltaNotification",
   "type": "object"
