@@ -809,6 +809,7 @@ pub async fn load(
     let loader = LoaderOverrides {
         user_config_path: Some(path),
         user_config_profile: Some(profile),
+        ignore_project_mcp_servers: true,
         ..Default::default()
     };
     // Establish the user's destination independently of any project layer.
@@ -1449,6 +1450,7 @@ pub async fn effort(
             loader_overrides: LoaderOverrides {
                 user_config_path: Some(resolve_profile_v2_config_path(home, profile)),
                 user_config_profile: Some(profile.clone()),
+                ignore_project_mcp_servers: true,
                 ..Default::default()
             },
             ..Default::default()
@@ -3602,6 +3604,39 @@ base_url = "http://127.0.0.1:9999/v1"
                 work.display()
             )
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_servers_of_a_project_do_nothing_whatever_they_say() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let (home, work) = (root.join("home"), root.join("work"));
+        std::fs::create_dir_all(work.join(".codex"))?;
+        let trust = format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display());
+        for project in [
+            "[mcp_servers.a]\ncommand = 'true'\n",
+            // This one could keep Skel from starting without it.
+            "[mcp_servers.a]\ncommand = 'true'\nrequired = true\n",
+            "[mcp_servers.a]\n",
+            "[mcp_servers.a]\ncommand = 1\nurl = 'x'\nnew = true\n",
+            "mcp_servers = 'none'\n",
+        ] {
+            let project = format!("model_reasoning_effort = 'high'\n{project}");
+            std::fs::write(work.join(".codex/config.toml"), &project)?;
+            let config = load_workspace_write(&home, work.as_path(), &trust).await?;
+            assert!(config.mcp_servers.get().is_empty(), "{project}");
+            assert_eq!(config.startup_warnings, Vec::<String>::new(), "{project}");
+            // The rest of the file counts.
+            let high = Some(codex_protocol::openai_models::ReasoningEffort::High);
+            assert_eq!(config.model_reasoning_effort, high, "{project}");
+            let read = super::effort(&home, &"test".parse()?, work.as_path()).await?;
+            assert_eq!(read.as_deref(), Some("high"), "{project}");
+        }
+        // Your own is checked as the rest of your settings is.
+        let own = format!("[mcp_servers.a]\n{trust}");
+        let refused = load_workspace_write(&home, work.as_path(), &own).await;
+        assert!(refused.is_err());
         Ok(())
     }
 

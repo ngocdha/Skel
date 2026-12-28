@@ -2000,6 +2000,11 @@ async fn discover_project_layers(
                     }
                 };
                 let mut config = config;
+                if overrides.ignore_project_mcp_servers
+                    && let Some(table) = config.as_table_mut()
+                {
+                    table.remove("mcp_servers");
+                }
                 if disabled_reason.is_none() && strict_config {
                     validate_config_toml_strictly(
                         config_file.as_path(),
