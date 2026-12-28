@@ -238,7 +238,7 @@ async fn read_input(line: bool) -> anyhow::Result<Option<String>> {
 /// Drop what was typed before an approval prompt appears, so a line typed
 /// while the model worked cannot answer a request no one has seen.
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-fn discard_typed_ahead() {
+pub(crate) fn discard_typed_ahead(input: std::ffi::c_int) {
     // `TCIFLUSH` from <termios.h>.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     const TCIFLUSH: std::ffi::c_int = 0;
@@ -247,13 +247,12 @@ fn discard_typed_ahead() {
     unsafe extern "C" {
         safe fn tcflush(fd: std::ffi::c_int, queue: std::ffi::c_int) -> std::ffi::c_int;
     }
-    if std::io::stdin().is_terminal() {
-        tcflush(/*stdin*/ 0, TCIFLUSH);
-    }
+    // It does nothing to an input that is no terminal.
+    tcflush(input, TCIFLUSH);
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-fn discard_typed_ahead() {}
+pub(crate) fn discard_typed_ahead(_input: std::ffi::c_int) {}
 
 fn decision(allow: bool) -> ReviewDecision {
     if allow {
@@ -330,7 +329,7 @@ impl Terminal {
         }
         // JSON escapes most control characters in model-supplied commands and
         // diffs, and `printable` the rest and the invisible ones.
-        discard_typed_ahead();
+        discard_typed_ahead(/*stdin*/ 0);
         eprint!(
             "Allow {kind}?\n{}\n[y/N] ",
             printable(&format!("{details:#}"))

@@ -137,7 +137,7 @@ pub(crate) const CREDENTIALS: [&str; 10] = [
 /// in a sandbox reads none of it, since its output goes to the model in use and into the saved
 /// session. Commands do read `skel-output`, `shell_snapshots` and `tmp`, and may read the
 /// settings.
-const PRIVATE: [&str; 14] = [
+const PRIVATE: [&str; 15] = [
     ".env",
     "auth.json",
     "chatgpt-auth",
@@ -153,6 +153,9 @@ const PRIVATE: [&str; 14] = [
     "detached",
     "log",
     "memories",
+    // What the person approved. No command needs it, and hidden it cannot be written either, even
+    // where the person let a command write in the home.
+    crate::extensions::APPROVALS,
 ];
 /// Claude Code's login, from the user's own home. The `claude` profile runs on it.
 const CLAUDE_LOGIN: [&str; 2] = [".claude/.credentials.json", ".claude.json"];
@@ -2841,15 +2844,16 @@ base_url = "http://127.0.0.1:9999/v1"
     }
 
     /// What commands need in the home, and what they may see of it.
-    const READABLE: [&str; 5] = [
+    const READABLE: [&str; 6] = [
         "",
+        "extensions/skill/notes/SKILL.md",
         "test.config.toml",
         "tmp/arg0-macos/codex-arg0x/apply_patch",
         "shell_snapshots/x.sh",
         "skel-output/t/x.txt",
     ];
     /// What only Skel reads there.
-    const UNREADABLE: [&str; 15] = [
+    const UNREADABLE: [&str; 17] = [
         ".env",
         ".env.old",
         "auth.json",
@@ -2865,6 +2869,8 @@ base_url = "http://127.0.0.1:9999/v1"
         "logs_2.sqlite",
         "detached/x.log",
         "environments.toml",
+        "extension-approvals/copies/x",
+        "extension-approvals/records/skill.notes.json",
     ];
 
     /// A home in `cwd` with a profile for `sandbox`, and the files of both lists in it.
