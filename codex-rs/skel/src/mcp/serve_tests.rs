@@ -44,6 +44,7 @@ impl Disk {
         )];
         Place {
             folder: &self.folder,
+            user: self.own.parent().map(Path::to_path_buf),
             commands: FileSystemSandboxPolicy::restricted(rules),
             cwd: &self.project,
         }
@@ -72,6 +73,7 @@ fn no_word_may_lead_to_where_a_command_writes() {
         "./server --stdio --port=80 a:b".into(),
         format!("{own}/tool ./server {own}/gone --config={own}/a.json"),
         format!("./server https://a.example{project}/x"),
+        "./server ~/own/a.json ~project/x --at=~ @own/tool".into(),
     ] {
         assert_eq!(disk.refused(&fine), None, "{fine}");
     }
@@ -87,10 +89,30 @@ fn no_word_may_lead_to_where_a_command_writes() {
         format!("./server --config={project}/a.json"),
         format!("./server -I{project}/lib"),
         format!("./server {own}:{project}"),
+        format!("./server --read={own}/a.json,{project}/a.json"),
+        format!("./server a={own};b={project}/lib"),
+        format!("./server @{project}/words"),
+        "./server --config=~/project/a.json".into(),
     ] {
         let why = disk.refused(&word).unwrap_or_default();
         assert!(
             why.contains(" leads to ") && why.contains("where commands of this session can write"),
+            "{word}: {why}"
+        );
+    }
+    // Its name has the signs that part a word.
+    let project = disk.own.join("a=b,c");
+    std::fs::create_dir(&project).unwrap();
+    let disk = Disk { project, ..disk };
+    let project = disk.project.display();
+    for word in [
+        format!("./server {project}/tool"),
+        format!("./server --config={project}/a.json"),
+        format!("./server -I{project}"),
+    ] {
+        let why = disk.refused(&word).unwrap_or_default();
+        assert!(
+            why.contains(&format!(" leads to {project}")),
             "{word}: {why}"
         );
     }

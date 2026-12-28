@@ -45,7 +45,7 @@ pub fn private_paths() -> Vec<PathBuf> {
 }
 
 /// The names that these have besides `paths`, by a second mount of what they are in. None of `paths`
-/// leads through a link.
+/// leads through a link. One that is not there yet has them too.
 #[cfg(target_os = "linux")]
 fn other_names(paths: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
     let mounts = crate::mounts::Mounts::now();
@@ -223,7 +223,7 @@ pub fn hold_read_only(
         true
     });
     for (folder, real) in folders {
-        if let Some(link) = rules.loose_link(folder) {
+        if let Some(link) = rules.loose(links(folder)) {
             let folder = real;
             return Err(LooseLink { link, folder });
         }
@@ -251,16 +251,28 @@ impl Rules {
         nearest.is_some_and(|(_, access)| access.can_write())
     }
 
-    /// A link on the way to `path` that commands could replace.
-    fn loose_link(&self, path: &Path) -> Option<PathBuf> {
-        let mut links = links(path).into_iter();
+    /// The first of these links that commands could replace, which they do in its folder.
+    fn loose(&self, links: Vec<PathBuf>) -> Option<PathBuf> {
+        let mut links = links.into_iter();
         links.find(|link| link.parent().is_some_and(|folder| self.write(folder)))
+    }
+
+    /// What [`changed_by_commands`] says. `others` gives the other names of some paths.
+    fn changed(
+        &self,
+        path: &Path,
+        others: impl Fn(Vec<PathBuf>) -> Vec<PathBuf>,
+    ) -> Option<PathBuf> {
+        let every = |own: Vec<PathBuf>| [own.clone(), others(own)].concat();
+        let link = self.loose(every(links(path)));
+        let mut own = every(vec![real(path)]).into_iter();
+        link.or_else(|| own.find(|own| self.write(own)))
     }
 }
 
-/// Where a command with `policy` could change what `path` leads to: at the file or folder itself,
-/// or at a link on the way there. A path that is not there yet counts, since a command could make
-/// it.
+/// Where a command with `policy` could change what `path` leads to: at the file or folder itself, or
+/// at a link on the way there, by any name that a mount gives them. A path that is not there yet
+/// counts, since a command could make it.
 pub fn changed_by_commands(
     policy: &FileSystemSandboxPolicy,
     cwd: &Path,
@@ -270,8 +282,7 @@ pub fn changed_by_commands(
     for rule in &policy.entries {
         rules.add(places(rule, cwd), rule.access);
     }
-    let own = || Some(real(path)).filter(|own| rules.write(own));
-    rules.loose_link(path).or_else(own)
+    rules.changed(path, |own| other_names(own.into_iter()))
 }
 
 /// Keeps the sandbox on where a grant gives a command the whole disk. Without one, nothing would

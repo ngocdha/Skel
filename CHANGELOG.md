@@ -5,11 +5,12 @@
 - **MCP servers.** Skel starts [servers on your machine](docs/skel/mcp.md) that you approved as
   extensions, and the model gets their tools. This reverses the choice to clear every server.
   `[mcp_servers]` still does nothing, and the warning about it now says where a server goes.
-  - **You approve what runs and which tools exist.** The program, its arguments and variables, and each
-    tool by its name are in `extension.toml`. `run` now means the sandbox of the session's commands,
-    without the network. `network`, `unsandboxed` and `tool` are new, so every extension asks again.
-    Skel looks at the approval once more at each start, and refuses a server if a word of its command,
-    the first line of a script or a folder of `PATH` leads to where commands of the session can write.
+  - **You approve what runs and which tools exist.** The program, its arguments and variables, and
+    each tool by its name are in `extension.toml`. `run` now means the sandbox of the session's
+    commands, without the network. `network`, `unsandboxed` and `tool` are new, so every extension
+    asks again. Skel looks at the approval once more at each start, and refuses a server if a word
+    of its command, the first line of a script or a folder of `PATH` leads to where commands of the
+    session can write, also through a link or a second mount.
   - **Each call asks you**, with the server, the tool and all that is sent. A yes is for once, or for
     that tool until the session ends or the tool says something else of itself. No `never`, no
     `readOnlyHint` and no reviewer answers. Codex runs a tool unasked that calls itself read-only, and

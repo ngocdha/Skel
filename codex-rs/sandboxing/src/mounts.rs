@@ -27,7 +27,7 @@ impl Mounts {
         Self::of(&std::fs::read("/proc/self/mountinfo").unwrap_or_default())
     }
 
-    fn of(table: &[u8]) -> Self {
+    pub(crate) fn of(table: &[u8]) -> Self {
         let mount = |line: &[u8]| {
             let mut fields = line.split(|byte| *byte == b' ').skip(2);
             Some(Mount {
@@ -41,7 +41,8 @@ impl Mounts {
     }
 
     /// The other names of `path`, which has no link in it, and of what is mounted below it. A name
-    /// counts only if it leads to the same file now: another mount can stand in its way.
+    /// counts only if it leads to the same file now: another mount can stand in its way. One that is
+    /// not there yet has the names that it would have.
     pub(crate) fn others(&self, path: &Path) -> Vec<PathBuf> {
         let mut names = vec![];
         let below = self.0.iter().map(|mount| mount.at.as_path());
@@ -71,12 +72,16 @@ impl Mounts {
     }
 }
 
+/// Two names of what is not there are the same if their folders are: they end in the same way.
 fn is_same(one: &Path, other: &Path) -> bool {
     let file = |path: &Path| {
         let own = path.symlink_metadata().ok()?;
         Some((own.dev(), own.ino()))
     };
-    file(one).is_some_and(|one| file(other) == Some(one))
+    match (file(one), file(other), one.parent(), other.parent()) {
+        (None, None, Some(one), Some(other)) => is_same(one, other),
+        (one, other, ..) => one.is_some() && one == other,
+    }
 }
 
 /// Joining nothing would leave a separator at the end, which a file cannot have.
@@ -143,12 +148,16 @@ mod tests {
             mounts.others(&home.join(".env")),
             [root.join("the top/u/.skel/.env")]
         );
+        // One that is not there yet would have them too.
+        assert_eq!(
+            mounts.others(&home.join("new/tool")),
+            [root.join("the top/u/.skel/new/tool")]
+        );
         // The same from the other side, where one of them is the home.
         assert_eq!(
             mounts.others(&root.join("the top/u/.skel")),
             [home, root.join("part/sessions")]
         );
-        assert_eq!(mounts.others(&root.join("one/gone")), Vec::<PathBuf>::new());
         assert_eq!(mounts.others(Path::new("/etc")), Vec::<PathBuf>::new());
         Ok(())
     }

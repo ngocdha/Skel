@@ -1,4 +1,6 @@
 use super::LooseLink;
+#[cfg(target_os = "linux")]
+use super::Rules;
 use super::changed_by_commands;
 use super::deny_private;
 use super::hold_read_only;
@@ -257,6 +259,49 @@ fn what_commands_could_change_is_told_by_any_way_to_it() -> anyhow::Result<()> {
     let gone = Some(project.join("new/tool"));
     assert_eq!(changed(&project.join("new/tool")), gone);
     assert_eq!(changed(&project), Some(project.clone()));
+    Ok(())
+}
+
+/// Commands can have a folder by the name that a second mount gives it.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_commands_could_change_is_told_by_a_second_mount_too() -> anyhow::Result<()> {
+    use crate::mounts::Mounts;
+    use FileSystemAccessMode::Read;
+    use FileSystemAccessMode::Write;
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new()?;
+    let root = dir.path().canonicalize()?;
+    let (project, tools) = (root.join("project"), root.join("tools"));
+    std::fs::create_dir_all(tools.join("bin/kept"))?;
+    std::fs::create_dir_all(&project)?;
+    std::fs::write(tools.join("bin/tool"), "x")?;
+    symlink("/usr/bin/env", tools.join("bin/link"))?;
+    // A link stands in for the mount: what is below it are the same files.
+    let second = project.join("second");
+    symlink(&tools, &second)?;
+    let table = format!(
+        "20 1 0:9 / / rw - ext4 /dev/x rw\n\
+         21 20 0:9 {} {} rw - ext4 /dev/x rw\n",
+        tools.display(),
+        second.display()
+    );
+    let mounts = Mounts::of(table.as_bytes());
+    let others = |own: Vec<PathBuf>| own.iter().flat_map(|own| mounts.others(own)).collect();
+    let rules = Rules(vec![
+        (project.clone(), Write),
+        (second.join("bin/kept"), Read),
+    ]);
+    let changed = |path: &str| rules.changed(&tools.join(path), others);
+
+    // One that is not there yet, a link and a folder count like a program.
+    for path in ["bin/tool", "bin/new/tool", "bin/link", "bin"] {
+        assert_eq!(changed(path), Some(second.join(path)));
+        assert_eq!(rules.changed(&tools.join(path), |_| vec![]), None);
+    }
+    assert_eq!(changed("bin/kept/tool"), None);
+    assert_eq!(rules.changed(Path::new("/usr/bin/env"), others), None);
     Ok(())
 }
 

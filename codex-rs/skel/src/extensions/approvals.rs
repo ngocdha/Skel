@@ -127,15 +127,16 @@ impl Approved {
     /// is no program.
     ///
     /// The approval covers the words and the files of the copy. Before each start whoever loads it
-    /// still has to look at what lies elsewhere, as it runs without a sandbox: refuse it if commands
-    /// of the session could write
+    /// still has to look at what lies elsewhere, as it may do more than commands of the session, and
+    /// refuse it if they could write
     ///
     /// - the program, or whatever another word names by a path, also after a `=` or in a list: a
     ///   script there is as good as the program,
     /// - a folder in the `PATH` that it gets, or one that is not there yet: a script of the copy can
     ///   begin with `#!/usr/bin/env node`.
     ///
-    /// Look at where each path leads, and at the folders above it.
+    /// Look at where each path leads, by every name of it, and at the folders above it. `mcp/serve.rs`
+    /// does all of this.
     pub fn program(&self, folder: &Path) -> Option<(PathBuf, &[String])> {
         let words = self.rights().iter().find_map(|own| match own {
             Right::Run(words) => Some(words),

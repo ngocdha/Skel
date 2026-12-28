@@ -121,19 +121,15 @@ fn command(own: &Approved, folder: PathBuf, launch: &Launch) -> anyhow::Result<C
     let (program, arguments) = own
         .program(&folder)
         .context("its extension.toml names no program. That is: may = [\"run PROGRAM\"]")?;
+    let variables = allowed.variables.iter();
+    let variables: Vec<_> = variables.map(|own| (*own).to_string().into()).collect();
+    let mut environment = codex_mcp::create_env_for_mcp_server(None, &variables)?;
     let place = Place {
         folder: &folder,
+        user: environment.get(OsStr::new("HOME")).map(PathBuf::from),
         commands: launch.commands.file_system_sandbox_policy(),
         cwd: launch.cwd.as_path(),
     };
-    let mut environment = codex_mcp::create_env_for_mcp_server(
-        None,
-        &allowed
-            .variables
-            .iter()
-            .map(|name| (*name).to_string().into())
-            .collect::<Vec<_>>(),
-    )?;
     // As the person's shell has it, less where a command of the session could put a program.
     let search = place.search(&crate::detach::path().unwrap_or_default());
     environment.insert("PATH".into(), search.clone());
@@ -213,6 +209,8 @@ fn command(own: &Approved, folder: PathBuf, launch: &Launch) -> anyhow::Result<C
 struct Place<'a> {
     /// The approved copy, where the server starts.
     folder: &'a Path,
+    /// What `~` is to a program that knows the sign.
+    user: Option<PathBuf>,
     commands: FileSystemSandboxPolicy,
     cwd: &'a Path,
 }
@@ -296,18 +294,36 @@ impl Place<'_> {
         }
     }
 
-    /// Every path that `word` could name: it or a part of it, as in `--config=/a/b` or `-I/a/b`.
+    /// Every path that `word` could name: it or a part of it, as in `--config=/a/b`, `-I/a/b`, `@/a/b`
+    /// or a list. Each part goes to the next sign and also to the end, as a folder can have such a
+    /// sign in its name.
     fn paths(&self, word: &OsStr) -> Vec<PathBuf> {
+        const SIGNS: [char; 4] = ['=', ':', ',', ';'];
         let Some(word) = word.to_str() else {
             return vec![self.folder.join(word)];
         };
-        let parts = word.split(['=', ':', ',', ';']);
-        let parts = parts.filter(|part| !part.is_empty());
-        let paths = parts.flat_map(|part| {
-            let option = part.starts_with('-').then(|| part.find('/')).flatten();
-            std::iter::once(part).chain(option.map(|at| &part[at..]))
-        });
-        paths.map(|path| self.folder.join(path)).collect()
+        let starts = word.match_indices(SIGNS).map(|(at, _)| at + 1);
+        let mut paths = vec![];
+        for rest in std::iter::once(0).chain(starts).map(|at| &word[at..]) {
+            for part in [rest.split(SIGNS).next().unwrap_or(rest), rest] {
+                let option = part.starts_with('-').then(|| part.find('/')).flatten();
+                let option = option.map(|at| &part[at..]);
+                let named = [Some(part), option, part.strip_prefix('@')];
+                let named = named.into_iter().flatten().filter(|own| !own.is_empty());
+                paths.extend(named.map(|own| self.whole(own)));
+            }
+        }
+        paths
+    }
+
+    /// Where `path` leads from the folder in which the server starts.
+    fn whole(&self, path: &str) -> PathBuf {
+        match (path.strip_prefix('~'), &self.user) {
+            (Some(rest), Some(user)) if rest.is_empty() || rest.starts_with('/') => {
+                user.join(rest.trim_start_matches('/'))
+            }
+            _ => self.folder.join(path),
+        }
     }
 }
 

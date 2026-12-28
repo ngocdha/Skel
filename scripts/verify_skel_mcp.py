@@ -22,7 +22,8 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
-from verify_skel import linux_descendants
+from verify_skel import bound, linux_descendants
+from verify_skel import elsewhere as placed
 from verify_skel_chat import DONE, frame
 from verify_skel_claude import FLAG, configure
 from verify_skel_tui import OVER, READY, Model, alive, call, main, require, run
@@ -273,8 +274,9 @@ def refused(start):
     (work / "bin").mkdir()
     (work / "bin/python3").symlink_to(PYTHON)
     (outside / "own-python").symlink_to(work / "bin/python3")
-    (outside / "script").write_text(f"#!/usr/bin/env own-python\n{FAKE.read_text()}")
-    (outside / "script").chmod(0o755)
+    for name, program in (("script", "own-python"), ("found", "python3")):
+        (outside / name).write_text(f"#!/usr/bin/env {program}\n{FAKE.read_text()}")
+        (outside / name).chmod(0o755)
     env = json.loads((start.root / "env.json").read_text())
     env["PATH"] = f"{work}/bin:.:{outside}:{env['PATH']}"
     (start.root / "env.json").write_text(json.dumps(env))
@@ -284,13 +286,12 @@ def refused(start):
         "linked": (f"{PYTHON} {outside}/link.py", f"link.py leads to {script}"),
         "option": (f"{PYTHON} -c x --config={work}/new.json", f"{work}/new.json, where"),
         "folder": (f"{PYTHON} ./server.py {work}", f"{work} leads to {work}"),
-        "above": (f"{PYTHON} ../../../work/tool.py", f"leads to {script}"),
+        "list": (f"{PYTHON} -c x --read={outside},{work}", f"{work}, where"),
         "program": (f"{work}/bin/python3 ./server.py", "bin/python3 leads to"),
-        "env": ("/usr/bin/env own-python ./server.py", "own-python leads to"),
         "first": (f"{outside}/script", "own-python leads to"),
         "gone": (f"{outside}/none", "there is no program"),
         # These are what it should be.
-        "found": ("/usr/bin/env python3 ./server.py", None),
+        "found": (f"{outside}/found", None),
         "own": (f"{PYTHON} {outside}/tool.py", None),
     }
     own = {name: Server(start, name=name, run=run) for name, (run, _) in servers.items()}
@@ -323,6 +324,45 @@ def refused(start):
         folders = path.split(":")
         require(f"{work}/bin" not in folders and "." not in folders, f"it got the PATH {path}")
         require(str(outside) in folders, f"it lost a folder of its PATH: {path}")
+
+
+def mounted(start):
+    """A folder that the project shows a second time is one that a command of the session can write."""
+    if sys.platform != "linux":
+        return
+    work, outside = start.root / "work", start.root / "own"
+    (outside / "bin").mkdir(parents=True)
+    second = work / "second"
+    second.mkdir()
+    shutil.copy(FAKE, outside / "tool.py")
+    (outside / "link.py").symlink_to(FAKE)
+    env = json.loads((start.root / "env.json").read_text())
+    env["PATH"] = f"{outside}/bin:{outside}/later:{env['PATH']}"
+    (start.root / "env.json").write_text(json.dumps(env))
+    servers = {
+        "script": (f"{PYTHON} {outside}/tool.py", f"leads to {second}/tool.py, where"),
+        "later": (f"{PYTHON} ./server.py --config={outside}/new/a.json", f"{second}/new/a.json, where"),
+        "linked": (f"{PYTHON} {outside}/link.py", f"leads to {second}/link.py, where"),
+        "plain": (f"{PYTHON} ./server.py", None),
+    }
+    cli = placed(start.cli, start.root / "twice", bound(outside, second))
+    own = SimpleNamespace(cli=cli, root=start.root, server=start.server)
+    started = {name: Server(own, name=name, run=run) for name, (run, _) in servers.items()}
+    for server in started.values():
+        server.approve()
+    names(own, *(f"{name}/echo" for name in servers))
+    write = f"echo x >> {second}/tool.py; echo x > {outside}/made; echo end"
+    _, told = execute(own, [run(write), "Done."], "exec")
+    for name, (_, why) in servers.items():
+        require(why is None or why in told, f"{name}, {why}: {told[-3000:]}")
+        starts = len(started[name].events("start"))
+        require(starts == (why is None), f"{name}: {starts} starts: {told[-3000:]}")
+    require(offered(own) == sorted([*OWN, "mcp__plain__echo"]), offered(own))
+    [path] = [event["path"] for event in started["plain"].events("start")]
+    require(str(outside) not in path, f"it got the PATH {path}")
+    # That is no excess of care: the command could.
+    require((outside / "tool.py").read_text().endswith("\nx\n"), results(own))
+    require(not (outside / "made").exists(), results(own))
 
 
 def names(start, *tools):
@@ -756,6 +796,7 @@ CASES = {
     "chat": chat,
     "changes": changes,
     "refused": refused,
+    "mounted": mounted,
     "killed": killed,
     "revoked": revoked,
     "held": held,
