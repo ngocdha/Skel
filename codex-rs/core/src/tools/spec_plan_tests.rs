@@ -1541,6 +1541,33 @@ async fn portable_overflow_can_only_gain_native_search_exposure(
 }
 
 #[tokio::test]
+async fn a_tool_that_is_declared_needs_no_search() {
+    let (_session, mut turn) = make_session_and_context().await;
+    update_turn_settings_for_test(&mut turn, |settings| {
+        Arc::make_mut(&mut settings.model_info).supports_search_tool = true;
+    });
+    let declared = ToolName::namespaced("docs", "lookup");
+    let mut registry = super::ToolRegistry::default();
+    let handler = McpHandler::new_agent_plugin(mcp_tool("docs", "docs", "lookup")).unwrap();
+    assert!(registry.register_external_with_exposure(Arc::new(handler), ToolExposure::Direct));
+    let omissions = [(declared.clone(), super::ToolExposures::empty())].into();
+    super::apply_mcp_exposures(&turn, turn.model_info(), &omissions, &mut registry);
+    let router = ToolRouter::from_registry(
+        &turn,
+        turn.model_info(),
+        registry,
+        Vec::new(),
+        &Default::default(),
+    );
+    assert_eq!(
+        router.tool_exposure_for_test(&declared),
+        Some(ToolExposure::Direct)
+    );
+    let search = ToolName::plain(codex_tools::TOOL_SEARCH_TOOL_NAME);
+    assert!(!router.exposes_tool(&search));
+}
+
+#[tokio::test]
 async fn mcp_and_tool_search_follow_direct_and_deferred_tool_exposure() {
     let direct_mcp = probe_with(
         |_| {},

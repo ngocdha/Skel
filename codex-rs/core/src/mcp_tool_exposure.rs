@@ -159,7 +159,8 @@ fn append_mcp_tools(
         .then(|| filter_codex_apps_mcp_tools(all_mcp_tools, config, mcp_server_catalog))
         .into_iter()
         .flatten();
-    let exposure = if search_tool_enabled {
+    // A host with direct tools declares what fits, and has only the rest searched for.
+    let exposure = if search_tool_enabled && !config.direct_tools {
         ToolExposure::Deferred
     } else {
         ToolExposure::Direct
@@ -170,7 +171,10 @@ fn append_mcp_tools(
     for tool in non_app_tools.chain(app_tools) {
         let tool_name = tool.canonical_tool_name();
         let server = mcp_server_catalog.server(tool.server_key());
-        let agent_plugin = server.is_some_and(|server| server.source().is_agent_plugin());
+        // It holds every server to the limits of a portable plugin: a server says what it likes of
+        // its tools, and that goes into each request.
+        let agent_plugin =
+            config.direct_tools || server.is_some_and(|server| server.source().is_agent_plugin());
         let tool_input_schema_max_bytes =
             server.and_then(|server| server.config().tool_input_schema_max_bytes);
         // Handlers contain immutable tool metadata, not a connection or authorization snapshot.
