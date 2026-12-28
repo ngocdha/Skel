@@ -1231,14 +1231,14 @@ def account(p, case):
         p.there("check-again")
         p.tap("check-again")
         p.sees("You are signed out")
-    elif case in ("personal", "api_key"):
+    elif case == "api_key":
         p.sees("This account does not fit")
         p.pictures("claude-wrong-account")
     elif case == "credits":
         p.sees("Usage credits are on")
         p.pictures("claude-credits-on")
     else:
-        p.sees("Usage credits are off for this seat")
+        p.sees("Usage credits are off for this account")
         p.sees("Confirm the box above first")
         p.pictures("claude-ready")
         p.tap("start")
@@ -1260,7 +1260,7 @@ def account(p, case):
             p.tap("new-session")
             p.tap("profile-claude")
             p.sees("Confirm the box above first")
-    if case not in ("ok", "credits_on"):
+    if case not in ("ok", "personal", "credits_on"):
         require(not p.shown(key="prompt"), "there is a session")
         p.tap("start")
         time.sleep(0.5)
