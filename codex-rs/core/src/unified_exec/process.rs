@@ -565,6 +565,10 @@ impl UnifiedExecProcess {
     }
 
     pub(super) async fn check_for_sandbox_denial(&self) -> Result<(), UnifiedExecError> {
+        // The model gets the output of a denied command from here, and the first of it is not all.
+        if self.has_exited() {
+            self.output.last_output().await;
+        }
         tokio::select! {
             _ = self.output.output_closed.cancelled() => {}
             _ = self.output.output_notify.notified() => {}

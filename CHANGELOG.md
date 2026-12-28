@@ -4,8 +4,8 @@
 
 - **A command's last output no longer goes missing.** The exit of a command and its last output reach
   Skel by different ways. When the time limit of a call fell on the exit, or on a machine so busy that
-  the output was read more than 50 ms after it, the model got "exit code 0" without that output. Skel
-  now asks the readers to mark what was written before the exit, and tells no exit before those marks
+  the output was read more than 50 ms after it, the model got "exit code 0" without that output. Of a
+  command that the sandbox denied something, it could get the first line alone. Skel now asks the readers to mark what was written before the exit, and tells no exit before those marks
   are there. That takes no time that can be measured, also where a command leaves a server running.
   Edits to code from Codex: the readers in `codex-utils-pty`, `unified_exec` in Core, and
   `terminal_queries.rs` in `codex-sandboxing`. A command on another machine is not affected, and

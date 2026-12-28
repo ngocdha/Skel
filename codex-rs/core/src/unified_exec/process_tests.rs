@@ -462,7 +462,11 @@ async fn open_output_preserves_denial_context_timeout() {
 
 /// Starts `script` with something on the way of its output that holds back each chunk.
 #[cfg(unix)]
-async fn with_late_output(script: &str, late: std::time::Duration) -> UnifiedExecProcess {
+async fn with_late_output(
+    script: &str,
+    late: std::time::Duration,
+    sandbox_type: codex_sandboxing::SandboxType,
+) -> UnifiedExecProcess {
     let args = ["-c".to_string(), script.to_string()];
     let mut spawned = codex_utils_pty::spawn_pipe_process_no_stdin(
         "/bin/sh",
@@ -482,7 +486,7 @@ async fn with_late_output(script: &str, late: std::time::Duration) -> UnifiedExe
             let _ = late_tx.send(chunk).await;
         }
     });
-    UnifiedExecProcess::from_spawned(spawned, codex_sandboxing::SandboxType::None)
+    UnifiedExecProcess::from_spawned(spawned, sandbox_type)
 }
 
 /// As on a busy machine, where the exit of a command is known before its last output was read.
@@ -493,7 +497,7 @@ async fn output_that_comes_after_the_exit_is_told_was_not_lost() {
 
     let late = std::time::Duration::from_millis(200);
     for (script, held_open) in [("echo early", false), ("sleep 5 & echo early", true)] {
-        let process = with_late_output(script, late).await;
+        let process = with_late_output(script, late, codex_sandboxing::SandboxType::None).await;
         let mut collected = UnifiedExecProcessManager::collect_output_until_deadline(
             process.output_handles(),
             /*pause_state*/ None,
@@ -513,4 +517,23 @@ async fn output_that_comes_after_the_exit_is_told_was_not_lost() {
         assert!(!process.collect_last_output(&mut collected).await);
         assert!(begun.elapsed() < late, "{script}");
     }
+}
+
+/// What a command printed beside the words of the denial can come after them.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_denied_command_is_told_of_with_all_of_its_output() {
+    let process = with_late_output(
+        "echo 'cat: secret: Permission denied' >&2; echo allowed; exit 1",
+        std::time::Duration::from_millis(100),
+        codex_sandboxing::SandboxType::LinuxSeccomp,
+    )
+    .await;
+    let denied = process.check_for_early_sandbox_denial().await;
+    let Err(UnifiedExecError::SandboxDenied { output, .. }) = denied else {
+        panic!("not taken for a denial: {denied:?}");
+    };
+    let text = output.aggregated_output.text;
+    assert!(text.contains("Permission denied"), "{text}");
+    assert!(text.contains("allowed\n"), "{text}");
 }
