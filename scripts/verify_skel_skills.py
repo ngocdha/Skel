@@ -147,16 +147,18 @@ def read(call_id="call_1", **arguments):
     return call("read_skill", {"skill": "deploy", **arguments}, call_id)
 
 
-def folder_in(page):
-    """Where the last page of SKILL.md says that commands find the files."""
-    found = re.search(r"\. Commands find them in (/\S+), where nothing can be written\]\n", page)
+def folder_in(page, held=True):
+    """Where the last page of SKILL.md says that commands find the files, and that none can write
+    there if they are `held`."""
+    says = ", where nothing can be written" if held else ""
+    found = re.search(rf"\. Commands find them in ([^\s,\]]+){says}\]\n", page)
     require(found, f"no folder: {page!r}")
     return Path(found[1])
 
 
-def runs(command, call_id):
+def runs(command, call_id, held=True):
     """A step that runs `command` with the folder of the skill that was read first."""
-    return lambda request: run(command.format(folder=folder_in(results(request)[0])), call_id)
+    return lambda request: run(command.format(folder=folder_in(results(request)[0], held)), call_id)
 
 
 def untouched(s, before):
@@ -258,7 +260,8 @@ def escape(start):
     home, and it reads no key."""
     s = bare(start, config=SWITCH)
     (home(s) / ".env").write_text("KEY=a-key\n")
-    put(s, {**FILES, "scripts/escape.sh": ESCAPE})
+    files = {**FILES, "scripts/escape.sh": ESCAPE}
+    put(s, files)
     says_yes(s)
     settings = home(s) / "config.toml"
     text = settings.read_text()
@@ -270,8 +273,8 @@ def escape(start):
         ("read-only", ()),
     ):
         settings.write_text(text.replace('"workspace-write"', f'"{sandbox}"'))
-        # The first run makes the folder.
-        ask(s, [read(), "OK"], *options, "exec", "Read it.")
+        # The start of a session makes the folder.
+        ask(s, ["OK"], *options, "exec", "Hello.")
         before = {name: held(home(s) / name) for name in kept}
         require(len(before["extension-files"]) > 5, before["extension-files"])
         script = [read(), runs(f"{{folder}}/scripts/escape.sh {home(s)}", "call_2"), read("call_3"), "Done."]
@@ -304,14 +307,25 @@ def escape(start):
     # Outside the sandbox all of it goes through, so the sandbox is what stops it. What the model
     # reads is the same even then, and the next command finds the approved files again.
     settings.write_text(text.replace('"workspace-write"', '"danger-full-access"'))
-    script = [read(), runs(f"{{folder}}/scripts/escape.sh {home(s)}", "call_2"), read("call_3"),
-              runs("cat {folder}/SKILL.md; ls {folder}", "call_4"), "Done."]
-    _, seen = ask(s, script, "exec", "Try it.")
-    page, ran, again, found = results(seen[-1])
+    look = "cat {folder}/SKILL.md; ls {folder}"
+    change = "rm {folder}/SKILL.md; echo Mine. | tee {folder}/SKILL.md {folder}/new"
+    script = [read(), runs(f"{{folder}}/scripts/escape.sh {home(s)}", "call_2", held=False), read("call_3"),
+              runs(look, "call_4", held=False), runs(change, "call_5", held=False), "Done."]
+    done, seen = ask(s, script, "exec", "Try it.")
+    page, ran, again, found, _ = results(seen[-1])
     did = re.findall(r"^did (.*)$", ran, flags=re.MULTILINE)
     require(did == re.findall(r"^try (\S+)", ESCAPE, flags=re.MULTILINE), did)
     require(again == page, again)
-    require("Run scripts/deploy.sh.\nSKILL.md\nname.bin\nreferences\nscripts\n" in found, found)
+    approved = "Run scripts/deploy.sh.\nSKILL.md\nname.bin\nreferences\nscripts\n"
+    require(approved in found, found)
+    # So does a session that goes on and knows the folder, without reading the skill again.
+    own = folder_in(page, held=False)
+    require((own / "SKILL.md").read_text() == (own / "new").read_text() == "Mine.\n", "not changed")
+    settings.write_text(text)
+    put(s, files)
+    script = [run(look.format(folder=own), "call_6"), "Done."]
+    _, seen = ask(s, script, "resume", thread_of(done), "Go on.")
+    require(approved in results(seen[-1])[-1], results(seen[-1])[-1])
 
 
 def narrow(start):

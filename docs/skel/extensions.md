@@ -76,8 +76,7 @@ terminal interface asks about a skill.
 - **Until something changes.** A changed extension is not loaded, in its old version either, until you
   approve the new one. One whose folder is gone is not loaded. A damaged approval is none. A session
   looks at the folder once, as it starts, so a change counts from the next one on. What you revoke
-  goes sooner: a panel with the next numbers that it would get, a skill with the next request to the
-  model.
+  goes sooner: a panel with the next numbers that it would get, a skill with the model's next step.
 - **You, on this machine.** A home that you clone, or copy to another machine, brings no approvals
   along. Approve them again there. Many containers have no machine ID: a yes that you give in one
   counts in every other place without an ID.

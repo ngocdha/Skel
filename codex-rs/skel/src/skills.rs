@@ -202,10 +202,21 @@ impl Skills {
     fn add(&self, own: Approved) -> anyhow::Result<bool> {
         let name = own.name().to_string();
         let says = says(&name, file(&own, MAIN))?;
+        let skill = Skill { says, own };
+        let has_room = |now: &Now| !now.begun && now.skills.len() < MOST;
+        if !has_room(&self.lock()) {
+            return Ok(false);
+        }
+        // Now and not only when the model reads the skill: a session that goes on can have their
+        // folder in its context, and a command that could write the whole disk may have changed them.
+        if skill.has_more() {
+            let put = self.extensions.unpack(&skill.own);
+            put.context("put its files where commands find them")?;
+        }
         let mut now = self.lock();
-        let room = !now.begun && now.skills.len() < MOST;
+        let room = has_room(&now);
         if room {
-            now.skills.insert(name, Arc::new(Skill { says, own }));
+            now.skills.insert(name, Arc::new(skill));
         }
         Ok(room)
     }
@@ -443,12 +454,14 @@ impl Skill {
         in_a_row(names, FILES.min(budget / 4))
     }
 
-    /// The page that a call asks for. `folder` is where commands find the files, if they do.
+    /// The page that a call asks for. `folder` is where commands find the files, if they do, and
+    /// `held` says that none can write there.
     fn page(
         &self,
         args: &Args,
         budget: usize,
         folder: Option<&str>,
+        held: bool,
     ) -> Result<String, FunctionCallError> {
         let name = args.file();
         let Some(bytes) = file(&self.own, name) else {
@@ -469,9 +482,10 @@ impl Skill {
             true => {
                 let names = self.names("", budget);
                 let place = match folder {
-                    Some(folder) => {
+                    Some(folder) if held => {
                         format!("Commands find them in {folder}, where nothing can be written")
                     }
+                    Some(folder) => format!("Commands find them in {folder}"),
                     None => "Commands cannot open them: write what one needs to a file of your own"
                         .to_string(),
                 };
@@ -607,11 +621,14 @@ pub(crate) struct ReadSkill {
     skills: Arc<Skills>,
     /// The bytes of a page, for the description. Each call goes by its own turn's limit.
     page: usize,
+    /// The sandbox keeps commands from writing in the Skel home, as it does unless the person's
+    /// profile gives them the whole disk.
+    held: bool,
 }
 
 impl ReadSkill {
-    pub(crate) fn new(skills: Arc<Skills>, page: usize) -> Self {
-        Self { skills, page }
+    pub(crate) fn new(skills: Arc<Skills>, page: usize, held: bool) -> Self {
+        Self { skills, page, held }
     }
 
     /// Where the commands of `call` find the files of `skill`. Nowhere if they run on another
@@ -715,7 +732,7 @@ impl ToolExecutor for ReadSkill {
                 true => self.folder(&skill, &call).await,
                 false => None,
             };
-            let page = skill.page(&args, budget, folder.as_deref())?;
+            let page = skill.page(&args, budget, folder.as_deref(), self.held)?;
             Ok(Box::new(ReadOutput::Text(page)) as Box<dyn ToolOutput>)
         })
     }

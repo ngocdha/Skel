@@ -1595,6 +1595,8 @@ async fn start(
     // What the profile says is on record by now. A read may run beside other calls only where
     // the profile itself lets commands write nothing: the mode can be turned off again.
     let beside_others = config::is_read_only(&config);
+    let files = config.permissions.file_system_sandbox_policy();
+    let held = !files.has_full_disk_write_access();
     if guards.read_only {
         guards.mode.begin(&mut config)?;
     }
@@ -1743,7 +1745,7 @@ async fn start(
     }));
     let policy = tools::policy(guards.mode.flag());
     // Also without skills: a session that goes on may have had some.
-    let skills = Arc::new(skills::ReadSkill::new(guards.skills, page));
+    let skills = Arc::new(skills::ReadSkill::new(guards.skills, page, held));
     extensions.tool_contributor(Arc::clone(&skills) as _);
     extensions.prompt_contributor(skills);
     let manager = ThreadManager::new(

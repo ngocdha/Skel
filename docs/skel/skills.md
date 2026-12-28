@@ -47,10 +47,12 @@ The name is that of the folder: `a-z`, `0-9` and single hyphens, 64 at most, and
 - **A list** of the names and descriptions, once, marked as text that is not from you. It has room for
   64 skills in 8 KB. Where descriptions do not fit, all are cut to the same length.
 - **`read_skill`**, a tool that reads `SKILL.md`, or another text of the skill, from the approved copy
-  that the session has in memory. It takes a name and never a path. Characters that you could not see
-  when you approved it are shown as numbers.
+  that the session has in memory. It takes a name and never a path. Characters that draw nothing are
+  numbers there, as they were when you approved it, except where an emoji or a script such as Arabic
+  or Hindi uses them.
 - **The files, for commands**, in a folder under `~/.skel/extension-files` that no command in the
-  sandbox can write. The model hears of it with `SKILL.md`.
+  sandbox can write. Only `danger-full-access` lets commands change them. As a session starts, and
+  whenever the model reads `SKILL.md`, Skel puts back what is not as you approved it.
 
 **Skel runs nothing of a skill**, and a skill has no rights of its own. When the model runs one of its
 scripts, that is a command like any other, with your sandbox and approvals.
@@ -69,7 +71,7 @@ is told so. In such a profile this line allows it:
 | What you do | What happens |
 | --- | --- |
 | Change the folder, or take it away | A session that runs goes on with what you approved. The next one does not have it, and asks about one that changed |
-| `skel extensions revoke NAME`, or a yes to another version | A session that runs stops using it at the next request, and tells the model not to follow what it read |
+| `skel extensions revoke NAME`, or a yes to another version | A session that runs reads it no more, and tells the model at its next step not to follow what it read |
 | Go on with a session under other skills than it had | You are told in one line, and the model gets the new list |
 | Switch skills off, or use `--codex-defaults` | There is no list and no tool |
 

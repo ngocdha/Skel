@@ -115,7 +115,7 @@ fn told(skills: &Skills, before: Option<&Value>) -> (Option<String>, Value) {
 /// Whether the model is offered the tool.
 fn offered(skills: &Arc<Skills>) -> bool {
     let store = ExtensionData::new("test");
-    let own = ReadSkill::new(Arc::clone(skills), 20_000);
+    let own = ReadSkill::new(Arc::clone(skills), 20_000, true);
     !own.tools(&store, &store).is_empty()
 }
 
@@ -126,7 +126,7 @@ fn read_in(
     folder: Option<&str>,
 ) -> Result<String, String> {
     let args = Args::parse(&arguments.to_string());
-    let page = args.and_then(|args| skills.get(&args.skill)?.page(&args, budget, folder));
+    let page = args.and_then(|args| skills.get(&args.skill)?.page(&args, budget, folder, true));
     page.map_err(|err| match err {
         FunctionCallError::RespondToModel(why) => why,
         err => panic!("{err:?}"),
@@ -440,6 +440,49 @@ fn a_skill_goes_with_its_approval_and_stays_as_it_was_until_then() {
 }
 
 #[test]
+fn what_commands_find_is_as_approved_from_the_start_of_a_session() {
+    let home = Home::with([deploy(&[("run.sh", b"make\n")]), alone("pdf", "Use it.")]);
+    let files = home.0.path().join("extension-files");
+    assert!(!files.exists());
+    let (skills, told) = home.look();
+    assert_eq!(told, ["2 skills are on"]);
+    // Before the model reads anything: one that goes on can have the folder in its context.
+    let folder = files.join(skills.get("deploy").unwrap().own.digest());
+    let found = || std::fs::read_to_string(folder.join("run.sh")).unwrap();
+    assert_eq!(found(), "make\n");
+    // One that is its SKILL.md alone has nothing for commands.
+    assert_eq!(std::fs::read_dir(&files).unwrap().count(), 1);
+
+    // A command of an earlier session could write the whole disk.
+    std::fs::remove_file(folder.join("run.sh")).unwrap();
+    std::fs::write(folder.join("run.sh"), "make mine\n").unwrap();
+    std::fs::write(folder.join("new.sh"), "make mine\n").unwrap();
+    home.look();
+    assert_eq!(found(), "make\n");
+    assert!(!folder.join("new.sh").exists());
+
+    // A yes in the interface puts them there too.
+    home.revoke("deploy");
+    assert!(!folder.exists());
+    let (skills, _) = home.look();
+    let on = says_to(&skills, &asked(&skills), true);
+    assert_eq!(on, [Event::Note("the skill deploy is on".into())]);
+    assert_eq!(found(), "make\n");
+
+    // Where they cannot be as approved, the session has no such skill.
+    std::fs::remove_dir_all(&files).unwrap();
+    std::fs::write(&files, "in the way").unwrap();
+    let (skills, told) = home.look();
+    assert!(skills.get("deploy").is_err() && skills.get("pdf").is_ok());
+    let [on, why] = &told[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!(on, "1 skill is on");
+    let words = "the skill deploy is not loaded: put its files where commands find them: ";
+    assert!(why.starts_with(words), "{why}");
+}
+
+#[test]
 fn a_skill_that_is_over_is_named_wherever_older_context_was_replaced() {
     let home = Home::with([deploy(&[]), alone("pdf", "Use it for PDF files.")]);
     let skills = home.skills();
@@ -668,7 +711,7 @@ async fn a_session_that_never_had_a_skill_has_nothing_of_them() {
             step_store: &store,
             previous_world_state: before.as_ref().and_then(Value::as_object),
         };
-        let own = ReadSkill::new(skills, 20_000);
+        let own = ReadSkill::new(skills, 20_000, true);
         own.contribute_world_state(input).await.len()
     };
     let home = Home::with([deploy(&[])]);
@@ -711,6 +754,14 @@ fn a_file_is_found_by_its_own_name_alone() {
     let page = read_in(&own, json!({"skill": "deploy"}), ROOM, None);
     let cannot = "Commands cannot open them: write what one needs to a file of your own]";
     assert_eq!(page.unwrap(), format!("{main}{END}\n{files}{cannot}"));
+    // A profile that gives commands the whole disk lets them write there too.
+    let args = Args::parse(r#"{"skill": "deploy"}"#).unwrap();
+    let page = own.get("deploy").unwrap();
+    let page = page.page(&args, ROOM, Some("/files"), false).unwrap();
+    assert_eq!(
+        page,
+        format!("{main}{END}\n{files}Commands find them in /files]")
+    );
     let api = json!({"skill": "deploy", "file": "references/api.md"});
     assert_eq!(read(&own, api, ROOM).unwrap(), "The API.\n[End of file]");
     // One without other files names none.
@@ -962,7 +1013,7 @@ fn the_tool_is_the_same_whatever_skills_there_are() {
     let store = ExtensionData::new("test");
     let home = |own: Folder| Home::with([own]);
     let tool = |home: &Home| {
-        let own = ReadSkill::new(home.skills(), 20_000);
+        let own = ReadSkill::new(home.skills(), 20_000, true);
         let mut tools = own.tools(&store, &store);
         assert_eq!(tools.len(), 1);
         tools.remove(0)
