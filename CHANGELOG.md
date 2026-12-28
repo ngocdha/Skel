@@ -11,10 +11,34 @@
   exit code 2 unless it has `--confirm-cut-off`. The rule and its test cases come from Pi. Two edits to Core: the store can be
   told that its host asks, and a Chat history may hold fewer calls of a step than it was sent with,
   as long as each has its answer.
-- **The MCP code that Skel keeps switched off is made ready. Skel still starts no MCP server.**
-  Upstream's fixes to it could wait while it was off, and are needed before that changes. The rest
-  adopts [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28), the release that
-  has no session:
+- **MCP servers.** Skel starts [servers on your machine](docs/skel/mcp.md) that you approved as
+  extensions, and the model gets their tools. This reverses the choice to clear every server.
+  `[mcp_servers]` still does nothing, and the warning about it now says where a server goes.
+  - **You approve what runs and which tools exist.** The program, its arguments and variables, and each
+    tool by its name are in `extension.toml`. `run` now means the sandbox of the session's commands,
+    without the network. `network`, `unsandboxed` and `tool` are new, so every extension asks again.
+    Skel looks at the approval once more at each start, and refuses a server if a word of its command,
+    the first line of a script or a folder of `PATH` leads to where commands of the session can write.
+  - **Each call asks you**, with the server, the tool and all that is sent. A yes is for once, or for
+    that tool until the session ends or the tool says something else of itself. No `never`, no
+    `readOnlyHint` and no reviewer answers. Codex runs a tool unasked that calls itself read-only, and
+    under `never` with the whole disk every tool. Where nobody can be asked, only what
+    `mcp_unattended` under `[skel]` names is offered. Read-only, ephemeral and remote sessions have none.
+  - **No server outlives Skel**, also after a SIGKILL or once you revoke it. One that dies is started
+    again, three times at most. A call that a crash cut off is recorded as "outcome unknown", with
+    words of its own, and never sent again.
+  - **The session says** that it waits for a server, which protocol it speaks, which of its tools are
+    left out and why, and what one that failed has printed.
+  - **Tools are plain functions**, as `mcp__SERVER__TOOL`, so Chat and Claude Code take them too. An
+    argument that can be `null` is offered as one that can be left out. A tool that a provider cannot
+    take is left out instead of failing the request. Only text comes back from a tool, and characters
+    that do not show are written out in it, as in what a server says of its tools.
+  - `skel exec --json` has the records `tool.started` and `tool.finished`, and the window protocol is
+    now 5, since a question can be about such a call.
+- **The MCP code that came with Codex is brought up to date.** Upstream's fixes to it could wait while
+  it was off. The rest adopts
+  [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28), the release that has no
+  session:
   - [#68335](https://github.com/openai/codex/pull/68335) takes `rmcp` 3.14.0. A reply that is too
     large or malformed fails its own call and not the ones after it, and what the server wrote stays
     out of the logs. [#70628](https://github.com/openai/codex/pull/70628) keeps the connection to a
@@ -41,7 +65,7 @@
     each call. The first request waits until a server is ready or has failed, and at the end a server
     has half a second to end by itself.
   - The edits to Codex's crates hang on one switch, `mcp_tools_only` in Core's `config/mod.rs`. Most
-    of them are in `rmcp-client/src/tools_only.rs`.
+    of them are in `rmcp-client/src/tools_only.rs` and `codex-mcp/src/plain_tool.rs`.
 - Reviewed upstream Codex on 28 December 2026, `8d0a7eb1f0..966b4b198f` (through
   [#71239](https://github.com/openai/codex/pull/71239)). There was nothing to port: of its 76
   commits two change `codex-rs`, one the stock terminal interface and one a feature of
@@ -65,11 +89,12 @@
   context and money against your ceilings. It is loaded like any other: you copy it into your home, and
   the next session asks. A script gets one value and returns lines. It runs in a process of its own,
   with no files or network, and one that hangs is ended after a second and taken out while the window
-  goes on. The window protocol is now 4, so `skel` and `skel-desktop` have to be of the same build.
+  goes on. The window protocol has a new number, so `skel` and `skel-desktop` have to be of the same
+  build.
   A question about an extension offers "Yes, until it changes" and no, in the terminal interface too.
 - **One approval for everything you can add to Skel.** Panels, skills and MCP servers come one
   at a time, and all of them through `skel extensions`, which lists, shows, approves and revokes
-  [extensions](docs/skel/extensions.md). **So far only panels are loaded.** A yes covers the kind, the
+  [extensions](docs/skel/extensions.md). **Skills are not loaded yet.** A yes covers the kind, the
   name, what the extension may do and every file with its permission bits, for you on this machine. Any
   change asks again and shows what is different, what is easily missed in it and how much is not
   shown. Skel keeps a copy of what you approved, which is all it will ever load. A project cannot add

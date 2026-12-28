@@ -2,9 +2,9 @@
 
 Part of [Skel's guide](README.md).
 
-An extension is something you add to Skel: a [panel](desktop.md#panels) for the window, a skill or an
-MCP server. **So far only panels are loaded.** For the other two there is the approval, and nothing
-that uses it yet.
+An extension is something you add to Skel: a [panel](desktop.md#panels) for the window, an
+[MCP server](mcp.md) or a skill. **Skills are not loaded yet.** For them there is the approval, and
+nothing that uses it.
 
 Skel loads an extension only if you approved it, byte for byte. Any change asks again.
 
@@ -23,17 +23,20 @@ A name has `a-z`, `0-9`, `-` and `_`. If the extension needs to do more than its
 
 ```toml
 description = "Issues from our tracker"
-may = ["run ./server --stdio", "variable TRACKER_TOKEN"]
+may = ["run ./server --stdio", "variable TRACKER_TOKEN", "tool issue_find"]
 ```
 
 | For | In `may` | What it allows |
 | --- | --- | --- |
 | A panel | `session` | See the tokens, requests and money that the session of its window used, and its limits. Nothing that was said in it |
-| An MCP server | `run PROGRAM ARGUMENTS` | Start this program as you, outside the sandbox. **It can then do whatever you can.** Name it by its whole path, or as `./FILE` in the extension. Skel looks it up nowhere else and starts it in the folder of the approved copy. No shell reads the line, so there are no quotes |
+| An MCP server | `run PROGRAM ARGUMENTS` | Start this program in the sandbox of the session's commands, without the network. Name it by its whole path, or as `./FILE` in the extension. Skel looks it up nowhere else and starts it in the folder of the approved copy. No shell reads the line, so there are no quotes |
+| An MCP server | `network` | Use the network from there, to any host |
+| An MCP server | `unsandboxed` | Start outside the sandbox. **It can then do whatever you can** |
 | An MCP server | `variable NAME` | Get the value of this environment variable. Without it the program gets the usual ones alone, such as `HOME` and `PATH`. The keys of your models are refused |
+| An MCP server | `tool NAME` | Offer the model this tool. [Each call asks you](mcp.md#each-call-asks-you) |
 
 A skill can ask for nothing. Skel refuses an extension that asks for anything else. There is no right
-for a network host or a folder, since nothing holds a program to it that runs outside the sandbox.
+for one network host or one folder, since nothing would hold a program to it.
 
 ## Approve it
 
@@ -72,7 +75,7 @@ there. What matters most is at the top there, and a yes counts as one at a termi
 - **Until something changes.** A changed extension is not loaded, in its old version either, until you
   approve the new one. One whose folder is gone is not loaded. A damaged approval is none. A session
   looks at the folder once, as it starts, so a change counts from the next one on. What you revoke
-  goes sooner: a panel with the next numbers that it would get.
+  goes sooner: a panel with the next numbers that it would get, an MCP server within seconds.
 - **You, on this machine.** A home that you clone, or copy to another machine, brings no approvals
   along. Approve them again there.
 
@@ -88,12 +91,12 @@ home.
 
 - **What runs outside the sandbox has your own rights.** It can write an approval as you can. That is
   a command or a patch that you let out of the sandbox, every command under `danger-full-access`, any
-  other program you start, and an MCP server that you approved. A command that you let write in `~`
-  can change what such a program does, as in `~/.bashrc`.
+  other program you start, and an MCP server with the right `unsandboxed`. A command that you let
+  write in `~` can change what such a program does, as in `~/.bashrc`.
 - **What an extension does with its rights.** Skel shows you what it asks for. Whether to trust it is up
   to you, and `description` is only its own word.
 - **What a program is and fetches.** With `run`, the approval covers the extension's own files and the
-  words you saw. A program or script elsewhere on your disk can change without asking again, so name
-  none in a folder where commands write, such as a project. What either downloads can change too.
+  words you saw. A program or script elsewhere on your disk can change without asking again. Skel
+  refuses one where commands of the session can write. What either loads or downloads can change too.
 - **A `~/.skel` that is not there.** If you set `SKEL_HOME`, a session that works in `~` can make one,
   and a Skel that you start without the variable takes it. Work in a folder below `~`.

@@ -19,9 +19,11 @@ import threading
 import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 from verify_skel import linux_descendants
 from verify_skel_chat import DONE, frame
+from verify_skel_claude import FLAG, configure
 from verify_skel_tui import OVER, READY, Model, alive, call, main, require, run
 from verify_skel_window import Engine
 
@@ -34,9 +36,9 @@ OWN = ["exec_command", "wait_command", "checkpoint", "apply_patch", "read"]
 class Server:
     """The stand-in as an extension of a case's Skel home, and what it wrote of itself."""
 
-    def __init__(self, start, name="fake", words=(), tools=("echo",), may=(), run=None):
+    def __init__(self, start, name="fake", words=(), tools=("echo",), may=(), run=None, work=None):
         self.start, self.name = start, name
-        self.root, self.work = start.root, start.root / "work"
+        self.root, self.work = start.root, work or start.root / "work"
         self.home = self.root / "home"
         self.log = self.work / f"{name}.log"
         self.folder = self.home / "extensions/mcp" / name
@@ -409,14 +411,14 @@ def revoked(start):
 def held(start):
     """A server is held as a command is, without the network. Only a right that says so gives more."""
     work, home = start.root / "work", start.root / "home"
-    (home / ".env").write_text("OTHER_KEY=hidden\n")
+    (home / ".env").write_text("OTHER_KEY=hidden\nOWN_TOKEN=mine\n")
     outside = start.root / "outside.txt"
     outside.write_text("theirs\n")
     path = work / "own.sock"
     tried = ("write", "read", "reach")
     servers = {
         "fake": Server(start, tools=tried),
-        "net": Server(start, "net", tools=tried, may=("network",)),
+        "net": Server(start, "net", tools=tried, may=("network", "variable OWN_TOKEN")),
         "bare": Server(start, "bare", tools=tried, may=("unsandboxed",)),
     }
     for server in servers.values():
@@ -449,11 +451,11 @@ def held(start):
         done == {"fake": ["inside"], "net": ["inside", "network"], "bare": list(tries)},
         f"{done}: {got}",
     )
-    # Each of them has the same plain variables and nothing else.
-    for server in servers.values():
+    # Each of them has the same plain variables, and beside them what was approved.
+    for name, server in servers.items():
         [event] = server.events("start")
         extra = set(event["variables"]) - PLAIN
-        require(not extra, f"it got {extra}")
+        require(extra == ({"OWN_TOKEN"} if name == "net" else set()), f"{name} got {extra}")
         require("/extension-files/" in event["cwd"], event["cwd"])
     # The record says each call, and that nobody was asked.
     kinds = [own["type"] for own in records]
@@ -698,6 +700,45 @@ def window(start):
     require("The user said: not there" in results(start)["c3"], results(start))
 
 
+def claude(start):
+    """Claude Code gets the tools from Skel, beside its own, and Skel alone asks the server.
+
+    Its profile lets commands read little. A server reads that much too, and its own folder.
+    """
+    root = start.root / "claude"
+    root.mkdir()
+    cwd, env = configure(root, live=False)
+    env["SKEL_FIXTURE_CASE"] = "ok"
+    (root / "env.json").write_text(json.dumps(env))
+    own = SimpleNamespace(cli=start.cli, root=root)
+    fake = Server(own, tools=("echo", "odd", "read"), work=cwd)
+    fake.approve()
+    names(own, "fake/echo", "fake/odd", "fake/read")
+    hidden = str(start.root / "env.json")
+    steps = [
+        {"calls": [["1", "mcp__fake__echo", {"text": "over Claude"}]]},
+        {"calls": [["2", "mcp__fake__read", {"path": hidden}]]},
+        {"text": "DONE"},
+    ]
+    done = subprocess.run(
+        [start.cli.binary, "--profile", "claude", "--json", FLAG, "exec", f"SCRIPT:{json.dumps(steps)}"],
+        cwd=cwd,
+        env=json.loads((root / "env.json").read_text()),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    require(done.returncode == 0, f"exit {done.returncode}: {done.stdout[-500:]} {done.stderr[-900:]}")
+    require("the tool odd of the MCP server fake is left out" in done.stderr, done.stderr)
+    kinds = [json.loads(line)["type"] for line in done.stdout.splitlines()]
+    require(kinds.count("tool.finished") == 2 and kinds[-1] == "turn.completed", kinds)
+    sent = (root / "tmp/fixture-requests").read_text().splitlines()
+    require("over Claude" in sent[-1] and "No such file" in sent[-1], sent[-1][-900:])
+    require([name for name, _ in fake.calls()] == ["echo", "read"], fake.calls())
+
+
 CASES = {
     "answers": answers,
     "window": window,
@@ -717,4 +758,8 @@ CASES = {
 if __name__ == "__main__":
     # Commands may write in /tmp, and so Skel starts nothing from there.
     tempfile.tempdir = "/var/tmp"
+    # Only a build with the feature claude-fixtures has the stand-in for Claude Code.
+    if "--claude" in sys.argv:
+        sys.argv.remove("--claude")
+        CASES = {"claude": claude}
     main(__doc__, CASES)

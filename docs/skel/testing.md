@@ -40,6 +40,7 @@ python3 scripts/verify_skel.py --cli skel --binary "$agent" --codex-defaults
 python3 scripts/verify_skel_tui.py --binary "$agent"
 python3 scripts/verify_skel_detach.py --binary "$agent"
 python3 scripts/verify_skel_window.py --binary "$agent"
+python3 scripts/verify_skel_mcp.py --binary "$agent"
 python3 scripts/verify_skel_ssh.py --binary "$agent"
 python3 scripts/verify_skel_remote.py --binary "$agent"
 python3 scripts/verify_agent_routes.py --binary "$agent"

@@ -97,6 +97,8 @@ VERIFIERS = [
     ("verify_skel_detach.py",),
     # The engine of the desktop window, spoken to as the window does.
     ("verify_skel_window.py",),
+    # Hostile MCP servers, approved at a terminal and held by the real sandbox.
+    ("verify_skel_mcp.py",),
     ("verify_skel_ssh.py",),
     # Commands and files on another machine, for which a namespace of this one stands in.
     ("verify_skel_remote.py",),
@@ -151,7 +153,11 @@ MODELS = {
         "flow::model::the_model_notices_when_claude_code_differs",
     ],
 }
-CLAUDE_VERIFIERS = [("verify_skel_claude.py",), ("verify_skel_window.py", "--claude")]
+CLAUDE_VERIFIERS = [
+    ("verify_skel_claude.py",),
+    ("verify_skel_window.py", "--claude"),
+    ("verify_skel_mcp.py", "--claude"),
+]
 
 
 class Suite:

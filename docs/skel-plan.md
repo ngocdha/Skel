@@ -201,8 +201,8 @@ and check it, and what it leaves out.
 **Decided on 28 December 2026.** This reverses "Defer a plugin API" and the choice to leave out
 plugins, skills and MCP. A person can add panels, skills and MCP servers to Skel, only through one
 approval. This entry decides the approval and nothing else. Panels, skills and MCP follow one at a
-time, each with an entry of its own here. [Panels](#panels) are the first. Until the others are there,
-nothing loads one.
+time, each with an entry of its own here: [panels](#panels) and [MCP servers](#mcp-servers) are there.
+Until the entry on skills is, nothing loads one.
 
 | Rule | Why |
 | --- | --- |
@@ -215,7 +215,7 @@ nothing loads one.
 | The sandbox hides the approvals and keeps the home read-only, at every launch and after any grant. | **This is the control:** a sandboxed command cannot approve or change an extension. |
 | A yes is asked for on a terminal, or in the [desktop window](#panels), and no option gives it. | It stops a mistake and a script. It proves no person, so no later step may rely on it. |
 | No automatic reviewer, no `never` policy, no piped input and no unattended run answers. | Each would be a yes that nobody gave. |
-| A right exists only where something enforces it: `session` for a panel, none for a skill, `run` and `variable` for an MCP server. | A right that nothing holds to is a promise the person relies on. |
+| A right exists only where something enforces it: `session` for a panel, none for a skill, and for an MCP server `run`, `network`, `unsandboxed`, `variable` and `tool`. | A right that nothing holds to is a promise the person relies on. |
 | The words that a person reads for a kind or right, and what these allow, go with the tag of the digest. A change to either takes the next tag. | An old yes must not cover a new meaning. |
 | A changed extension is not loaded in its old version either. | The person may have changed it for a reason. |
 
@@ -264,6 +264,35 @@ each need something new, so **panels end here** until somebody has a panel that 
 [The window's page](skel/desktop.md#panels) says how to add and write one. The code is
 [panels.rs](../codex-rs/skel/src/panels.rs) in the engine and
 [panel.rs](../desktop/src/panel.rs) in the window.
+
+### MCP servers
+
+**Decided on 28 December 2026**, as the second use of the [approval](#extensions). It reverses the choice
+to clear every MCP server. The code is the one that came with Codex, kept dormant until now. What is
+new is who decides.
+
+| Rule | Why |
+| --- | --- |
+| A server is an extension of the person's. `[mcp_servers]` does nothing in any settings file. | There is one approval, for exact bytes, and a project has no say in it. |
+| The model is offered the tools that `extension.toml` names and no other. | The person reads each name before they say yes. A server can add a tool, or change what it says of one. |
+| Each call is asked about, with the server, the tool and all that is sent. A yes is for once, or for that tool until the session ends or the tool says something else of itself. | A server's hints are its own word. No policy, reviewer or hook answers. |
+| Where nobody can be asked, only a tool that the person's own settings name is offered. | A run in the background must not stop, or widen anything. |
+| No tool of a server in a read-only, an ephemeral or a remote session. | Nobody knows what a tool changes, an ephemeral run records no call, and a server here would work on the wrong machine. |
+| The sandbox is that of the session's commands, without the network. `network` and `unsandboxed` are rights that the person reads. | A server then gives the model nothing that a command would not, until somebody says so. |
+| No word of `run`, no first line of a script and no folder of `PATH` may lead to where commands write. | Else a command could become the server, and have its network and its token. |
+| Skel starts itself beside each server. That process takes the approval again, makes the sandbox and ends the server when Skel is gone or the yes is. | Each start passes the same checks, also the third one, and nothing outlives a crash. |
+| A call is sent once. A result that a crash took is recorded as unknown. | As for commands. |
+| Only text comes back. | An image that a provider does not take would fail every later request. |
+| Only local servers over stdio. No sign-in, elicitation, sampling, roots, resources, prompts, tasks or apps. | Each is a way around the question, or a second one to answer it. |
+
+The protocol is MCP 2026-07-28, with the older ones for servers that do not know it. Tool search came over
+with the port and stays off: the budget for all tools is 64,000 bytes or a tenth of the window, and a
+person names few. **Next, if somebody needs it:** servers over HTTP, which want a rule for the sign-in and
+for the address, and images from a tool.
+
+[MCP servers](skel/mcp.md) says how to add one and what holds it. The code is
+[mcp.rs](../codex-rs/skel/src/mcp.rs) and [serve.rs](../codex-rs/skel/src/mcp/serve.rs). Core's part hangs
+on `mcp_tools_only` in its [config](../codex-rs/core/src/config/mod.rs).
 
 ### Keep Core whole
 

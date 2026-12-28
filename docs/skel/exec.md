@@ -161,6 +161,8 @@ type and sets `denied` to true. Do not retry such a turn automatically.
 A command that the sandbox stops emits `command.started` and then
 `command.finished` with status `failed`. It is not an approval denial, so it
 does not set `denied`.
+A call of an [MCP server's tool](mcp.md) emits `tool.started` with its `server`, `tool` and
+`arguments`, and `tool.finished` with status `completed` or `failed`.
 A project marked untrusted without its own `approval_policy`, or a granular
 policy that allows sandbox approvals, is different. There Skel asks again
 before running a blocked command without the sandbox, even if you approved the

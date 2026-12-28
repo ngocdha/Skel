@@ -38,8 +38,9 @@ reads files or a model's answer.
 ## Bring it over
 
 1. Check that Skel can reach the fault. Port a fix to linked code that it cannot reach today if
-   that is cheap, and say so. Fixes to MCP can wait while Skel clears every MCP server
-   ([config.rs](../../codex-rs/skel/src/config.rs)). Port them first if that changes.
+   that is cheap, and say so. Skel uses Codex's MCP code for the tools of local servers
+   ([mcp.md](mcp.md)): a fix to that is one to reachable code. One to HTTP, sign-in, apps or
+   elicitations can wait.
 2. `git cherry-pick -x COMMIT` keeps the author and the message, and adds
    `(cherry picked from commit ...)`. If Skel needs it otherwise, add a paragraph that begins
    "Adapted for Skel:". A fix ported in part or written again names its upstream commit in the
