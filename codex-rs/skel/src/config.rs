@@ -54,8 +54,6 @@ use codex_models_manager::model_info;
 use codex_protocol::config_types::EnvironmentVariablePattern;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ModelOrigin;
-use codex_protocol::permissions::FileSystemAccessMode;
-use codex_protocol::permissions::FileSystemSandboxEntry;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 use serde::Deserialize;
 use serde::Serialize;
@@ -137,7 +135,7 @@ pub(crate) const CREDENTIALS: [&str; 10] = [
 /// in a sandbox reads none of it, since its output goes to the model in use and into the saved
 /// session. Commands do read `skel-output`, `shell_snapshots` and `tmp`, and may read the
 /// settings.
-const PRIVATE: [&str; 14] = [
+const PRIVATE: [&str; 15] = [
     ".env",
     "auth.json",
     "chatgpt-auth",
@@ -153,6 +151,8 @@ const PRIVATE: [&str; 14] = [
     "detached",
     "log",
     "memories",
+    // What the person approved. No command needs it.
+    crate::extensions::APPROVALS,
 ];
 /// Claude Code's login, from the user's own home. The `claude` profile runs on it.
 const CLAUDE_LOGIN: [&str; 2] = [".claude/.credentials.json", ".claude.json"];
@@ -358,7 +358,27 @@ fn create_home(home: &Path, stock: &Path) -> anyhow::Result<PathBuf> {
     // The path can change between the check and the creation.
     let home = home.canonicalize()?;
     check(&home)?;
+    // There from the start, since the sandbox on Linux hides only what is there. Where this process
+    // cannot make it, no command can.
+    let _ = own
+        .recursive(false)
+        .create(home.join(crate::extensions::APPROVALS));
     Ok(home)
+}
+
+/// The folders that a Skel of this person takes for its home: `home` itself, the name for it that was
+/// `given`, and the usual one, which a Skel without `SKEL_HOME` takes.
+fn homes(home: &Path, given: PathBuf, user: &Path) -> Vec<PathBuf> {
+    let usual = user.join(".skel");
+    let mut homes = vec![home.to_path_buf()];
+    if given != home {
+        homes.push(given);
+    }
+    // Who names the folder itself no longer goes through a usual link to it.
+    if !homes.contains(&usual) && usual.canonicalize().ok().as_deref() != Some(home) {
+        homes.push(usual);
+    }
+    homes
 }
 
 /// Select the host home after arg0 dispatches helpers and before it loads
@@ -371,12 +391,10 @@ pub fn isolate_home() -> anyhow::Result<()> {
     ensure!(home.is_absolute(), "SKEL_HOME must be absolute");
     let given = home.clone();
     let home = create_home(&home, &user.join(".codex"))?;
-    // Every sandbox this process starts hides them, on any profile. Both spellings of the home
-    // count: a link to it is another name for the same files.
-    let mut homes = vec![home.clone()];
-    if given != home {
-        homes.push(given);
-    }
+    // Every sandbox this process starts hides what is private in them, and none writes in them, on
+    // any profile and after any grant.
+    let homes = homes(&home, given, &user);
+    codex_sandboxing::keep_read_only(homes.clone());
     codex_sandboxing::keep_private(move || private_paths(&homes, Some(&user)));
     // SAFETY: main is still single-threaded. Child helpers inherit both paths.
     unsafe {
@@ -1231,7 +1249,7 @@ pub async fn load(
             }
         }
     }
-    protect_home(&mut config, &home)?;
+    protect_home(&mut config, &home, codex_sandboxing::read_only_folders())?;
     config.mcp_servers.set(Default::default())?;
     // Nor one that the settings on another machine name, where commands may run.
     config.ignore_environment_mcp_servers = true;
@@ -2025,64 +2043,63 @@ pub(crate) fn is_read_only(config: &Config) -> bool {
 /// root such as the user's home, `/tmp` or `$TMPDIR` can contain it, and a
 /// command there could rewrite a profile or replace the patch helper.
 /// Profiles without a filesystem sandbox already grant everything.
-fn protect_home(config: &mut Config, home: &AbsolutePathBuf) -> anyhow::Result<()> {
+///
+/// Every launch holds to the same again, for every one of `homes` and with what the person granted
+/// by then. Here it goes on the session's record, and what no launch could keep stops the start.
+fn protect_home(
+    config: &mut Config,
+    home: &AbsolutePathBuf,
+    homes: &[PathBuf],
+) -> anyhow::Result<()> {
     let profile = config.permissions.permission_profile().clone();
-    let (mut fs, network) = profile.to_runtime_permissions();
-    if fs.has_full_disk_write_access() {
+    let (own, network) = profile.to_runtime_permissions();
+    if own.has_full_disk_write_access() {
         return Ok(());
     }
-    let cwd = config.cwd.to_path_buf();
-    let mut spellings = vec![home.clone()];
-    if let Ok(resolved) = home.as_path().canonicalize()
-        && resolved != home.as_path()
-    {
-        spellings.push(AbsolutePathBuf::from_absolute_path(resolved)?);
-    }
-    // A path in the home is writable when the home is, or when a writable
-    // folder lies inside it, such as a working directory of `rules`.
-    let writable = |fs: &FileSystemSandboxPolicy| {
-        let roots = fs.get_writable_roots_with_cwd(&cwd);
-        spellings.iter().any(|home| {
-            fs.can_write_local_path_with_cwd(home.as_path(), &cwd)
-                || roots
-                    .iter()
-                    .any(|root| root.root.as_path().starts_with(home.as_path()))
-        })
+    let held = |own_home: &Path| -> anyhow::Result<FileSystemSandboxPolicy> {
+        let mut held = own.clone();
+        let homes = [own_home.to_path_buf()];
+        let cwd = config.cwd.as_path();
+        codex_sandboxing::hold_read_only(&mut held, cwd, &homes).map_err(|link| {
+            let folder = link.folder.display();
+            let named = match link.folder == home.as_path() {
+                true => format!("Set SKEL_HOME={folder}"),
+                false => format!("Put {folder} itself there"),
+            };
+            anyhow::anyhow!("{link}. {named}, or work in a folder further down, as a project's")
+        })?;
+        // A folder above the home got a rule beside it. One in the home had to give way.
+        ensure!(
+            held.entries.starts_with(&own.entries),
+            "the filesystem policy lets commands write the Skel home {}; \
+             run from a folder outside it, remove it from writable_roots or move SKEL_HOME",
+            own_home.display()
+        );
+        Ok(held)
     };
-    if !writable(&fs) {
-        return Ok(());
+    for other in homes {
+        held(other)?;
     }
-    for path in &spellings {
-        fs.entries.push(FileSystemSandboxEntry::new(
-            path.clone().into(),
-            FileSystemAccessMode::Read,
-        ));
+    let held = held(home.as_path())?;
+    if held == own {
+        return Ok(());
     }
     config
         .permissions
         .set_permission_profile(
             PermissionProfile::from_runtime_permissions_with_enforcement(
                 profile.enforcement(),
-                &fs,
+                &held,
                 network,
             ),
         )
-        .context("keep the Skel home read-only")?;
-    ensure!(
-        !writable(&config.permissions.file_system_sandbox_policy()),
-        "the filesystem policy lets commands write the Skel home {}; \
-         run from a folder outside it, remove it from writable_roots or move SKEL_HOME",
-        home.display()
-    );
-    Ok(())
+        .context("keep the Skel home read-only")
 }
 
 #[cfg(test)]
 mod tests {
     use super::EnvironmentVariablePattern;
     use super::Feature;
-    use super::FileSystemAccessMode;
-    use super::FileSystemSandboxEntry;
     use super::FileSystemSandboxPolicy;
     use super::PermissionProfile;
     use super::Route;
@@ -2103,6 +2120,8 @@ mod tests {
     use codex_model_provider_info::ModelProviderInfo;
     use codex_model_provider_info::ValidatedRoute;
     use codex_model_provider_info::WireApi;
+    use codex_protocol::permissions::FileSystemAccessMode;
+    use codex_protocol::permissions::FileSystemSandboxEntry;
     use codex_protocol::permissions::NetworkSandboxPolicy;
 
     #[cfg(unix)]
@@ -2146,10 +2165,17 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = |home: &std::path::Path| home.metadata().map(|own| own.permissions().mode());
             assert_eq!(mode(&home)? & 0o777, 0o700);
+            // So has the folder that the sandbox hides, which has to be there for that.
+            let approvals = home.join(crate::extensions::APPROVALS);
+            assert_eq!(mode(&approvals)? & 0o777, 0o700);
             std::fs::set_permissions(&home, PermissionsExt::from_mode(0o750))?;
             assert_eq!(create_home(&home, &stock)?, home);
             assert_eq!(mode(&home)? & 0o777, 0o750);
-            std::fs::remove_dir(&home)?;
+            // One that cannot be made stops nothing: neither can a command make it.
+            std::fs::remove_dir(&approvals)?;
+            std::fs::write(&approvals, "x")?;
+            assert_eq!(create_home(&home, &stock)?, home);
+            std::fs::remove_dir_all(&home)?;
         }
         assert_eq!(std::fs::read_dir(&stock)?.count(), 0);
         Ok(())
@@ -2848,15 +2874,17 @@ base_url = "http://127.0.0.1:9999/v1"
     }
 
     /// What commands need in the home, and what they may see of it.
-    const READABLE: [&str; 5] = [
+    const READABLE: [&str; 7] = [
         "",
+        "extensions/skill/notes/SKILL.md",
+        "extension-files/x/server",
         "test.config.toml",
         "tmp/arg0-macos/codex-arg0x/apply_patch",
         "shell_snapshots/x.sh",
         "skel-output/t/x.txt",
     ];
     /// What only Skel reads there.
-    const UNREADABLE: [&str; 15] = [
+    const UNREADABLE: [&str; 17] = [
         ".env",
         ".env.old",
         "auth.json",
@@ -2872,6 +2900,8 @@ base_url = "http://127.0.0.1:9999/v1"
         "logs_2.sqlite",
         "detached/x.log",
         "environments.toml",
+        "extension-approvals/copies/x",
+        "extension-approvals/records/skill.notes.json",
     ];
 
     /// A home in `cwd` with a profile for `sandbox`, and the files of both lists in it.
@@ -3008,6 +3038,80 @@ base_url = "http://127.0.0.1:9999/v1"
         assert!(paths.contains(&home.join("state_9.sqlite-wal")));
         assert!(paths.contains(&user.join(".claude/.credentials.json")));
         assert!(paths.contains(&user.join(".claude.json")));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_usual_home_is_kept_beside_another_one() -> anyhow::Result<()> {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir()?;
+        let user = temp.path().canonicalize()?;
+        let (home, usual) = (user.join("home"), user.join(".skel"));
+        std::fs::create_dir(&home)?;
+        let homes = |given: &std::path::Path| super::homes(&home, given.to_path_buf(), &user);
+        // It counts before it is there.
+        assert_eq!(homes(&home), [home.clone(), usual.clone()]);
+        std::fs::create_dir(&usual)?;
+        assert_eq!(homes(&home), [home.clone(), usual.clone()]);
+        std::fs::remove_dir(&usual)?;
+        symlink(&home, &usual)?;
+        // The link counts for who goes through it, and not for who names the folder itself.
+        assert_eq!(homes(&usual), [home.clone(), usual.clone()]);
+        assert_eq!(homes(&home), [home]);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn no_name_of_the_home_lets_commands_write_it() -> anyhow::Result<()> {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let (home, user) = (root.join("data/home"), root.join("user"));
+        let project = user.join("project");
+        std::fs::create_dir_all(&project)?;
+        std::fs::create_dir_all(&home)?;
+        symlink(root.join("data"), root.join("above"))?;
+        symlink(&home, root.join("same"))?;
+        // This test is in a temporary folder itself.
+        let roots = |roots: &str| {
+            format!(
+                "[sandbox_workspace_write]\nexclude_slash_tmp = true\n\
+                 exclude_tmpdir_env_var = true\nwritable_roots = [{roots}]\n"
+            )
+        };
+        let load = |folder: &AbsolutePathBuf, more: &str| {
+            let (home, folder, more) = (home.clone(), folder.clone(), roots(more));
+            async move { load_workspace_write(&home, folder.as_path(), &more).await }
+        };
+        // A writable folder around the home, by another name.
+        let above = format!("'{}'", root.join("above").display());
+        let config = load(&project, &above).await?;
+        let policy = config.permissions.file_system_sandbox_policy();
+        assert_eq!(
+            policy.entries.last(),
+            Some(&FileSystemSandboxEntry::new(
+                home.clone().into(),
+                FileSystemAccessMode::Read
+            ))
+        );
+        let same = format!("'{}'", root.join("same").display());
+        let error = load(&project, &same).await.expect_err("the home itself");
+        assert!(error.to_string().contains("write the Skel home"), "{error}");
+
+        // The link to the home is in the person's folder. It is loose only where that is written.
+        let link = user.join(".skel");
+        symlink(&home, &link)?;
+        let homes = [home.to_path_buf(), link.to_path_buf()];
+        let mut config = load(&project, "").await?;
+        super::protect_home(&mut config, &home, &homes)?;
+        let mut config = load(&user, "").await?;
+        let error = super::protect_home(&mut config, &home, &homes).expect_err("a loose link");
+        let error = error.to_string();
+        let named = format!("Set SKEL_HOME={}", home.display());
+        assert!(error.contains(&named), "{error}");
+        super::protect_home(&mut config, &home, &homes[..1])?;
         Ok(())
     }
 

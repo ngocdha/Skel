@@ -45,6 +45,8 @@ PLUGIN = "inherited-sentinel-plugin"
 HOME = [
     "config.toml",
     "*.config.toml",
+    # Empty, and there from the start, since the sandbox hides only what is there.
+    "extension-approvals",
     "hooks.json",
     "installation_id",
     ".sandbox_migration",

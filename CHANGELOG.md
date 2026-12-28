@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **One approval for everything you can add to Skel.** Panels, skills and MCP servers will come one
+  at a time, and all of them through `skel extensions`, which lists, shows, approves and revokes
+  [extensions](docs/skel/extensions.md). **Nothing loads one yet.** A yes covers the kind, the name,
+  what the extension may do and every file with its permission bits, for you on this machine. Any
+  change asks again and shows what is different, what is easily missed in it and how much is not
+  shown. Skel keeps a copy of what you approved, which is all it will ever load. A project cannot add
+  an extension.
+- **The Skel home stays read-only to commands whatever you grant.** With `request_permissions_tool` or
+  `exec_permission_approvals`, a yes to write access in the home, in `~` or on the whole disk let a
+  command change your profiles, make a `.env` and forge the approval of an extension. A yes to the
+  whole disk also showed it your keys. Every launch now asks again what is kept, with all grants in,
+  by where each folder leads. That also covers a writable folder that is a link, and the usual
+  `~/.skel` beside another `SKEL_HOME`. A request for the home, your keys or logins is refused before
+  you are asked, and one for a link names the folder it leads to. **A session does not start if its
+  commands could replace a link that leads to the Skel home**, such as `~/.skel` in a session that
+  works in `~`. The message says what to do.
+- **No link leads a command out of its sandbox on Linux.** If `TMPDIR` named a folder that was not
+  there, in one that commands write, a command could put a link in its place, and the next one had
+  write access to whatever it led to. A grant for a folder in the workspace had the same fault. Such
+  a folder is now refused, with a word on what to name in its place. This and the entry above edit
+  code from Codex: in `codex-sandboxing` `launch.rs`, `linux.rs`, `manager.rs` and
+  `policy_transforms.rs`, in `codex-linux-sandbox` `bwrap.rs` and `linux_run_main.rs`, which has the
+  new option `--steady-roots`, and in Core the handlers of `request_permissions` and `exec_command`.
 - **A session goes on after a crash.** If Skel was killed while a call ran, the session could not be
   resumed any more. Now the resume records the missing result, as "outcome unknown" for a command or
   a patch that may have run and as "not finished" for a call that changed nothing, and nothing runs

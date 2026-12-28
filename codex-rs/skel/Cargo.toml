@@ -56,11 +56,13 @@ regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+similar = { workspace = true }
 skel-events = { workspace = true }
 skel-tui = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "process", "signal", "sync", "time"] }
 tempfile = { workspace = true }
 tiny_http = { workspace = true }
+unicode-normalization = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 webbrowser = { workspace = true }

@@ -322,7 +322,7 @@ impl PreparedLaunchPolicy {
         request: &crate::SandboxTransformRequest<'_>,
         operation: &SandboxOperation,
         runtime_readable_paths: &[AbsolutePathBuf],
-        private: &[std::path::PathBuf],
+        kept: &crate::private::Kept<'_>,
     ) -> io::Result<Self> {
         let is_file_system_helper = matches!(operation, SandboxOperation::FileSystemHelper(_));
         let policy_cwd = request.sandbox_policy_cwd;
@@ -356,18 +356,6 @@ impl PreparedLaunchPolicy {
                     "runtime read access requires explicit workspace roots",
                 ));
             }
-            if let Ok(cwd) = policy_cwd.to_abs_path() {
-                let (mut file_system, network) = permissions.to_runtime_permissions();
-                let rules = file_system.entries.len();
-                crate::private::deny_private(&mut file_system, &cwd, private);
-                if file_system.entries.len() != rules {
-                    permissions = PermissionProfile::from_runtime_permissions_with_enforcement(
-                        permissions.enforcement(),
-                        &file_system,
-                        network,
-                    );
-                }
-            }
             let linux_binding = match &mut permissions {
                 PermissionProfile::Managed {
                     file_system:
@@ -378,6 +366,18 @@ impl PreparedLaunchPolicy {
                 } => bind(entries)?,
                 _ => None,
             };
+            if let Ok(cwd) = policy_cwd.to_abs_path() {
+                let (mut file_system, network) = permissions.to_runtime_permissions();
+                let bound = file_system.clone();
+                kept.hold(&mut file_system, &cwd)?;
+                if file_system != bound {
+                    permissions = PermissionProfile::from_runtime_permissions_with_enforcement(
+                        permissions.enforcement(),
+                        &file_system,
+                        network,
+                    );
+                }
+            }
             return Ok(Self {
                 linux_binding,
                 permissions,
@@ -412,9 +412,10 @@ impl PreparedLaunchPolicy {
         } else {
             expand(file_system)?
         };
-        crate::private::deny_private(&mut file_system, &cwd, private);
         // Freeze the materialized rules before testing whether trusted helper paths need a read grant.
         let linux_binding = bind(&mut file_system.entries)?;
+        // Skel only: the last word on the rules, with every grant and the command's own TMPDIR in them.
+        kept.hold(&mut file_system, &cwd)?;
         let permissions = if is_file_system_helper {
             tracing::Span::current().record("permission_entries", file_system.entries.len());
             if !file_system.has_full_disk_read_access() {
