@@ -1223,6 +1223,11 @@ pub struct Config {
     /// result. Skel sets it. Not read from config.toml.
     pub declare_apply_patch: bool,
 
+    /// Host override that takes MCP servers from `mcp_servers` alone, and none
+    /// from the settings of a machine that commands run on, which a project
+    /// there can write. Skel sets it. Not read from config.toml.
+    pub ignore_environment_mcp_servers: bool,
+
     /// Policy for collecting and validating tool runtimes.
     pub tool_registry: ToolRegistryConfig,
 
@@ -5110,6 +5115,7 @@ impl Config {
             update_plan_enabled,
             direct_tools: false,
             declare_apply_patch: false,
+            ignore_environment_mcp_servers: false,
             tool_registry,
             response_process_mode,
             responses_temperature,

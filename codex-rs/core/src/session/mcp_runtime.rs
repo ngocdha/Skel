@@ -152,6 +152,7 @@ impl Session {
         projection_future: BoxFuture<'a, McpRuntimeProjection>,
     ) -> BoxFuture<'a, McpRuntimeProjection> {
         if self.isolation == codex_extension_api::SessionIsolation::Isolated
+            || config.ignore_environment_mcp_servers
             || self
                 .services
                 .mcp_thread_init
