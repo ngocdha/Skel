@@ -25,6 +25,20 @@
   code from Codex: in `codex-sandboxing` `launch.rs`, `linux.rs`, `manager.rs` and
   `policy_transforms.rs`, in `codex-linux-sandbox` `bwrap.rs` and `linux_run_main.rs`, which has the
   new option `--steady-roots`, and in Core the handlers of `request_permissions` and `exec_command`.
+- **The settings of another machine no longer start MCP servers.** With
+  [commands on another machine](docs/skel/routes.md#run-commands-on-another-machine), Skel left out
+  the MCP servers in your own files but not those over HTTP in the files there. At each start it
+  connected to every one that the home there named, and to every one in `.codex/config.toml` of a
+  project trusted there, without asking. **Such a project could name any address and any variable of
+  that machine, which was then sent there as a bearer token.** The model was never offered a tool of
+  such a server. Update the Skel that you start; the one on the other machine can stay. Core edits:
+  `config/mod.rs` and `session/mcp_runtime.rs`.
+- **A crate under a license that Skel does not allow now fails CI**, in Skel and in the desktop
+  window. The [list](codex-rs/deny.toml) came from stock Codex and nothing checked it.
+  [check_licenses.py](scripts/check_licenses.py) does, for every platform and feature and for
+  tests, and first shows on planted crates that a GPL one is refused. No crate had to go. The list
+  gained the Open Font License for the crate with the window's fonts alone, and Skel's own license
+  for its own crates.
 - **`--read-only` makes a run change nothing, and Shift+Tab does it in the terminal interface.**
   Asked only to look, a small model sometimes edited files, and the advice was to switch profiles.
   Now [one option](docs/skel/exec.md#read-only) holds whatever the profile allows: commands have
