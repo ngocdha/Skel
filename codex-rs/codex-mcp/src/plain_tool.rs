@@ -70,14 +70,15 @@ pub(crate) fn plain_tool(server: &str, listed: Tool) -> ToolInfo {
 
 /// Leaves the text of what such a tool returns, or of why it failed, written out in the same way, and
 /// a word in the place of anything else. Not every provider takes an image from a tool, and one that
-/// does not would refuse each request from then on.
+/// does not would refuse each request from then on. All of it is one part: each would have words of its
+/// own around it in every later request, however short it is.
 pub fn only_text(result: &mut Result<CallToolResult, String>) {
     let result = match result {
         Ok(result) => result,
         // The server's own words are in it.
         Err(why) => return *why = written_out(why),
     };
-    for part in &mut result.content {
+    let texts = result.content.iter().map(|part| {
         let kind = part["type"].as_str().unwrap_or("unknown");
         let text = match (kind, &part["text"], &part["resource"]["text"], &part["uri"]) {
             ("text", Value::String(text), ..)
@@ -85,7 +86,11 @@ pub fn only_text(result: &mut Result<CallToolResult, String>) {
             | ("resource_link", .., Value::String(text)) => text.clone(),
             _ => format!("[{kind} left out: Skel takes only text from the tool of a server]"),
         };
-        *part = json!({ "type": "text", "text": written_out(&text) });
+        written_out(&text)
+    });
+    let texts: Vec<_> = texts.collect();
+    if !texts.is_empty() {
+        result.content = vec![json!({ "type": "text", "text": texts.join("\n") })];
     }
     result.structured_content.iter_mut().for_each(write_out);
     result.meta = None;

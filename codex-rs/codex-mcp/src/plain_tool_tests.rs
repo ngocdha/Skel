@@ -101,28 +101,13 @@ fn only_text_comes_back_and_nothing_hides_in_it() {
     let mut result = Ok(result);
     only_text(&mut result);
     let result = result.unwrap();
-    let texts: Vec<_> = result
-        .content
-        .iter()
-        .map(|part| {
-            assert_eq!(part["type"], "text");
-            assert_eq!(part.as_object().unwrap().len(), 2, "{part}");
-            part["text"].as_str().unwrap()
-        })
-        .collect();
     let out = "left out: Skel takes only text from the tool of a server]";
-    assert_eq!(
-        texts,
-        [
-            "a\\u{200b}b\tc\n",
-            "of a file",
-            "file:///b",
-            &format!("[image {out}"),
-            &format!("[encrypted_content {out}"),
-            &format!("[text {out}"),
-            &format!("[unknown {out}"),
-        ]
+    let text = format!(
+        "a\\u{{200b}}b\tc\n\nof a file\nfile:///b\n[image {out}\n[encrypted_content {out}\n[text {out}\n\
+         [unknown {out}"
     );
+    // One part for all: a request would have words around each.
+    assert_eq!(result.content, [json!({ "type": "text", "text": text })]);
     let structured = result.structured_content;
     assert_eq!(structured, Some(json!({"a": ["\\u{202e}"]})));
     assert_eq!(result.meta, None);
@@ -132,6 +117,13 @@ fn only_text_comes_back_and_nothing_hides_in_it() {
     only_text(&mut failed);
     let shown = "no\\u{fe0f}\\u{fe0e} \\u{1b}[2Jsuch page \u{2764}\u{fe0f}";
     assert_eq!(failed.unwrap_err(), shown);
+}
+
+#[test]
+fn a_result_without_anything_stays_so() {
+    let mut result = Ok(serde_json::from_value(json!({ "content": [] })).unwrap());
+    only_text(&mut result);
+    assert_eq!(result.unwrap().content, Vec::<Value>::new());
 }
 
 #[test]
