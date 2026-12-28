@@ -148,6 +148,8 @@ pub(super) async fn resume_thread(
                 .items,
         ),
     };
+    // The results that a crash kept from being saved.
+    let mut lost = Vec::new();
     // A caller may supply history directly. Check it under the writer lock too.
     if store.route.is_some() {
         let Some(RolloutItem::SessionMeta(meta)) = history.first() else {
@@ -163,7 +165,16 @@ pub(super) async fn resume_thread(
         store.check_session_route(&meta.meta)?;
         // Cached model context may start after a compaction. Check the actual
         // canonical file under writer ownership before allowing a new turn.
-        check_tool_journal(&rollout_path).await?;
+        let journal = scan_tool_journal(&rollout_path).await?;
+        if let Some(cut_off) = journal.cut_off()
+            && !store.goes_on_after_cut_off
+        {
+            return Err(invalid(&format!(
+                "uncertain tool outcome: this session ended while {cut_off} ran, and its result is \
+                 lost. Look at the working tree and at what still runs first"
+            )));
+        }
+        lost = journal.lost_results().map_err(invalid)?;
     }
     let history_mode = canonical_history_mode_from_rollout_items(&history);
     let cwd = params
@@ -194,7 +205,20 @@ pub(super) async fn resume_thread(
     .map_err(|err| ThreadStoreError::Internal {
         message: format!("failed to resume local thread recorder: {err}"),
     })?;
+    let mut history = history;
+    let mut next = codex_rollout::next_model_id_ordinals(&history).0;
     if store.route.is_some() {
+        if !lost.is_empty() {
+            // The step ends as if its last result had been saved and the crash had come then.
+            let items = lost.into_iter().map(RolloutItem::ResponseItem).collect();
+            let mut items = into_persisted_rollout_items(items, history_mode);
+            next = codex_rollout::stamp_item_ordinals(next, &mut items);
+            recorder
+                .record_canonical_items(&items)
+                .await
+                .map_err(thread_store_io_error)?;
+            Arc::make_mut(&mut history).extend(items);
+        }
         // The journal check accepted these records from the page cache. Sync
         // them before any turn, so a power loss cannot take back a result.
         recorder.flush().await.map_err(thread_store_io_error)?;
@@ -208,7 +232,7 @@ pub(super) async fn resume_thread(
             writer_lock,
         )
         .await?;
-    *cursor = codex_rollout::next_model_id_ordinals(&history).0;
+    *cursor = next;
     Ok(history)
 }
 
@@ -405,14 +429,20 @@ async fn sync_materialized_rollout_path(
     Ok(())
 }
 
-async fn check_tool_journal(path: &std::path::Path) -> ThreadStoreResult<()> {
+fn invalid(message: &str) -> ThreadStoreError {
+    ThreadStoreError::InvalidRequest {
+        message: format!("cannot safely resume: {message}"),
+    }
+}
+
+/// Reads the journal of a rollout by the rules of a resume. Its last step may lack results.
+pub async fn scan_tool_journal(
+    path: &std::path::Path,
+) -> ThreadStoreResult<codex_rollout::ToolJournalScan> {
     let mut reader = codex_rollout::open_rollout_line_reader(path)
         .await
         .map_err(thread_store_io_error)?;
     let mut scan = codex_rollout::ToolJournalScan::default();
-    let invalid = |message: &str| ThreadStoreError::InvalidRequest {
-        message: format!("cannot safely resume: {message}"),
-    };
     // Like the resume loader, skip unreadable lines, but only those that
     // cannot hide an acknowledged journal record.
     let mut previous: Option<String> = None;
@@ -436,11 +466,7 @@ async fn check_tool_journal(path: &std::path::Path) -> ThreadStoreResult<()> {
             Err(_) => {}
         }
     }
-    // What is refused stays the same. Naming the calls tells the person where to look.
-    scan.finish().map_err(|message| match scan.unfinished() {
-        Some(calls) => invalid(&format!("{message}. {calls}")),
-        None => invalid(message),
-    })
+    Ok(scan)
 }
 
 /// Whether an unreadable line may be a tool journal record that was

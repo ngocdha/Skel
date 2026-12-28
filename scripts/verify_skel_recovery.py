@@ -257,12 +257,21 @@ WRITE_FAULTS = {
 RESULT_CASES = ("retry-results", "disconnect-results", "mixed-results", "no-headers")
 JOURNAL_CASES = (*WRITE_FAULTS, *RESULT_CASES)
 UNCOMMITTED = [("discarded-call", "printf 3 >> sentinel")]
+# A crash after a call did its work and before its result is saved, with another call behind it.
+CUT_PATCH = "*** Begin Patch\n*** Add File: patched.txt\n+once\n*** End Patch"
+CUT_CALLS = {
+    "cut-read": ("read", {"path": "counter.py"}),
+    "cut-command": ("exec_command", {"cmd": "printf 1 >> sentinel"}),
+    "cut-patch": ("apply_patch", CUT_PATCH),
+}
+CUT_NEXT = ("next", "exec_command", {"cmd": "printf 2 >> sentinel"})
 ORDERED = [
     ("first", "printf 1 >> sentinel; printf 'café first'"),
     ("second", "printf 2 >> sentinel; printf 'second result'"),
 ]
 CASES = (
     *JOURNAL_CASES,
+    *CUT_CALLS,
     "poll-resume",
     "threshold",
     "overflow",
@@ -719,6 +728,37 @@ def checkpoint_step(server, request, index):
     return script.get(index, done)
 
 
+def cut_step(chat, case):
+    """The call that is cut off, then one that must never start."""
+    name, arguments = CUT_CALLS[case]
+    if name != "apply_patch":
+        return step(chat, 1, "Working.", [("cut", name, arguments), CUT_NEXT])
+    if chat:
+        return step(chat, 1, "Working.", [("cut", name, {"patch": arguments}), CUT_NEXT])
+    # The Responses wire has patches as free text.
+    call = {
+        "type": "custom_tool_call",
+        "id": "ct_cut",
+        "call_id": "cut",
+        "name": name,
+        "input": arguments,
+        "status": "completed",
+    }
+    frames = step(chat, 1, "Working.", [("cut", "read", {"path": "x"}), CUT_NEXT])
+    events = [json.loads(f.split(b"data: ", 1)[1]) for f in frames.strip().split(b"\n\n")]
+
+    def patched(item):
+        return call if item.get("call_id") == "cut" else item
+
+    for event in events:
+        if "item" in event:
+            event["item"] = patched(event["item"])
+        if "output" in event.get("response", {}):
+            output_ = event["response"]["output"]
+            event["response"]["output"] = [patched(item) for item in output_]
+    return b"".join(b"data: " + encode(event) + b"\n\n" for event in events)
+
+
 class RecoveryFixture(ChatFixture):
     def do_POST(self):
         server = self.server
@@ -761,6 +801,10 @@ class RecoveryFixture(ChatFixture):
                 if index == 1
                 else output(server.chat, index, "OK")
             )
+        elif case in CUT_CALLS:
+            payload = output(server.chat, index, "OK")
+            if index == 1:
+                payload = cut_step(server.chat, case)
         elif case == "poll-resume":
             payload = poll_step(server, request, index)
         elif case in FALLBACK_CASES:
@@ -1186,8 +1230,118 @@ def results_for(request):
     ] + [
         (i["call_id"], str(i["output"]))
         for i in request.get("input", [])
-        if i.get("type") == "function_call_output"
+        if i.get("type") in ("function_call_output", "custom_tool_call_output")
     ]
+
+
+def journal_records(path):
+    rows = map(json.loads, path.read_text().splitlines())
+    return [r for r in rows if "tool_journal" in r.get("metadata", {})]
+
+
+def confirmed(command):
+    """The same resume, by someone who looked at what the crash left."""
+    at = command.index("resume") + 1
+    return [*command[:at], "--confirm-cut-off", *command[at:]]
+
+
+def goes_on(cli, server, env, cwd, path, thread, *, asks):
+    """A resume after a crash. `asks` says that a command or patch may have run."""
+    command = cli.args("Continue.", resume=thread)
+
+    def run(command):
+        return subprocess.run(
+            command,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    if asks:
+        # Nobody is there to ask, so nothing goes on and nothing is written.
+        before, attempts = path.read_bytes(), len(server.attempts)
+        refused = run(command)
+        require(
+            refused.returncode == 2
+            and "uncertain tool outcome" in refused.stderr
+            and "add --confirm-cut-off" in refused.stderr
+            and not refused.stdout
+            and len(server.attempts) == attempts
+            and path.read_bytes() == before,
+            "unsafe restart",
+            f"{server.case}: {refused.stderr[-500:]}",
+        )
+        command = confirmed(command)
+    resumed = run(command)
+    events = list(map(json.loads, resumed.stdout.splitlines()))
+    require(
+        resumed.returncode == 0
+        and events
+        and events[0]["data"]["thread_id"] == thread
+        and events[-1]["type"] == "turn.completed",
+        "resume after a crash",
+        f"{server.case}: {resumed.returncode} {resumed.stderr[-500:]} {resumed.stdout[-500:]}",
+    )
+    # Once something was said, nothing is asked any more.
+    again = run(cli.args("Again.", resume=thread))
+    require(again.returncode == 0, "second resume", again.stderr[-500:])
+
+
+def check_cut_off(cli, server, root, env, cwd):
+    case = server.case
+    proc = subprocess.run(
+        cli.args(TASK),
+        cwd=cwd,
+        env={**env, **journal_fault_env(server.ca.parent, "crash-before")},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    (path,) = (root / "home/sessions").rglob("*.jsonl")
+    journal = [r["metadata"]["tool_journal"] for r in journal_records(path)]
+    require(
+        proc.returncode == 86
+        and [(e["call_id"], e["outcome"]) for e in journal]
+        == [("cut", False), ("next", False)],
+        "crash before the result",
+        f"{case}: {proc.returncode} {proc.stderr[-500:]} {journal}",
+    )
+
+    def effects():
+        files = [cwd / name for name in ("sentinel", "patched.txt")]
+        return [file.read_bytes() if file.exists() else b"" for file in files]
+
+    after = {
+        "cut-read": [b"", b""],
+        "cut-command": [b"1", b""],
+        "cut-patch": [b"", b"once\n"],
+    }[case]
+    require(effects() == after, "the call did its work", f"{case}: {effects()}")
+    thread = json.loads(path.read_text().splitlines()[0])["payload"]["id"]
+    goes_on(cli, server, env, cwd, path, thread, asks=case != "cut-read")
+    first, second = "outcome unknown: ", "not finished: "
+    if case == "cut-read":
+        first = second
+    told = [results_for(request) for request in server.requests[1:]]
+    require(
+        effects() == after
+        and len(told) == 2
+        and told[0] == told[1]
+        and [call for call, _ in told[0]] == ["cut", "next"]
+        and first in told[0][0][1]
+        and second in told[0][1][1]
+        and ("Read the files" in told[0][0][1]) == (case == "cut-patch")
+        and "tool_journal" not in str(server.requests)
+        and len(journal_records(path)) == 4,
+        "what the model is told of a crash",
+        f"{case}: {effects()} {told}",
+    )
 
 
 def journal_fault_env(root, case):
@@ -1318,28 +1472,26 @@ def check_journal(cli, server, root, env, cwd):
         "dispatch order",
         detail,
     )
-    attempts = len(server.attempts)
     server.resuming = True
-    resumed = run(thread)
     # A torn checkpoint never reached its newline, so it was never
     # acknowledged. Resume skips it and the writer truncates it, so the thread
     # continues like crash-complete.
     if count < 4:
-        reason = "uncertain tool outcome"
-        # The refusal names the calls that were recorded and have no result.
-        unfinished = ["exec_command"] * (min(count, 2) - max(count - 2, 0))
-        named = f"No result was recorded for {', '.join(unfinished)}."
+        # A step that was not written whole never began. Else the first call without a result may
+        # have run, and the one after it did not.
+        goes_on(cli, server, env, cwd, path, thread, asks=count > 1)
+        after = ["not finished: "] if count == 1 else ["outcome unknown: ", "not finished: "]
+        told = results_for(server.requests[-1])
+        lost = [text for _, text in told[max(count - 2, 0) :]]
         require(
-            resumed.returncode == 2
-            and reason in resumed.stderr
-            and named in resumed.stderr
-            and not resumed.stdout
-            and len(server.attempts) == attempts
-            and path.read_bytes() == original,
-            "unsafe restart",
-            f"{case}: {resumed.stderr[-500:]}",
+            len(told) == min(count, 2)
+            and [start in text for start, text in zip(after, lost)] == [True] * len(lost)
+            and len(journal_records(path)) == 2 * min(count, 2),
+            "what the model is told of a crash",
+            f"{case}: {told}",
         )
     else:
+        resumed = run(thread)
         outputs = [
             (r["payload"]["call_id"], r["payload"]["output"]) for r in journal[2:]
         ]
@@ -2679,6 +2831,8 @@ def check(cli, server, case, root):
         return check_poll_resume(cli, server, root, env, cwd)
     if case in JOURNAL_CASES:
         return check_journal(cli, server, root, env, cwd)
+    if case in CUT_CALLS:
+        return check_cut_off(cli, server, root, env, cwd)
     if case == "refused-groups":
         return check_refused_groups(cli, server, root, env, cwd)
     if case == "wrong-calls":

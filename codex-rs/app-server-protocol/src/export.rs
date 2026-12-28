@@ -124,6 +124,12 @@ impl Default for GenerateTsOptions {
     }
 }
 
+/// A map stays `{ [key in string]?: T }`, which tells clients that a key can be missing.
+#[allow(deprecated)]
+pub(crate) fn ts_config() -> ts_rs::Config {
+    ts_rs::Config::new().with_v11_hashmap()
+}
+
 pub fn generate_ts_with_options(
     out_dir: &Path,
     prettier: Option<&Path>,
@@ -133,22 +139,23 @@ pub fn generate_ts_with_options(
     ensure_dir(out_dir)?;
     ensure_dir(&v2_out_dir)?;
 
-    crate::StartupGatewayOAuthChangedNotification::export_all_to(out_dir)?;
-    ClientRequest::export_all_to(out_dir)?;
-    export_client_responses(out_dir, options.experimental_api)?;
+    let ts = ts_config().with_out_dir(out_dir);
+    crate::StartupGatewayOAuthChangedNotification::export_all(&ts)?;
+    ClientRequest::export_all(&ts)?;
+    export_client_responses(&ts, options.experimental_api)?;
     if options.experimental_api {
         // Both item methods export ThreadListEntry. Keep the narrower type for
         // clients that omit deferImages and can rely on inline images.
-        <crate::ThreadItemEntry>::export_all_to(out_dir)?;
+        <crate::ThreadItemEntry>::export_all(&ts)?;
     }
-    ClientNotification::export_all_to(out_dir)?;
-    crate::UserVerificationRpcError::export_all_to(out_dir)?;
-    crate::ModelProviderError::export_all_to(out_dir)?;
+    ClientNotification::export_all(&ts)?;
+    crate::UserVerificationRpcError::export_all(&ts)?;
+    crate::ModelProviderError::export_all(&ts)?;
 
-    ServerRequest::export_all_to(out_dir)?;
-    export_server_responses(out_dir)?;
-    ServerNotification::export_all_to(out_dir)?;
-    ServerNotificationEnvelope::export_all_to(out_dir)?;
+    ServerRequest::export_all(&ts)?;
+    export_server_responses(&ts)?;
+    ServerNotification::export_all(&ts)?;
+    ServerNotificationEnvelope::export_all(&ts)?;
 
     if !options.experimental_api {
         filter_experimental_ts(out_dir)?;
@@ -2519,27 +2526,27 @@ mod tests {
 
     #[test]
     fn generate_ts_with_experimental_api_retains_experimental_entries() -> Result<()> {
-        let client_request_ts = ClientRequest::export_to_string()?;
+        let client_request_ts = ClientRequest::export_to_string(&ts_config())?;
         assert_eq!(client_request_ts.contains("mock/experimentalMethod"), true);
         assert_eq!(
             client_request_ts.contains("MockExperimentalMethodParams"),
             true
         );
         assert_eq!(
-            v2::MockExperimentalMethodParams::export_to_string()?
+            v2::MockExperimentalMethodParams::export_to_string(&ts_config())?
                 .contains("MockExperimentalMethodParams"),
             true
         );
         assert_eq!(
-            v2::MockExperimentalMethodResponse::export_to_string()?
+            v2::MockExperimentalMethodResponse::export_to_string(&ts_config())?
                 .contains("MockExperimentalMethodResponse"),
             true
         );
 
-        let thread_start_ts = v2::ThreadStartParams::export_to_string()?;
+        let thread_start_ts = v2::ThreadStartParams::export_to_string(&ts_config())?;
         assert_eq!(thread_start_ts.contains("mockExperimentalField"), true);
         let command_execution_request_approval_ts =
-            v2::CommandExecutionRequestApprovalParams::export_to_string()?;
+            v2::CommandExecutionRequestApprovalParams::export_to_string(&ts_config())?;
         assert_eq!(
             command_execution_request_approval_ts.contains("additionalPermissions"),
             true
