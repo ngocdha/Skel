@@ -12,6 +12,9 @@ use crate::tools::normalize_tools_for_model_with_prefix;
 fn a_name_says_whose_tool_it_is_and_no_two_share_one() {
     assert_eq!(plain_tool_name("docs", "search"), "mcp__docs__search");
     assert_eq!(plain_tool_name("my-docs", "a_b-c"), "mcp__my-docs__a_b-c");
+    // One that is called like a tool of the host's own is another one to the model.
+    let skill = plain_tool_name("docs", "read_skill");
+    assert_eq!(skill, "mcp__docs__read_skill");
     // Without the digest each of these would have the name of the one before it.
     let same = [
         ("a", "b__c"),
