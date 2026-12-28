@@ -22,6 +22,7 @@ mod recall;
 mod route;
 mod servers;
 mod sessions;
+mod skills;
 #[cfg(unix)]
 mod ssh;
 mod terminal;
@@ -859,6 +860,12 @@ async fn session(
         codex_sandboxing::allow_unix_sockets();
     }
     prompt::apply(&mut config, batch);
+    let folders = match settings.skills {
+        true => skills::approved(),
+        false => Default::default(),
+    };
+    let (skills, left_out) = skills::Skills::of(folders);
+    config.startup_warnings.extend(left_out);
     config.background_lifetime = background;
     let confirms = confirms(
         args.verified_credits_disabled,
@@ -940,6 +947,7 @@ async fn session(
             mode: mode.clone(),
             read_only: args.read_only,
             budget: budget.clone(),
+            skills,
         },
     );
     let started = match &mut window {
@@ -1397,12 +1405,13 @@ fn other_version(began: &str) -> String {
     format!("this session began under Claude Code {began} and goes on under {now}")
 }
 
-/// What keeps a session within what the person asked for.
+/// What keeps a session within what the person asked for, and the skills that they approved.
 struct Guards {
     mode: read_only::ReadOnly,
     /// The session begins in the mode.
     read_only: bool,
     budget: Option<Arc<budget::Budget>>,
+    skills: skills::Skills,
 }
 
 /// A thread that runs, how its tool output is cut and what there is to say of its model.
@@ -1656,19 +1665,25 @@ async fn start(
     );
     let skel_tools = config.features.enabled(Feature::SkelTools);
     model.images = images && skel_tools;
+    let page = read::page_bytes(info.truncation_policy.into());
     extensions.tool_contributor(Arc::new(read::ReadTool {
         skel_tools,
-        page: read::page_bytes(info.truncation_policy.into()),
+        page,
         images,
         beside_others,
     }));
+    let policy = tools::policy(guards.mode.flag(), !guards.skills.is_empty());
+    // Also without skills: a session that goes on may have had some.
+    let skills = Arc::new(skills::ReadSkill::new(guards.skills, page));
+    extensions.tool_contributor(Arc::clone(&skills) as _);
+    extensions.prompt_contributor(skills);
     let manager = ThreadManager::new(
         &config,
         startup,
         CodexAppsToolsCache::default(),
         SessionSource::Exec,
         environments,
-        Arc::new(extensions.build_with_tool_policy(Some(tools::policy(guards.mode.flag())))),
+        Arc::new(extensions.build_with_tool_policy(Some(policy))),
         Arc::new(CodexHomeUserInstructionsProvider::new(
             config.codex_home.clone(),
         )),

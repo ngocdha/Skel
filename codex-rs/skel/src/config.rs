@@ -1729,6 +1729,8 @@ pub struct Settings {
     pub unix_sockets: bool,
     /// The colours of the terminal interface.
     pub theme: SkelTheme,
+    /// Whether the model is offered the skills that the person approved.
+    pub skills: bool,
 }
 
 /// Reads `[skel]` from the user's layers alone. The loader already drops it from a project's file,
@@ -1743,6 +1745,8 @@ pub fn settings(config: &Config) -> anyhow::Result<Settings> {
             .transpose()?,
         earlier: own.earlier_messages.unwrap_or(EARLIER),
         theme: own.theme.unwrap_or_default(),
+        // What reads them is one of Skel's own tools, so it goes with them.
+        skills: own.skills.unwrap_or(false) && config.features.enabled(Feature::SkelTools),
     })
 }
 
@@ -3124,9 +3128,10 @@ base_url = "http://127.0.0.1:9999/v1"
             earlier: 12,
             unix_sockets: false,
             theme: super::SkelTheme::Auto,
+            skills: false,
         };
         assert_eq!(super::settings(&load("").await?)?, silent);
-        let own = "[skel]\nalert_command = ['true', 'x']\nearlier_messages = 3\nallow_unix_sockets = true\ntheme = 'light'\n";
+        let own = "[skel]\nalert_command = ['true', 'x']\nearlier_messages = 3\nallow_unix_sockets = true\ntheme = 'light'\nskills = true\n";
         let set = super::Settings {
             alert: Some(super::AlertCommand::new(
                 vec!["true".into(), "x".into()],
@@ -3135,13 +3140,18 @@ base_url = "http://127.0.0.1:9999/v1"
             earlier: 3,
             unix_sockets: true,
             theme: super::SkelTheme::Light,
+            skills: true,
         };
         assert_eq!(super::settings(&load(own).await?)?, set);
+        // What reads a skill is one of Skel's tools, which this puts Codex's in the place of.
+        let mut codex = load(own).await?;
+        super::use_codex_defaults(&mut codex)?;
+        assert!(!super::settings(&codex)?.skills);
 
         // The project is trusted, and still names nothing.
         std::fs::write(
             work.join(".codex/config.toml"),
-            "[skel]\nalert_command = ['touch', 'ran']\nearlier_messages = 99\nallow_unix_sockets = true\ntheme = 'dark'\n",
+            "[skel]\nalert_command = ['touch', 'ran']\nearlier_messages = 99\nallow_unix_sockets = true\ntheme = 'dark'\nskills = true\n",
         )?;
         for (own, expected) in [("", &silent), (own, &set)] {
             let config = load(own).await?;
