@@ -120,6 +120,29 @@ fn the_cards_of_a_large_change_come_folded_and_open() {
 }
 
 #[test]
+fn a_large_change_of_a_session_aside_is_folded_when_it_comes_back() {
+    let mut own = Window::unfolded();
+    own.happens(Event::Heard("change all".into()));
+    own.click("new-session");
+    own.says(patch(0..30));
+    own.waits(0.1);
+    own.click("saved-t");
+    own.waits(1.0);
+    assert!(own.has("head/file-patch-0-29") && !own.has_lines());
+    // It stays so, and so does one that the person opened.
+    own.click("head/file-patch-0-29");
+    own.waits(1.0);
+    assert!(own.has_lines());
+    own.click("new-session");
+    own.click("saved-t");
+    own.waits(1.0);
+    assert!(own.has_lines());
+    own.click("head/file-patch-0-29");
+    own.waits(1.0);
+    assert!(!own.has_lines());
+}
+
+#[test]
 #[ignore = "it measures time, which takes a machine that does little else"]
 fn frame_times() {
     let mut short = Window::unfolded();

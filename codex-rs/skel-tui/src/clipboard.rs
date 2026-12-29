@@ -10,7 +10,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
 use crate::attention;
-use crate::within::exits_within;
+use skel_events::within::exits_within;
 
 const WAIT: Duration = Duration::from_secs(3);
 /// The bytes a terminal is sent at the most: several take no more, and cut what is longer.

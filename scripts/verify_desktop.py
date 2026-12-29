@@ -112,9 +112,21 @@ class Person:
         self.keys(f"text:{text}", "Enter")
 
     def start(self, profile="freehand"):
-        self.tap(f"profile-{profile}")
+        self.model(profile)
         self.tap("start")
         self.opens()
+
+    def model(self, profile):
+        """Chooses it in the message box of a new session, unless it is chosen."""
+        self.there("model-button")
+        if self.shown(key="model-button")[0]["label"] == f"Model: {profile}":
+            return
+        self.tap("model-button")
+        self.until(lambda: self.shown(role="menuitemradio"), "the models")
+        found = [own for own in self.shown(role="menuitemradio") if own["label"].startswith(profile)]
+        require(found, f"no {profile} among the models")
+        self.w.tap(found[0]["path"])
+        self.gone(role="menuitemradio")
 
     def opens(self):
         """The session is there, whose message box is not that of the form."""
@@ -739,6 +751,136 @@ def switch(p):
         p.there("prompt")
 
 
+def live(p):
+    """Two sessions at once: one works and asks while the other is in front."""
+    p.server.script = [
+        run("while [ ! -e go ]; do sleep 0.05; done; echo went > went.txt", "call_1"),
+        "To the second.",
+        run("echo x > asked.txt", "call_2", **ESCALATED),
+        "The first is done.",
+    ]
+    p.open()
+    p.start()
+    p.say("first one")
+    p.sees("Working")
+    # It goes on, and nothing is asked before another one is begun.
+    p.tap("new-session")
+    p.sees("Another session is open in this folder")
+    p.start()
+    p.say("second one")
+    p.sees("To the second.")
+    require(len(p.engines()) >= 2, "one engine for two sessions")
+
+    def row(text):
+        found = [own for own in p.shown(role="button") if (own["key"] or "").startswith("saved-")]
+        return next((own["label"] for own in found if text in own["label"]), "")
+
+    p.until(lambda: "working" in row("first one"), "the first one to work on")
+    p.pictures("live-working")
+    (p.cwd / "go").write_text("")
+    p.until(lambda: "needs you" in row("first one"), "the first one to ask")
+    require(p.made("went.txt") and not p.made("asked.txt"), "what it did aside")
+    require(not p.shown(key="ask-card"), "the question of another session")
+    p.pictures("live-asks")
+    # In a narrow window the header says it. Its key goes there, and the question takes an answer.
+    p.w("window.resize", width=480, height=760)
+    p.there("needed-button")
+    p.w("window.resize", width=1100, height=760)
+    p.gone(key="needed-button")
+    p.tap("prompt")
+    p.keys("text:a draft")
+    p.keys("cmd+j")
+    p.asked()
+    require(not p.made("asked.txt"), "the key that went there allowed it")
+    p.keys("1")
+    p.until(lambda: p.made("asked.txt"), "the yes")
+    p.sees("The first is done.")
+    # Back to the second, where the draft is. The window ends both.
+    p.keys("cmd+k")
+    p.there("palette-input")
+    p.sees("Open sessions")
+    p.picture("palette")
+    p.keys("text:second", "Enter")
+    p.sees("To the second.")
+    p.until(lambda: p.written() == "a draft", "the draft of the second one")
+    p.quits(lambda: p.keys("cmd+q"))
+
+
+def menus(p):
+    """Files after an @, commands after a /."""
+    (p.cwd / "src").mkdir()
+    (p.cwd / "src/parse.rs").write_text("fn main() {}\n")
+    p.server.script = ["Read it."]
+    p.open()
+    p.there("start")
+    # Before there is a session it lists the folder of the form.
+    p.tap("prompt")
+    p.keys("text:look at @par")
+    p.sees("parse.rs")
+    p.picture("menus-form")
+    p.keys("Enter")
+    p.until(lambda: p.written() == "look at src/parse.rs ", "the path in the message")
+    p.keys("Enter")
+    p.opens()
+    p.sees("Read it.")
+    require("look at src/parse.rs" in json.dumps(p.server.requests[-1]), "what was said first")
+    p.gone(text="Working")
+    p.tap("prompt")
+    p.keys("text:/")
+    p.there("commands")
+    p.picture("menus-commands")
+    p.w("window.resize", width=480, height=500)
+    p.picture("menus-commands-narrow")
+    p.w("window.resize", width=1100, height=760)
+    p.keys("text:help", "Enter")
+    p.there("keys-close")
+    p.keys("Escape")
+    p.gone(key="keys-close")
+    # A command that there is not stays, and the model gets none of it.
+    p.keys("cmd+l", "text:/usage", "Enter")
+    p.sees("There is no /usage")
+    require(len(p.server.requests) == 1, "a command went to the model")
+    p.quits(lambda: p.keys("cmd+q"))
+
+
+def folders(p):
+    """The folder of a new session: by its path, by the ones that were used, and by the system."""
+    (p.root / "other/deep").mkdir(parents=True)
+    config = p.root / "home/config.toml"
+    trust = f'[projects.{json.dumps(str(p.root / "other/deep"))}]\ntrust_level = "trusted"\n'
+    config.write_text(config.read_text() + trust)
+    p.server.script = [run("echo x > here.txt", "call_1"), "There."]
+    p.open()
+    p.there("folder-button")
+    p.pictures("fresh")
+    p.tap("prompt")
+    p.keys("text:make a file")
+    p.tap("folder-button")
+    p.there("folders-input")
+    p.sees("Browse")
+    p.picture("folders-used")
+    p.keys("text:~/oth", "Tab")
+    p.sees("deep")
+    p.picture("folders-path")
+    p.keys("Down", "Enter")
+    p.gone(key="folders-input")
+    p.until(lambda: p.shown(key="folder-button")[0]["label"] == "Folder: ~/other/deep", "the folder")
+    # What was written is still there, and Enter begins with it.
+    p.until(lambda: p.written() == "make a file", "the message")
+    p.keys("Enter")
+    p.opens()
+    p.sees("There.")
+    require((p.root / "other/deep/here.txt").exists(), "it works elsewhere")
+    p.sees("deep /")
+    p.pictures("header")
+    # It is among those that were used from here on.
+    p.tap("new-session")
+    p.tap("folder-button")
+    p.sees("Used before")
+    p.sees("~/other/deep")
+    p.quits(lambda: p.keys("Escape", "cmd+q"))
+
+
 def ended(p):
     """SIGTERM ends the window in order."""
     p.server.script = [run(WAIT.format("cmd"), "call_1")]
@@ -759,10 +901,10 @@ def failures(p):
     )
     p.server.script = [(401, b'{"error":{"message":"bad key"}}'), "Fine now."]
     p.open()
-    p.tap("profile-broken")
+    p.model("broken")
     p.sees("This profile cannot be read")
     p.picture("profile-broken")
-    p.tap("profile-keyed")
+    p.model("keyed")
     p.sees("The key is missing")
     p.sees("NO_SUCH_KEY")
     p.picture("key-missing")
@@ -1230,6 +1372,9 @@ CASES = {
     "outlived": outlived,
     "frozen": frozen,
     "switch": switch,
+    "live": live,
+    "menus": menus,
+    "folders": folders,
     "ended": ended,
     "failures": failures,
     "themes": themes,
@@ -1238,7 +1383,7 @@ CASES = {
 
 def account(p, case):
     p.open(engine=p.options.claude)
-    p.tap("profile-claude")
+    p.model("claude")
     if case == "signed_out":
         p.sees("You are signed out")
         p.sees("claude auth login")
@@ -1259,10 +1404,10 @@ def account(p, case):
         p.sees("Confirm the box above first")
         p.pictures("claude-ready")
         p.tap("start")
-        require(not p.shown(key="prompt"), "it started without the person's word")
+        require(not p.shown(key="place"), "it started without the person's word")
         p.tap("confirm")
         p.tap("start")
-        p.there("prompt")
+        p.opens()
         p.say("SCRIPT:" + json.dumps([{"text": "HELLO-35"}]))
         if case == "credits_on":
             p.sees("usage credits are on")
@@ -1275,13 +1420,13 @@ def account(p, case):
                 p.gone(text=word)
             # The next session is another one, and has to be confirmed anew.
             p.tap("new-session")
-            p.tap("profile-claude")
+            p.model("claude")
             p.sees("Confirm the box above first")
     if case not in ("ok", "personal", "credits_on"):
-        require(not p.shown(key="prompt"), "there is a session")
+        require(not p.shown(key="place"), "there is a session")
         p.tap("start")
         time.sleep(0.5)
-        require(not p.shown(key="prompt"), "it started with an account that does not fit")
+        require(not p.shown(key="place"), "it started with an account that does not fit")
 
 
 ACCOUNTS = ("signed_out", "personal", "api_key", "credits", "credits_on", "ok")

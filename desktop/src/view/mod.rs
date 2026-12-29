@@ -6,6 +6,7 @@ mod dialog;
 pub mod footer;
 mod home;
 mod keys;
+mod offers;
 mod panel;
 pub mod parts;
 mod side;
@@ -35,7 +36,6 @@ use crate::app::App;
 use crate::app::LINES;
 use crate::app::SIDE;
 use crate::app::Stage;
-use crate::app::title;
 use crate::keys::ALL;
 use crate::keys::CHANGES as CHANGES_KEY;
 use crate::notes::Beside;
@@ -64,7 +64,11 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     // The window's size is in the points that are left at the size it is drawn at, here and below.
     let scale = cx.env().scale;
     let system = cx.system_text_scale();
-    cx.zoom(app.fit.at(app.prefs.zoom, system, cx.window_size(), scale));
+    let zoom = app.fit.at(app.prefs.zoom, system, cx.window_size(), scale);
+    cx.zoom(zoom);
+    // The system's buttons stay in the middle of the top row at every size.
+    cx.titlebar_height(style::HEADER_H * zoom);
+    app.inset.set(cx.chrome_insets().leading);
     // Enter presses the button that has the focus, and nothing else.
     cx.press_on_return();
     opencode_ui::scroller::set_device_scale(scale);
@@ -77,8 +81,8 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     style::set_narrow(!app.wide());
     let p = &pal(app.dark(cx.system_dark()));
     let main = match &app.stage {
-        Stage::Home => home::form(app, p),
-        Stage::Opening => home::opening(p),
+        Stage::Home => home::form(app, p, cx),
+        Stage::Opening => home::opening(app, p),
         Stage::Live | Stage::Over { .. } => session(app, p, cx),
     };
     let mut across = row().key("window").w_full().h_full().min_h(0.0);
@@ -144,6 +148,9 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
     if app.shows_keys() && app.stage == Stage::Live {
         foot = foot.child(keys::over_the_box(p, width, cx));
     }
+    if app.stage == Stage::Live {
+        foot = foot.children(offers::over_the_box(app, p, cx));
+    }
     foot = match (&app.stage, talk.cards.front()) {
         (Stage::Live, _) if app.is_leaving() => {
             let words = "Saving the session and stopping what it runs";
@@ -151,7 +158,8 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
         }
         (Stage::Over { why }, _) => foot.child(home::over(app, p, why.as_deref())),
         (_, Some(question)) => {
-            let own = card::view(app, p, question, talk.cards.len() - 1, cx);
+            let more = talk.cards.len() - 1;
+            let own = card::view(app, p, &talk.run, question, more, cx);
             foot.child(own)
                 .child(session_view::composer::composer(app, p))
         }
@@ -168,18 +176,20 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
 fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
     let k = &kit(p);
     let count = talk.changes.len();
-    let mut bar = row()
-        .key("header")
-        .w_full()
-        .h(style::HEADER_H)
-        .px(12.0)
-        .gap(8.0)
-        .center_y();
-    if !app.side_open() || !app.wide() {
+    let first = !app.side_open() || !app.wide();
+    let mut bar = parts::top_row(app, first).key("header");
+    if first {
         bar = bar.child(parts::side_button(p));
     }
-    bar = bar.child(
-        text(app.name.clone().unwrap_or_else(|| title(talk)))
+    let place = text(format!("{} /", words::name(&talk.session.cwd)))
+        .key("header-folder")
+        .help(folder(app, &talk.session.cwd))
+        .font(style::UI)
+        .color(p.muted)
+        .truncate()
+        .max_w(160.0);
+    bar = bar.child(place).child(
+        text(app.called())
             .key("title")
             .role("heading")
             .font(style::UI_MED)
@@ -189,6 +199,7 @@ fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
             .min_w(0.0),
     );
     bar = bar.child(spacer());
+    bar = bar.children(side::needed(app, p));
     bar = bar.children(opencode_feature_find::bar(app, p));
     if count > 0 {
         let word = if count == 1 { "change" } else { "changes" };
@@ -219,12 +230,8 @@ fn changes(app: &App, p: &Pal) -> El {
         })
         .build(k)
         .key("changes-mode");
-    let bar = row()
-        .w_full()
-        .h(style::HEADER_H)
-        .px(12.0)
-        .gap(8.0)
-        .center_y()
+    // In a narrow window it lies over all of it.
+    let bar = parts::top_row(app, !app.wide())
         .child(
             text("Changes")
                 .role("heading")

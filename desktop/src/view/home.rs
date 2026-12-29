@@ -4,6 +4,10 @@
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::palette::kit;
+use opencode_ui::popup;
+use opencode_ui::popup::Item;
+use opencode_ui::popup::Menu;
+use opencode_ui::popup::MenuButton as _;
 use opencode_ui::scroller::scroller;
 use opencode_ui::style;
 use opencode_ui::widgets::BODY;
@@ -11,6 +15,7 @@ use opencode_ui::widgets::BODY_MED;
 use opencode_ui::widgets::button;
 use opencode_ui::widgets::status_row;
 use rune::Color;
+use rune::Cx;
 use rune::El;
 use rune::TextStyle;
 use rune::Tx;
@@ -19,7 +24,6 @@ use rune::row;
 use rune::spacer;
 use rune::text;
 use rune_kit::ButtonVariant;
-use rune_kit::TextInput;
 use skel_events::one_row;
 use skel_events::window::Add;
 use skel_events::window::Confirms;
@@ -41,10 +45,12 @@ const COLUMN: f32 = 480.0;
 
 /// A page with one column in its middle, which scrolls where the window is low.
 fn page(app: &App, p: &Pal, key: &'static str, column: El) -> El {
-    let mut bar = row().w_full().h(style::HEADER_H).px(12.0).center_y();
-    if !app.side_open() || !app.wide() {
+    let first = !app.side_open() || !app.wide();
+    let mut bar = parts::top_row(app, first);
+    if first {
         bar = bar.child(parts::side_button(p));
     }
+    bar = bar.child(spacer()).children(super::side::needed(app, p));
     let port = col().w_full().grow(1.0).min_h(0.0);
     let body = row()
         .w_full()
@@ -66,14 +72,8 @@ fn quiet(p: &Pal, words: impl Into<String>) -> El {
     text(words.into()).font(BODY).color(p.muted).wrap().w_full()
 }
 
-pub fn form(app: &App, p: &Pal) -> El {
-    let k = &kit(p);
+pub fn form(app: &App, p: &Pal, cx: &Cx<App>) -> El {
     let resumes = app.form.resume.as_ref();
-    let title = if resumes.is_some() {
-        "Go on with a session"
-    } else {
-        "New session"
-    };
     let mut column = col().gap(20.0).child(
         row()
             .gap(12.0)
@@ -83,7 +83,12 @@ pub fn form(app: &App, p: &Pal) -> El {
                 col()
                     .shrink()
                     .min_w(0.0)
-                    .child(text(title).role("heading").font(TITLE).color(p.text))
+                    .child(
+                        text("Go on with a session")
+                            .role("heading")
+                            .font(TITLE)
+                            .color(p.text),
+                    )
                     .child(text(LINE).font(BODY).color(p.muted)),
             ),
     );
@@ -121,68 +126,148 @@ pub fn form(app: &App, p: &Pal) -> El {
             ));
         column = column.child(own);
     } else {
-        let first = session_view::composer::composer(app, p);
-        column = column.child(col().key("form-first").w_full().child(first));
-        let field = TextInput::new(&app.form.folder)
-            .label("Folder")
-            .placeholder("~/project")
-            .width(None)
-            .selection_style(p.field_selection)
-            .on_edit(|app: &mut App| &mut app.form.folder)
-            .on_submit(App::open_form)
-            .build(k)
-            .key("folder")
-            .w_full();
-        let own = col()
-            .key("form-folder")
-            .gap(6.0)
-            .child(label(p, "Folder"))
-            .child(field)
-            .child(quiet(
-                p,
-                "Skel works in this folder. What it may do there is in the profile.",
-            ));
-        column = column.child(own);
-        let mut all = col().w_full().gap(4.0).role("radiogroup").label("Model");
-        for profile in app.profiles() {
-            all = all.child(choice(app, p, profile));
-        }
-        let more = button("Add a model", ButtonVariant::GhostMuted)
-            .on_press(|app: &mut App, tx: &mut Tx| app.show_adds(true, tx))
-            .build(k)
-            .key("add-model");
-        let own = col()
-            .key("form-model")
-            .gap(6.0)
-            .child(label(p, "Model"))
-            .child(all);
-        column = column.child(own.children(added(app, p)).child(row().child(more)));
+        return fresh(app, p, cx);
     }
     if let Some(profile) = app.chosen() {
         column = column.children(account(app, p, profile));
     }
+    page(app, p, "home", column.child(begin(app, p, "Go on")))
+}
+
+/// The button that opens what the form says, and what is in the way.
+fn begin(app: &App, p: &Pal, word: &'static str) -> El {
     let wanted = app.wanted();
-    let word = if resumes.is_some() { "Go on" } else { "Start" };
-    let start = button(word, ButtonVariant::Contrast)
+    // In a new session the message box has the button that stands out.
+    let variant = match app.form.resume {
+        Some(_) => ButtonVariant::Contrast,
+        None => ButtonVariant::GhostMuted,
+    };
+    let start = button(word, variant)
         .disabled(wanted.is_err())
         .on_press(App::open_form)
-        .build(k)
+        .build(&kit(p))
         .key("start");
-    let mut last = row()
-        .key("form-last")
+    let last = row().key("form-last").w_full().gap(12.0).center_y();
+    // With a message, the button of its box begins with that.
+    let bare = app.form.resume.is_some() || app.edit.text.trim().is_empty();
+    let last = last.children(bare.then_some(start));
+    last.children(wanted.err().map(|why| {
+        let why = text(why).key("start-why").role("status");
+        why.font(BODY).color(p.muted).wrap().shrink().min_w(0.0)
+    }))
+}
+
+/// A new session: what it is to do. The folder and the model are in the message box, as they were
+/// the last time.
+fn fresh(app: &App, p: &Pal, cx: &Cx<App>) -> El {
+    let head = col()
         .w_full()
+        .items_center()
         .gap(12.0)
-        .center_y()
-        .child(start);
-    if let Err(why) = wanted {
-        let why = text(why)
-            .key("start-why")
+        .child(parts::logo(p, 40.0))
+        .child(
+            text("What should Skel do?")
+                .role("heading")
+                .font(TITLE)
+                .color(p.text),
+        );
+    let first = session_view::composer::composer(app, p);
+    let first = col().key("form-first").w_full().gap(6.0).child(first);
+    let first = first.children(super::offers::over_the_box(app, p, cx));
+    let mut column = col()
+        // In the upper middle, where what comes under it moves nothing.
+        .pt((app.height.get() * 0.16).min(140.0))
+        .gap(16.0)
+        .child(head)
+        .child(first)
+        .children(shared(app, p))
+        .children(added(app, p));
+    if let Some(profile) = app.chosen() {
+        column = column.children(account(app, p, profile));
+    }
+    page(
+        app,
+        p,
+        "home",
+        column.child(begin(app, p, "Start without a message")),
+    )
+}
+
+/// In the message box of a new session: its folder and its model, each to choose from.
+pub fn chosen(app: &App, p: &Pal) -> Vec<El> {
+    if app.form.resume.is_some() {
+        return vec![];
+    }
+    let place = match app.form_folder() {
+        Some(path) => one_row(&folder(app, &path)),
+        None => "Choose a folder".into(),
+    };
+    let model = match app.form.profile.as_deref() {
+        Some(name) => one_row(name),
+        None => "Choose a model".into(),
+    };
+    let at = parts::choice_button(p, "folder-button", "Folder", place)
+        .on_press(App::open_folders)
+        .help("The folder that Skel works in. What it may do there is in the profile.");
+    let with = parts::choice_button(p, "model-button", "Model", model)
+        .expanded(app.popup.open_at("model-button"))
+        .menu_button("model-button", models);
+    vec![at, with]
+}
+
+/// The profiles, each with its model.
+fn models(app: &mut App, tx: &mut Tx) {
+    let mut menu = Menu::new("Model");
+    for profile in app.profiles() {
+        let chosen = app.form.profile.as_deref() == Some(profile.name.as_str());
+        let own = Item::new(format!("profile-{}", profile.name), one_row(&profile.name));
+        let mut own = own.radio(chosen);
+        let under = under(profile);
+        if !under.is_empty() {
+            own = own.note(under);
+        }
+        menu = menu.item(own);
+    }
+    menu = menu.separator().item(Item::new("add", "Add a model"));
+    popup::open(app, menu, "model-button", tx, |app: &mut App, id, tx| {
+        match id {
+            Some("add") => app.show_adds(true, tx),
+            Some(own) => {
+                if let Some(name) = own.strip_prefix("profile-") {
+                    app.choose(name);
+                    // Whoever chose it goes on with the message.
+                    app.write(tx);
+                }
+            }
+            None => {}
+        }
+        tx.instant();
+    });
+}
+
+/// What a profile runs, in a few words.
+fn under(profile: &Profile) -> String {
+    let under = match (&profile.fault, &profile.model, &profile.provider) {
+        (Some(_), ..) => "its file has a mistake".to_owned(),
+        (None, Some(model), Some(provider)) => format!("{model} · {provider}"),
+        (None, Some(own), None) | (None, None, Some(own)) => own.clone(),
+        (None, None, None) => String::new(),
+    };
+    one_row(&under)
+}
+
+/// Two sessions in one folder change the same files.
+fn shared(app: &App, p: &Pal) -> Option<El> {
+    let folder = app.form_folder()?;
+    app.shares(&folder).then(|| {
+        text("Another session is open in this folder. Both would change the same files.")
+            .key("shared")
             .role("status")
             .font(BODY)
-            .color(p.muted);
-        last = last.child(why.wrap().shrink().min_w(0.0));
-    }
-    page(app, p, "home", column.child(last))
+            .color(p.warning)
+            .wrap()
+            .w_full()
+    })
 }
 
 /// What to know of the profile that was just added, while it is the chosen one.
@@ -358,52 +443,6 @@ fn offer(app: &App, p: &Pal, wanted: Add, name: &str, under: &str) -> El {
         .child(use_it)
 }
 
-fn choice(app: &App, p: &Pal, profile: &Profile) -> El {
-    let chosen = app.form.profile.as_deref() == Some(profile.name.as_str());
-    let name = profile.name.clone();
-    let under = match (&profile.fault, &profile.model, &profile.provider) {
-        (Some(_), ..) => "its file has a mistake".to_owned(),
-        (None, Some(model), Some(provider)) => format!("{model} · {provider}"),
-        (None, Some(own), None) | (None, None, Some(own)) => own.clone(),
-        (None, None, None) => String::new(),
-    };
-    let under = one_row(&under);
-    row()
-        .key(format!("profile-{name}"))
-        .role("radio")
-        .checked(chosen)
-        .label(format!("{name}, {under}"))
-        .w_full()
-        .px(10.0)
-        .py(8.0)
-        .gap(10.0)
-        .center_y()
-        .radius(6.0)
-        .focusable(true)
-        .focus_inset(p)
-        .fill(if chosen { p.pressed } else { p.layer1 })
-        .border(1.0, if chosen { p.accent } else { Color::TRANSPARENT })
-        .hover(p.hover)
-        .on_press(move |app: &mut App, tx: &mut Tx| {
-            app.choose(&name);
-            tx.instant();
-        })
-        .child(
-            text(one_row(&profile.name))
-                .font(style::UI_MED)
-                .color(p.text),
-        )
-        .child(spacer())
-        .child(
-            text(under)
-                .font(style::UI_SMALL)
-                .color(p.muted)
-                .truncate()
-                .shrink()
-                .min_w(0.0),
-        )
-}
-
 /// How the account of the chosen profile stands, and what the person has to do or say.
 fn account(app: &App, p: &Pal, profile: &Profile) -> Option<El> {
     if let Some(fault) = &profile.fault {
@@ -574,7 +613,7 @@ fn notice(p: &Pal, ink: Color, title: &str, why: &str) -> El {
     framed(p)
         .role("status")
         .child(head)
-        .child(quiet(p, why).selectable(true))
+        .child(quiet(p, why).wrap_anywhere().selectable(true))
 }
 
 /// A command that only the person runs, with a button that copies it.
@@ -639,18 +678,22 @@ fn trouble(p: &Pal, title: &str, why: &str, key: &'static str) -> El {
         .child(row().child(again_button(p, key)))
 }
 
-pub fn opening(p: &Pal) -> El {
+pub fn opening(app: &App, p: &Pal) -> El {
     let cancel = button("Cancel", ButtonVariant::Ghost)
         .on_press(|app: &mut App, tx: &mut Tx| app.leave(Next::Home, tx))
         .build(&kit(p))
         .key("cancel-open");
-    col()
-        .key("opening")
+    let middle = col()
+        .grow(1.0)
+        .w_full()
         .center()
         .gap(16.0)
         .child(parts::logo(p, 64.0))
         .child(status_row(p, "opening-status", "Starting the session"))
-        .child(cancel)
+        .child(cancel);
+    // The window is moved by its top row here too.
+    let bar = parts::top_row(app, false);
+    col().key("opening").child(bar).child(middle)
 }
 
 /// A session that never came to be.

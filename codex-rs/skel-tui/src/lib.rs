@@ -30,7 +30,6 @@ mod live;
 mod logo;
 mod markdown;
 mod mend;
-mod mention;
 mod pace;
 mod panel;
 mod preview;
@@ -49,7 +48,6 @@ mod thought;
 mod tool;
 mod ui;
 mod wire;
-mod within;
 mod wrap;
 
 pub use approval::plainly;

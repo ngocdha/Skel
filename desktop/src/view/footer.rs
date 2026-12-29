@@ -74,11 +74,9 @@ pub fn waiting(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
             .color(p.danger);
         return Some(why.wrap().w_full().px(4.0));
     }
-    let command = app.no_command.as_deref();
-    if let Some(command) = command.filter(|own| app.edit.text.trim().starts_with(own)) {
-        let command = one_row(command);
-        let why = format!("The window has no / commands, so {command} was not sent.");
-        let why = text(why)
+    let refused = app.no_command.as_ref();
+    if let Some((_, why)) = refused.filter(|(own, _)| app.edit.text.trim().starts_with(own)) {
+        let why = text(why.clone())
             .key("no-command")
             .role("status")
             .font(style::UI)
@@ -141,7 +139,9 @@ pub fn toolbar(app: &App, p: &Pal) -> Vec<El> {
     // It holds the button that sends at the end of the row.
     let room = || spacer().key("room").h(28.0).min_w(0.0);
     let Some(talk) = &app.talk else {
-        return vec![room()];
+        let mut all = super::home::chosen(app, p);
+        all.push(room());
+        return all;
     };
     let mut row = row()
         .key("may")
@@ -211,25 +211,28 @@ pub fn place(app: &App, p: &Pal, talk: &Talk) -> El {
 fn running(app: &App, p: &Pal, count: usize) -> El {
     parts::quiet_button(p, "running-button", format!("○ {count} running"))
         .expanded(app.popup.open_at("running-button"))
-        .menu_button("running-button", |app: &mut App, tx: &mut Tx| {
-            let Some(talk) = &app.talk else { return };
-            let mut menu = Menu::new("Running in the background").above();
-            menu = menu.group("Stop one");
-            for own in talk.feed.background() {
-                let stops = talk.stopping.contains(&own.id);
-                let what = match stops {
-                    true => format!("{} · stopping", own.what),
-                    false => own.what,
-                };
-                menu = menu.item(Item::new(&own.id, what).enabled(!stops));
-            }
-            popup::open(app, menu, "running-button", tx, |app: &mut App, id, tx| {
-                if let Some(id) = id {
-                    app.stop(id);
-                    tx.instant();
-                }
-            });
-        })
+        .menu_button("running-button", running_menu)
+}
+
+/// What runs in the background, to stop one of it.
+pub fn running_menu(app: &mut App, tx: &mut Tx) {
+    let Some(talk) = &app.talk else { return };
+    let mut menu = Menu::new("Running in the background").above();
+    menu = menu.group("Stop one");
+    for own in talk.feed.background() {
+        let stops = talk.stopping.contains(&own.id);
+        let what = match stops {
+            true => format!("{} · stopping", own.what),
+            false => own.what,
+        };
+        menu = menu.item(Item::new(&own.id, what).enabled(!stops));
+    }
+    popup::open(app, menu, "running-button", tx, |app: &mut App, id, tx| {
+        if let Some(id) = id {
+            app.stop(id);
+            tx.instant();
+        }
+    });
 }
 
 /// The model, and how hard it thinks, which can be changed.
@@ -249,24 +252,27 @@ fn model(app: &App, p: &Pal, talk: &Talk) -> El {
     parts::quiet_button(p, "effort-button", said)
         .help("How hard the model thinks")
         .expanded(app.popup.open_at("effort-button"))
-        .menu_button("effort-button", |app: &mut App, tx: &mut Tx| {
-            let Some(talk) = &app.talk else { return };
-            let mut menu = Menu::new("Effort").above().group("From the next turn on");
-            for (effort, what) in &talk.session.efforts {
-                let chosen = talk.effort.as_ref() == Some(effort);
-                let mut own = Item::new(effort, one_row(effort)).radio(chosen);
-                if !what.is_empty() {
-                    own = own.note(one_row(what));
-                }
-                menu = menu.item(own);
-            }
-            popup::open(app, menu, "effort-button", tx, |app: &mut App, id, tx| {
-                if let Some(id) = id {
-                    app.set_effort(id);
-                    tx.instant();
-                }
-            });
-        })
+        .menu_button("effort-button", effort_menu)
+}
+
+/// How hard the model can think, to choose from.
+pub fn effort_menu(app: &mut App, tx: &mut Tx) {
+    let Some(talk) = &app.talk else { return };
+    let mut menu = Menu::new("Effort").above().group("From the next turn on");
+    for (effort, what) in &talk.session.efforts {
+        let chosen = talk.effort.as_ref() == Some(effort);
+        let mut own = Item::new(effort, one_row(effort)).radio(chosen);
+        if !what.is_empty() {
+            own = own.note(one_row(what));
+        }
+        menu = menu.item(own);
+    }
+    popup::open(app, menu, "effort-button", tx, |app: &mut App, id, tx| {
+        if let Some(id) = id {
+            app.set_effort(id);
+            tx.instant();
+        }
+    });
 }
 
 /// What can be done with the whole session.
