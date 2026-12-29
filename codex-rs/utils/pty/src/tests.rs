@@ -1818,9 +1818,10 @@ async fn pipe_group_graceful_stop_sends_term_after_leader_exits() -> anyhow::Res
     let marker = "__codex_bg_pid:";
     // A background job ignores INT and QUIT but not TERM. It waits on one
     // child, because a trapped TERM ends `wait` at once, while a sleep forked
-    // after the TERM would delay the trap past the grace period.
+    // after the TERM would delay the trap past the grace period. So it says that
+    // it is ready only once that child is there.
     let script = format!(
-        "sh -c 'trap \"echo term > {}; exit 0\" TERM; echo {marker}$$; sleep 30 & wait' & exit 0",
+        "sh -c 'trap \"echo term > {}; exit 0\" TERM; sleep 30 & echo {marker}$$; wait' & exit 0",
         marker_path.display()
     );
     let (program, args) = shell_command(&script);
