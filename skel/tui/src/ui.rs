@@ -28,7 +28,6 @@ use crate::app::Action;
 use crate::app::App;
 use crate::attention;
 use crate::git;
-use crate::git::Git;
 use crate::keys::UNWRITTEN;
 use crate::live;
 use crate::relay;
@@ -40,6 +39,7 @@ use crate::wire::Down;
 use crate::wire::Look;
 use crate::wire::Up;
 use skel_events::files::Files;
+use skel_events::window::GitState;
 
 /// How long the interface waits for input while nothing moves.
 const IDLE: Duration = Duration::from_secs(1);
@@ -88,7 +88,7 @@ impl Beat {
 pub(crate) enum Input {
     Event(Event),
     Files(Vec<String>),
-    Git(Option<Git>),
+    Git(Option<GitState>),
     /// What a terminal says, by its number, and the way to it.
     Up(u64, Up, Sender<Down>),
     /// The person at the terminal with this number says this as they come in.

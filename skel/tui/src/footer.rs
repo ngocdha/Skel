@@ -8,8 +8,9 @@
 
 use std::path::Path;
 
+use skel_events::window::GitState;
+
 use crate::cells::Forms;
-use crate::git::Git;
 use crate::printable::one_row;
 use crate::style;
 use crate::text::Line;
@@ -105,7 +106,7 @@ fn row(mut left: Vec<Part>, mut right: Vec<Part>, width: usize) -> Line {
 pub(crate) struct Place<'a> {
     pub(crate) host: Option<&'a str>,
     pub(crate) cwd: &'a Path,
-    pub(crate) git: Option<&'a Git>,
+    pub(crate) git: Option<&'a GitState>,
     /// The commands in the background.
     pub(crate) behind: usize,
     pub(crate) context: u64,
@@ -157,7 +158,7 @@ pub(crate) fn place(place: &Place, width: usize) -> Line {
 }
 
 /// The branch, then what is not committed in words, then the commits it is ahead and behind.
-fn branch(git: &Git) -> Part {
+fn branch(git: &GitState) -> Part {
     let head = one_row(&git.head);
     let look = match git.detached {
         true => style::waiting(),
@@ -273,11 +274,11 @@ mod tests {
 
     #[test]
     fn what_matters_least_goes_first_and_no_row_is_too_wide() {
-        let git = Git {
+        let git = GitState {
             head: "a-rather-long-branch-name".into(),
             staged: 1,
             changed: 2,
-            ..Git::default()
+            ..GitState::default()
         };
         let shown = |width, host| {
             let place = Place {
