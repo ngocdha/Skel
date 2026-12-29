@@ -451,7 +451,7 @@ have tests that stop passing.
 3. **Establish the retained set.** Run
    `python3 scripts/agent_dependency_graph.py --members skel codex-config-schema codex-bwrap`.
    Use `skel` as the product root. The [schema generator](../codex-rs/config-schema/src/main.rs#L21)
-   is a development root and [bubblewrap](../codex-rs/bwrap/build.rs#L14) is a shipped
+   is a development root and [bubblewrap](https://github.com/ngocdha/Skel/blob/c07787bb03/codex-rs/bwrap/build.rs#L14) is a shipped
    helper. Add roots for any other helper or retained test. The
    [script](../scripts/agent_dependency_graph.py) lists the full manifest union
    and marks production membership separately for each target. Earlier

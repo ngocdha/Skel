@@ -8,8 +8,7 @@ share the list in codex-rs/deny.toml. Crates for every platform, every feature, 
 scripts count. In codex-rs it also checks where crates come from and which are banned.
 
 Advisories are left out, as a new one would fail a change that has nothing to do with it.
-docs/skel/release.md says how to check them. Code that is not a crate, such as the C sources in
-codex-rs/vendor, is not seen.
+docs/skel/release.md says how to check them. Code that is not a crate is not seen.
 """
 
 import argparse

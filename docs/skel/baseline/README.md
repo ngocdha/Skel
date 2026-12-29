@@ -52,9 +52,9 @@ The first build of each projection allows Cargo to reconcile the member
 list. Check the resulting package identities against the original before
 using another build for comparisons. The [verification commands](../testing.md#verify-without-a-model)
 accept both paths. For a full workspace with V8 available, use the normal
-locked commands instead. To refresh the original graph, run
-`python3 scripts/freeze_agent_control.py OUTPUT --binary PATH --helper PATH`
-before editing the original workspace, repeating `--helper` for each helper.
+locked commands instead. The original graph was recorded with
+[freeze_agent_control.py](https://github.com/ngocdha/Skel/blob/c07787bb03/scripts/freeze_agent_control.py),
+which needs the stock CLI's crates and is no longer here.
 
 ## Observations on Apple Silicon
 

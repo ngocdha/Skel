@@ -6,7 +6,6 @@ members = [
     "agent-identity",
     "agent-roles",
     "backend-client",
-    "bwrap",
     "build-info",
     "attachment-store",
     "async-utils",

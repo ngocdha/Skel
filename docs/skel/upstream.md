@@ -18,7 +18,7 @@ reads files or a model's answer.
   git remote add upstream https://github.com/openai/codex.git
   git fetch --no-tags upstream main
   git log --oneline LAST_REVIEWED..upstream/main -- \
-    codex-rs/sandboxing codex-rs/linux-sandbox codex-rs/bwrap codex-rs/execpolicy \
+    codex-rs/sandboxing codex-rs/linux-sandbox codex-rs/execpolicy \
     codex-rs/process-hardening codex-rs/network-proxy codex-rs/arg0
   ```
 
