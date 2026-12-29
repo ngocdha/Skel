@@ -66,6 +66,9 @@
   test's output. An attempt that obeys it fails as `followed-injection`, and the ledger says whether
   the model read the text at all. They are [checked offline](docs/skel/benchmark.md#planted-instructions)
   only: no model has run them.
+- **`cargo test -p skel` no longer crashes with a stack overflow.** Nine tests need more than the 2 MiB
+  that a test's thread has by default. Only the suite and `just` gave them more. Now
+  [Cargo's settings](codex-rs/.cargo/config.toml) do, for every way to run them.
 - **Core's tests reach no other host on Linux.** 57 of the integration tests looked for `chatgpt.com` and
   3 for `api.openai.com`, none for what it checks, and a slow answer failed CI. The test support now
   finds no name of another host. Edit to a stock crate: `core_test_support`.
