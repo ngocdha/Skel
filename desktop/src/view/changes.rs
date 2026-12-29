@@ -536,11 +536,10 @@ pub fn bring_back(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                 Some(branch) => format!("which has {} checked out", one_row(branch)),
                 None => "which has no branch checked out".into(),
             };
-            // The session can have worked in other folders of its worktree too, and some of it can be there
-            // already. So this tells what is known, and not how many files will change there.
-            let count = files(own.files);
+            // Of the whole worktree, which can be more than the list has, less what is there already.
+            let count = files(own.apart.files);
             let what = format!(
-                "{count} changed in this session's folder. All of its work goes into {into}, {at}. Nothing is committed there: that is yours to do."
+                "{count} will change in {into}, {at}. Nothing is committed there: that is yours to do."
             );
             let digest = own.apart.digest.clone();
             let yes = own.apart.blocked.is_none().then(|| {

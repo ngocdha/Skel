@@ -247,6 +247,7 @@ pub fn compared(turns: usize) -> Compared {
         into: "/home/you/code/parser".into(),
         branch: Some("main".into()),
         digest: "demo".into(),
+        files: changes.len(),
         blocked: None,
     };
     Compared {
@@ -266,9 +267,9 @@ pub fn compared(turns: usize) -> Compared {
 }
 
 /// What becomes of its work once it is brought back.
-pub fn brought(apart: &Apart, files: usize) -> Brought {
+pub fn brought(apart: &Apart) -> Brought {
     Brought::Done {
         into: apart.into.clone(),
-        files,
+        files: apart.files,
     }
 }

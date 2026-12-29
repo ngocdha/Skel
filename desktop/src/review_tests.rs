@@ -40,6 +40,7 @@ fn apart(digest: &str, changes: &[Change]) -> Compared {
             into: "/home/you/parser".into(),
             branch: Some("main".into()),
             digest: digest.into(),
+            files: changes.len(),
             blocked: None,
         }),
         ..compared(changes)
@@ -1163,7 +1164,7 @@ fn the_work_goes_into_the_checkout_only_after_a_yes() {
     w.click("bring");
     w.waits(0.3);
     assert!(w.shows("bring-not"));
-    assert!(w.reads("2 files changed in this session's folder. All of its work goes into /home/you/parser, which has main checked out."));
+    assert!(w.reads("2 files will change in /home/you/parser, which has main checked out."));
     assert!(w.reads("Nothing is committed there"));
     let found = w.rt.a11y_audit();
     assert!(found.is_empty(), "{found:#?}");
@@ -1221,7 +1222,7 @@ fn a_yes_is_to_the_work_that_was_shown() {
     let before = w.rt.state.about();
     w.compares(apart("two", &files[..1]));
     assert!(w.reads("The work changed since this was asked"));
-    assert!(w.reads("1 file changed in") && w.said().contains("The work changed"));
+    assert!(w.reads("1 file will change in") && w.said().contains("The work changed"));
     w.click("bring-yes");
     w.rt.update(|app, tx| app.bring_back("one", tx));
     // The system says only now that this one was on the screen.

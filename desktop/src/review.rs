@@ -55,7 +55,6 @@ enum Asks {
 #[derive(Clone, Debug, PartialEq)]
 pub struct About {
     pub apart: Apart,
-    pub files: usize,
 }
 
 /// The question whether the work goes into the person's checkout.
@@ -732,9 +731,10 @@ impl App {
     pub fn about(&self) -> Option<About> {
         let talk = self.talk.as_ref().filter(|_| self.stage == Stage::Live)?;
         let own = talk.compared.as_ref()?;
-        let files = own.changes.len() + own.untold.len();
-        let apart = own.apart.clone().filter(|_| files > 0)?;
-        Some(About { apart, files })
+        let apart = own.apart.clone()?;
+        // Where all of it is there already, that is said beside what differs.
+        let any = apart.files > 0 || !own.changes.is_empty() || !own.untold.is_empty();
+        any.then_some(About { apart })
     }
 
     /// Asks whether the work is to go into the person's checkout.
@@ -842,7 +842,7 @@ impl App {
             Some(engine) => engine.say(Up::Bring { run, digest }),
             // Only the made-up session has none.
             None => {
-                let done = self.about().map(|own| demo::brought(&own.apart, own.files));
+                let done = self.about().map(|own| demo::brought(&own.apart));
                 done.into_iter().for_each(|own| self.hear_brought(own, tx));
             }
         }
