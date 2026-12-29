@@ -1493,3 +1493,184 @@ fn the_row_under_the_message_says_how_the_branch_stands() {
     });
     assert!(w.reads("on main") && !w.has("git"));
 }
+
+/// What the engine was asked, but not to compare.
+fn told(w: &Window) -> Vec<Request> {
+    let asked = w.asked.try_iter().filter_map(|up| match up {
+        Up::Do { request, .. } => Some(request),
+        _ => None,
+    });
+    asked.collect()
+}
+
+/// A session with an answer that is over, which shows these changes.
+fn answered(files: &[Change]) -> Window {
+    let mut w = Window::reviews(files);
+    for event in [
+        Event::Heard("Fix it".into()),
+        Event::Answer("Done.".into()),
+        done(),
+    ] {
+        w.happens(event);
+    }
+    w.answers(compared(files));
+    w
+}
+
+fn notes_on(w: &mut Window, line: u32, words: &str) {
+    w.rt.update(move |app, tx| Beside.plus(app, "b", Some(Side::New), line, tx));
+    w.waits(0.2);
+    assert_eq!(w.focused(), NOTE);
+    w.types(words);
+}
+
+/// The box with the comment stays in sight, and the next digit of it allows a command.
+#[test]
+fn a_digit_of_a_comment_on_a_line_answers_no_question() {
+    let files = [long("/b", "b"), long("/d", "d")];
+    for way in ["the key for the width", "a jump"] {
+        let mut w = answered(&files);
+        w.happens(Event::TurnStarted);
+        w.is_asked(1, &[]);
+        // They go on with the changes in the whole width, over the question.
+        w.chord('d', true);
+        w.waits(0.2);
+        notes_on(&mut w, 3, "Use ");
+        match way {
+            "a jump" => w.chord('[', false),
+            _ => w.chord('d', true),
+        }
+        w.waits(0.2);
+        assert!(w.has(NOTE) && !w.rt.state.covered(), "{way}");
+        w.is_shown(1);
+        w.waits(1.0);
+        w.types("1");
+        assert_eq!(told(&w), [], "{way}: a digit of the comment is an answer");
+        assert_eq!(w.rt.state.notes.edit.text, "Use 1", "{way}");
+    }
+}
+
+/// The same where other things close. These are old, and `main` has them too.
+#[test]
+fn a_comment_on_a_line_has_the_keys_again_when_something_closes() {
+    for (key, escape) in [('b', false), ('k', true), ('f', true), (',', true)] {
+        let mut w = answered(&[long("/b", "b"), long("/d", "d")]);
+        w.happens(Event::TurnStarted);
+        w.is_asked(1, &[]);
+        notes_on(&mut w, 3, "Use ");
+        w.chord(key, false);
+        w.waits(0.3);
+        if escape {
+            w.key(Key::Escape);
+            w.waits(0.3);
+        }
+        w.is_shown(1);
+        w.waits(1.0);
+        w.types("1");
+        assert_eq!(told(&w), [], "Ctrl+{key}");
+        assert_eq!(w.rt.state.notes.edit.text, "Use 1", "Ctrl+{key}");
+    }
+}
+
+/// A step ends, and the rest of a comment on an answer is written into the one on a line.
+#[test]
+fn an_answer_of_the_engine_takes_no_keys_from_a_comment_on_an_answer() {
+    let files = [long("/b", "b"), long("/d", "d")];
+    let mut w = answered(&files);
+    notes_on(&mut w, 3, "on the line");
+    w.click("comment-answer");
+    w.waits(0.2);
+    w.types("on the ");
+    w.compares(compared(&[
+        files[0].clone(),
+        files[1].clone(),
+        long("/e", "e"),
+    ]));
+    w.types("answer");
+    let notes = &w.rt.state.notes;
+    let both = (notes.edit.text.as_str(), notes.words.text.as_str());
+    assert_eq!(both, ("on the line", "on the answer"));
+}
+
+/// Beside the session the comment keeps the keys. In the whole width the rest of it is a message.
+#[test]
+fn whoever_writes_a_comment_on_a_line_goes_on_with_it_after_a_jump() {
+    for whole in [false, true] {
+        let mut w = answered(&[long("/b", "b"), long("/d", "d")]);
+        if whole {
+            w.chord('d', true);
+            w.waits(0.2);
+        }
+        notes_on(&mut w, 3, "on the ");
+        w.chord('[', false);
+        w.waits(0.3);
+        assert!(w.has(NOTE));
+        w.types("line");
+        w.key(Key::Enter);
+        assert_eq!(told(&w), [], "whole {whole}: a half of it was sent");
+        assert!(w.reads("on the line"), "whole {whole}");
+    }
+}
+
+/// The key for comments moves one that was begun with the pointer to the first line there is.
+#[test]
+fn the_key_for_comments_leaves_the_one_that_is_written_on_its_line() {
+    let mut w = answered(&[long("/b", "b"), long("/d", "d")]);
+    notes_on(&mut w, 9, "Why nine?");
+    w.chord('/', false);
+    w.waits(0.2);
+    let on = w.rt.state.notes.writes.as_ref();
+    let on = on.map(|own| (own.file.as_str(), own.range.start));
+    assert_eq!(on, Some(("b", 9)));
+}
+
+/// They were opened by key before anything differed, and closed again. The keys still wait for the
+/// lines then, and get them once the pointer opens the changes.
+#[test]
+fn changes_that_the_pointer_opens_take_no_keys() {
+    let mut w = Window::live();
+    w.compares(compared(&[]));
+    w.chord('d', false);
+    w.waits(0.2);
+    w.answers(compared(&[]));
+    w.chord('d', false);
+    w.waits(0.2);
+    w.happens(done());
+    w.answers(compared(&[long("/b", "b")]));
+    w.types("and al");
+    w.click("changes-button");
+    w.waits(0.3);
+    assert!(!w.rt.state.lines_have_keys);
+    // It would mark the file as seen.
+    w.types("v");
+    assert_eq!(w.progress(), (0, 1));
+}
+
+/// In the whole width it goes to the lines, and only from there back beside the session.
+#[test]
+fn escape_in_the_list_of_files_leaves_the_whole_width() {
+    let mut w = answered(&[long("/b", "b"), long("/d", "d")]);
+    w.chord('d', true);
+    w.waits(0.2);
+    w.rt.update(|_, tx| tx.focus(FILES, true));
+    w.waits(0.1);
+    w.key(Key::Escape);
+    w.waits(0.2);
+    assert!(!w.rt.state.covered(), "the keys are at {}", w.focused());
+}
+
+/// The engine is gone before it said what differs, and the window looks for it for ever.
+#[test]
+fn a_session_that_ends_before_its_answer_looks_for_nothing_more() {
+    let mut w = Window::live();
+    w.rt.update(|app, tx| app.toggle_changes(tx));
+    w.waits(0.3);
+    assert!(w.has("changes-loading"));
+    for event in changes_a_file("a") {
+        w.happens(event);
+    }
+    w.says.send(Word::Gone(Some("it crashed".into()))).unwrap();
+    w.waits(1.0);
+    assert!(w.rt.state.changes && !w.has("changes-loading"));
+    assert_eq!(w.files(), ["w/limit.rs"]);
+}

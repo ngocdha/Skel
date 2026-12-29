@@ -1489,3 +1489,141 @@ fn all_of_it_has_names_and_room() {
         }
     }
 }
+
+/// The first changed line that begins in sight.
+fn first_row(w: &Window) -> String {
+    let (all, view) = (w.rt.elements(), element(w, "changes-view").rect);
+    let rows = all.iter().filter_map(|own| {
+        let row = own.path.split("/scroll/rows/").nth(1)?;
+        let line = row.contains(".n") && !row.contains('/');
+        (line && own.rect[1] >= view[1] - 0.5).then(|| (own.rect[1], row.to_owned()))
+    });
+    rows.min_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1
+}
+
+fn scrolls_changes(w: &mut Window, by: f32) {
+    let (x, y) = w.rt.find(LINES).unwrap();
+    w.rt.wheel(x, y, -by);
+    w.waits(0.5);
+}
+
+/// Prose, with a paragraph of up to 200 words in each line.
+fn long_paragraphs() -> String {
+    let line = |line: usize| format!("{line} {}\n", "word ".repeat(100 + line * 7 % 100));
+    (1..=300).map(line).collect()
+}
+
+/// The place is a block of 18 lines and points in it, which says nothing at another width.
+#[test]
+fn a_wrapped_file_is_where_it_was_left_at_another_width() {
+    for line in [32, 50, 70] {
+        let mut p = Place::new((1100.0, 760.0));
+        for own in adds("/b.rs", &numbered(1..=40)) {
+            p.w.happens(own);
+        }
+        p.write("plan.md", &long_paragraphs());
+        p.opens("plan.md", Some((line + 2, line + 2)));
+        p.w.waits(0.3);
+        let was = top(&p.w);
+        assert_eq!(was.0, line);
+        // To the changes, to the whole width there, and back.
+        p.w.chord('d', false);
+        p.w.waits(0.2);
+        p.w.chord('d', true);
+        p.w.waits(0.2);
+        presses(&mut p.w, Key::Tab, true, true);
+        p.settles();
+        p.w.waits(0.3);
+        assert_eq!(top(&p.w), was);
+    }
+}
+
+/// Whatever says `leave_tab` where nothing is left keeps an old place, and that is where the changes
+/// are when they come back.
+#[test]
+fn the_changes_are_where_they_were_left_and_not_where_they_once_were() {
+    for way in ["message", "palette", "find", "question"] {
+        let mut p = Place::new(WIDE);
+        for own in adds("/b.rs", &numbered(1..=400)) {
+            p.w.happens(own);
+        }
+        p.w.rt.update(|app, tx| app.choose_tab(None, tx));
+        p.w.waits(0.2);
+        scrolls_changes(&mut p.w, 1_000.0);
+        match way {
+            "message" => p.w.chord('l', false),
+            "palette" => {
+                p.w.chord('k', false);
+                p.w.waits(0.2);
+                p.w.types("show every step");
+                p.w.key(Key::Enter);
+            }
+            "find" => {
+                p.w.chord('f', false);
+                p.w.waits(0.2);
+                p.w.key(Key::Escape);
+            }
+            _ => {
+                p.w.happens(Event::TurnStarted);
+                p.w.happens(ask(1, "ls", &[]));
+                p.w.happens(Event::Withdrawn { id: 1 });
+            }
+        }
+        p.w.waits(0.3);
+        // They read on, look at a file, and come back.
+        scrolls_changes(&mut p.w, 3_000.0);
+        let was = first_row(&p.w);
+        p.opens("src/a.rs", None);
+        presses(&mut p.w, Key::Tab, true, true);
+        p.w.waits(0.3);
+        assert_eq!(first_row(&p.w), was, "{way}");
+    }
+}
+
+/// In a narrow window a jump and a comment close the right side without keeping where it was.
+#[test]
+fn a_file_is_where_it_was_after_a_jump_in_a_narrow_window() {
+    for key in ['[', '/'] {
+        let mut p = Place::new(NARROW);
+        p.answers("Done in `src/a.rs`.");
+        p.opens("src/long.txt", None);
+        scrolls(&mut p.w, 3_000.0);
+        let was = top(&p.w);
+        assert!(was.0 > 40, "{was:?}");
+        p.w.chord(key, false);
+        p.w.waits(0.3);
+        assert!(!p.w.rt.state.changes);
+        presses(&mut p.w, Key::Tab, true, false);
+        p.settles();
+        assert_eq!(top(&p.w), was, "Ctrl+{key}");
+    }
+}
+
+/// Only the key and the button for the whole width hold the line that is read. Whatever else ends it
+/// has the lines wrapped anew without that.
+#[test]
+fn a_wrapped_file_stays_where_it_is_read_when_something_else_ends_the_whole_width() {
+    for way in ["message", "jump", "comment", "find", "question"] {
+        let mut p = Place::new(WIDE);
+        p.write("plan.md", &long_paragraphs());
+        p.answers("Done in `src/a.rs`.");
+        p.opens("plan.md", None);
+        p.w.chord('d', true);
+        p.w.waits(0.2);
+        scrolls(&mut p.w, 10_000.0);
+        let was = top(&p.w);
+        match way {
+            "message" => p.w.chord('l', false),
+            "jump" => p.w.chord('[', false),
+            "comment" => p.w.chord('/', false),
+            "find" => p.w.chord('f', false),
+            _ => {
+                p.w.happens(Event::TurnStarted);
+                p.w.happens(ask(1, "ls", &[]));
+            }
+        }
+        p.w.waits(0.3);
+        assert!(!p.w.rt.state.covered(), "{way}");
+        assert_eq!(begins(&p.w, was.0), was.1, "{way}");
+    }
+}

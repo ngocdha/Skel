@@ -309,7 +309,8 @@ impl App {
     /// answer, or else the last answer.
     pub fn comment_here(&mut self, tx: &mut Tx) {
         let line = self.changes_shown.state.cursor();
-        if let Some(line) = line.filter(|_| self.lines_have_keys) {
+        let writes = tx.focused() == Some(crate::notes::NOTE);
+        if let Some(line) = line.filter(|_| self.lines_have_keys && !writes) {
             return self.comment(LineRange::line(line.file, line.at), tx);
         }
         self.come_to_session(tx);
@@ -372,8 +373,10 @@ impl App {
     /// Remembers which box the person wrote in last, and takes away what was said for long enough about
     /// a comment that could not be made. Whether that changes anything.
     pub fn poll_remarks(&mut self) -> bool {
-        if self.edit.focused || self.notes.words.focused {
-            self.notes.goes_on = self.notes.words.focused;
+        let notes = &mut self.notes;
+        if self.edit.focused || notes.words.focused || notes.edit.focused {
+            notes.goes_on = notes.words.focused;
+            notes.on_line = notes.edit.focused && !notes.words.focused;
         }
         let now = self.clock;
         self.notes.refused.take_if(|own| now >= own.1).is_some()
@@ -435,7 +438,7 @@ impl App {
     /// Takes away what lies over the session. The keys go to the session then.
     pub fn come_to_session(&mut self, tx: &mut Tx) {
         if self.over() || !self.wide() && self.side_open() {
-            self.uncover();
+            self.uncover(tx);
             self.give_back_keys(tx);
         }
     }

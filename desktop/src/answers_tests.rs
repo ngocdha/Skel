@@ -1293,3 +1293,46 @@ fn a_space_between_two_words_is_nothing_to_comment_on() {
     );
     w.key(Key::Escape);
 }
+
+/// The button counts one that is nowhere to be seen, and sends it as far as it was written.
+#[test]
+fn every_comment_that_is_sent_is_listed() {
+    for hides in ["the side is closed", "a file is in front"] {
+        let mut w = changed();
+        for event in [
+            Event::Heard("Fix it".into()),
+            Event::Answer("Done.".into()),
+            done(),
+        ] {
+            w.happens(event);
+        }
+        comments(&mut w, "b.rs", Side::New, 2, "I am not sure whe");
+        match hides {
+            "the side is closed" => w.rt.update(App::toggle_changes),
+            _ => {
+                w.rt.update(|app, tx| app.open_file(Path::new("etc/hostname"), None, tx))
+            }
+        }
+        w.waits(0.3);
+        remarks(&mut w, "Shorter.");
+        assert!(w.reads("Send 2 comments"));
+        let shown = w.reads("I am not sure whe");
+        hits(&mut w, "comments-send");
+        let sent = told(&w).contains("I am not sure whe");
+        assert!(shown || !sent, "{hides}");
+    }
+}
+
+/// The palette takes the selection away as it opens, so its entry never comments on one.
+#[test]
+fn the_palette_does_what_it_says_of_a_comment() {
+    let mut w = answered(WIDE_ENOUGH);
+    selects(&mut w, "Second point", "Second point");
+    w.chord('k', false);
+    w.waits(0.2);
+    w.types("comment on the last answer");
+    let says = w.reads("or on what is selected");
+    w.key(Key::Enter);
+    w.waits(0.3);
+    assert_eq!(quoted(&w) == ["2. Second point"], says);
+}

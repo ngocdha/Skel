@@ -92,7 +92,7 @@ pub const TOLD: [(&str, &str); 26] = [
     ),
     (
         shortcut!("/"),
-        "comment on the last answer, or on what is selected",
+        "comment on the last answer, or on what is selected in one",
     ),
     (shortcut!("b"), "sessions: ↑ ↓ line, ← → fold a project"),
     (shortcut!("n"), "new session"),

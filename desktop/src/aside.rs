@@ -334,7 +334,7 @@ impl App {
         if let Some(card) = self.talk.as_mut().and_then(|talk| talk.cards.front_mut()) {
             card.unseen();
             said = format!("{said}. Skel needs you. {}", card.ask.title);
-            self.uncover();
+            self.take_cover();
         }
         self.bring_changes();
         self.come_back(tx);

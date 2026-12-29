@@ -307,8 +307,7 @@ impl App {
             return;
         };
         self.close_palette(tx);
-        self.leave_tab(tx);
-        self.uncover();
+        self.uncover(tx);
         match own {
             Found::Session(own) => self.bring(&own.id, tx),
             Found::Deed(own) => (own.does)(self, tx),

@@ -78,6 +78,8 @@ pub struct Notes {
     pub words: TextEdit,
     /// The person wrote there last, and not in the message box.
     pub goes_on: bool,
+    /// They wrote a comment on a line last.
+    pub on_line: bool,
     /// What is selected in the session.
     pub selected: Option<TextSelection>,
     /// Why there was nothing to comment on, and until when that is said.
@@ -115,12 +117,16 @@ impl Notes {
         })
     }
 
+    /// The last one is the one that is being written, which is sent with them.
     pub fn on_lines(&self) -> impl Iterator<Item = (String, &str)> {
-        self.all.iter().map(|own| {
-            let place = format!("{}, {}", own.at.file, numbers(own.at.range));
-            let about = format!("{place}: {}", one_line(&own.quoted));
+        let place = |own: &Place| format!("{}, {}:", own.file, numbers(own.range));
+        let all = self.all.iter().map(move |own| {
+            let about = format!("{} {}", place(&own.at), one_line(&own.quoted));
             (about, own.said.as_str())
-        })
+        });
+        let said = self.edit.text.trim();
+        let writes = self.writes.iter().filter(move |_| !said.is_empty());
+        all.chain(writes.map(move |at| (place(at), said)))
     }
 
     /// Begins a comment on `line`, or on the marked lines if it is one of them.
@@ -187,6 +193,7 @@ impl Notes {
         match on_answer {
             true if at < self.remarks.len() => drop(self.remarks.remove(at)),
             true => {}
+            false if at == self.all.len() => self.drop_written(),
             false => self.remove(at),
         }
     }
@@ -467,6 +474,27 @@ impl App {
         self.notes.drop_written();
         self.back_to_lines(tx);
         tx.instant();
+    }
+
+    /// Whether the keys belong into the box of a comment on a line: they wrote in it last, and it is in
+    /// sight. Else the keys would wait for it, and be nowhere.
+    pub fn goes_on_with_note(&self) -> bool {
+        let shown = &self.changes_shown.state;
+        let writes = self.notes.writes.as_ref();
+        let row = writes.and_then(|own| {
+            let mut files = shown.files().iter();
+            let file = files.position(|file| file.path() == own.file)?;
+            shown.row_of_line(file, own.range.anchor_side(), own.range.anchor_line())
+        });
+        let seen = row.is_some_and(|row| shown.visible_rows().contains(&row));
+        seen && self.shows_changes() && self.notes.on_line
+    }
+
+    pub fn write_note(&mut self, tx: &mut Tx) {
+        self.edit.focused = false;
+        self.filter.focused = false;
+        self.notes.edit.focused = true;
+        tx.focus_when_shown(NOTE, false);
     }
 
     /// Whether someone is writing a comment.

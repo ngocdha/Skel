@@ -98,6 +98,9 @@ struct Spot {
     x: f32,
     /// It was at its end.
     ends: bool,
+    /// The first line that began in sight and how far down, of lines that are wrapped. At another width
+    /// the row above says nothing.
+    line: Option<(u32, f32)>,
 }
 
 pub enum Holds {
@@ -579,8 +582,7 @@ impl App {
 
     /// Goes to the question that is under it.
     pub fn show_question(&mut self, tx: &mut Tx) {
-        self.leave_tab(tx);
-        self.uncover();
+        self.uncover(tx);
         self.give_back_keys(tx);
         tx.instant();
     }
@@ -656,7 +658,10 @@ impl App {
                 (at, own.scrolls(), number.to_string())
             }
         };
-        if let Some((row, top)) = at.row {
+        if let (Some((first, top)), Some(number)) = (at.line, self.beside.front) {
+            let last = first;
+            self.put_line(number, Some(Seen { first, top, last }), tx);
+        } else if let Some((row, top)) = at.row {
             let row = format!("{scrolls}/rows/{row}");
             tx.scroll_to_anchor(ScrollAnchor::from_viewport_offset(row, top.into()));
         }
@@ -677,6 +682,14 @@ impl App {
         };
         let (run, number, scrolls) = (talk.run.clone(), front.number, front.scrolls());
         let rows = format!("{scrolls}/rows");
+        if self.sheet(number).wrap() {
+            let of = run.clone();
+            self.when_drawn(tx, move |app, drawn, _| {
+                if let (Some(seen), Some(own)) = (drawn.seen, app.spot(&of, drawn.number)) {
+                    own.line = Some((seen.first, seen.top));
+                }
+            });
+        }
         let of = run.clone();
         tx.read_scroll_offset(scrolls, move |app: &mut App, pos, _| {
             if let (Some(pos), Some(own)) = (pos, app.spot(&of, number)) {

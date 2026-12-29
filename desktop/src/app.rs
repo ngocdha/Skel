@@ -701,7 +701,17 @@ impl App {
 
     /// Takes away the sides that lie over the session. In a wide window the right one stands beside
     /// it then.
-    pub fn uncover(&mut self) {
+    pub fn uncover(&mut self, tx: &mut Tx) {
+        match self.over() {
+            // It stays, and its lines get another width.
+            true if self.wide() => self.hold_line(tx),
+            true => self.leave_tab(tx),
+            false => {}
+        }
+        self.take_cover();
+    }
+
+    fn take_cover(&mut self) {
         self.beside.whole = false;
         if !self.wide() {
             self.changes = false;
@@ -1434,8 +1444,7 @@ impl App {
                 // A low window has no room for the box of a comment any more.
                 let comments = self.comments() || self.notes.words.focused;
                 // Nothing may lie over it: what is not seen cannot be answered.
-                self.leave_tab(tx);
-                self.uncover();
+                self.uncover(tx);
                 self.filter.focused &= self.has_filter();
                 // Keys go to the card only from someone who is not writing. From anywhere else they do,
                 // so that none is left on an answer to the question before. A number that is
@@ -1537,7 +1546,11 @@ impl App {
             card.disturbed(now);
             wake(card, tx);
         }
-        self.focus(tx);
+        // Else what is written on goes to the message, or answers the question.
+        match self.goes_on_with_note() {
+            true => self.write_note(tx),
+            false => self.focus(tx),
+        }
     }
 
     // ---- the panels ------------------------------------------------------------------------
@@ -1583,8 +1596,7 @@ impl App {
 
     /// Puts the person's keys in the message box, which nothing covers then.
     pub fn go_write(&mut self, tx: &mut Tx) {
-        self.leave_tab(tx);
-        self.uncover();
+        self.uncover(tx);
         self.filter.focused = false;
         self.write(tx);
         tx.instant();
@@ -1752,6 +1764,7 @@ impl App {
         self.stage = Stage::Over {
             why: why.filter(|_| !left),
         };
+        self.redraw_changes(tx);
         self.look();
     }
 

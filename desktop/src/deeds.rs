@@ -111,7 +111,7 @@ pub static ALL: [Deed; 28] = [
     ),
     own(
         "",
-        "Comment on the last answer, or on what is selected",
+        "Comment on the last answer",
         Some(keys::COMMENT),
         live,
         App::comment_here,

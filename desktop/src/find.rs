@@ -105,8 +105,7 @@ impl FindHost for App {
         !self.over() && (self.wide() || !self.side_open())
     }
     fn reveal_timeline(&mut self, _: &str, tx: &mut Tx) {
-        self.leave_tab(tx);
-        self.uncover();
+        self.uncover(tx);
     }
     fn handle_input_fallback_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.shortcut(ev, tx)

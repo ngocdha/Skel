@@ -280,6 +280,9 @@ impl App {
 
     /// The changes are shown, or those of another session in their place. They are where they were left.
     pub(super) fn open_changes(&mut self, tx: &mut Tx) {
+        if let Some(talk) = &mut self.talk {
+            talk.review.waits = false;
+        }
         self.renew_changes(&[], tx);
         let Some(talk) = &mut self.talk else { return };
         let shown = &mut self.changes_shown.state;
@@ -296,9 +299,12 @@ impl App {
     /// Keeps where they are to a part of a line, before they are gone from the screen. By the time that the
     /// answer comes the session can be aside.
     pub(super) fn leave_changes(&mut self, tx: &mut Tx) {
-        let Some(run) = self.talk.as_ref().map(|talk| talk.run.clone()) else {
+        let Some(talk) = &mut self.talk else {
             return;
         };
+        talk.review.place = None;
+        self.notes.edit.focused = false;
+        let run = talk.run.clone();
         tx.read_anchors(
             ROWS,
             MOST,
@@ -497,7 +503,7 @@ impl App {
             if waits && !none || self.lines_have_keys && none {
                 self.enter_changes(tx);
             }
-            if self.comments() {
+            if self.notes.writes.is_some() && self.notes.edit.focused {
                 tx.focus_when_shown(NOTE, false);
             }
         }
@@ -714,7 +720,7 @@ impl App {
                 }
                 return true;
             }
-            Key::Escape if self.wide() && !self.escape_says_no() => {
+            Key::Escape if !self.over() && !self.escape_says_no() => {
                 self.focus(tx);
                 tx.instant();
                 return true;
