@@ -28,6 +28,7 @@ pub struct Aside {
     watch: Watch,
     branch: Option<String>,
     changes: bool,
+    beside: Beside,
     changes_shown: DiffDocState,
     notes: Notes,
     last_line: Option<DiffLine>,
@@ -86,6 +87,7 @@ impl Aside {
             watch: Watch::default(),
             branch: None,
             changes: false,
+            beside: Beside::default(),
             changes_shown: DiffDocState::new(vec![]),
             notes: Notes::default(),
             last_line: None,
@@ -97,6 +99,17 @@ impl Aside {
         self.talk
             .as_ref()
             .map(|talk| talk.session.thread_id.as_str())
+    }
+
+    /// What it has beside it, if it is of this run.
+    pub fn beside_of(&mut self, run: &Run) -> Option<&mut Beside> {
+        let own = self.talk.as_ref().is_some_and(|talk| talk.run == *run);
+        own.then_some(&mut self.beside)
+    }
+
+    /// The session itself, if it is of this run.
+    pub fn talk_of(&mut self, run: &Run) -> Option<&mut Talk> {
+        self.talk.as_mut().filter(|talk| talk.run == *run)
     }
 
     fn at(&self) -> Option<Attention> {
@@ -142,6 +155,7 @@ impl Aside {
             match word {
                 Word::Says(Down::Event(event)) => {
                     let ended = matches!(event, skel_events::Event::TurnEnded { .. });
+                    self.beside.heard(&event);
                     heard.listed |= ended;
                     let acts = self.talk.as_mut().map(|talk| talk.happened(event, now));
                     self.act(acts.unwrap_or_default());
@@ -222,6 +236,7 @@ impl App {
         swap(&mut self.watch, &mut own.watch);
         swap(&mut self.branch, &mut own.branch);
         swap(&mut self.changes, &mut own.changes);
+        swap(&mut self.beside, &mut own.beside);
         swap(&mut self.changes_shown, &mut own.changes_shown);
         swap(&mut self.notes, &mut own.notes);
         swap(&mut self.last_line, &mut own.last_line);
@@ -230,6 +245,7 @@ impl App {
     /// Goes on to `next`, and lets the session that is in front go on aside.
     pub(super) fn turn_to(&mut self, next: Next, tx: &mut Tx) {
         self.dialog = None;
+        self.leave_tab(tx);
         if self.leaving {
             // It is saved first. The next one can be the same.
             self.after = Some(next);
@@ -302,6 +318,7 @@ impl App {
             return;
         }
         let mut own = self.asides.remove(at);
+        self.leave_tab(tx);
         self.keep_first();
         self.put_aside();
         self.close();
@@ -313,13 +330,14 @@ impl App {
         self.lines_have_keys = false;
         self.filter.focused = false;
         self.files.changed();
-        self.bring_changes(tx);
         let mut said = self.called();
         if let Some(card) = self.talk.as_mut().and_then(|talk| talk.cards.front_mut()) {
             card.unseen();
             said = format!("{said}. Skel needs you. {}", card.ask.title);
             self.uncover();
         }
+        self.bring_changes();
+        self.come_back(tx);
         tx.announce(said, LiveRegion::Polite);
         self.focus(tx);
         self.watch(tx);

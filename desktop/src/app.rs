@@ -36,12 +36,14 @@ use rune_kit::Highlight;
 use rune_kit::diff::DiffAction;
 use rune_kit::diff::DiffLine;
 use rune_knobs::Knobs;
+use session_view::ChangedFile;
 use session_view::ViewState;
 use session_view::composer::ComposerHost;
 use session_view::detail::Activity;
 use session_view::detail::Detail;
 use session_view::detail::Placement;
 use session_view::timeline::MessageFooterInfo;
+use session_view::tools;
 use session_view::turn_diff;
 use session_view::working::Waiting;
 use skel_events::Alert;
@@ -78,6 +80,7 @@ use crate::errand::Errand;
 use crate::errand::Writes;
 use crate::feed::FileCard;
 use crate::keys;
+use crate::names::Names;
 use crate::notes::Notes;
 use crate::panel;
 use crate::panel::Panel;
@@ -95,6 +98,8 @@ use crate::zoom;
 
 #[path = "aside.rs"]
 mod aside;
+#[path = "beside.rs"]
+mod beside;
 #[path = "folders.rs"]
 mod folders;
 #[path = "models.rs"]
@@ -107,6 +112,14 @@ mod projects;
 mod review;
 
 pub use aside::Opened;
+pub use beside::BODY;
+pub use beside::Beside;
+pub use beside::DIVIDER;
+pub use beside::Holds;
+use beside::Named;
+pub use beside::Right;
+pub use beside::STRIP;
+pub use beside::Tab as BesideTab;
 pub use folders::FOLDERS;
 pub use folders::Place;
 pub use models::MODELS;
@@ -314,7 +327,7 @@ pub struct App {
     /// The files that an `@` can name, of the folder they are listed for.
     files: Files,
     files_of: Option<PathBuf>,
-    listed: Option<mpsc::Receiver<Vec<String>>>,
+    listed: Option<mpsc::Receiver<(Vec<String>, Names)>>,
     /// The place of the mark in what `/` or `@` offers.
     pub offered: usize,
     /// The person closed that list.
@@ -351,8 +364,11 @@ pub struct App {
     pub branch: Option<String>,
     /// The list of sessions is open; `None` leaves it to the window's width.
     pub side: Option<bool>,
-    /// The changes of the session are shown.
+    /// The right side is shown. The changes of the session are in it, unless `beside` has another
+    /// tab in front.
     pub changes: bool,
+    pub beside: Beside,
+    pub right: Right,
     pub changes_shown: DiffDocState,
     /// The comments on them, and on answers, that are not sent.
     pub notes: Notes,
@@ -483,6 +499,8 @@ impl App {
             branch: None,
             side: None,
             changes: false,
+            beside: Beside::default(),
+            right: Right::default(),
             changes_shown: DiffDocState::new(vec![]),
             notes: Notes::default(),
             turns: Turns::default(),
@@ -585,6 +603,7 @@ impl App {
 
     pub fn toggle_side(&mut self, tx: &mut Tx) {
         let opens = !self.side_open();
+        self.hold_line(tx);
         self.side = Some(opens);
         // The keys go to what a key opened, and to what lies on top.
         match opens {
@@ -672,16 +691,18 @@ impl App {
 
     /// Whether something lies over the session, and with it over a question there.
     pub fn covered(&self) -> bool {
-        let beside = self.changes || self.side_open();
         self.dialog.is_some()
             || self.popup.is_open()
             || self.view.diagram.is_open()
             || self.view.media.viewing.is_some()
-            || !self.wide() && beside
+            || !self.wide() && self.side_open()
+            || self.over()
     }
 
-    /// Takes away what lies over the session in a narrow window.
+    /// Takes away the sides that lie over the session. In a wide window the right one stands beside
+    /// it then.
     pub fn uncover(&mut self) {
+        self.beside.whole = false;
         if !self.wide() {
             self.changes = false;
             self.side = self.side.filter(|open| !open);
@@ -698,7 +719,7 @@ impl App {
         }
         match () {
             () if self.side == Some(true) => self.enter_side(true, tx),
-            () if self.changes => self.enter_changes(tx),
+            () if self.changes => self.enter_beside(tx),
             () => self.leave_side(tx),
         }
         tx.instant();
@@ -1321,6 +1342,7 @@ impl App {
         self.opened = None;
         self.name = None;
         self.changes = false;
+        self.beside = Beside::default();
         self.changes_shown = DiffDocState::new(vec![]);
         self.last_line = None;
         self.notes = Notes::default();
@@ -1412,6 +1434,7 @@ impl App {
                 // A low window has no room for the box of a comment any more.
                 let comments = self.comments() || self.notes.words.focused;
                 // Nothing may lie over it: what is not seen cannot be answered.
+                self.leave_tab(tx);
                 self.uncover();
                 self.filter.focused &= self.has_filter();
                 // Keys go to the card only from someone who is not writing. From anywhere else they do,
@@ -1444,7 +1467,8 @@ impl App {
     /// Whether the person writes a comment, or goes through the changes or the sessions by key,
     /// beside the session.
     fn beside(&self, tx: &Tx) -> bool {
-        let there = tx.focus_within("side") || tx.focus_within("changes-panel");
+        let sides = ["side", DIVIDER, "changes-panel"];
+        let there = sides.iter().any(|own| tx.focus_within(own));
         self.comments() || self.wide() && there && tx.focus_visible()
     }
 
@@ -1495,7 +1519,7 @@ impl App {
     /// a question, or in the message box.
     fn focus(&mut self, tx: &mut Tx) {
         match self.talk.as_ref().and_then(Talk::front) {
-            _ if !self.wide() && self.changes => self.enter_changes(tx),
+            _ if self.over() => self.enter_beside(tx),
             _ if self.goes_on_with_remark() => self.write_remark(tx),
             Some(_) if self.edit.text.is_empty() => {
                 self.edit.focused = false;
@@ -1559,6 +1583,7 @@ impl App {
 
     /// Puts the person's keys in the message box, which nothing covers then.
     pub fn go_write(&mut self, tx: &mut Tx) {
+        self.leave_tab(tx);
         self.uncover();
         self.filter.focused = false;
         self.write(tx);
@@ -1633,6 +1658,7 @@ impl App {
                     }
                     let step = matches!(&event, skel_events::Event::Finished { finish, .. }
                         if review::may_change(finish));
+                    self.beside.heard(&event);
                     let now = self.now_ms;
                     if let Some(talk) = &mut self.talk {
                         let before = talk.changes.len();
@@ -1988,22 +2014,12 @@ impl App {
         }
     }
 
+    /// Shows the changes, also where another tab is in front of them, or takes the right side away.
     pub fn toggle_changes(&mut self, tx: &mut Tx) {
-        self.changes = self.talk.is_some() && !self.changes;
-        if self.changes {
-            self.open_changes(tx);
+        match self.shows_changes() {
+            true => self.close_beside(tx),
+            false => self.choose_tab(None, tx),
         }
-        // The keys go to what a key opened, and to what lies on top.
-        match self.changes {
-            true if tx.by_keys() => self.enter_changes(tx),
-            true if !self.wide() => {
-                self.edit.focused = false;
-                tx.focus_when_shown("changes-close", false);
-            }
-            false if tx.by_keys() || !self.wide() => self.give_back_keys(tx),
-            _ => {}
-        }
-        tx.instant();
     }
 
     /// Puts the keys on the lines of the changes, one of which is marked.
@@ -2038,7 +2054,7 @@ impl App {
             DiffAction::Select(range) => self.mark_lines(range, tx),
             DiffAction::Comment(range) => self.comment(range, tx),
             // It is the no of a question that waits, and closes what lies over the session.
-            _ if ev.key == Key::Escape && self.wide() && !self.escape_says_no() => self.focus(tx),
+            _ if ev.key == Key::Escape && !self.over() && !self.escape_says_no() => self.focus(tx),
             _ if !(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt)
                 && matches!(&ev.key, Key::Text(own) if own == "v") =>
             {
@@ -2079,6 +2095,7 @@ impl App {
             None => zoom::NORMAL,
         };
         if zoom != self.prefs.zoom {
+            self.hold_line(tx);
             self.prefs.zoom = zoom;
             self.save_prefs();
         }
@@ -2155,6 +2172,10 @@ impl App {
             // The next match, or the one before.
             return self.find.is_open() && opencode_feature_find::shortcut(self, ev, tx);
         };
+        // With no tab to close it is the system's, which on a Mac closes the window by it.
+        if !self.changes && std::ptr::eq(own, &keys::ALL[keys::CLOSE_TAB]) {
+            return false;
+        }
         (own.does)(self, tx);
         true
     }
@@ -2239,6 +2260,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
         | app.come(tx);
     changed |= app.poll_offers();
     changed |= app.poll_changes(before, tx);
+    changed |= app.poll_beside(tx);
     changed |= app.run_panels(tx);
     app.settle_filter(tx);
     changed |= app.poll_turns(before, tx);
@@ -2299,8 +2321,8 @@ pub fn on_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Escape && app.stage == Stage::Live && !tx.text_focused() {
-        match app.changes && !app.wide() {
-            true => app.toggle_changes(tx),
+        match app.over() {
+            true => app.step_back(tx),
             false => app.interrupt(tx),
         }
         return true;
@@ -2317,6 +2339,8 @@ pub fn on_focus(app: &mut App, focused: bool, tx: &mut Tx) {
         if app.shows_changes() {
             app.ask_changes();
         }
+        // They can have written to a file elsewhere.
+        app.beside.stale();
     }
 }
 
@@ -2507,12 +2531,27 @@ impl session_view::TimelineHost for App {
     fn focus_composer(&mut self, tx: &mut Tx) {
         self.write(tx);
     }
-    /// Only addresses on the web open, by a click. A model can write any other.
+    /// Addresses on the web open in the browser once the person said so, and files of the session's
+    /// folder beside the session. A model can write any other, which does nothing.
     fn open_link(&mut self, url: &str, tx: &mut Tx) {
         if is_web(url) {
             self.dialog = Some(Dialog::Link(url.into()));
             tx.instant();
+        } else {
+            self.open_named(url, tx);
         }
+    }
+    fn code_links(&self, _: &str, answer: &str, live: bool) -> Option<Named> {
+        (!live).then(|| self.named_in(answer)).flatten()
+    }
+    fn code_links_version(&self, _: &str) -> u64 {
+        self.names_version()
+    }
+    fn tool_row_action(&self, p: &Pal, _: &str, call: &tools::Call) -> Option<El> {
+        crate::view::right::opens_call(self, p, call)
+    }
+    fn changed_file_actions(&self, p: &Pal, _: &str, file: ChangedFile, row: &str) -> Option<El> {
+        crate::view::right::opens_changed(self, p, file, row)
     }
     // What would start another program or write a file on a click.
     fn context_menu(
@@ -2526,7 +2565,9 @@ impl session_view::TimelineHost for App {
     fn reveal_file(&mut self, _: &std::path::Path) -> bool {
         false
     }
-    fn save_tool_output(&mut self, _: &str, _: &str, _: &mut Tx) {}
+    fn save_tool_output(&mut self, _: &str, id: &str, tx: &mut Tx) {
+        self.open_output(id, tx);
+    }
     session_view::delegate_view_state!(view);
 }
 
@@ -2601,8 +2642,8 @@ impl ComposerHost for App {
             return true;
         }
         if ev.key == Key::Escape {
-            match self.changes && !self.wide() {
-                true => self.toggle_changes(tx),
+            match self.over() {
+                true => self.step_back(tx),
                 false if self.shows_keys() => {
                     self.keys_closed = true;
                     tx.instant();

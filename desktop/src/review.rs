@@ -230,9 +230,9 @@ pub fn may_change(finish: &Finish) -> bool {
 impl App {
     // ---- what differs ----------------------------------------------------------------------
 
-    /// Whether they are beside the session, or over it.
-    pub(super) fn shows_changes(&self) -> bool {
-        self.changes
+    /// Whether they are beside the session, or over it. Another tab can be in front of them.
+    pub fn shows_changes(&self) -> bool {
+        self.changes && self.beside.front().is_none()
     }
 
     /// Asks the engine what differs, or once more after the answer that it owes.
@@ -262,15 +262,15 @@ impl App {
     }
 
     /// The session comes to the front again.
-    pub(super) fn bring_changes(&mut self, tx: &mut Tx) {
+    pub(super) fn bring_changes(&mut self) {
         if let Some(talk) = &mut self.talk {
             // The keys and the question were for the screen as it was.
             talk.review.keyed = false;
             talk.review.asked = None;
         }
-        match self.shows_changes() {
-            true => self.open_changes(tx),
-            false => self.ask_changes(),
+        // Else that comes as they are drawn.
+        if !self.shows_changes() {
+            self.ask_changes();
         }
     }
 
@@ -287,6 +287,30 @@ impl App {
             None => tx.scroll_to_instant(PORT, 0.0, 0.0),
         }
         self.ask_changes();
+    }
+
+    /// Keeps where they are to a part of a line, before they are gone from the screen. By the time that the
+    /// answer comes the session can be aside.
+    pub(super) fn leave_changes(&mut self, tx: &mut Tx) {
+        let Some(run) = self.talk.as_ref().map(|talk| talk.run.clone()) else {
+            return;
+        };
+        tx.read_anchors(
+            ROWS,
+            MOST,
+            move |app: &mut App, rows: Vec<ScrollAnchor>, _| {
+                let spot = |own: &ScrollAnchor| Spot::of(&own.key, own.viewport_relative_start());
+                let spot = rows.iter().find_map(spot);
+                let mut talks = app.asides.iter_mut().filter_map(|own| own.talk_of(&run));
+                let talk = app.talk.as_mut().filter(|talk| talk.run == run);
+                // Another answer can have come meanwhile, which moved it.
+                if let Some(talk) = talk.or_else(|| talks.next())
+                    && talk.review.place.is_none()
+                {
+                    talk.review.place = spot;
+                }
+            },
+        );
     }
 
     /// The engine told what differs, or Skel edited a file. What the person reads stays where it is on the

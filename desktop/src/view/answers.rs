@@ -78,7 +78,7 @@ pub fn over_the_box(app: &App, p: &Pal, cx: &Cx<App>) -> Option<El> {
         let own = app.notes.remarks().enumerate();
         rows.extend(own.map(|(at, own)| one(p, true, at, own)));
         let own = app.notes.on_lines().enumerate();
-        let own = own.filter(|_| !app.changes);
+        let own = own.filter(|_| !app.shows_changes());
         rows.extend(own.map(|(at, own)| one(p, false, at, own)));
     }
     let writes = app.notes.on.as_ref().filter(|_| app.has_remark());

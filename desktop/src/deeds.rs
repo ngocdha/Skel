@@ -33,7 +33,12 @@ fn live(app: &App) -> bool {
 }
 
 fn talks(app: &App, own: fn(&Talk) -> bool) -> bool {
-    live(app) && app.talk.as_ref().is_some_and(own)
+    live(app) && talked(app, own)
+}
+
+/// The same for what can be done with a session that is over too.
+fn talked(app: &App, own: fn(&Talk) -> bool) -> bool {
+    app.talk.as_ref().is_some_and(own)
 }
 
 const fn own(
@@ -53,7 +58,7 @@ const fn own(
 }
 
 /// Those that are used most come first.
-pub static ALL: [Deed; 26] = [
+pub static ALL: [Deed; 28] = [
     own(
         "next",
         "Go to the session that needs you",
@@ -68,6 +73,20 @@ pub static ALL: [Deed; 26] = [
         Some(keys::CHANGES),
         |app| app.talk.is_some(),
         App::toggle_changes,
+    ),
+    own(
+        "wide",
+        "Give the right side the whole width",
+        Some(keys::WHOLE),
+        |app| app.talk.is_some() && app.wide() && !app.over(),
+        App::grow,
+    ),
+    own(
+        "output",
+        "Show what the last command printed",
+        None,
+        |app| talked(app, |talk| talk.feed.commands().next().is_some()),
+        App::open_last_output,
     ),
     own(
         "find",

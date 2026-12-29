@@ -29,10 +29,10 @@ use crate::notes::NOTE;
 mod frames;
 #[path = "panel_tests.rs"]
 mod panels;
-#[path = "review_tests.rs"]
-mod review;
 #[path = "answers_tests.rs"]
 mod remarks;
+#[path = "review_tests.rs"]
+mod review;
 #[path = "turns_tests.rs"]
 mod turns;
 

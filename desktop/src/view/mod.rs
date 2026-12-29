@@ -1,5 +1,5 @@
-//! How the window is drawn: the sessions at the left, one session in the middle, and its changes
-//! at the right when they are asked for. In a narrow window the sides lie over the middle.
+//! How the window is drawn: the sessions at the left, one session in the middle, and at the right
+//! its changes and what else is asked for. In a narrow window the sides lie over the middle.
 
 pub mod answers;
 pub mod card;
@@ -12,7 +12,7 @@ mod offers;
 mod panel;
 pub mod parts;
 mod providers;
-mod right;
+pub mod right;
 mod settings;
 mod side;
 
@@ -44,12 +44,12 @@ pub fn middle(app: &App) -> f32 {
         return width;
     }
     let side = if app.side_open() { SIDE } else { 0.0 };
-    let changes = if app.changes {
-        (width - side) * right::SHARE
-    } else {
-        0.0
-    };
-    width - side - changes
+    let room = width - side;
+    // Under the right side it stays as wide as it is beside it, and so does what is read there.
+    match app.changes {
+        true => room * (1.0 - app.right_share().0),
+        false => room,
+    }
 }
 
 pub fn root(app: &App, cx: &mut Cx<App>) -> El {
@@ -78,18 +78,30 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
         Stage::Live | Stage::Over { .. } => session(app, p, cx),
     };
     let mut across = row().key("window").w_full().h_full().min_h(0.0);
-    let over = !app.wide();
-    if app.side_open() && !over {
+    let narrow = !app.wide();
+    let list = app.side_open();
+    if list && !narrow {
         across = across.child(side::list(app, p).w(SIDE));
     }
-    across = across.child(main.grow(1.0).shrink().min_w(0.0).h_full());
-    if app.changes && !over {
-        let width = app.width.get() - if app.side_open() { SIDE } else { 0.0 };
-        across = across.child(right::view(app, p).w(width * right::SHARE));
+    let mut main = main.w(middle(app)).h_full();
+    // No key goes to what is covered.
+    if app.over() || narrow && list {
+        main = main.inert();
     }
-    if over && (app.changes || app.side_open()) {
-        // No key goes to what is covered.
-        across = across.inert();
+    across = across.child(main);
+    if app.changes {
+        across = across.children((!app.over()).then(|| right::divider(app, p)));
+        // It is the same element wherever it lies, so that it keeps its keys and its place.
+        let mut right = right::view(app, p).w(app.right_width());
+        if app.over() {
+            let left = app.width.get() - app.right_width();
+            right = right.pin(Some(left), Some(0.0), None, Some(0.0));
+            right = right.paint_order(2).on_escape(App::step_back);
+        }
+        if narrow && list {
+            right = right.inert();
+        }
+        across = across.child(right);
     }
     let mut all = col()
         .key("zoom")
@@ -98,14 +110,7 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
         .fill(p.bg_base)
         .on_layout_tx(|app: &mut App, _, tx| app.laid_out(tx))
         .child(across);
-    if over && app.changes {
-        let mut whole = right::view(app, p).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-        if app.side_open() {
-            whole = whole.inert();
-        }
-        all = all.child(whole.paint_order(2).on_escape(App::toggle_changes));
-    }
-    if over && app.side_open() {
+    if narrow && list {
         all = all.child(side::over(app, p));
     }
     all.children(answers::beside_selection(app, p, cx))

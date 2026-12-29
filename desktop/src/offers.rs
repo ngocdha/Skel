@@ -9,6 +9,7 @@ use skel_events::one_row;
 use super::*;
 use crate::deeds;
 use crate::deeds::Deed;
+use crate::names::Names;
 
 /// The most that the palette lists.
 const FOUND: usize = 50;
@@ -104,14 +105,16 @@ impl App {
         self.offered.min(self.offers().len().saturating_sub(1))
     }
 
-    /// Reads the files of the folder once an `@` wants them, on a thread of its own.
+    /// Reads the files of the folder once an `@` or an answer wants them, on a thread of its own.
     pub(super) fn poll_offers(&mut self) -> bool {
         let mut changed = false;
-        if let Some(list) = self.listed.as_ref().and_then(|own| own.try_iter().last()) {
+        if let Some((list, names)) = self.listed.as_ref().and_then(|own| own.try_iter().last()) {
             self.files.loaded(list);
+            self.right.names = names;
             changed = true;
         }
-        if self.offers_closed || mention(&self.edit).is_none() {
+        let typed = !self.offers_closed && mention(&self.edit).is_some();
+        if !self.wants_names() && !typed {
             return changed;
         }
         let folder = match &self.talk {
@@ -123,10 +126,12 @@ impl App {
         };
         if self.files_of.as_ref() != Some(&folder) {
             let (send, listed) = mpsc::channel();
-            let arrive = move |list| {
-                let _ = send.send(list);
+            let arrive = move |list: Vec<String>| {
+                let names = Names::new(&list);
+                let _ = send.send((list, names));
                 wake();
             };
+            self.right.names = Names::default();
             self.files = Files::new(folder.clone(), Arc::new(arrive));
             self.files_of = Some(folder);
             self.listed = Some(listed);
@@ -302,6 +307,7 @@ impl App {
             return;
         };
         self.close_palette(tx);
+        self.leave_tab(tx);
         self.uncover();
         match own {
             Found::Session(own) => self.bring(&own.id, tx),

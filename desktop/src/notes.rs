@@ -456,7 +456,7 @@ impl App {
 
     /// Whether someone is writing a comment.
     pub fn comments(&self) -> bool {
-        self.changes && self.notes.writes.is_some() && self.notes.edit.focused
+        self.shows_changes() && self.notes.writes.is_some() && self.notes.edit.focused
             || self.has_remark() && self.notes.words.focused
     }
 

@@ -432,9 +432,9 @@ impl App {
         }
     }
 
-    /// Takes away what lies over the session in a narrow window. The keys go to the session then.
+    /// Takes away what lies over the session. The keys go to the session then.
     pub fn come_to_session(&mut self, tx: &mut Tx) {
-        if !self.wide() && (self.changes || self.side_open()) {
+        if self.over() || !self.wide() && self.side_open() {
             self.uncover();
             self.give_back_keys(tx);
         }
