@@ -1437,7 +1437,7 @@ def unused(start):
 
 
 def still(start):
-    """With animations off, a running turn redraws only as its clock moves."""
+    """With animations off, a running turn redraws only as its clocks move."""
     drawn = {}
     for config in ("", "[tui]\nanimations = false\n"):
         s = start([run(WAIT.format("child"))], config=config)
@@ -1454,7 +1454,8 @@ def still(start):
         s.leave()
         (s.cwd / "child.pid").unlink()
     moving, resting = drawn.values()
-    require(moving > 10 and resting <= 4, f"frames in two seconds: {drawn}")
+    # The turn and the command have a clock each, and each can move three times in two seconds.
+    require(moving > 10 and resting <= 6, f"frames in two seconds: {drawn}")
 
 
 def new_line(start):
