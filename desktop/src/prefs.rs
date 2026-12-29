@@ -49,7 +49,13 @@ pub struct Prefs {
     pub picks: BTreeMap<String, Picked>,
     /// The models that the person starred, each with its profile.
     pub starred: Vec<(String, String)>,
+    /// How much of the room beside the list of sessions the right side takes, in thousandths.
+    pub share: u16,
 }
+
+/// That share until the person drags the divider, and what a file can name.
+pub const SHARE: u16 = 460;
+const SHARES: std::ops::RangeInclusive<u64> = 1..=999;
 
 /// What new sessions of a profile have, where it is not what the profile says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -70,6 +76,7 @@ impl Default for Prefs {
             apart: false,
             picks: BTreeMap::new(),
             starred: vec![],
+            share: SHARE,
         }
     }
 }
@@ -118,6 +125,10 @@ impl Prefs {
             apart: own["worktrees"] == true,
             picks: picks(&own["models"]),
             starred: starred(&own["starred"]),
+            share: match own["right_side"].as_u64() {
+                Some(own) if SHARES.contains(&own) => own as u16,
+                _ => SHARE,
+            },
         }
     }
 
@@ -141,6 +152,7 @@ impl Prefs {
                 (name.clone(), json!({"model": own.model, "effort": own.effort}))
             }).collect::<serde_json::Map<_, _>>(),
             "starred": self.starred,
+            "right_side": self.share,
         });
         if let Some(folder) = file.parent() {
             let _ = std::fs::create_dir_all(folder);
@@ -180,6 +192,7 @@ mod tests {
                     },
                 )]),
                 starred: vec![("p".into(), "a/b".into())],
+                share: 300 + zoom,
             };
             own.save(Some(&path));
             assert_eq!(Prefs::load(Some(&path)), own);
@@ -198,6 +211,10 @@ mod tests {
             "{",
             "[]",
             "{\"look\":3,\"zoom\":\"2\",\"folder\":\"here\",\"profile\":[],\"panels_off\":[1]}",
+            "{\"right_side\":0}",
+            "{\"right_side\":1000}",
+            "{\"right_side\":-1}",
+            "{\"right_side\":\"460\"}",
         ] {
             assert_eq!(Prefs::read(text), Prefs::default(), "{text}");
         }

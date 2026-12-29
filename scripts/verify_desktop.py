@@ -1349,6 +1349,66 @@ def comments(p):
         require(part in said, f"{part!r} is not in {said!r}")
 
 
+def beside(p):
+    """What a command prints and a file that an answer names, beside the session and over all of it."""
+    (p.cwd / "long.txt").write_text("".join(f"line {n}\n" for n in range(1, 301)))
+    patch = "*** Begin Patch\n*** Update File: long.txt\n@@\n-line 200\n+line two hundred\n*** End Patch"
+    p.server.script = [
+        run("for n in $(seq 40); do echo step $n; sleep 0.1; done", "call_1"),
+        "See `long.txt:200`.",
+        run("sleep 3", "call_2"),
+        {"patch": patch, "call_id": "call_3"},
+        run("echo x > one.txt", "call_4", **ESCALATED),
+        "Done.",
+    ]
+    p.open()
+    p.start()
+    p.say("go")
+    p.sees("step 3")
+
+    def body():
+        every = p.w("tree")["tree"]["elements"]
+        return [own.get("text") for own in every if "/beside-body/" in own["path"]]
+
+    def wide():
+        return p.shown(key="changes-panel")[0]["rect"][2]
+
+    p.say("/output")
+    p.until(lambda: "step 12" in body(), "the output to be followed")
+    p.sees("exit 0")
+    p.until(lambda: "step 40" in body(), "all of the output")
+    # The link is there once the files of the folder were read.
+    p.until(lambda: p.shown(role="link"), "the name of the file to be a link")
+    x, y, *_ = p.shown(role="link")[0]["rect"]
+    link = {"x": x + 9, "y": y + 9}
+    p.w("input", paced=True, events=[{"t": 0, "type": "move", **link}, {"t": 0.1, "type": "click", **link}])
+    p.until(lambda: "line 200" in body(), "the file at its line")
+    x, y, across, down = p.shown(key="divider")[0]["rect"]
+    x, y, before = x + across / 2, y + down / 2, wide()
+    moves = [{"t": at / 20, "type": "move", "x": x - 6 * at, "y": y} for at in range(1, 11)]
+    down = [{"t": 0, "type": kind, "x": x, "y": y} for kind in ("move", "down")]
+    p.w("input", paced=True, events=[*down, *moves, {"t": 0.6, "type": "up", "x": x - 60, "y": y}])
+    p.until(lambda: p.kept("right_side"), "the width to be kept")
+    require(abs(wide() - before - 60) < 2, f"{before} became {wide()}")
+    p.pictures("beside")
+    # A question finds the session covered, and no key that was for what covered it answers it.
+    p.say("more")
+    p.keys("cmd+shift+d")
+    p.until(lambda: wide() > 800, "the whole width")
+    p.picture("beside-whole", rest=False)
+    p.until(lambda: "line two hundred" in body(), "the file to be read again")
+    p.there("ask-card")
+    p.keys("1", "Enter")
+    require(wide() < 800, "it lies over the question")
+    time.sleep(0.8)
+    require(not p.made("one.txt"), "a key for the file answered")
+    p.tap("answer-1")
+    p.until(lambda: p.made("one.txt"), "the yes")
+    p.sees("Done.")
+    p.keys("cmd+d", "cmd+d")
+    p.gone(key="changes-panel")
+
+
 def keyboard(p):
     """One whole task by keys alone: a session, an approval, its change with a comment, and out."""
     patch = PATCH.replace("+new", "+new\n+newer")
@@ -1467,6 +1527,7 @@ CASES = {
     "filter": filter_,
     "drafts": drafts,
     "comments": comments,
+    "beside": beside,
     "keyboard": keyboard,
     "alerted": alerted,
     "approvals": approvals,

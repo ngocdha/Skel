@@ -57,9 +57,11 @@ pub const QUIT: usize = 7;
 pub const PALETTE: usize = 11;
 pub const NEEDED: usize = 12;
 pub const SETTINGS: usize = 13;
+pub const WHOLE: usize = 14;
+pub const CLOSE_TAB: usize = 17;
 
 /// What the keys do, for whoever asks. The words are those of the terminal where it has the key too.
-pub const TOLD: [(&str, &str); 20] = [
+pub const TOLD: [(&str, &str); 24] = [
     ("enter", "send, or tell Skel now"),
     ("shift+enter", "new line"),
     ("/ @", "commands, files"),
@@ -76,6 +78,10 @@ pub const TOLD: [(&str, &str); 20] = [
         shortcut!("d"),
         "changes: ↑ ↓ line, [ ] file, enter comments",
     ),
+    (shortcut!("shift+d"), "right side: whole width, and back"),
+    ("ctrl+tab", "right side: the next tab"),
+    ("ctrl+shift+tab", "right side: the tab before"),
+    (shortcut!("w"), "right side: close the tab"),
     (shortcut!("f"), "find in the session"),
     (shortcut!("b"), "list of sessions"),
     (shortcut!("n"), "new session"),
@@ -88,7 +94,7 @@ pub const TOLD: [(&str, &str); 20] = [
     (shortcut!("q"), "quit"),
 ];
 
-pub static ALL: [Shortcut; 14] = [
+pub static ALL: [Shortcut; 18] = [
     Shortcut {
         name: "New session",
         keys: LazyLock::new(|| Keybind::new("mod+n")),
@@ -160,6 +166,27 @@ pub static ALL: [Shortcut; 14] = [
         keys: LazyLock::new(|| Keybind::new("mod+,")),
         does: |app, tx| app.open_settings(Tab::General, tx),
     },
+    Shortcut {
+        name: "Whole width",
+        keys: LazyLock::new(|| Keybind::new("mod+shift+d")),
+        does: App::grow,
+    },
+    // Command with Tab is the system's on a Mac, and Control goes through tabs there too.
+    Shortcut {
+        name: "Next tab",
+        keys: LazyLock::new(|| Keybind::new("ctrl+tab")),
+        does: App::next_tab,
+    },
+    Shortcut {
+        name: "Tab before",
+        keys: LazyLock::new(|| Keybind::new("ctrl+shift+tab")),
+        does: App::last_tab,
+    },
+    Shortcut {
+        name: "Close tab",
+        keys: LazyLock::new(|| Keybind::new("mod+w")),
+        does: App::close_tab,
+    },
 ];
 
 #[cfg(test)]
@@ -170,11 +197,18 @@ mod tests {
     fn every_shortcut_is_told() {
         for own in &ALL {
             let chord = own.keys.chords().first();
+            // Those with Control have it on a Mac too.
+            let written = |keys: &'static str| {
+                let own = keys.strip_prefix(shortcut!(""));
+                let own = own.map(|key| format!("mod+{key}"));
+                own.into_iter().chain([keys.to_owned()])
+            };
             let told = TOLD
                 .iter()
                 .flat_map(|(keys, _)| keys.split(' '))
-                .filter_map(|keys| keys.strip_prefix(shortcut!("")))
-                .any(|key| Keybind::new(&format!("mod+{key}")).chords().first() == chord);
+                .filter(|keys| keys.contains("+") && keys.len() > 1)
+                .flat_map(written)
+                .any(|keys| Keybind::new(&keys).chords().first() == chord);
             assert!(told, "{} is on {:?}", own.name, own.caps());
         }
     }
@@ -197,6 +231,8 @@ mod tests {
             (PALETTE, "Palette"),
             (NEEDED, "Needs you"),
             (SETTINGS, "Settings"),
+            (WHOLE, "Whole width"),
+            (CLOSE_TAB, "Close tab"),
         ] {
             assert_eq!(ALL[at].name, name);
         }
