@@ -1,7 +1,8 @@
 //! `--worktree BRANCH`: the Git worktree that has the branch checked out, made when there is none.
 //!
 //! A worktree stays until the person deletes it or asks for `skel sessions prune --apply`, which
-//! removes one of Skel's own place when nothing would be lost with it (see [`spare`]). Making one
+//! removes one of Skel's own place when nothing would be lost with it (see [`spare`]). The desktop
+//! window can bring its work back into the main checkout (see `bring`). Making one
 //! checks files out, for which Git can run hooks and filter programs that the repository's own
 //! configuration names. The hooks are turned off. A filter changes what the files hold, so rather
 //! than check them out wrong Skel stops and says how to make the worktree by hand. The person's own
@@ -13,11 +14,16 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Output;
 use std::process::Stdio;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use anyhow::Context;
 use anyhow::bail;
@@ -27,8 +33,18 @@ use sha2::Sha256;
 
 use crate::terminal::complain;
 
+#[cfg(unix)]
+mod bring;
+#[cfg(unix)]
+pub mod brought;
 pub mod changes;
+#[cfg(unix)]
+mod files;
+#[cfg(unix)]
+pub mod review;
 pub mod spare;
+#[cfg(unix)]
+mod swap;
 
 /// Variables that point Git at another repository or change what it reads, as `git rev-parse
 /// --local-env-vars` lists them. A Git alias or a hook that starts Skel sets some. Of those only
@@ -61,6 +77,10 @@ const CLEANS: &str =
     r"^(filter\..*\.(clean|process)|includeif\..*\.path|include\.path|hook\..*\.command)$";
 /// Those of `PROGRAMS` that only a filter which fetches, such as Git LFS, makes use of.
 const FETCHES: [&str; 3] = ["credential.", "core.sshcommand", "core.askpass"];
+/// How often it is looked at whether Git has to stop.
+const LOOKS: Duration = Duration::from_millis(50);
+/// The folder in the home for what is brought back from worktrees: see [`brought`].
+pub const BROUGHT: &str = "brought";
 
 /// Git in one folder of the repository.
 struct Git<'a> {
@@ -69,15 +89,22 @@ struct Git<'a> {
     settings: Vec<(String, String)>,
     /// Variables set for it, among them some of `REDIRECTS`.
     vars: Vec<(&'static str, OsString)>,
+    /// It is killed once this is set.
+    stop: Option<&'a AtomicBool>,
 }
 
 impl Git<'_> {
     fn run(&self, args: &[&OsStr]) -> anyhow::Result<Output> {
+        self.run_with(args, Stdio::null(), None)
+    }
+
+    /// The same with something to read. With `most`, no more of what it prints is taken than that.
+    fn run_with(&self, args: &[&OsStr], input: Stdio, most: Option<u64>) -> anyhow::Result<Output> {
         let mut git = Command::new("git");
         git.arg("--no-pager")
             .args(args)
             .current_dir(self.at)
-            .stdin(Stdio::null());
+            .stdin(input);
         for name in REDIRECTS {
             git.env_remove(name);
         }
@@ -105,7 +132,24 @@ impl Git<'_> {
         #[cfg(test)]
         git.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null");
-        git.output().context("run git")
+        let output = match (self.stop, most) {
+            (None, None) => git.output(),
+            (stop, most) => watched(git, stop, most),
+        };
+        output.context("run git")
+    }
+
+    /// What Git prints for `args`, which has to go well.
+    fn say(&self, args: &[&str]) -> anyhow::Result<Vec<u8>> {
+        self.say_with(args, Stdio::null())
+    }
+
+    fn say_with(&self, args: &[&str], input: Stdio) -> anyhow::Result<Vec<u8>> {
+        let words: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        let output = self.run_with(&words, input, None)?;
+        let why = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        ensure!(output.status.success(), "git {} failed: {why}", args[0]);
+        Ok(output.stdout)
     }
 
     /// What Git prints for `args`, or `None` when it fails.
@@ -146,24 +190,129 @@ impl Git<'_> {
         Ok(found.and_then(|path| path.canonicalize().ok()))
     }
 
+    /// The folder that is of this worktree alone. In the main one it is [`Self::common`].
+    fn own(&self) -> anyhow::Result<Option<PathBuf>> {
+        let found = self.path(&["rev-parse", "--path-format=absolute", "--git-dir"])?;
+        Ok(found.and_then(|path| path.canonicalize().ok()))
+    }
+
     /// Whether the checkout at `top` and the repository at `common` name each other. A folder can
     /// say that it belongs to any repository, but only one of its own knows of it.
     fn belongs(&self, top: &Path, common: &Path) -> anyhow::Result<bool> {
-        let link = top.join(".git");
-        let own = self.path(&["rev-parse", "--path-format=absolute", "--git-dir"])?;
-        let Some(own) = own.and_then(|own| own.canonicalize().ok()) else {
-            return Ok(false);
+        let own = self.own()?;
+        Ok(own.is_some_and(|own| name_each_other(&own, top, common)))
+    }
+}
+
+/// Whether the checkout at `top`, of which Git keeps `own`, and the repository at `common` do so.
+fn name_each_other(own: &Path, top: &Path, common: &Path) -> bool {
+    let link = top.join(".git");
+    if own == common {
+        return link.is_dir() && link.canonicalize().is_ok_and(|link| link == common);
+    }
+    if own.parent() != Some(&common.join("worktrees")) {
+        return false;
+    }
+    let back = std::fs::read(own.join("gitdir")).unwrap_or_default();
+    // It can be relative to the folder it is in.
+    let back = own.join(path(back.trim_ascii_end())).canonicalize();
+    link.is_file() && back.is_ok_and(|back| link.canonicalize().is_ok_and(|l| l == back))
+}
+
+/// What `command` printed and how it ended. It is killed if `stop` is set before that. Of each of its
+/// outputs only `most` bytes are taken.
+fn watched(
+    mut command: Command,
+    stop: Option<&AtomicBool>,
+    most: Option<u64>,
+) -> std::io::Result<Output> {
+    let stops = || stop.is_some_and(|stop| stop.load(Ordering::SeqCst));
+    let stopped = || Err(std::io::ErrorKind::Interrupted.into());
+    if stops() {
+        return stopped();
+    }
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let out = child.stdout.take().map(|own| Box::new(own) as Box<_>);
+    let err = child.stderr.take().map(|own| Box::new(own) as Box<_>);
+    let pipes: [Option<Box<dyn Read + Send>>; 2] = [out, err];
+    let (tell, told) = mpsc::channel();
+    for (which, pipe) in pipes.into_iter().enumerate() {
+        let tell = tell.clone();
+        let read = move || {
+            let mut bytes = vec![];
+            if let Some(pipe) = pipe {
+                // It is closed at the limit, and Git ends by that.
+                let _ = pipe.take(most.unwrap_or(u64::MAX)).read_to_end(&mut bytes);
+            }
+            let _ = tell.send((which, bytes));
         };
-        if own == common {
-            return Ok(link.is_dir() && link.canonicalize().is_ok_and(|link| link == common));
+        // Without the thread its end of `tell` is gone too, and nothing was read.
+        let _ = std::thread::Builder::new()
+            .name("skel-git".into())
+            .spawn(read);
+    }
+    drop(tell);
+    let mut printed = [vec![], vec![]];
+    loop {
+        match told.recv_timeout(LOOKS) {
+            Ok((which, bytes)) => printed[which] = bytes,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) if stops() => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return stopped();
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if own.parent() != Some(&common.join("worktrees")) {
-            return Ok(false);
+    }
+    let status = child.wait()?;
+    let [stdout, stderr] = printed;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// A checkout and its repository, as they were found. Git is told both from then on and looks for
+/// neither, since a folder can get another `.git` at any moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkout {
+    top: PathBuf,
+    /// What Git keeps for this checkout alone.
+    own: PathBuf,
+    /// What it keeps for all of the repository's.
+    common: PathBuf,
+}
+
+impl Checkout {
+    /// The one that `folder` is in.
+    fn around(folder: &Path) -> anyhow::Result<Option<Self>> {
+        // Without a repository there is no need to start Git.
+        if !folder.ancestors().any(|dir| dir.join(".git").exists()) {
+            return Ok(None);
         }
-        let back = std::fs::read(own.join("gitdir")).unwrap_or_default();
-        // It can be relative to the folder it is in.
-        let back = own.join(path(back.trim_ascii_end())).canonicalize();
-        Ok(link.is_file() && back.is_ok_and(|back| link.canonicalize().is_ok_and(|l| l == back)))
+        let git = at(folder);
+        let (Some(top), Some(own), Some(common)) = (git.top()?, git.own()?, git.common()?) else {
+            return Ok(None);
+        };
+        Ok(Some(Self { top, own, common }))
+    }
+
+    /// Whether it and its repository name each other.
+    fn is_known(&self) -> bool {
+        name_each_other(&self.own, &self.top, &self.common)
+    }
+
+    /// Git in `folder` of it.
+    fn git<'a>(&self, folder: &'a Path) -> Git<'a> {
+        let mut git = at(folder);
+        git.vars = vec![
+            ("GIT_DIR", self.own.clone().into()),
+            ("GIT_WORK_TREE", self.top.clone().into()),
+        ];
+        git
     }
 }
 
@@ -179,6 +328,7 @@ fn at(folder: &Path) -> Git<'_> {
         at: folder,
         settings: settings.map(|(n, v)| (n.into(), v.into())).to_vec(),
         vars: vec![],
+        stop: None,
     }
 }
 
@@ -584,6 +734,11 @@ fn place(home: &Path, common: &Path, branch: &str) -> anyhow::Result<PathBuf> {
         format!("{}-{}", plain(branch, 50), short_digest(branch.as_bytes()))
     };
     Ok(beside(home)?.join(repository).join(folder))
+}
+
+/// Whether the worktree at `top` is where Skel puts those of the repository at `common`.
+fn is_placed(home: &Path, common: &Path, top: &Path) -> anyhow::Result<bool> {
+    Ok(place(home, common, "x")?.parent() == top.parent())
 }
 
 /// `name` as a folder's name that is safe everywhere.

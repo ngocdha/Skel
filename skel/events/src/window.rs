@@ -181,7 +181,8 @@ pub enum Up {
 pub struct Compared {
     /// One for each file, by its whole path.
     pub changes: Vec<Change>,
-    /// Files that differ and whose lines are not told: they are no text, or too large.
+    /// Files that differ and whose lines are not told: they are no text or too large, a repository of
+    /// their own, or not to be read.
     #[serde(serialize_with = "lossy::paths")]
     pub untold: Vec<PathBuf>,
     /// Why nothing could be compared, for the person. The rest is empty then.
@@ -214,6 +215,10 @@ pub struct Apart {
     pub branch: Option<String>,
     /// Names exactly the work that was compared.
     pub digest: String,
+    /// How many files a yes to it changes there. They can be others than [`Compared::changes`]: it is
+    /// the work of the whole worktree, without what is there already. 0 if nothing is new. If it is
+    /// `blocked`, so many would change.
+    pub files: usize,
     /// Why it cannot be brought there now, for the person.
     pub blocked: Option<String>,
 }
@@ -603,6 +608,63 @@ mod tests {
     }
 
     #[test]
+    fn what_is_said_of_the_work_stays_as_it_is() {
+        let said = |up: &Up| serde_json::to_string(up).unwrap();
+        let run = || Run("r".into());
+        assert_eq!(
+            said(&Up::Compare { run: run() }),
+            r#"{"compare":{"run":"r"}}"#
+        );
+        let digest = "d".to_string();
+        assert_eq!(
+            said(&Up::Bring { run: run(), digest }),
+            r#"{"bring":{"run":"r","digest":"d"}}"#
+        );
+        let said = |down: Down| {
+            let text = serde_json::to_string(&down).unwrap();
+            assert_eq!(serde_json::from_str::<Down>(&text).unwrap(), down);
+            text
+        };
+        let change = Change {
+            path: "/w/a".into(),
+            moved_to: None,
+            edit: Edit::Changed("@@ -1 +1 @@\n-a\n+b\n".into()),
+        };
+        let compared = Compared {
+            changes: vec![change],
+            untold: vec!["/w/b".into()],
+            git: Some(GitState::default()),
+            apart: Some(Apart {
+                into: "/m".into(),
+                branch: Some("main".into()),
+                digest: "d".into(),
+                files: 2,
+                blocked: None,
+            }),
+            ..Compared::default()
+        };
+        let text = said(Down::Compared(compared));
+        let apart =
+            r#""apart":{"into":"/m","branch":"main","digest":"d","files":2,"blocked":null}"#;
+        assert!(
+            text.starts_with(r#"{"compared":{"changes":[{"path":"/w/a","#) && text.contains(apart),
+            "{text}"
+        );
+        assert_eq!(
+            said(Down::Brought(Brought::Done {
+                into: "/m".into(),
+                files: 2
+            })),
+            r#"{"brought":{"done":{"into":"/m","files":2}}}"#
+        );
+        let why = "w".to_string();
+        assert_eq!(
+            said(Down::Brought(Brought::Refused { why })),
+            r#"{"brought":{"refused":{"why":"w"}}}"#
+        );
+    }
+
+    #[test]
     fn a_key_is_on_the_wire_and_in_nothing_that_is_printed() {
         let up = Up::Key {
             profile: "p".into(),
@@ -629,8 +691,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_path_that_is_not_unicode_does_not_lose_the_question() {
+        use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
-        let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/w/\xff.rs"));
+        let odd = PathBuf::from(OsStr::from_bytes(b"/w/\xff.rs"));
         let down = Down::Event(Event::Ask(Ask {
             id: 1,
             title: "Change this file?".into(),
@@ -660,5 +723,16 @@ mod tests {
         let session = serde_json::to_value(&session).unwrap();
         assert_eq!(session["writable"][0], "/w/\u{fffd}.rs");
         assert_eq!(session["instructions"][0], session["file"]);
+        // Nor what differs, for the name of one file.
+        let compared = Compared {
+            untold: vec![OsStr::from_bytes(b"/w/\xff.rs").into()],
+            apart: Some(Apart {
+                into: OsStr::from_bytes(b"/w/\xff.rs").into(),
+                ..Apart::default()
+            }),
+            ..Compared::default()
+        };
+        let compared = serde_json::to_value(&compared).unwrap();
+        assert_eq!(compared["untold"][0], compared["apart"]["into"]);
     }
 }

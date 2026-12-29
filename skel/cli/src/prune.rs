@@ -648,6 +648,10 @@ fn worktrees(
             }
         }
     }
+    #[cfg(unix)]
+    if options.apply {
+        crate::worktree::brought::forget(root);
+    }
 }
 
 /// Removes this worktree. Returns the branch it had, once it is gone.
