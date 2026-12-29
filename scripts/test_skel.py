@@ -102,7 +102,7 @@ VERIFIERS = [
     # Hostile MCP servers, approved at a terminal and held by the real sandbox.
     ("verify_skel_mcp.py",),
     ("verify_skel_ssh.py",),
-    # Commands and files on another machine, for which a namespace of this one stands in.
+    # Commands and files on another machine, for which a part of this one stands in.
     ("verify_skel_remote.py",),
     # A skill from the folder that a person writes to a script in the sandbox.
     ("verify_skel_skills.py",),
@@ -124,10 +124,10 @@ VERIFIERS = [
     ("verify_skel_chatgpt.py",),
     # Copies only Skel and hides other installed tools, like a clean install.
     ("verify_skel_recovery.py", "--standalone"),
+    # The benchmark runner checks itself with planted cases.
+    ("bench_skel.py", "--self-check"),
 ]
 MAC_VERIFIERS = [("verify_skel_device_network.py",)]
-# The benchmark runner checks itself with planted cases. Some hide bubblewrap, which only Linux has.
-LINUX_VERIFIERS = [("bench_skel.py", "--self-check")]
 # Files inside a crate's folder that Cargo never reads. Phase 7 removed Skel's
 # own, and a change to one does not mean the crate's tests must run.
 NOT_BUILT = ("BUILD.bazel", ".bzl", ".py")
@@ -199,8 +199,7 @@ class Suite:
                     break
                 time.sleep(0.1)
         code = proc.returncode
-        # Some have nothing to check on macOS.
-        skipped = sys.platform == "linux" and b'{"skipped"' in said
+        skipped = b'{"skipped"' in said
         if code == 0 and (skipped or not said.strip()):
             print(f"{name} checked nothing", flush=True)
             code = 1
@@ -381,7 +380,9 @@ def integration_tests(suite, cargo, part, parts):
     for message in map(json.loads, proc.stdout.splitlines()):
         if message.get("executable"):
             env[f"CARGO_BIN_EXE_{message['target']['name']}"] = message["executable"]
-    # Threads are capped because many of these tests time real processes.
+    # Threads are capped because many of these tests time real processes. GitHub's Macs have three
+    # CPUs, where six tests at once kept some shells from starting in time.
+    threads = str(min(6, os.cpu_count() or 6))
     # The same packages, so that nothing is built again.
     test = ["cargo", "test", *cargo, *packages, "--test", "all", "--"]
     name, skipped = "core integration", []
@@ -405,7 +406,7 @@ def integration_tests(suite, cargo, part, parts):
             suite.results.append((name, 1, 0))
             return
         skipped = ["--exact", *(f"--skip={own}" for own in skip)]
-    suite.run(name, [*test, "--test-threads", "6", *skipped], cwd=WORKSPACE, env=env)
+    suite.run(name, [*test, "--test-threads", threads, *skipped], cwd=WORKSPACE, env=env)
 
 
 def build(suite, cargo, target, *features):
@@ -435,7 +436,6 @@ def build(suite, cargo, target, *features):
 
 def fixtures(suite, binary, claude_binary):
     verifiers = VERIFIERS + (MAC_VERIFIERS if sys.platform == "darwin" else [])
-    verifiers = verifiers + (LINUX_VERIFIERS if sys.platform == "linux" else [])
     runs = [(binary, v) for v in verifiers]
     if claude_binary:
         runs += [(claude_binary, verifier) for verifier in CLAUDE_VERIFIERS]

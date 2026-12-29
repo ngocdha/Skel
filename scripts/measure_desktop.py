@@ -5,8 +5,12 @@
 It prints JSON lines: the size of all these programs in one archive, and the window's memory at rest
 and while a long session streams. Memory is Pss, each shared page counted by its share, beside the
 anonymous part, which is the window's own. The window opens on a display that nobody sees.
+
+On macOS memory is the footprint that Activity Monitor shows, and the window opens on the person's
+own display without taking the keys. Leave it in view: one that is covered draws nothing.
 """
 
+import ctypes
 import json
 import subprocess
 import sys
@@ -20,8 +24,19 @@ from desktop_display import Display
 LIMITS = {"compressed_mib": 100, "idle_mb": 150, "active_mb": 250}
 
 
+def footprint(pid):
+    """What the process weighs on macOS, now and at most so far, in megabytes."""
+    # `rusage_info_v4` begins with a UUID. Its fields are of eight bytes each.
+    usage = (ctypes.c_uint64 * 64)()
+    if ctypes.CDLL(None, use_errno=True).proc_pid_rusage(pid, 4, ctypes.byref(usage)):
+        raise RuntimeError(f"no memory of process {pid}: errno {ctypes.get_errno()}")
+    return {"Footprint": round(usage[9] / 1e6, 1), "Peak": round(usage[30] / 1e6, 1)}
+
+
 def memory(pid):
     """Pss and anonymous memory in megabytes."""
+    if sys.platform == "darwin":
+        return footprint(pid)
     rollup = Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines()
     of = {line.split(":")[0]: int(line.split()[1]) for line in rollup[1:]}
     return {name: round(of[name] * 1024 / 1e6, 1) for name in ("Pss", "Rss", "Pss_Anon")}
@@ -46,7 +61,7 @@ def watch(command, env, settle, samples):
                 raise RuntimeError(window.stdout.read().decode(errors="replace"))
             seen.append(memory(window.pid))
             time.sleep(0.5)
-        return max(seen, key=lambda own: own["Pss"])
+        return max(seen, key=lambda own: next(iter(own.values())))
     finally:
         window.kill()
         window.wait()

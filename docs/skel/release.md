@@ -97,6 +97,8 @@ reports them. It lists licenses and does not copy their texts.
 - `COMMIT` ends in `-dirty` when tracked files have uncommitted changes.
 - `--binary PATH` packs an existing build of the same commit and skips the
   build. CI uses it to pack the binary it has just tested.
+- `--desktop` packs the [desktop window](desktop.md#install) too, on macOS as an app. A release does
+  not hold it.
 
 ## Publish a release
 

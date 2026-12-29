@@ -88,7 +88,8 @@ impl Window {
 
 /// Whether a process is there, be it only to be waited for.
 fn is_there(process: u32) -> bool {
-    Path::new(&format!("/proc/{process}")).exists()
+    // SAFETY: it takes numbers, and zero is no signal. One that nobody waited for counts too.
+    unsafe { libc::kill(process as libc::pid_t, 0) == 0 }
 }
 
 #[test]
@@ -328,22 +329,51 @@ fn a_panel_that_was_switched_off_stays_off_in_the_next_session() {
     assert_eq!(Prefs::load(Some(&file)).panels_off, [""; 0]);
 }
 
+/// The threads of this process that read what a panel says.
+#[cfg(target_os = "linux")]
+fn threads() -> usize {
+    let all = std::fs::read_dir("/proc/self/task").unwrap().flatten();
+    let names = all.map(|own| std::fs::read_to_string(own.path().join("comm")));
+    names.flatten().filter(|own| own == "skel-panel\n").count()
+}
+
+#[cfg(target_os = "macos")]
+fn threads() -> usize {
+    use std::ffi::CStr;
+    /// Of `libproc.h`: the numbers of all threads.
+    const LIST: libc::c_int = 6;
+    let ask = |what, about: u64, to: *mut libc::c_void, size: usize| {
+        // SAFETY: the system writes no more than the size that it is told.
+        let own = unsafe { libc::proc_pidinfo(libc::getpid(), what, about, to, size as i32) };
+        usize::try_from(own).unwrap()
+    };
+    let mut all = [0_u64; 4096];
+    let size = ask(LIST, 0, all.as_mut_ptr().cast(), size_of_val(&all));
+    let named = all[..size / size_of::<u64>()].iter().filter(|own| {
+        // SAFETY: it is made of numbers alone.
+        let mut one: libc::proc_threadinfo = unsafe { std::mem::zeroed() };
+        let size = size_of_val(&one);
+        // SAFETY: the system ends the name with a zero.
+        ask(libc::PROC_PIDTHREADINFO, **own, (&raw mut one).cast(), size) == size
+            && unsafe { CStr::from_ptr(one.pth_name.as_ptr()) } == c"skel-panel"
+    });
+    named.count()
+}
+
 #[test]
 fn a_hundred_loads_and_unloads_leave_no_process_and_no_thread() {
     let saw = Saw::new();
     let mut w = Window::with_panels();
-    let threads = || {
-        let all = std::fs::read_dir("/proc/self/task").unwrap().flatten();
-        let names = all.map(|own| std::fs::read_to_string(own.path().join("comm")));
-        names.flatten().filter(|own| own == "skel-panel\n").count()
-    };
+    let mut most = 0;
     for round in 0..100 {
         let does = ["show", "hang", "fail"][round % 3];
         w.hears(saw.panel("p", does, 1));
         let hangs = (does == "hang").then(|| w.runs("p"));
+        most = threads().max(most);
         w.rt.update(|app, _| app.panels.clear());
         assert!(!hangs.is_some_and(is_there));
     }
+    assert!(most > 0, "the count sees none");
     let end = Instant::now() + Duration::from_secs(10);
     // Those of the tests beside this one come and go.
     while threads() > 20 {

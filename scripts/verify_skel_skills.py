@@ -10,6 +10,7 @@ import os
 import pty
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -344,7 +345,9 @@ def narrow(start):
     _, seen = ask(s, script, "exec", "Deploy it.")
     page, looked = results(seen[-1])
     require("scripts/deploy.sh. Commands cannot open them: write what one needs" in page, page)
-    require("No such file" in looked and "deployed" not in looked, looked)
+    # Bubblewrap does not have the folder at all, and Seatbelt refuses it.
+    hidden = "No such file" if sys.platform == "linux" else "Operation not permitted"
+    require(hidden in looked and "deployed" not in looked, looked)
     settings.write_text(f'{text}{json.dumps(str(deploy))} = "read"\n')
     _, seen = ask(s, [read(), runs("{folder}/scripts/deploy.sh", "call_2"), "Done."], "exec", "Deploy it.")
     require("deployed by a skill" in results(seen[-1])[1], results(seen[-1]))

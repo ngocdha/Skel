@@ -40,8 +40,15 @@ const MEMORY: u64 = 64 << 20;
 
 fn main() -> io::Result<()> {
     end_in_time();
-    let input = serde_json::from_reader(io::stdin().lock())?;
-    let outcome = match confine() {
+    // First of all, for the sake of others: macOS has no way to open a pipe that no program inherits
+    // which starts at that moment. So this one can have that of another run, which it would keep open.
+    let closed = close_the_rest();
+    // For the same reason the end of the input may not come. The value itself says where it ends.
+    let input = serde_json::Deserializer::from_reader(io::stdin().lock());
+    let Some(input) = input.into_iter().next().transpose()? else {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    };
+    let outcome = match closed.and_then(|()| confine()) {
         Ok(()) => run(input),
         Err(err) => Err(format!("its process cannot be limited: {err}")),
     };
@@ -73,27 +80,163 @@ fn done(code: libc::c_long) -> io::Result<()> {
 }
 
 /// Changes one thing of this process.
+#[cfg(target_os = "linux")]
 fn set(what: libc::c_int, value: libc::c_ulong) -> io::Result<()> {
     let none: libc::c_ulong = 0;
     // SAFETY: it takes numbers.
     done(unsafe { libc::prctl(what, value, none, none, none) }.into())
 }
 
+/// Closes whatever the window had open and did not keep for itself.
+#[cfg(target_os = "linux")]
+fn close_the_rest() -> io::Result<()> {
+    // SAFETY: it takes numbers, and nothing here owns one of the files that are closed.
+    done(unsafe { libc::syscall(libc::SYS_close_range, 3, libc::c_uint::MAX, 0) })
+}
+
+#[cfg(target_os = "macos")]
+fn close_the_rest() -> io::Result<()> {
+    let open = std::fs::read_dir("/dev/fd")?.flatten();
+    let open = open.filter_map(|own| own.file_name().to_str()?.parse().ok());
+    // The one that lists them is closed by then, so that one of these is gone already.
+    let open: Vec<libc::c_int> = open.filter(|own| *own > 2).collect();
+    for own in open {
+        // SAFETY: it takes a number, and nothing here owns the file.
+        unsafe { libc::close(own) };
+    }
+    Ok(())
+}
+
+/// To be ended by a limit is no crash that the system has to keep.
+#[cfg(target_os = "linux")]
+fn end_quietly() -> io::Result<()> {
+    set(libc::PR_SET_DUMPABLE, 0)
+}
+
+/// macOS keeps a report of every program that a signal such as `SIGABRT` ends, which is how Rust ends
+/// one that is out of memory. So another signal does that here, of which it keeps none.
+#[cfg(target_os = "macos")]
+fn end_quietly() -> io::Result<()> {
+    extern "C" fn end(_: libc::c_int) {
+        // SAFETY: a handler may make each of these calls, and the set is filled before it is used.
+        unsafe {
+            let mut own: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut own);
+            libc::sigaddset(&mut own, libc::SIGUSR1);
+            libc::signal(libc::SIGUSR1, libc::SIG_DFL);
+            libc::sigprocmask(libc::SIG_UNBLOCK, &own, std::ptr::null_mut());
+            libc::kill(libc::getpid(), libc::SIGUSR1);
+        }
+    }
+    let end: extern "C" fn(libc::c_int) = end;
+    // SAFETY: the handler has the form that the system calls it in.
+    match unsafe { libc::signal(libc::SIGABRT, end as libc::sighandler_t) } {
+        libc::SIG_ERR => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// Which limit is for memory, and what that is.
+#[cfg(target_os = "linux")]
+fn memory() -> io::Result<(libc::__rlimit_resource_t, u64)> {
+    Ok((libc::RLIMIT_DATA, MEMORY))
+}
+
+/// The limit of macOS counts every address, and a program begins with many that it never uses. Some of
+/// those are for `malloc`, so [`heap`] has a limit of its own.
+#[cfg(target_os = "macos")]
+fn memory() -> io::Result<(libc::c_int, u64)> {
+    // SAFETY: the system fills the struct, of which it is told the size.
+    let used = unsafe {
+        let mut own: libc::proc_taskinfo = std::mem::zeroed();
+        let size = size_of_val(&own) as libc::c_int;
+        let (this, to) = (libc::getpid(), (&raw mut own).cast());
+        if libc::proc_pidinfo(this, libc::PROC_PIDTASKINFO, 0, to, size) != size {
+            return Err(io::Error::last_os_error());
+        }
+        own.pti_virtual_size
+    };
+    Ok((libc::RLIMIT_AS, used + MEMORY))
+}
+
+/// The heap of this program on macOS, which gives no more than [`MEMORY`] at once.
+#[cfg(target_os = "macos")]
+mod heap {
+    use std::alloc::GlobalAlloc;
+    use std::alloc::Layout;
+    use std::alloc::System;
+    use std::ptr::null_mut;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    struct Heap;
+
+    #[global_allocator]
+    static HEAP: Heap = Heap;
+    static USED: AtomicUsize = AtomicUsize::new(0);
+
+    /// Whether there is room for `more`, which is taken then.
+    fn take(more: usize) -> bool {
+        let most = super::MEMORY as usize;
+        let sum = |used: usize| used.checked_add(more).filter(|sum| *sum <= most);
+        USED.try_update(Relaxed, Relaxed, sum).is_ok()
+    }
+
+    fn give_back(size: usize) {
+        USED.fetch_sub(size, Relaxed);
+    }
+
+    // SAFETY: all memory is the system's, by the same layout. What is counted beside it changes none.
+    unsafe impl GlobalAlloc for Heap {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: the caller has seen to it.
+            counted(layout.size(), || unsafe { System.alloc(layout) })
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: the caller has seen to it.
+            counted(layout.size(), || unsafe { System.alloc_zeroed(layout) })
+        }
+
+        unsafe fn dealloc(&self, own: *mut u8, layout: Layout) {
+            // SAFETY: the caller has seen to it.
+            unsafe { System.dealloc(own, layout) };
+            give_back(layout.size());
+        }
+
+        unsafe fn realloc(&self, own: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            // SAFETY: the caller has seen to it.
+            let new = counted(size, || unsafe { System.realloc(own, layout, size) });
+            if !new.is_null() {
+                give_back(layout.size());
+            }
+            new
+        }
+    }
+
+    fn counted(size: usize, gives: impl FnOnce() -> *mut u8) -> *mut u8 {
+        if !take(size) {
+            return null_mut();
+        }
+        let own = gives();
+        if own.is_null() {
+            give_back(size);
+        }
+        own
+    }
+}
+
 /// Takes from this process what no script needs.
 fn confine() -> io::Result<()> {
+    end_quietly()?;
     let limits = [
         (libc::RLIMIT_CPU, BUSY),
-        (libc::RLIMIT_DATA, MEMORY),
+        memory()?,
         // No further file, socket, process or thread. That stops no call which needs none, such as
         // one that removes a file or ends another program: see `filter`.
         (libc::RLIMIT_NOFILE, 0),
         (libc::RLIMIT_NPROC, 0),
     ];
-    // Whatever the window had open and did not keep for itself.
-    // SAFETY: it takes numbers, and nothing here owns one of the files that are closed.
-    done(unsafe { libc::syscall(libc::SYS_close_range, 3, libc::c_uint::MAX, 0) })?;
-    // To be ended by a limit is no crash that the system has to keep.
-    set(libc::PR_SET_DUMPABLE, 0)?;
     for (what, most) in limits {
         let own = libc::rlimit {
             rlim_cur: most,
@@ -108,7 +251,10 @@ fn confine() -> io::Result<()> {
 /// The calls that a run still needs: for memory, its clock and the seed of a hash table, to write what
 /// came of it, and to end. Rust ends a program that is out of memory by a signal, which [`filter`] lets
 /// this process send to itself.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 const CALLS: [libc::c_long; 17] = [
     libc::SYS_read,
     libc::SYS_write,
@@ -133,7 +279,10 @@ const CALLS: [libc::c_long; 17] = [
 /// fails as one that is not permitted, so that another libc, which may try others first, goes on.
 ///
 /// It was tried on x86_64 alone. For aarch64 it is the same with other numbers, and untested.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 fn filter() -> io::Result<()> {
     use std::mem::offset_of;
 
@@ -192,10 +341,52 @@ fn filter() -> io::Result<()> {
 
 /// The numbers of the calls are those of a processor. For any other kind nobody has tried them, and no
 /// script runs without a filter.
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
 fn filter() -> io::Result<()> {
     let why = "there is no filter of its calls yet for this kind of processor";
     Err(io::Error::other(why))
+}
+
+/// Has the system refuse this process every file, program, service and network, and every call but
+/// those that a run still needs: for memory, its clock and the seed of a hash table, to write what came
+/// of it, and to end. That is macOS's own sandbox. What it refuses fails as not permitted.
+#[cfg(target_os = "macos")]
+fn filter() -> io::Result<()> {
+    use std::ffi::CStr;
+    use std::ffi::c_char;
+    use std::ffi::c_int;
+    use std::ptr::null_mut;
+
+    unsafe extern "C" {
+        /// Apple advises new programs against it and has nothing else for one that is no app.
+        fn sandbox_init(rules: *const c_char, flags: u64, why: *mut *mut c_char) -> c_int;
+    }
+    const RULES: &CStr = c"(version 1)
+        (deny default)
+        (allow signal (target self))
+        (deny syscall-unix)
+        (allow syscall-unix (syscall-number
+            SYS_read SYS_read_nocancel SYS_write SYS_write_nocancel SYS_writev SYS_writev_nocancel
+            SYS_mmap SYS_munmap SYS_mprotect SYS_madvise
+            SYS_ulock_wait SYS_ulock_wake SYS_psynch_mutexwait SYS_psynch_mutexdrop
+            SYS_sigaction SYS_sigprocmask SYS___pthread_sigmask SYS_sigaltstack SYS_sigreturn
+            SYS_gettimeofday SYS_getentropy SYS_getpid SYS_thread_selfid
+            SYS_kill SYS___pthread_kill SYS_exit))";
+    let mut why = null_mut();
+    // SAFETY: the rules end in a zero, and the words that it may answer with do too.
+    unsafe {
+        if sandbox_init(RULES.as_ptr(), 0, &mut why) == 0 {
+            return Ok(());
+        }
+        let why = match why.is_null() {
+            true => "for no reason that it gives".into(),
+            false => CStr::from_ptr(why).to_string_lossy(),
+        };
+        Err(io::Error::other(format!("its sandbox was refused, {why}")))
+    }
 }
 
 /// Runs the script once. It is the body of a function that has what it sees as `session`, or no such
@@ -286,6 +477,11 @@ mod tests {
         std::fs::write(folder.path().join("file"), "x").unwrap();
         let parent = std::process::id() as libc::pid_t;
         let arguments = [c"true".as_ptr(), null()];
+        // A signal by the other call for that, which macOS does not have.
+        #[cfg(target_os = "linux")]
+        let other = || unsafe { libc::syscall(libc::SYS_tgkill, parent, parent, 0) };
+        #[cfg(target_os = "macos")]
+        let other = || unsafe { libc::pipe([0; 2].as_mut_ptr()).into() };
         // One after the other, as any program can. The last one takes the place of this program.
         // SAFETY: each path ends in a zero and outlives the call, and so does the list.
         let calls: [&dyn Fn() -> libc::c_long; 10] = unsafe {
@@ -299,8 +495,8 @@ mod tests {
                 &|| libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0).into(),
                 // Zero is no signal, and says whether another one could be sent.
                 &|| libc::kill(parent, 0).into(),
-                &|| libc::syscall(libc::SYS_tgkill, parent, parent, 0),
-                &|| libc::execve(c"/bin/true".as_ptr(), arguments.as_ptr(), &null()).into(),
+                &other,
+                &|| libc::execve(c"/usr/bin/true".as_ptr(), arguments.as_ptr(), &null()).into(),
             ]
         };
         let refused = |call: &&dyn Fn() -> libc::c_long| {
@@ -322,7 +518,7 @@ mod tests {
 
     /// The number with which this one asks who it is makes a folder there, and the one that gives memory
     /// back starts a program.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn a_call_in_the_way_of_a_program_with_32_bits_ends_the_process() {
         let ended = apart(|| {

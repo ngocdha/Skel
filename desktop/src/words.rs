@@ -220,7 +220,8 @@ mod tests {
                 "{said}"
             );
             // The keys and commands of the terminal interface are not there.
-            assert!(!said.contains("ctrl") && !said.contains('/'), "{said}");
+            assert!(!said.contains("ctrl") && !said.contains("cmd"), "{said}");
+            assert!(!said.contains('/'), "{said}");
             assert!(!said.contains('\u{202e}'), "{said}");
         }
         let nearby = Session {

@@ -1,6 +1,9 @@
 """A display of its own for a test of the desktop window: KWin without a screen, on a D-Bus and in
 a home that are not the person's. Nothing appears on their desktop and nothing there is touched.
 
+macOS has no second display to give. There the windows open on the person's own, behind the others,
+and take neither the keys nor the place in front.
+
     with Display() as display:
         subprocess.Popen(["skel-desktop"], env=display.env)
 """
@@ -11,13 +14,20 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
 
 
+# How Rune opens a window behind the others, and keeps it there.
+BEHIND = {"RUNE_INSPECT_BACKGROUND": "1", "RUNE_OPEN_INACTIVE": "1"}
+
+
 def missing():
     """What this machine lacks for it."""
+    if sys.platform == "darwin":
+        return []
     return [name for name in ("kwin_wayland", "dbus-run-session") if not shutil.which(name)]
 
 
@@ -26,13 +36,19 @@ class Display:
         self.size = (width, height)
 
     def __enter__(self):
-        self.folder = tempfile.TemporaryDirectory(prefix="skel-display-")
+        # The path of a socket can only be short on macOS, and its own temporary folder is not.
+        place = "/tmp" if sys.platform == "darwin" else None
+        self.folder = tempfile.TemporaryDirectory(prefix="skel-display-", dir=place)
         root = Path(self.folder.name)
         runtime = root / "run"
         runtime.mkdir(mode=0o700)
         keep = ("PATH", "LANG", "USER", "LOGNAME", "XDG_DATA_DIRS")
         self.env = {name: os.environ[name] for name in keep if name in os.environ}
         self.env |= {"HOME": str(root), "XDG_RUNTIME_DIR": str(runtime)}
+        self.kwin = None
+        if sys.platform == "darwin":
+            self.env |= BEHIND
+            return self
         width, height = self.size
         command = ["dbus-run-session", "--", "kwin_wayland", "--virtual", "--no-lockscreen"]
         command += ["--width", str(width), "--height", str(height), "--socket", "wayland-skel"]
@@ -52,6 +68,9 @@ class Display:
         return self
 
     def __exit__(self, *_):
+        if self.kwin is None:
+            self.folder.cleanup()
+            return
         if self.kwin.poll() is None:
             os.killpg(self.kwin.pid, signal.SIGTERM)
             try:
@@ -71,6 +90,10 @@ class Window:
         env = {**env, "RUNE_INSPECT_SOCKET": str(self.socket)}
         self.process = subprocess.Popen(command, env=env, start_new_session=True, **options)
         self.calls = 0
+        # On macOS other windows are in front of it.
+        self.covered = BEHIND.keys() <= env.keys()
+        # The folder for temporary files is the only one that it writes pictures to.
+        self.pictures = env.get("TMPDIR")
         deadline = time.monotonic() + 20
         while True:
             try:
@@ -85,6 +108,32 @@ class Window:
         self.file = self.stream.makefile("rw", encoding="utf-8")
 
     def __call__(self, method, **params):
+        if not self.covered or method not in ("find", "input", "tree", "wait"):
+            return self.call(method, **params)
+        if method != "wait":
+            self.draw()
+            return self.call(method, **params)
+        # It never comes to rest there, since what is to be drawn waits.
+        if params.pop("idle", False):
+            time.sleep(0.5)
+        end = time.monotonic() + params.pop("timeout")
+        while True:
+            self.draw()
+            if not params:
+                return None
+            try:
+                return self.call(method, timeout=0.1, **params)
+            except RuntimeError:
+                if time.monotonic() > end:
+                    raise
+
+    def draw(self):
+        """Has a covered window draw what is new. By itself it leaves that until it is seen again,
+        and says until then what was on it before. For a picture it draws."""
+        with tempfile.TemporaryDirectory(dir=self.pictures) as folder:
+            self.call("snap", path=str(Path(folder).resolve() / "covered.png"))
+
+    def call(self, method, **params):
         self.calls += 1
         call = {"jsonrpc": "2.0", "id": self.calls, "method": method, "params": params}
         self.file.write(json.dumps(call) + "\n")

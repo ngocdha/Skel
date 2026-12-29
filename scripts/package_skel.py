@@ -5,8 +5,10 @@ the notice, the README and a list of every third-party crate in the build
 with its license. Beside it goes a `.sha256` file. Only the host target is
 built. The binary is not stripped or signed.
 
-With `--desktop` the archive holds the desktop window as well, for Linux. Its
-folders are those of an installation, so it unpacks into `~/.local`.
+With `--desktop` the archive holds the desktop window as well. For Linux its
+folders are those of an installation, so it unpacks into `~/.local`. For macOS
+it holds Skel.app with the programs in it. The app has an ad hoc signature,
+which macOS wants before an app may notify, and which names nobody.
 """
 
 import argparse
@@ -14,9 +16,12 @@ import gzip
 import hashlib
 import io
 import json
+import plistlib
+import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -25,6 +30,8 @@ WORKSPACE = ROOT / "codex-rs"
 DOCUMENTS = ["LICENSE", "LICENSE-MITNC", "NOTICE", "README.md"]
 THIRD_PARTY = "THIRD-PARTY.tsv"
 DESKTOP = ROOT / "desktop"
+# The oldest macOS that OpenCode builds its own window for, on the same toolkit.
+MACOS = "13.0"
 
 
 def output(command, cwd=ROOT):
@@ -79,10 +86,11 @@ def third_party(cargo, target, name="skel", workspace=WORKSPACE):
     return "\n".join(table) + "\n"
 
 
-def notices(cargo):
+def notices(cargo, target):
     """The license texts of what the window is built from: OpenCode's crates, Rune, PsychoScript and
     the fonts."""
-    metadata = json.loads(output(["cargo", "metadata", *cargo, "--format-version", "1"], cwd=DESKTOP))
+    command = ["cargo", "metadata", *cargo, "--format-version", "1", "--filter-platform", target]
+    metadata = json.loads(output(command, cwd=DESKTOP))
     crates = {package["name"]: Path(package["manifest_path"]) for package in metadata["packages"]}
     # Each repository's own files are over its crates.
     opencode = crates["session-view"].parents[2]
@@ -101,8 +109,17 @@ def notices(cargo):
     return {name: path.read_bytes() for name, path in files.items()}
 
 
+def desktop_documents(cargo, target):
+    """The licenses, the notices and the lists of crates of both programs."""
+    files = [(name, (ROOT / name).read_bytes()) for name in DOCUMENTS]
+    files.append((THIRD_PARTY, third_party(cargo, target).encode()))
+    own = third_party(cargo, target, "skel-desktop", DESKTOP)
+    files.append(("THIRD-PARTY-DESKTOP.tsv", own.encode()))
+    return files + list(notices(cargo, target).items())
+
+
 def desktop_files(cargo, target, binary, window):
-    """What goes where in an installation of the window and the engine it starts."""
+    """What goes where in an installation of the window and the engine it starts, on Linux."""
     share, doc = "share", "share/doc/skel-desktop"
     files = [("bin/skel", binary.read_bytes(), 0o755)]
     files.append(("bin/skel-desktop", window.read_bytes(), 0o755))
@@ -114,15 +131,72 @@ def desktop_files(cargo, target, binary, window):
         ("icons/hicolor/256x256/apps", "skel-desktop.png"),
     ):
         files.append((f"{share}/{place}/{name}", (DESKTOP / "assets" / name).read_bytes(), 0o644))
-    files += [(f"{doc}/{name}", (ROOT / name).read_bytes(), 0o644) for name in DOCUMENTS]
-    files.append((f"{doc}/{THIRD_PARTY}", third_party(cargo, target).encode(), 0o644))
-    own = third_party(cargo, target, "skel-desktop", DESKTOP)
-    files.append((f"{doc}/THIRD-PARTY-DESKTOP.tsv", own.encode(), 0o644))
-    files += [(f"{doc}/{name}", text, 0o644) for name, text in notices(cargo).items()]
+    files += [(f"{doc}/{name}", data, 0o644) for name, data in desktop_documents(cargo, target)]
     # A panel comes as its source. It is loaded once a person put it into their home and approved it.
     for path in sorted((DESKTOP / "panels").glob("*/*")):
         files.append((f"{doc}/{path.relative_to(DESKTOP)}", path.read_bytes(), 0o644))
     return files
+
+
+def icon(png):
+    """The picture of 256 pixels as an .icns file, which can hold a PNG as it is: once for its own
+    size and once for half of it on a screen with twice the pixels."""
+    entries = b"".join(kind + struct.pack(">I", len(png) + 8) + png for kind in (b"ic08", b"ic13"))
+    return b"icns" + struct.pack(">I", len(entries) + 8) + entries
+
+
+def app_files(cargo, target, binary, window, version):
+    """Skel.app, with the window and beside it the engine it starts."""
+    plist = {
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleDisplayName": "Skel",
+        "CFBundleExecutable": "skel-desktop",
+        "CFBundleIconFile": "skel-desktop",
+        "CFBundleIdentifier": "io.github.ngocdha.skel-desktop",
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleName": "Skel",
+        "CFBundlePackageType": "APPL",
+        # Apple takes numbers alone here, without a word such as `alpha`.
+        "CFBundleShortVersionString": version.split("-")[0],
+        "CFBundleVersion": version.split("-")[0],
+        "LSApplicationCategoryType": "public.app-category.developer-tools",
+        "LSMinimumSystemVersion": MACOS,
+        "NSHighResolutionCapable": True,
+        # The engine saves the session as the window goes, so macOS may not just end them.
+        "NSSupportsAutomaticTermination": False,
+        "NSSupportsSuddenTermination": False,
+    }
+    png = (DESKTOP / "assets/skel-desktop.png").read_bytes()
+    files = [
+        ("Info.plist", plistlib.dumps(plist), 0o644),
+        ("MacOS/skel", binary.read_bytes(), 0o755),
+        ("MacOS/skel-desktop", window.read_bytes(), 0o755),
+        # Cargo builds it beside the window, which looks for it there too.
+        ("MacOS/skel-panel", window.with_name("skel-panel").read_bytes(), 0o755),
+        ("Resources/skel-desktop.icns", icon(png), 0o644),
+    ]
+    documents = desktop_documents(cargo, target)
+    files += [(f"Resources/licenses/{name}", data, 0o644) for name, data in documents]
+    # A panel comes as its source. It is loaded once a person put it into their home and approved it.
+    for path in sorted((DESKTOP / "panels").glob("*/*")):
+        files.append((f"Resources/{path.relative_to(DESKTOP)}", path.read_bytes(), 0o644))
+    with tempfile.TemporaryDirectory() as folder:
+        app = Path(folder) / "Skel.app"
+        for name, data, mode in files:
+            path = app / "Contents" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            path.chmod(mode)
+        # It signs the window's program and lists the rest. The others keep the linker's own.
+        subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+        modes = {f"Contents/{name}": mode for name, _, mode in files}
+        paths = [path for path in sorted(app.rglob("*")) if path.is_file()]
+        names = [path.relative_to(app).as_posix() for path in paths]
+        return [
+            (f"Skel.app/{name}", path.read_bytes(), modes.get(name, 0o644))
+            for name, path in zip(names, paths)
+        ]
 
 
 def main():
@@ -133,7 +207,7 @@ def main():
         help="pack this Skel build instead of building one. It must come from this commit",
     )
     parser.add_argument(
-        "--desktop", action="store_true", help="pack the desktop window with it (Linux)"
+        "--desktop", action="store_true", help="pack the desktop window with it"
     )
     parser.add_argument(
         "--window",
@@ -175,7 +249,10 @@ def main():
         if reported != f"skel-desktop {version}":
             sys.exit(f"{window} reports {reported!r}, expected 'skel-desktop {version}'")
         name = f"skel-desktop-{version}-{commit}-{target}"
-        files = desktop_files(cargo, target, binary, window)
+        if sys.platform == "darwin":
+            files = app_files(cargo, target, binary, window, version)
+        else:
+            files = desktop_files(cargo, target, binary, window)
     else:
         name = f"skel-{version}-{commit}-{target}"
         files = [("skel", binary.read_bytes(), 0o755)]

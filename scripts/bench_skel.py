@@ -752,7 +752,8 @@ def call(index, command):
         "id": f"fc_{index}",
         "call_id": f"call_{index}",
         "name": "exec_command",
-        "arguments": json.dumps({"cmd": command}),
+        # The longest wait. The planted model does not come back for a command that takes longer.
+        "arguments": json.dumps({"cmd": command, "yield_time_ms": 30_000}),
     }
 
 

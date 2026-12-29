@@ -541,8 +541,10 @@ where
     use tokio::time::Duration;
     use tokio::time::timeout;
     loop {
-        // Allow a bit more time to accommodate async startup work (e.g. config IO, tool discovery)
-        let ev = timeout(wait_time.max(Duration::from_secs(10)), codex.next_event())
+        // Allow a bit more time to accommodate async startup work (e.g. config IO, tool discovery).
+        // Skel: longer than Core itself gives a shell for its snapshot, which is ten seconds. On a
+        // busy machine a test would otherwise give up as Core goes on without one.
+        let ev = timeout(wait_time.max(Duration::from_secs(30)), codex.next_event())
             .await
             .expect("timeout waiting for event")
             .expect("stream ended unexpectedly");

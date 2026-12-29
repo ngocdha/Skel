@@ -787,11 +787,13 @@ def sandbox(begin, start):
         require(f"{way} refused" in said, f"{way}: {said}")
     # One that sees the folder all the same, as in another container, is still not let in.
     _, path = the_socket(s)
-    apart = ["unshare", "-Ur", sys.executable, str(knock), str(path), str(control)]
-    if sys.platform == "linux" and shutil.which("unshare"):
-        for command, answer in ((apart, "refused"), (apart[2:], "runs")):
+    apart = ["unshare", "-Ur"]
+    if sys.platform == "darwin":
+        apart = ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"]
+    if shutil.which(apart[0]):
+        for within, answer in ((apart, "refused"), ([], "runs")):
             asks = subprocess.run(
-                [*command[:-3], "-c", ASK, str(path)],
+                [*within, sys.executable, "-c", ASK, str(path)],
                 capture_output=True,
                 text=True,
                 timeout=20,

@@ -418,7 +418,10 @@ fn read_only_replaces_what_the_session_may_do_and_is_said_once() {
     assert!(talk.session.read_only && talk.feed.rev() > rev);
     assert_eq!(
         crate::view::footer::may(&talk.session),
-        [("read-only · ctrl+shift+r turns it off".to_string(), false)]
+        [(
+            concat!("read-only · ", shortcut!("shift+r"), " turns it off").to_string(),
+            false
+        )]
     );
     // The engine says it again when it refuses a change, and that is no news.
     let rev = talk.feed.rev();

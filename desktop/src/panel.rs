@@ -205,9 +205,9 @@ impl Run {
         let _ = self.process.kill();
         let status = self.process.wait().ok();
         let why = match status.and_then(|own| own.signal()) {
-            Some(libc::SIGALRM | libc::SIGKILL) => "it took too long",
-            // How Rust ends a program that gets no more memory.
-            Some(libc::SIGABRT) => "it took too much memory",
+            Some(libc::SIGALRM | libc::SIGKILL | libc::SIGXCPU) => "it took too long",
+            // How Rust ends a program that gets no more memory, and what stands for that on a Mac.
+            Some(libc::SIGABRT | libc::SIGUSR1) => "it took too much memory",
             _ => "its process ended without a word",
         };
         Some(Err(why.into()))

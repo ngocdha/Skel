@@ -5424,9 +5424,9 @@ async fn skel_tools_tty_command_without_background_processes_has_no_session() ->
     Ok(())
 }
 
-/// Under the Linux sandbox a command that leaves nothing running gets its own
-/// exit code and no session: PID 1 reports no early exit.
-#[cfg(target_os = "linux")]
+/// In the sandbox a command that leaves nothing running gets its own exit code
+/// and no session: on Linux PID 1 reports no early exit.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn skel_tools_sandboxed_command_without_background_processes_has_no_session() -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -5513,9 +5513,9 @@ async fn skel_tools_tty_background_job_finishes_on_its_own() -> Result<()> {
     Ok(())
 }
 
-/// Under the Linux sandbox PID 1 says when the job it kept has ended, and the
-/// session ends with it.
-#[cfg(target_os = "linux")]
+/// In the sandbox the session ends with the job it was kept for, which on Linux
+/// PID 1 tells.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn skel_tools_sandboxed_background_job_finishes_on_its_own() -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -5529,8 +5529,8 @@ async fn skel_tools_sandboxed_background_job_finishes_on_its_own() -> Result<()>
     Ok(())
 }
 
-/// What became of a server started with `&` under the Linux sandbox.
-#[cfg(target_os = "linux")]
+/// What became of a server started with `&` in the sandbox.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Debug, PartialEq, Eq)]
 struct SandboxedServer {
     exit_code: Option<i32>,
@@ -5542,7 +5542,7 @@ struct SandboxedServer {
 
 /// Whether a process whose command line matches `pattern` stays in the state
 /// `expected` for the whole of `settle`, or reaches it within five seconds.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn server_is_running(pattern: &str, expected: bool) -> Result<bool> {
     let probe = || -> Result<bool> {
         Ok(std::process::Command::new("pgrep")
@@ -5565,16 +5565,16 @@ async fn server_is_running(pattern: &str, expected: bool) -> Result<bool> {
     Ok(running)
 }
 
-/// Start a server under the Linux sandbox, then shut the session down, and
+/// Start a server in the sandbox, then shut the session down, and
 /// report whether the server ran and when it stopped. `tag` keeps each
 /// caller's server command line apart from the others'.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn sandboxed_background_server(
     builder: core_test_support::test_codex::TestCodexBuilder,
     tag: u8,
 ) -> Result<SandboxedServer> {
     let harness = Box::pin(TestCodexHarness::with_builder(builder)).await?;
-    // `$$` is a namespace PID, so find the server by a unique command line.
+    // `$$` can be a namespace PID, so find the server by a unique command line.
     // The tag is part of the number, so `sleep` still accepts it.
     let unique = format!("3000.{}{tag}", std::process::id());
     let pattern = format!(r"sleep {}$", unique.replace('.', r"\."));
@@ -5622,10 +5622,11 @@ async fn sandboxed_background_server(
 
 /// Under the Linux sandbox the namespace's PID 1 reports the shell's exit and
 /// then stays for the server, so the server outlives its shell and the turn
-/// and keeps a session. Shutdown ends it with the namespace.
-#[cfg(target_os = "linux")]
+/// and keeps a session. Shutdown ends it with the namespace. On macOS its
+/// process group stays, and shutdown ends that.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn skel_tools_background_server_outlives_its_shell_in_linux_sandbox() -> Result<()> {
+async fn skel_tools_background_server_outlives_its_shell_in_the_sandbox() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));
 
@@ -5645,9 +5646,10 @@ async fn skel_tools_background_server_outlives_its_shell_in_linux_sandbox() -> R
 /// Stopping a sandboxed server gives it time to clean up. A signal to
 /// bubblewrap's outer process would end the namespace at once, so the stop
 /// asks the namespace's PID 1, which sends the server SIGTERM before the kill.
-#[cfg(target_os = "linux")]
+/// On macOS the signal goes to the server's process group.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn skel_tools_stop_sends_term_to_a_server_in_linux_sandbox() -> Result<()> {
+async fn skel_tools_stop_sends_term_to_a_server_in_the_sandbox() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));
 
@@ -5694,10 +5696,11 @@ async fn skel_tools_stop_sends_term_to_a_server_in_linux_sandbox() -> Result<()>
 }
 
 /// Without Skel's `skel_tools` setting the sandbox's PID 1 still exits with
-/// the shell, which ends the server, as in stock Codex.
-#[cfg(target_os = "linux")]
+/// the shell, which ends the server, as in stock Codex. On macOS its process
+/// group is ended.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn background_server_dies_in_linux_sandbox_without_skel_tools() -> Result<()> {
+async fn background_server_dies_in_the_sandbox_without_skel_tools() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));
 

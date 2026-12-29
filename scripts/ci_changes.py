@@ -6,8 +6,8 @@ Writes `suite=`, `core=` and `licenses=`, each `true` or `false`, for the workfl
 prints the files behind a yes. It says false only when it has read the change and nothing
 in it matters to those tests. It needs a checkout with two commits.
 
-For a push to main the workflow's paths-ignore has the rule of `needs_suite`. Change both
-together.
+For a push to main the paths-ignore of the Linux and the macOS workflow has the rule of
+`needs_suite`. Change them together.
 """
 
 import os
@@ -31,6 +31,7 @@ CORE = (
     "scripts/test_skel.py",
     ".github/actions/setup-skel-linux/",
     ".github/workflows/skel-linux.yml",
+    ".github/workflows/skel-macos.yml",
 )
 LICENSES = (
     "scripts/check_licenses.py",

@@ -742,6 +742,9 @@ PLAIN = {
     *("HOME", "LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "PATH", "PWD", "SHELL", "TERM", "TMPDIR"),
     *("TZ", "USER", "__CF_USER_TEXT_ENCODING", LOG),
 }
+if sys.platform == "darwin":
+    # Apple's /usr/bin/python3 finds the real one, and sets these for it.
+    PLAIN |= {"CPATH", "LIBRARY_PATH", "MANPATH", "SDKROOT"}
 
 
 def unattended(start):
@@ -1001,6 +1004,17 @@ def claude(start):
     root = start.root / "claude"
     root.mkdir()
     cwd, env = configure(root, live=False)
+    refused = "No such file"
+    if sys.platform == "darwin":
+        refused = "peration not permitted"
+        # Apple's /usr/bin/python3 starts the one of its developer tools, which `:minimal` leaves out.
+        tools = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True, check=True)
+        tools = Path(tools.stdout.strip())
+        tools = next((own for own in tools.parents if own.suffix == ".app"), tools)
+        profile = root / "home/claude.config.toml"
+        files = "[permissions.project.filesystem]\n"
+        text = profile.read_text().replace(files, f'{files}{json.dumps(str(tools))} = "read"\n')
+        profile.write_text(text)
     env["SKEL_FIXTURE_CASE"] = "ok"
     (root / "env.json").write_text(json.dumps(env))
     own = SimpleNamespace(cli=start.cli, root=root)
@@ -1008,6 +1022,14 @@ def claude(start):
     fake.approve()
     names(own, "fake/echo", "fake/odd", "fake/read")
     hidden = str(start.root / "env.json")
+    if sys.platform == "darwin":
+        # Commands there read all of /var/tmp, where this test is, but not the user's temporary folder.
+        place = ["getconf", "DARWIN_USER_TEMP_DIR"]
+        place = subprocess.run(place, capture_output=True, text=True, check=True).stdout.strip()
+        # It goes when the case ends.
+        apart = tempfile.TemporaryDirectory(dir=place)
+        hidden = str(Path(apart.name) / "hidden.txt")
+        Path(hidden).write_text("not for a server")
     steps = [
         {"calls": [["1", "mcp__fake__echo", {"text": "over Claude"}]]},
         {"calls": [["2", "mcp__fake__read", {"path": hidden}]]},
@@ -1028,7 +1050,7 @@ def claude(start):
     kinds = [json.loads(line)["type"] for line in done.stdout.splitlines()]
     require(kinds.count("tool.finished") == 2 and kinds[-1] == "turn.completed", kinds)
     sent = (root / "tmp/fixture-requests").read_text().splitlines()
-    require("over Claude" in sent[-1] and "No such file" in sent[-1], sent[-1][-900:])
+    require("over Claude" in sent[-1] and refused in sent[-1], sent[-1][-900:])
     require([name for name, _ in fake.calls()] == ["echo", "read"], fake.calls())
     require(fake.events("start")[0]["temporary"], "it cannot write its temporary files")
 

@@ -638,9 +638,12 @@ def cut_off(start):
         require(history.count(f'"{words}"') == 1, f"{words!r} was not sent once")
     require("Alpha" not in history, "the model was sent what was cut off")
     require(history.count("Beta begins here") == 1, "a whole answer was not sent once")
-    saved = "".join(p.read_text() for p in s.saved())
+    # The file gets the answer a moment after the screen.
+    end = time.monotonic() + 10
+    while "Gamma is whole." not in (saved := "".join(p.read_text() for p in s.saved())):
+        require(time.monotonic() < end, "the answer was not saved")
+        s.pump(0.05)
     require("Alpha" not in saved, "what was cut off was saved")
-    require("Gamma is whole." in saved, "the answer was not saved")
     s.leave()
     s.clean()
 
@@ -1381,7 +1384,8 @@ def shared(start):
     s.leave()
     require("?? own.txt" in said and "tried" in said, f"{said[-900:]}")
     require((s.cwd / "beside.txt").exists(), "the check cannot fail")
-    require(said.count("Read-only file system") == 3 or sys.platform != "linux", said)
+    refused = "Read-only file system" if sys.platform == "linux" else "peration not permitted"
+    require(said.count(refused) == 3, said)
     require(
         not hook.exists() and not (main / "new").exists(), "it wrote the repository"
     )
@@ -1433,7 +1437,7 @@ def unused(start):
 
 
 def still(start):
-    """With animations off, a running turn redraws only as its clock moves."""
+    """With animations off, a running turn redraws only as its clocks move."""
     drawn = {}
     for config in ("", "[tui]\nanimations = false\n"):
         s = start([run(WAIT.format("child"))], config=config)
@@ -1450,7 +1454,8 @@ def still(start):
         s.leave()
         (s.cwd / "child.pid").unlink()
     moving, resting = drawn.values()
-    require(moving > 10 and resting <= 4, f"frames in two seconds: {drawn}")
+    # The turn and the command have a clock each, and each can move three times in two seconds.
+    require(moving > 10 and resting <= 6, f"frames in two seconds: {drawn}")
 
 
 def new_line(start):

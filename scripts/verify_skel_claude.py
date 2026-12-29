@@ -183,7 +183,7 @@ def terminal(binary, root):
 
     def counts():
         logs = [root / "tmp" / f"fixture-{name}" for name in ("invocations", "requests")]
-        return [len(log.read_text().splitlines()) for log in logs]
+        return [len(log.read_text().splitlines()) if log.exists() else 0 for log in logs]
 
     def last():
         lines = (root / "tmp/fixture-requests").read_text().splitlines()
@@ -196,6 +196,10 @@ def terminal(binary, root):
         s.pump(0.3)
 
     def expect(processes, requests, when):
+        # What a prompt says is on the screen before Claude Code has it, which can take a while.
+        end = time.monotonic() + 10
+        while counts() != [processes, requests] and time.monotonic() < end:
+            s.pump(0.05)
         require(counts() == [processes, requests], when, counts())
 
     s = Session(

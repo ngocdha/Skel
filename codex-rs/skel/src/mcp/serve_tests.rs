@@ -218,7 +218,8 @@ fn a_server_has_a_temporary_folder_of_its_own_as_long_as_it_runs() {
     assert!(one.path.join("a").exists() && one.path != other.path);
     let mode = one.path.metadata().unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700);
-    let all = home.path().join("tmp/mcp");
+    // The temporary folder of macOS is behind a link.
+    let all = home.path().canonicalize().unwrap().join("tmp/mcp");
     assert!(one.path.starts_with(&all));
     // One that was killed leaves its own behind, and the next one takes it away.
     let left = all.join("docs-left");

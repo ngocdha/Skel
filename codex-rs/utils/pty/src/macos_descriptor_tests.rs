@@ -165,7 +165,19 @@ async fn high_stdio_descriptors_use_compatible_fallback() -> anyhow::Result<()> 
     let sentinel = unsafe { OwnedFd::from_raw_fd(raw) };
     let mut occupied = Vec::new();
     loop {
-        let descriptor = file.try_clone()?;
+        let descriptor = match file.try_clone() {
+            Ok(descriptor) => descriptor,
+            // Skel: a small Mac, as GitHub's are, gives no program that many, whatever its limit
+            // says (`kern.maxfilesperproc`). Then none gets one that is this high either.
+            Err(err) if err.raw_os_error() == Some(libc::EMFILE) => {
+                eprintln!(
+                    "skipping: this Mac gives out only {} descriptors",
+                    occupied.len()
+                );
+                return Ok(());
+            }
+            Err(err) => return Err(err.into()),
+        };
         let raw = descriptor.as_raw_fd();
         occupied.push(descriptor);
         // Darwin's spawn file actions reject valid descriptors >= OPEN_MAX

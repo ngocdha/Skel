@@ -19,7 +19,7 @@ This page has what you need to use it. In its examples `$agent` is the Skel you 
 | [Skills](skills.md) | Instructions for one kind of task, which the model reads when it needs them |
 | [MCP servers](mcp.md) | More tools for the model, from servers that you approved, with a question before each call |
 | [Extensions](extensions.md) | Approving panels, skills and MCP servers |
-| [Desktop window](desktop.md) | The same sessions in a window, on Linux, and [panels](desktop.md#panels) beside them |
+| [Desktop window](desktop.md) | The same sessions in a window, on Linux and macOS, and [panels](desktop.md#panels) beside them |
 | [Build and install](release.md), [testing](testing.md), [benchmark runner](benchmark.md), [upstream Codex](upstream.md) | For work on Skel itself, with [how the interface is built](terminal-interface-design.md#how-the-interface-is-built) |
 | [DeepSeek](deepseek-verification.md), [Phase 4](phase-4.md), [Phase 6](phase-6.md), [Qwen](device-qwen.md), [Nanbeige](device-nanbeige.md) | Records of what was checked, when and how |
 

@@ -15,6 +15,7 @@ use std::fs::TryLockError;
 use std::io::PipeReader;
 use std::io::Write as _;
 use std::os::fd::AsRawFd as _;
+use std::os::fd::OwnedFd;
 use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::DirBuilderExt as _;
@@ -426,6 +427,7 @@ fn attend(
         // the thread that started the server, and this one stays until that ended.
         unsafe { command.pre_exec(dies_too) };
     }
+    let input = end_of_input().context("watch the input")?;
     let program = command.get_program().to_string_lossy().into_owned();
     let mut child = command
         .spawn()
@@ -443,7 +445,7 @@ fn attend(
         status
     });
     let grace = loop {
-        match wait(&ended, true, LOOKS) {
+        match wait(&ended, Some(&input), LOOKS) {
             Wake::Ended => break None,
             // Most servers end by themselves once their input does.
             Wake::Alone => break Some(FINISHES),
@@ -455,10 +457,10 @@ fn attend(
         }
     };
     if let Some(grace) = grace
-        && !matches!(wait(&ended, false, grace), Wake::Ended)
+        && !matches!(wait(&ended, None, grace), Wake::Ended)
     {
         tell(pid, libc::SIGTERM);
-        if !matches!(wait(&ended, false, ENDS), Wake::Ended) {
+        if !matches!(wait(&ended, None, ENDS), Wake::Ended) {
             // The whole group again, and so the end of this process too.
             remove(&temporary.path);
             tell(pid, libc::SIGKILL);
@@ -496,18 +498,59 @@ enum Wake {
     Late,
 }
 
+/// What `poll` has to be asked for about [`end_of_input`]. That a pipe ended it tells on Linux without
+/// being asked.
+const TELLS: libc::c_short = if cfg!(target_os = "macos") {
+    libc::POLLIN
+} else {
+    0
+};
+
+/// What tells `poll` that the input of this process ended. Nothing is read from it here.
+#[cfg(not(target_os = "macos"))]
+fn end_of_input() -> std::io::Result<OwnedFd> {
+    use std::os::fd::AsFd as _;
+    std::io::stdin().as_fd().try_clone_to_owned()
+}
+
+/// On macOS `poll` does not wake for the end of a pipe while something in it waits to be read. A queue
+/// of events does, and can be polled. It is told to wait for more than ever comes, or for the end.
+#[cfg(target_os = "macos")]
+fn end_of_input() -> std::io::Result<OwnedFd> {
+    use std::os::fd::FromRawFd as _;
+    // SAFETY: the queue is new and nobody else's, and the event lives through the call that reads it.
+    unsafe {
+        let queue = libc::kqueue();
+        if queue == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let queue = OwnedFd::from_raw_fd(queue);
+        let mut event: libc::kevent = std::mem::zeroed();
+        event.ident = libc::STDIN_FILENO as libc::uintptr_t;
+        event.filter = libc::EVFILT_READ;
+        event.flags = libc::EV_ADD;
+        event.fflags = libc::NOTE_LOWAT;
+        event.data = libc::c_int::MAX as libc::intptr_t;
+        let null = std::ptr::null;
+        let none = std::ptr::null_mut();
+        if libc::kevent(queue.as_raw_fd(), &event, 1, none, 0, null()) == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(queue)
+    }
+}
+
 /// Waits for the end of the server, which writes to `ended`, for that of its `input` if that is
 /// asked for, or for as long as `most`.
-fn wait(ended: &PipeReader, input: bool, most: Duration) -> Wake {
+fn wait(ended: &PipeReader, input: Option<&OwnedFd>, most: Duration) -> Wake {
     let until = Instant::now() + most;
     let on = |fd, events| libc::pollfd {
         fd,
         events,
         revents: 0,
     };
-    // Nothing is read from the input here. That it ended is told without asking.
-    let input = if input { libc::STDIN_FILENO } else { -1 };
-    let mut both = [on(ended.as_raw_fd(), libc::POLLIN), on(input, 0)];
+    let input = input.map_or(-1, |own| own.as_raw_fd());
+    let mut both = [on(ended.as_raw_fd(), libc::POLLIN), on(input, TELLS)];
     loop {
         let left = until.saturating_duration_since(Instant::now());
         let left = i32::try_from(left.as_millis()).unwrap_or(i32::MAX);

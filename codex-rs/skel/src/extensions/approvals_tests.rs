@@ -755,8 +755,11 @@ fn what_a_program_writes_beside_its_files_is_gone_at_the_next_start() {
     std::fs::create_dir(folder.join("empty")).unwrap();
     symlink("/etc", folder.join("link")).unwrap();
     symlink("gone", folder.join("scripts/dangling")).unwrap();
-    std::fs::write(folder.join(std::ffi::OsStr::from_bytes(b"a\xff")), "x").unwrap();
-    assert_eq!(tree(&folder).len(), approved.len() + 13);
+    // The disk of a Mac takes no such name.
+    let odd = std::fs::write(folder.join(std::ffi::OsStr::from_bytes(b"a\xff")), "x");
+    assert_eq!(odd.is_err(), cfg!(target_os = "macos"));
+    let theirs = 12 + usize::from(odd.is_ok());
+    assert_eq!(tree(&folder).len(), approved.len() + theirs);
 
     assert_eq!(all.unpack(&own).unwrap(), folder);
     assert_eq!(tree(&folder), approved);
@@ -901,7 +904,15 @@ fn what_cannot_be_read_honestly_refuses_the_whole_extension() {
             std::fs::create_dir(home.at("")).unwrap();
         }),
     ];
+    // The disk of a Mac takes no name of the first kind, and two of the other are one file there.
+    let never = [
+        "the name is not UTF-8",
+        "another name there differs from it only in case or accents",
+    ];
     for (why, spoil) in cases {
+        if cfg!(target_os = "macos") && never.contains(&why) {
+            continue;
+        }
         let home = Home::new();
         home.approve();
         spoil(&home);

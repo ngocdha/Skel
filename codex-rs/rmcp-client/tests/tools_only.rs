@@ -337,11 +337,12 @@ async fn a_server_may_end_by_itself_before_it_is_stopped() -> Result<()> {
         assert!(begun.elapsed() < limit, "{words:?}: {:?}", begun.elapsed());
         assert_eq!(server.events("end")?.len(), ends, "{words:?}");
         let pid = server.events("start")?[0]["pid"].as_i64().context("pid")?;
-        assert_eq!(
-            unsafe { libc::kill(pid as libc::pid_t, 0) },
-            -1,
-            "{words:?}"
-        );
+        // On macOS nobody waited for it by now, and until then its number is there.
+        let end = Instant::now() + LONG;
+        while unsafe { libc::kill(pid as libc::pid_t, 0) } != -1 {
+            assert!(Instant::now() < end, "{words:?}: {pid} still runs");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
     Ok(())
 }

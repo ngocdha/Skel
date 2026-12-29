@@ -113,6 +113,19 @@ Nobody has measured it with Skel yet. It takes your key and money, so nothing he
 3. Pair the runs by task, as [bench_stats.py](../../scripts/bench_stats.py) does. **Skills are for a model
    only if** the lower 95% bound of the difference in tasks passed is above zero. Else they stay off.
 
+## macOS CI
+
+The [macOS workflow](../../.github/workflows/skel-macos.yml) runs the fixtures, the changed crates,
+the Core library and Core's integration tests on GitHub's Apple silicon runners, by the same rule as
+the [Linux one](#linux-ci). It leaves out what no system changes: links, licenses, schemas and the
+build graph. **Require none of its checks before a merge.** GitHub has few Macs for a personal account,
+whatever the image, and cancels a job for which it finds none in 15 minutes. A cancelled job says
+nothing; run it again from the Actions tab.
+
+These are for one system by nature, and have no counterpart on the other: the tests of the Linux
+sandbox itself, a missing bubblewrap, [with_slow_shell.py](../../scripts/with_slow_shell.py), which
+puts other shells in the place of the system's, and on macOS the network checks of the device route.
+
 ## Linux CI
 
 The [Linux workflow](../../.github/workflows/skel-linux.yml) runs on GitHub's
@@ -135,8 +148,8 @@ window, changed. Its parts run at the same time, each on a machine of its own:
   regenerating them changes a checked-in file.
 
 **A missing test is a failure.** The suite names the tests of the three models and fails if one is
-gone or ignored. A fixture script fails if it is missing or says nothing of what it checked, and on
-Linux also if it says that it skipped itself.
+gone or ignored. A fixture script fails if it is missing, says nothing of what it checked or
+says that it skipped itself.
 
 **Links in the documents** are checked on every pull request, also one that changes only
 prose.

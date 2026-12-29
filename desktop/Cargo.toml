@@ -24,7 +24,7 @@ libc = "0.2"
 # Runs the scripts of panels, at the revision that this Rune is written for. Only `skel-panel` has it,
 # and nothing of the window.
 psychoscript = { git = "https://github.com/anomalyco/psychoscript", rev = "8e22e3f360341c831c7483b6fa3589da310fd180", default-features = false, features = ["compiler"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["accessibility", "dbus", "gles", "png", "svg", "x11"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["accessibility", "png", "svg"] }
 # The same alias as OpenCode gives it, which a macro of `session-view` counts on.
 rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
@@ -32,6 +32,12 @@ rune-notify = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b1
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["dbus", "gles", "x11"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["macos-standard-menus", "metal-backend"] }
 
 [dev-dependencies]
 tempfile = "3"

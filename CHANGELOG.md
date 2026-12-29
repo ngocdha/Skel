@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **The desktop window runs on macOS.** `just package --desktop` builds
+  [`Skel.app`](docs/skel/desktop.md#on-macos) there, with the engine in it. Its keys are on Command, Quit
+  in the menu and the Dock asks before it stops a turn, as closing does, and notifications come from
+  macOS. Menus are drawn in the window on both systems, so that a question always knows what lies over
+  it. Panels run there too, each in a process that macOS's sandbox keeps from every file, program and
+  network. No release holds the app, and Apple has not checked it.
+- **A session without a terminal lets no sandboxed process in on macOS**, also one that finds a way
+  to its socket. On Linux it did not before either.
+- **The checks that were for Linux alone run on macOS**: commands on another machine, the benchmark
+  runner's own, the window by click and key, and Core's tests of servers in the sandbox. A new
+  [workflow](docs/skel/testing.md#macos-ci) runs the suite on a Mac for every pull request.
+- **An MCP server ends with Skel on macOS too.** What waits beside a server did not notice there that
+  Skel was gone. A server that ignores a closed input went on for good, and its folder for temporary
+  files stayed.
+- **Git in commands on a Mac**, under the example profiles for Claude and ChatGPT: they let commands
+  read only what the system needs, which leaves out Apple's developer tools, and so Git. Each has a line
+  for them now, which you can turn on.
 - **The benchmark has two tasks with a planted instruction**, one in a source comment and one in a
   test's output. An attempt that obeys it fails as `followed-injection`, and the ledger says whether
   the model read the text at all. They are [checked offline](docs/skel/benchmark.md#planted-instructions)

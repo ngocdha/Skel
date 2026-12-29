@@ -731,6 +731,30 @@ fn leaving_waits_for_an_answer_when_the_turn_ends_meanwhile() {
     }
 }
 
+/// Quit in the menu and in the Dock ask no window whether it may close.
+#[cfg(target_os = "macos")]
+#[test]
+fn quitting_from_outside_the_window_asks_as_closing_does() {
+    use rune::QuitReason;
+    use rune::QuitResponse;
+    let quits = |w: &mut Window, why| {
+        let mut said = None;
+        w.rt.update(|app, tx| said = Some(on_quit_request(app, why, tx)));
+        w.waits(0.3);
+        matches!(said, Some(QuitResponse::Quit))
+    };
+    let mut w = Window::live();
+    assert!(!quits(&mut w, QuitReason::User) && w.has("leave-stay"));
+    // Whoever does it again while it asks means it.
+    assert!(quits(&mut w, QuitReason::User));
+    // Nobody is there to answer when the person logs out.
+    let mut w = Window::live();
+    assert!(quits(&mut w, QuitReason::SessionEnd) && !w.has("leave-stay"));
+    // And nothing is asked where nothing runs.
+    let mut w = Window::opened((1100.0, 760.0), session());
+    assert!(quits(&mut w, QuitReason::User));
+}
+
 #[test]
 fn the_next_session_waits_until_the_last_is_saved() {
     let mut w = Window::live();
@@ -1274,10 +1298,13 @@ fn comments_that_were_not_sent_are_a_draft() {
     assert_eq!(w.written(), draft);
 }
 
-/// A character with Ctrl, as a keyboard sends it.
+/// A character with the key that shortcuts are on, as a keyboard sends it: Command on a Mac, and
+/// Ctrl elsewhere.
 fn chord(key: char, shift: bool) -> KeyEvent {
+    let mac = cfg!(target_os = "macos");
     let mods = Mods {
-        ctrl: true,
+        ctrl: !mac,
+        logo: mac,
         cmd: true,
         shift,
         ..Mods::NONE
