@@ -92,6 +92,13 @@ impl Hosted {
         self.asked.recv_timeout(SOON).unwrap()
     }
 
+    /// The next message about what the person did, if one was sent. Before the first terminal
+    /// takes its place, the session can say that it rests.
+    fn sent(&self) -> Option<Request> {
+        let theirs = |request: &Request| !matches!(request, Request::Resting(_));
+        self.asked.try_iter().find(theirs)
+    }
+
     fn ask(&self) {
         self.ui.send(Event::TurnStarted);
         self.ui.send(Event::Ask(Ask {
@@ -268,7 +275,7 @@ fn a_card_takes_a_key_only_once_it_is_on_the_screen() {
     terminal.key('1');
     terminal.up(Up::Drawn(card));
     terminal.shows("enter choose");
-    assert!(hosted.asked.try_recv().is_err());
+    assert_eq!(hosted.sent(), None);
     terminal.key('1');
     assert!(matches!(hosted.next(), Request::Answer { allow: true, .. }));
 }
@@ -719,7 +726,7 @@ fn a_card_waits_to_be_seen_again_after_the_shell_had_the_terminal() {
     terminal.key('1');
     terminal.shows("Run this command?");
     terminal.shows("enter choose");
-    assert!(hosted.asked.try_recv().is_err());
+    assert_eq!(hosted.sent(), None);
     terminal.key('1');
     assert!(matches!(hosted.next(), Request::Answer { allow: true, .. }));
 }
