@@ -616,10 +616,16 @@ class Slow:
             rows = [row.split() for row in rows]
             return [int(row[5]) for row in rows if row[1] == "->" and file in row[6]]
         found = subprocess.run(
-            ["lsof", "-t", self.path], check=False, capture_output=True
+            ["lsof", "-F", "pR", self.path],
+            check=False,
+            capture_output=True,
+            text=True,
         )
-        # This process has the file open too.
-        return [int(pid) for pid in found.stdout.split() if int(pid) != os.getpid()]
+        # This process has the file open too, and so has each child of it until that one runs its
+        # own program. The cases beside this one start some at any moment.
+        rows = re.findall(r"^p(\d+)\nR(\d+)$", found.stdout, re.MULTILINE)
+        own = str(os.getpid())
+        return [int(pid) for pid, parent in rows if own not in (pid, parent)]
 
     def stops(self, timeout=10):
         """Waits until one is there, and keeps no later one waiting; which one it is."""

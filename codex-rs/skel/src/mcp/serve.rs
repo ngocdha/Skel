@@ -61,9 +61,11 @@ pub(super) const WORD: &str = "mcp-server";
 
 /// How often it is looked whether the person took the approval back.
 const LOOKS: Duration = Duration::from_secs(2);
-/// How long a server may take to end once its input ended, and then after it was told to.
+/// How long a server may take to end once its input ended, and then after it was told to. Skel kills the
+/// whole group, this process too, 2 seconds after it told it to end (`PROCESS_GROUP_TERM_GRACE_PERIOD`
+/// in `codex-rmcp-client`). So both together leave time to remove the server's folder before that.
 const FINISHES: Duration = Duration::from_millis(500);
-const ENDS: Duration = Duration::from_secs(2);
+const ENDS: Duration = Duration::from_secs(1);
 
 /// Which server is started, and for which session.
 #[derive(Debug, Serialize, Deserialize)]
