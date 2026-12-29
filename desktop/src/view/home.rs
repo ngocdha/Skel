@@ -21,8 +21,10 @@ use rune::text;
 use rune_kit::ButtonVariant;
 use rune_kit::TextInput;
 use skel_events::one_row;
+use skel_events::window::Add;
 use skel_events::window::Confirms;
 use skel_events::window::Profile;
+use skel_events::window::Server;
 use skel_events::window::Standing;
 
 use super::folder;
@@ -99,18 +101,9 @@ pub fn form(app: &App, p: &Pal) -> El {
             );
         }
         Known::Is(home) if home.profiles.is_empty() => {
-            let own = col()
-                .gap(8.0)
-                .child(label(p, "There is no profile yet"))
-                .child(quiet(
-                    p,
-                    "A profile names the model and its server. In a terminal, skel init writes one \
-                     for a server that runs on this device. For any other, put NAME.config.toml in \
-                     Skel's home: docs/skel in Skel's source has examples to copy.",
-                ))
-                .child(row().child(again_button(p, "home-again")));
-            return page(app, p, "home", column.child(own));
+            return page(app, p, "home", adds(app, p));
         }
+        Known::Is(_) if app.adds => return page(app, p, "home", adds(app, p)),
         Known::Is(_) => {}
     }
     if let Some(saved) = resumes {
@@ -128,6 +121,8 @@ pub fn form(app: &App, p: &Pal) -> El {
             ));
         column = column.child(own);
     } else {
+        let first = session_view::composer::composer(app, p);
+        column = column.child(col().key("form-first").w_full().child(first));
         let field = TextInput::new(&app.form.folder)
             .label("Folder")
             .placeholder("~/project")
@@ -139,6 +134,7 @@ pub fn form(app: &App, p: &Pal) -> El {
             .key("folder")
             .w_full();
         let own = col()
+            .key("form-folder")
             .gap(6.0)
             .child(label(p, "Folder"))
             .child(field)
@@ -147,14 +143,20 @@ pub fn form(app: &App, p: &Pal) -> El {
                 "Skel works in this folder. What it may do there is in the profile.",
             ));
         column = column.child(own);
-        let mut all = col().w_full().gap(4.0).role("radiogroup").label("Profile");
+        let mut all = col().w_full().gap(4.0).role("radiogroup").label("Model");
         for profile in app.profiles() {
             all = all.child(choice(app, p, profile));
         }
-        let more = "To add one, put NAME.config.toml in Skel's home, which is ~/.skel unless \
-                    SKEL_HOME says otherwise. docs/skel in Skel's source has examples.";
-        let own = col().gap(6.0).child(label(p, "Profile")).child(all);
-        column = column.child(own.child(quiet(p, more)));
+        let more = button("Add a model", ButtonVariant::GhostMuted)
+            .on_press(|app: &mut App, tx: &mut Tx| app.show_adds(true, tx))
+            .build(k)
+            .key("add-model");
+        let own = col()
+            .key("form-model")
+            .gap(6.0)
+            .child(label(p, "Model"))
+            .child(all);
+        column = column.child(own.children(added(app, p)).child(row().child(more)));
     }
     if let Some(profile) = app.chosen() {
         column = column.children(account(app, p, profile));
@@ -166,7 +168,12 @@ pub fn form(app: &App, p: &Pal) -> El {
         .on_press(App::open_form)
         .build(k)
         .key("start");
-    let mut last = row().w_full().gap(12.0).center_y().child(start);
+    let mut last = row()
+        .key("form-last")
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(start);
     if let Err(why) = wanted {
         let why = text(why)
             .key("start-why")
@@ -176,6 +183,179 @@ pub fn form(app: &App, p: &Pal) -> El {
         last = last.child(why.wrap().shrink().min_w(0.0));
     }
     page(app, p, "home", column.child(last))
+}
+
+/// What to know of the profile that was just added, while it is the chosen one.
+fn added(app: &App, p: &Pal) -> Option<El> {
+    let (name, notes) = app.added.as_ref()?;
+    let shown = app.form.profile.as_ref() == Some(name) && !notes.is_empty();
+    shown.then(|| {
+        let notes = notes
+            .iter()
+            .map(|own| quiet(p, skel_events::printable(own)));
+        col().key("added").role("status").gap(4.0).children(notes)
+    })
+}
+
+/// The page that adds a model: what runs on this device, and the hosted one that Skel is made for.
+/// Nothing is sent anywhere before the person chose it.
+fn adds(app: &App, p: &Pal) -> El {
+    let k = &kit(p);
+    let first = app.profiles().is_empty();
+    let title = if first {
+        "Choose a model to start"
+    } else {
+        "Add a model"
+    };
+    let head = row()
+        .gap(12.0)
+        .center_y()
+        .child(parts::logo(p, 40.0))
+        .child(
+            col()
+                .shrink()
+                .min_w(0.0)
+                .child(text(title).role("heading").font(TITLE).color(p.text))
+                .child(quiet(p, "Models on this device keep your code here.")),
+        );
+    let mut column = col().gap(20.0).child(head);
+    let mut here = col().key("servers").w_full().gap(8.0);
+    here = here.child(label(p, "On this device"));
+    here = match &app.servers {
+        None | Some(Known::Asked) => here.child(status_row(
+            p,
+            "servers-loading",
+            "Looking for model servers on this device",
+        )),
+        Some(Known::Failed(why)) => here.child(notice(
+            p,
+            p.danger,
+            "The search did not work",
+            &skel_events::printable(why),
+        )),
+        Some(Known::Is(servers)) if servers.is_empty() => here.child(quiet(
+            p,
+            "No model server runs here. Start llama.cpp, Ollama, LM Studio, vLLM or Unsloth Studio \
+             with a model, then look again.",
+        )),
+        Some(Known::Is(servers)) => here.children(servers.iter().map(|own| server(app, p, own))),
+    };
+    let again = button("Look again", ButtonVariant::Neutral)
+        .disabled(matches!(app.servers, Some(Known::Asked)))
+        .on_press(|app: &mut App, tx: &mut Tx| {
+            app.search();
+            tx.instant();
+        })
+        .build(k)
+        .key("servers-again");
+    column = column.child(here.child(row().child(again)));
+    let hosted = col()
+        .key("hosted")
+        .w_full()
+        .gap(8.0)
+        .child(label(p, "Hosted"))
+        .child(offer(
+            app,
+            p,
+            Add::Deepseek,
+            "DeepSeek",
+            "Sends your prompts and code to DeepSeek, and costs money. It needs a key of yours.",
+        ));
+    column = column.child(hosted);
+    if let Some(why) = &app.not_added {
+        let why = skel_events::printable(why);
+        column =
+            column.child(notice(p, p.danger, "The model was not added", &why).key("not-added"));
+    }
+    let back = button("Back", ButtonVariant::Ghost)
+        .on_press(|app: &mut App, tx: &mut Tx| app.show_adds(false, tx))
+        .build(k)
+        .key("adds-back");
+    column
+        .child(quiet(
+            p,
+            "For any other server put NAME.config.toml in Skel's home, which is ~/.skel unless \
+             SKEL_HOME says otherwise. docs/skel in Skel's source has examples.",
+        ))
+        .children((!first).then(|| row().child(back)))
+}
+
+/// A server on this device, with the models it has.
+fn server(app: &App, p: &Pal, own: &Server) -> El {
+    let name = one_row(&own.name);
+    if own.wants_key {
+        let how = format!("skel init --url {} --model ID", one_row(&own.base));
+        return notice(
+            p,
+            p.warning,
+            &format!("{name} wants a key"),
+            "Nothing was sent to it. Name its model yourself, in a terminal:",
+        )
+        .child(command(app, p, &how, "init-copy"));
+    }
+    if own.models.is_empty() {
+        let why = "It has no model that runs on this device. Load one there, then look again.";
+        return notice(p, p.warning, &format!("{name} runs"), why);
+    }
+    let models = own.models.iter().map(|model| {
+        let mut under = name.clone();
+        match model.loaded {
+            Some(true) => under.push_str(" · loaded"),
+            Some(false) => under.push_str(" · not loaded yet"),
+            None => {}
+        }
+        if let Some(context) = model.context.and_then(|own| u64::try_from(own).ok()) {
+            under.push_str(&format!(" · {} tokens", words::tokens(context)));
+        }
+        let wanted = Add::Local {
+            base: own.base.clone(),
+            model: model.id.clone(),
+        };
+        offer(app, p, wanted, &one_row(&model.id), &under)
+    });
+    col().w_full().gap(8.0).children(models)
+}
+
+/// A model that can be added, and the button that does it.
+fn offer(app: &App, p: &Pal, wanted: Add, name: &str, under: &str) -> El {
+    let key = match &wanted {
+        Add::Local { base, model } => format!("add-{base}-{model}"),
+        Add::Deepseek => "add-deepseek".to_owned(),
+    };
+    let word = match app.adding.as_ref() == Some(&wanted) {
+        true => "Adding",
+        false => "Use this",
+    };
+    let use_it = button(word, ButtonVariant::Neutral)
+        .disabled(app.adding.is_some())
+        .on_press(move |app: &mut App, tx: &mut Tx| app.add(wanted.clone(), tx))
+        .build(&kit(p))
+        .key(key)
+        .label(format!("Use {name}"));
+    row()
+        .w_full()
+        .px(12.0)
+        .py(10.0)
+        .gap(12.0)
+        .center_y()
+        .radius(8.0)
+        .fill(p.layer1)
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(name.to_owned())
+                        .font(BODY_MED)
+                        .color(p.text)
+                        .wrap()
+                        .w_full(),
+                )
+                .child(quiet(p, under)),
+        )
+        .child(use_it)
 }
 
 fn choice(app: &App, p: &Pal, profile: &Profile) -> El {
@@ -268,7 +448,7 @@ fn account(app: &App, p: &Pal, profile: &Profile) -> Option<El> {
                 "You are signed out",
                 "Run this in a terminal, then check again:",
             );
-            own.child(command(app, p, login))
+            own.child(command(app, p, login, "login-copy"))
                 .child(row().child(check_again(p, profile)))
         }
         Standing::WrongAccount { why, login } => {
@@ -277,7 +457,7 @@ fn account(app: &App, p: &Pal, profile: &Profile) -> Option<El> {
                 p,
                 "To sign in with another one, run this in a terminal:",
             ))
-            .child(command(app, p, login))
+            .child(command(app, p, login, "login-copy"))
             .child(row().child(check_again(p, profile)))
         }
         Standing::CreditsOn { why } => {
@@ -398,19 +578,19 @@ fn notice(p: &Pal, ink: Color, title: &str, why: &str) -> El {
 }
 
 /// A command that only the person runs, with a button that copies it.
-fn command(app: &App, p: &Pal, words: &str) -> El {
+fn command(app: &App, p: &Pal, words: &str, key: &'static str) -> El {
     let own = words.to_owned();
-    let word = match session_view::copied::is_copied(app, "login-copy") {
+    let word = match session_view::copied::is_copied(app, key) {
         true => "Copied",
         false => "Copy",
     };
     let copy = button(word, ButtonVariant::Neutral)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             tx.copy(own.clone());
-            session_view::copied::mark_copied(app, "login-copy", tx);
+            session_view::copied::mark_copied(app, key, tx);
         })
         .build(&kit(p))
-        .key("login-copy");
+        .key(key);
     row()
         .w_full()
         .gap(8.0)

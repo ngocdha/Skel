@@ -192,8 +192,10 @@ in a busy session.
 | 4–5 | `skel --window`, then chat, interrupt, approvals and resume |
 | 6 | Session list, diffs, themes, profiles and account status |
 | 7 | Desktop entry, install notes, CI for `desktop/` alone, review and a second measurement |
+| 8 | Finding and adding a model, a first message in the form, folded steps, changed files by turn, and find |
 
-All seven are built on Linux, and since 28 December 2026 on macOS. [The window's own page](skel/desktop.md) has how to install, use
+The first seven are built on Linux and macOS. The eighth is built, was checked on macOS alone on
+29 December 2026, and its size and memory are not measured yet. [The window's own page](skel/desktop.md) has how to install, use
 and check it, and what it leaves out.
 
 ### Extensions

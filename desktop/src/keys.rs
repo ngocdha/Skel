@@ -51,7 +51,7 @@ pub const SIDE: usize = 1;
 pub const CHANGES: usize = 2;
 
 /// What the keys do, for whoever asks. The words are those of the terminal where it has the key too.
-pub const TOLD: [(&str, &str); 15] = [
+pub const TOLD: [(&str, &str); 16] = [
     ("enter", "send, or tell Skel now"),
     ("shift+enter", "new line"),
     ("esc", "stop, close, or say no"),
@@ -59,12 +59,13 @@ pub const TOLD: [(&str, &str); 15] = [
     ("1 to 4", "answer a question"),
     ("tab", "go to the next part of the window"),
     (shortcut!("l"), "write a message"),
-    (shortcut!("o"), "show thoughts, or fold them"),
+    (shortcut!("o"), "show every step, or fold them"),
     (shortcut!("shift+r"), "read-only on or off, between turns"),
     (
         shortcut!("d"),
         "changes: ↑ ↓ line, [ ] file, enter comments",
     ),
+    (shortcut!("f"), "find in the session"),
     (shortcut!("b"), "list of sessions"),
     (shortcut!("n"), "new session"),
     (
@@ -75,7 +76,7 @@ pub const TOLD: [(&str, &str); 15] = [
     (shortcut!("q"), "quit"),
 ];
 
-pub static ALL: [Shortcut; 10] = [
+pub static ALL: [Shortcut; 11] = [
     Shortcut {
         name: "New session",
         keys: LazyLock::new(|| Keybind::new("mod+n")),
@@ -97,9 +98,14 @@ pub static ALL: [Shortcut; 10] = [
         does: App::go_write,
     },
     Shortcut {
-        name: "Thoughts",
+        name: "Steps",
         keys: LazyLock::new(|| Keybind::new("mod+o")),
         does: App::unfold,
+    },
+    Shortcut {
+        name: "Find",
+        keys: LazyLock::new(|| Keybind::new("mod+f")),
+        does: App::open_find,
     },
     Shortcut {
         name: "Read-only",

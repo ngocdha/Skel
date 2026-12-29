@@ -51,6 +51,7 @@ use crate::budget::Budget;
 use crate::chatgpt;
 use crate::claude;
 use crate::config;
+use crate::init;
 use crate::panels;
 use crate::panels::Panels;
 use crate::sessions;
@@ -270,6 +271,8 @@ async fn desk(ups: &mut Ups, downs: &Downs) -> anyhow::Result<Option<Open>> {
                     profile: profile.clone(),
                     standing: standing(&home, profile, Arc::clone(&gone)).await,
                 },
+                Up::Search => Down::Found(init::search().await?),
+                Up::Add(wanted) => Down::Added(init::add(&home, wanted).await),
                 Up::Open(_) | Up::Hello(_) | Up::Do { .. } => {
                     anyhow::bail!("the window said something out of turn")
                 }
@@ -548,7 +551,12 @@ fn wanted(up: Up, own: &Run) -> Wanted {
                 Wanted::Nonsense
             }
         },
-        Up::Hello(_) | Up::Look { .. } | Up::Check { .. } | Up::Open(_) => Wanted::Nonsense,
+        Up::Hello(_)
+        | Up::Look { .. }
+        | Up::Check { .. }
+        | Up::Search
+        | Up::Add(_)
+        | Up::Open(_) => Wanted::Nonsense,
     }
 }
 

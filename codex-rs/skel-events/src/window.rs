@@ -1,7 +1,8 @@
 //! The desktop window's protocol: `skel --window` is the engine, and the window that started it
 //! writes to its stdin and reads its stdout. Every message is one line of JSON.
 //!
-//! Both say [`Hello`] first. The engine then answers [`Up::Look`] and [`Up::Check`] until
+//! Both say [`Hello`] first. The engine then answers [`Up::Look`], [`Up::Check`], [`Up::Search`] and
+//! [`Up::Add`] until
 //! [`Up::Open`] makes it the engine of one session, which it stays until it ends. From then on it
 //! takes only [`Up::Do`], with the [`Run`] that [`Down::Opened`] named.
 //!
@@ -27,7 +28,7 @@ use crate::lossy;
 
 /// The number of this protocol. The two programs are installed together, so with another number
 /// they do not talk at all.
-pub const WINDOW: u32 = 5;
+pub const WINDOW: u32 = 6;
 
 /// The longest line the engine takes. A prompt can hold a pasted file.
 pub const MOST_UP: usize = 16 << 20;
@@ -80,6 +81,10 @@ pub enum Down {
         profile: String,
         standing: Standing,
     },
+    /// The answer to [`Up::Search`].
+    Found(Vec<Server>),
+    /// The answer to [`Up::Add`].
+    Added(Added),
     /// The session is there. Nothing was asked of a model yet.
     Opened {
         run: Run,
@@ -120,11 +125,57 @@ pub enum Up {
     Check {
         profile: String,
     },
+    /// Which model servers run on this device, and what they have.
+    Search,
+    /// The person wants a profile for this model. One that is there is never replaced.
+    Add(Add),
     Open(Open),
     Do {
         run: Run,
         request: Request,
     },
+}
+
+/// A model that a new profile is for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Add {
+    /// One of a server on this device, as [`Down::Found`] told it.
+    Local { base: String, model: String },
+    /// DeepSeek's service. It gets the person's code, and costs money.
+    Deepseek,
+}
+
+/// What became of an [`Up::Add`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Added {
+    /// The profile is there, and what the person should know of it.
+    Profile { name: String, notes: Vec<String> },
+    /// Nothing was written.
+    Refused { why: String },
+}
+
+/// A model server that runs on this device.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Server {
+    /// The kind of server that usually has this address.
+    pub name: String,
+    pub base: String,
+    /// The models it has: those that are loaded, or all of them where none is.
+    pub models: Vec<Offer>,
+    /// It wants a key before it says what it has, which nothing here sends.
+    pub wants_key: bool,
+}
+
+/// A model that a server on this device has.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    pub id: String,
+    /// Whether it is in memory. Not every server says.
+    pub loaded: Option<bool>,
+    /// The tokens that one request can have, where that is known.
+    pub context: Option<i64>,
 }
 
 /// The session that the window wants.
@@ -348,7 +399,7 @@ mod tests {
         );
         assert_eq!(
             said(&Up::Hello(Hello::new("0.1"))),
-            r#"{"hello":{"window":5,"version":"0.1"}}"#
+            r#"{"hello":{"window":6,"version":"0.1"}}"#
         );
         let said = |down: &Down| serde_json::to_string(down).unwrap();
         let down = Down::Event(Event::Withdrawn { id: 7 });

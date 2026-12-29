@@ -48,6 +48,20 @@ pub fn retrying(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
     Some(line.child(what).child(when))
 }
 
+/// The command that the turn waits for, and the last line that it printed.
+pub fn runs(app: &App, p: &Pal) -> Option<El> {
+    let (what, last) = app.waited()?;
+    let small = |words: &str, ink: Color| {
+        let words = text(words.to_owned()).font(style::UI_SMALL).color(ink);
+        words.truncate().shrink().min_w(0.0)
+    };
+    let own = row().key("runs").w_full().px(4.0).gap(8.0).center_y();
+    // Read out, each new line would talk over the one before.
+    let own = own.child(small(what, p.text).key("runs-what"));
+    let last = (!last.is_empty()).then(|| small(last, p.muted).key("runs-last"));
+    Some(own.children(last))
+}
+
 /// What was said and is not read yet, and what cannot be said.
 pub fn waiting(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
     if app.too_long {
@@ -124,7 +138,11 @@ pub fn may(session: &Session) -> Vec<(String, bool)> {
 
 /// The row under what is typed, inside the box.
 pub fn toolbar(app: &App, p: &Pal) -> Vec<El> {
-    let Some(talk) = &app.talk else { return vec![] };
+    // It holds the button that sends at the end of the row.
+    let room = || spacer().key("room").h(28.0).min_w(0.0);
+    let Some(talk) = &app.talk else {
+        return vec![room()];
+    };
     let mut row = row()
         .key("may")
         .gap(6.0)
@@ -139,7 +157,7 @@ pub fn toolbar(app: &App, p: &Pal) -> Vec<El> {
         let ink = if loud { p.warning } else { p.muted };
         row = row.child(text(words).font(style::UI_SMALL).color(ink).truncate());
     }
-    vec![row, spacer().key("room").h(28.0).min_w(0.0)]
+    vec![row, room()]
 }
 
 /// The row under the box: the folder, what runs in the background, the model and the context.

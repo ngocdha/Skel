@@ -48,9 +48,16 @@ To remove it, delete the app and the two files named [below](#use) it remembers 
 ## Use
 
 Start it from your desktop, or with `skel-desktop [FOLDER]`, which on macOS is in
-`Skel.app/Contents/MacOS`. Choose a folder and a [profile](README.md#choose-a-route). It runs the
+`Skel.app/Contents/MacOS`. Write what Skel should do, choose a folder and a model, which is a
+[profile](README.md#choose-a-route), and press Enter. Without a message Enter only opens the session. It runs the
 `skel` beside it, or else the one on the `PATH`; `--engine FILE` names another. It offers the last
 folder again, but not your home folder, where logins are kept.
+
+**The first time**, without any profile, the window looks which model servers run on this device, at the
+[ports that `skel init` knows](setup.md#skel-init), and lists their models. **Use this** writes the
+profile, by the rules of `skel init`. It also offers DeepSeek, which gets your code and costs money, and
+then says where its key goes. The window never asks for a key. **Add a model** under the models does the
+same later. It replaces no profile that is there: a second one is called `local-2`.
 
 On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
 
@@ -64,11 +71,17 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
 | Tab, Shift+Tab | the next part of the window, the one before; in the list of sessions use the arrows |
 | Ctrl+N, Ctrl+B, Ctrl+D | new session, list of sessions, changes |
 | ↑ ↓, `[` `]`, Enter | in the changes: line, file, write a comment; with Shift the arrows mark several lines |
-| Ctrl+O | show thoughts, or fold them |
+| Ctrl+F, Ctrl+G | find in what was said, the next match |
+| Ctrl+O | show every step and thought, or fold them |
 | Ctrl+Shift+R | [read-only](exec.md#read-only) on or off, between turns |
 | Ctrl+L, Ctrl+Q | write, quit |
 | Ctrl+=, Ctrl+-, Ctrl+0 | larger, smaller, normal size |
 
+- **Steps** are folded into a row such as "Ran 2 commands · Read 1 file", which opens with a click. One that
+  failed is also told on a row of its own, and a command that takes long shows its last line until it
+  ends. When a turn is over, the files that it changed are listed under it, each with its diff.
+- **Find** looks through your messages and the answers of the session that are shown, not through what
+  commands printed. A question that comes meanwhile waits: no key in the search answers it.
 - **Without a pointer.** What a key opens gets the keys, and closing it gives them back. In a new
   window Enter starts the session. `?` alone in the message box shows the keys, as in the terminal,
   and so does `? keys` under the list. Esc leaves the changes. Tab goes from there to the buttons
@@ -96,7 +109,8 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
   `skel-desktop` alone, and the system asks you for permission at the first one, which is lost. The settings are the
   terminal's: `notifications` and `notification_condition` under `[tui]`. Your `alert_command` is
   not run.
-- **Drafts.** What you wrote and did not send, comments too, comes back with its session.
+- **Drafts.** What you wrote and did not send, comments too, comes back with its session. What you wrote
+  for a new session, before you opened another one, is kept until the window closes.
 - **Links** in an answer show their whole address and ask before they open.
 - **Closing the window** stops the turn and its commands, and saves the session. It asks first if
   something runs, and waits for your answer even if that ends meanwhile. So does Quit in the menu or
@@ -219,6 +233,7 @@ crates, unpatched, on the [Rune](https://github.com/anomalyco/rune) revision of 
 | Dependency | Why |
 | --- | --- |
 | `session-view`, `opencode-code-view`, `opencode-ui`, `opencode-kit`, `opencode-i18n` | The parts above. `opencode-kit` brings an HTTP client, which nothing here starts. |
+| `opencode-feature-find`, `opencode-kernel` | Find in the session, and the few traits that it is written for |
 | `rune`, `rune-kit`, `rune-knobs`, `rune-theme-opencode` | The toolkit they are written for, its controls and fonts |
 | `rune-notify` | Notifications by D-Bus, or by macOS itself. It takes only crates of Rune that were there before. |
 | `libc` | Signals, and a limit on glibc's heaps |

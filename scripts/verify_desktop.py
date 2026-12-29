@@ -114,6 +114,11 @@ class Person:
     def start(self, profile="freehand"):
         self.tap(f"profile-{profile}")
         self.tap("start")
+        self.opens()
+
+    def opens(self):
+        """The session is there, whose message box is not that of the form."""
+        self.there("place")
         self.there("prompt")
 
     def asked(self):
@@ -259,7 +264,13 @@ def chat(p):
     p.say("do all of it")
     p.until(lambda: (p.cwd / "b.txt").exists(), "the patch")
     p.sees("2 changes")
+    # Its steps are folded, and its files are listed once it is over.
+    p.sees("2 Changed files")
+    require(not p.shown(text="from-the-command"), "a step that is over stands open")
+    p.keys("cmd+o")
     p.sees("from-the-command")
+    p.keys("cmd+o")
+    p.gone(text="from-the-command")
     p.sees("All of it is")
     p.gone(text="Working")
     # The list has it by now.
@@ -267,11 +278,11 @@ def chat(p):
     require(p.made("made.txt") and (p.cwd / "a.txt").read_text() == "two\n", "what it did")
     p.pictures("session")
     p.tap("changes-button")
-    p.there("changes")
+    p.there("changes-panel")
     p.sees("b.txt")
     p.pictures("changes")
     p.tap("changes-close")
-    p.gone(key="changes")
+    p.gone(key="changes-panel")
     p.quits(lambda: p.keys("cmd+q"))
     # What was said is there again, and goes on.
     p.server.script = ["I remember."]
@@ -828,8 +839,11 @@ def zoom(p):
     p.until(lambda: round(p.across()) == 733, "733 points in the wide window")
     press("cmd+=", 175, 629)
     press("cmd+=", 200, 550)
-    # A question can be read and answered at this size.
-    p.start()
+    # A question can be read and answered at this size. The button is further down than the window
+    # reaches, and Enter does the same.
+    p.tap("prompt")
+    p.keys("Enter")
+    p.opens()
     p.say("try")
     p.asked()
     p.sees("outside")
@@ -1060,11 +1074,11 @@ def comments(p):
     p.sees("Changed.")
     p.gone(text="Working")
     p.tap("changes-button")
-    p.there("changes")
+    p.there("changes-panel")
     p.sees("b.txt")
     for line, words in (("df0.n1", "Say three."), ("df1.n1", "Not this file.")):
         # The button shows under the pointer, and only once that has moved.
-        row = f"zoom/window/changes/changes-lines/changes-view/scroll-scroll-area/scroll/rows/{line}"
+        row = f"zoom/window/changes-panel/changes-lines/changes-view/scroll-scroll-area/scroll/rows/{line}"
         moves = [{"t": at, "type": "move", "key": row} for at in (0, 0.1)]
         p.w("input", paced=True, events=moves)
         p.w.tap(f"{row}/gutter/plus")
@@ -1099,11 +1113,11 @@ def keyboard(p):
         raise RuntimeError(f"{key} was tapped")
 
     p.w.tap = tap
-    # The window is ready for it: Enter takes the folder and the profile as they are.
-    p.has_keys("folder/value/input")
-    p.keys("Enter")
+    # The window is ready for it: what is written there is the first message, and Enter takes the
+    # folder and the profile as they are.
     p.has_keys("prompt")
     p.keys("text:change it", "Enter")
+    p.opens()
     p.asked()
     p.has_keys("ask-card")
     p.picture("keyboard-approval")
@@ -1136,7 +1150,7 @@ def keyboard(p):
     p.keys("cmd+=", "cmd+=", "cmd+=")
     p.has_keys("changes-lines")
     p.keys("cmd+l")
-    p.gone(key="changes")
+    p.gone(key="changes-panel")
     p.has_keys("prompt")
     p.keys("cmd+0")
     # What the keys are is told by one that is typed as any other.
@@ -1146,7 +1160,8 @@ def keyboard(p):
     p.keys("Backspace")
     p.gone(key="keys")
     p.keys("cmd+n")
-    p.has_keys("folder/value/input")
+    p.gone(key="place")
+    p.has_keys("prompt")
     p.quits(lambda: p.keys("cmd+q"))
 
 

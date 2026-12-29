@@ -48,7 +48,7 @@ fn home() -> Home {
 impl Home {
     async fn write(&self, text: &str) -> anyhow::Result<Option<PathBuf>> {
         let path = self.at.join("local.config.toml");
-        write(&self.at, &"local".parse().unwrap(), &path, text).await
+        write(&self.at, &"local".parse().unwrap(), &path, text, true).await
     }
 
     fn read(&self, name: &str) -> Option<String> {
@@ -268,4 +268,64 @@ fn a_server_with_chat_alone_is_not_passed_off_as_the_usual_kind() {
     assert!(notes(Wire::Chat).contains("experimental"));
     assert!(notes(Wire::Unknown).contains("does not say"));
     assert!(!notes(Wire::Responses).contains("Chat"));
+}
+
+#[test]
+fn the_window_is_offered_what_runs_here() {
+    let some = [
+        model("a", Some(false), None),
+        model("b", Some(true), Some(4096)),
+    ];
+    let studio = "http://127.0.0.1:8888/v1";
+    let offered = offers(vec![
+        has(BASE, &some),
+        has("http://127.0.0.1:11434/v1", &[model("c:cloud", None, None)]),
+        (
+            "http://127.0.0.1:1234/v1".into(),
+            Said::Silent("refused".into()),
+        ),
+        (
+            "http://127.0.0.1:8000/v1".into(),
+            Said::Strange("HTTP 500".into()),
+        ),
+        (studio.into(), Said::WantsKey),
+    ]);
+    let names: Vec<_> = offered.iter().map(|own| own.name.as_str()).collect();
+    assert_eq!(names, ["llama.cpp", "Ollama", "Unsloth Studio"]);
+    let b = Offer {
+        id: "b".into(),
+        loaded: Some(true),
+        context: Some(4096),
+    };
+    assert_eq!(offered[0].models, [b]);
+    // A model that runs elsewhere is no model of this device.
+    assert_eq!(offered[1].models, []);
+    assert!(offered[2].wants_key && offered[2].base == studio);
+}
+
+#[tokio::test]
+async fn a_profile_from_the_window_takes_no_other_ones_place() {
+    let home = home();
+    for name in ["deepseek", "deepseek-2"] {
+        let added = add(&home.at, &Add::Deepseek).await;
+        let notes = vec![];
+        let name = name.to_owned();
+        assert_eq!(added, Added::Profile { name, notes });
+    }
+    let first = home.read("deepseek.config.toml").unwrap();
+    assert_eq!(home.read("deepseek-2.config.toml"), Some(first));
+}
+
+#[tokio::test]
+async fn the_window_adds_no_server_that_is_elsewhere_or_gone() {
+    let home = home();
+    for base in ["https://example.com/v1", "http://127.0.0.1:1/v1"] {
+        let wanted = Add::Local {
+            base: base.into(),
+            model: "a".into(),
+        };
+        let added = add(&home.at, &wanted).await;
+        assert!(matches!(added, Added::Refused { .. }), "{added:?}");
+    }
+    assert_eq!(home.read("local.config.toml"), None);
 }
