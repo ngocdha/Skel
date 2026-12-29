@@ -58,6 +58,7 @@ use crate::drafts::Drafts;
 use crate::engine;
 use crate::engine::Engine;
 use crate::engine::Word;
+use crate::feed::FileCard;
 use crate::notes::Notes;
 use crate::panel;
 use crate::panel::Panel;
@@ -938,7 +939,21 @@ impl App {
                 Act::Send(request) => self.send(request),
                 Act::GiveBack(texts) => self.give_back(&texts.join("\n\n")),
                 Act::Asked => self.asked(tx),
+                Act::Fold(cards) => self.fold(&cards),
             }
+        }
+    }
+
+    /// Folds these cards of the transcript. The person can open each.
+    fn fold(&mut self, cards: &[FileCard]) {
+        let Some(name) = self.talk.as_ref().map(|talk| talk.feed.name().to_owned()) else {
+            return;
+        };
+        for card in cards {
+            let shown = session_view::tools::session_relative(self, &name, &card.file);
+            // As `session-view` names what was opened or folded of a card.
+            let key = format!("tool:{}/file:{shown}", card.first);
+            session_view::disclosure::set_open(self, &key, false);
         }
     }
 
@@ -1108,6 +1123,7 @@ impl App {
 
     fn hear_engine(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
+        let mut patched = false;
         // As many as a frame has time for.
         for _ in 0..500 {
             let Some(word) = self.engine.as_ref().and_then(Engine::next) else {
@@ -1144,11 +1160,8 @@ impl App {
                     if let Some(talk) = &mut self.talk {
                         let before = talk.changes.len();
                         let acts = talk.happened(event, now);
-                        let changed = talk.changes.len() != before;
+                        patched |= talk.changes.len() != before;
                         self.act(acts, tx);
-                        if changed && self.changes {
-                            self.show_changes();
-                        }
                     }
                     // It is saved from the first message on, and its turns say when it was used.
                     if ended || heard && !self.is_listed() {
@@ -1182,6 +1195,10 @@ impl App {
         }
         if let Some(talk) = &mut self.talk {
             talk.feed.settle();
+        }
+        // Once a frame, however many came: it costs all the files.
+        if patched && self.changes {
+            self.show_changes();
         }
         changed
     }
@@ -1475,8 +1492,8 @@ impl App {
     }
 
     fn show_changes(&mut self) {
-        if let Some(talk) = &self.talk {
-            let files = changes::files(&talk.changes, &talk.session.cwd);
+        if let Some(talk) = &mut self.talk {
+            let files = talk.files.of(&talk.changes, &talk.session.cwd);
             // The files that were there stay in their places, and so does what is marked in them.
             let (line, marked) = {
                 let shown = &self.changes_shown.state;

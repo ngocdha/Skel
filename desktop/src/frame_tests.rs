@@ -1,0 +1,158 @@
+//! What a frame costs on the processor in the sessions that once took too long, and that the cards of
+//! a large change are folded. The times are not looked at beside other tests, but by themselves:
+//!
+//!     cargo test --locked frame_times -- --ignored --nocapture
+//!
+//! Machines differ, so each time is held against the one of a short session on the same machine. The
+//! limits lie between what it takes now, up to 14 times that, and what it took before the cards were
+//! folded and each change was read once, from 29 times on.
+
+use skel_events::Change;
+use skel_events::Edit;
+use skel_events::Finish;
+use skel_events::Tool;
+
+use super::*;
+
+/// The lines of each file here: more than the 64 up to which the view builds all of them.
+const LINES_EACH: usize = 100;
+
+fn change(at: usize) -> Change {
+    let lines = (0..LINES_EACH).map(|line| format!("let value_{line} = {at};\n"));
+    Change {
+        path: format!("/src/file_{at}.rs").into(),
+        moved_to: None,
+        edit: Edit::Added(lines.collect()),
+    }
+}
+
+/// A patch of these files, from its beginning to its end.
+fn patch(files: std::ops::Range<usize>) -> [Event; 2] {
+    let id = format!("patch-{}", files.start);
+    let tool = Tool::Patch {
+        changes: files.map(change).collect(),
+    };
+    [
+        Event::Started {
+            id: id.clone(),
+            tool,
+        },
+        Event::Finished {
+            id,
+            finish: Finish::Patched,
+        },
+    ]
+}
+
+impl Window {
+    /// All of these within one frame.
+    fn says(&mut self, events: impl IntoIterator<Item = Event>) {
+        for event in events {
+            self.says.send(Word::Says(Down::Event(event))).unwrap();
+        }
+    }
+
+    /// The milliseconds of this thread that a frame takes.
+    fn frame(&mut self) -> f64 {
+        let before = on_the_processor();
+        self.rt.frame(1.0 / 60.0);
+        on_the_processor() - before
+    }
+
+    /// The middle one of the frames in which something comes.
+    fn frames(&mut self, coming: impl Iterator<Item = Vec<Event>>) -> f64 {
+        let mut times = vec![];
+        for events in coming {
+            self.says(events);
+            times.push(self.frame());
+            // It draws on for a while, which is not what is measured.
+            self.waits(0.05);
+        }
+        times.sort_by(f64::total_cmp);
+        times[times.len() / 2]
+    }
+
+    /// The same while the model writes.
+    fn writes(&mut self) -> f64 {
+        self.waits(1.0);
+        self.frames((0..60).map(|at| vec![Event::Thinking(format!("word {at} "))]))
+    }
+
+    /// Whether any line of the files above is drawn.
+    fn has_lines(&self) -> bool {
+        self.rt.accessibility_json().to_string().contains("value_")
+    }
+}
+
+/// The time that this thread had a processor, in milliseconds. What else runs there does not count.
+fn on_the_processor() -> f64 {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: it writes the time into what it is given.
+    let failed = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    assert_eq!(failed, 0);
+    time.tv_sec as f64 * 1e3 + time.tv_nsec as f64 / 1e6
+}
+
+#[test]
+fn the_cards_of_a_large_change_come_folded_and_open() {
+    let mut few = Window::live();
+    few.says(patch(0..2));
+    few.waits(1.0);
+    assert!(few.has_lines());
+    let mut many = Window::live();
+    many.says(patch(0..30));
+    many.waits(1.0);
+    assert!(!many.has_lines());
+    // The last of them is in sight, and a click opens it.
+    many.click("head/file-patch-0-29");
+    many.waits(1.0);
+    assert!(many.has_lines());
+}
+
+#[test]
+#[ignore = "it measures time, which takes a machine that does little else"]
+fn frame_times() {
+    let mut short = Window::live();
+    short.says(patch(0..1));
+    let base = short.writes();
+
+    let mut one_patch = Window::live();
+    one_patch.says(patch(0..300));
+
+    let mut many_patches = Window::live();
+    many_patches.says((0..300).flat_map(|at| patch(at..at + 1)));
+
+    let mut long = Window::live();
+    for at in 0..300 {
+        long.says(patch(at..at + 1));
+        long.says([Event::Text(format!("That was file {at}."))]);
+        long.waits(0.02);
+    }
+
+    let mut panel = Window::live();
+    panel.says(patch(0..100));
+    panel.waits(0.1);
+    panel.rt.update(|app, tx| app.toggle_changes(tx));
+    panel.waits(1.0);
+    let coming = (100..130).map(|at| patch(at..at + 1).into());
+    let panel = panel.frames(coming);
+
+    println!("a short session: {base:.2} ms");
+    let mut slow = vec![];
+    for (what, time, most) in [
+        ("one patch of 300 files", one_patch.writes(), 20.0),
+        ("300 patches in a row", many_patches.writes(), 20.0),
+        ("300 patches with words between", long.writes(), 10.0),
+        ("one more change beside 100", panel, 20.0),
+    ] {
+        let times = time / base;
+        println!("{what}: {time:.2} ms, {times:.1} times that, of {most} at most");
+        if times > most {
+            slow.push(what);
+        }
+    }
+    assert!(slow.is_empty(), "too slow: {slow:?}");
+}

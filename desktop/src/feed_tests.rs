@@ -588,3 +588,59 @@ fn a_change_is_not_told_as_made_before_it_is() {
     feed.take(&over, 2);
     assert!(drawn(&feed));
 }
+
+#[test]
+fn a_run_of_many_changed_files_comes_folded() {
+    let patch = |id: &str, files: std::ops::Range<usize>| {
+        let changes = files.map(|at| Change {
+            path: format!("/w/{at}").into(),
+            moved_to: None,
+            edit: Edit::Added("x".into()),
+        });
+        let tool = Tool::Patch {
+            changes: changes.collect(),
+        };
+        let started = Event::Started {
+            id: id.into(),
+            tool,
+        };
+        (started, id.to_owned())
+    };
+    let takes = |feed: &mut Feed, (started, id): (Event, String), finish| {
+        feed.take(&started, 1);
+        feed.take(&Event::Finished { id, finish }, 1);
+        let folds = feed.folds().into_iter();
+        folds
+            .map(|card| (card.first, card.file))
+            .collect::<Vec<_>>()
+    };
+    let is = |first: &str, files: std::ops::Range<usize>| {
+        let files = files.map(|at| (first.to_owned(), format!("/w/{at}")));
+        files.collect::<Vec<_>>()
+    };
+    // One patch of many files has all of them folded, and one of a few has none.
+    let mut feed = fed([]);
+    assert_eq!(takes(&mut feed, patch("1", 0..OPEN), Finish::Patched), []);
+    let mut feed = fed([]);
+    let many = takes(&mut feed, patch("1", 0..OPEN + 1), Finish::Patched);
+    assert_eq!(many, is("1", 0..OPEN + 1));
+    // In a run of patches those that are too many are, also over several responses.
+    let mut feed = fed([]);
+    for at in 0..OPEN {
+        let id = at.to_string();
+        let own = takes(&mut feed, patch(&id, at..at + 1), Finish::Patched);
+        assert_eq!(own, []);
+        feed.take(&Event::Preview(Piece::Sent), 1);
+    }
+    // One that has a card there already keeps it as it is.
+    assert_eq!(takes(&mut feed, patch("a", 3..4), Finish::Patched), []);
+    let one_more = takes(&mut feed, patch("b", OPEN..OPEN + 1), Finish::Patched);
+    assert_eq!(one_more, is("0", OPEN..OPEN + 1));
+    // A patch that failed parts them, and so does anything that is said.
+    takes(&mut feed, patch("c", 50..51), Finish::Failed("no".into()));
+    assert_eq!(takes(&mut feed, patch("d", 60..61), Finish::Patched), []);
+    let many = takes(&mut feed, patch("e", 61..61 + OPEN), Finish::Patched);
+    assert_eq!(many, is("d", 61..61 + OPEN));
+    feed.take(&thinks("On to the next."), 1);
+    assert_eq!(takes(&mut feed, patch("f", 90..91), Finish::Patched), []);
+}
