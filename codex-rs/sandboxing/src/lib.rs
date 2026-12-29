@@ -9,6 +9,8 @@ mod linux_policy;
 mod manager;
 #[cfg(target_os = "linux")]
 mod mounts;
+#[cfg(target_os = "macos")]
+mod pinned_copy;
 pub mod policy_transforms;
 mod private;
 mod sandbox_integrity;
@@ -52,6 +54,8 @@ pub use manager::SandboxablePreference;
 pub use manager::get_platform_sandbox;
 pub use manager::launch::WrappedSandboxCommand;
 pub use manager::with_managed_mitm_ca_readable_root;
+#[cfg(target_os = "macos")]
+pub use pinned_copy::pin_itself;
 pub use private::How;
 pub use private::Loose;
 pub use private::changed_by_commands;

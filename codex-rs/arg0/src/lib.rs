@@ -268,6 +268,9 @@ where
     // would be nice to avoid leaving temporary directories behind, if possible.
     let path_entry_guard = prepare_environment();
     let current_exe = std::env::current_exe().ok();
+    // A sandbox can show this one, unlike `/proc/self/exe`.
+    #[cfg(target_os = "macos")]
+    let current_exe = current_exe.map(|exe| codex_sandboxing::linux::itself(&exe).to_path_buf());
 
     #[cfg(target_os = "linux")]
     if let Some(exe) = &current_exe {
@@ -463,6 +466,9 @@ fn prepare_aliases_in_home(
         CODEX_LINUX_SANDBOX_ARG0,
     ] {
         let exe = std::env::current_exe()?;
+        // Skel's copy, as a command can put another program at the path. Linux has `pin_aliases`.
+        #[cfg(target_os = "macos")]
+        let exe = codex_sandboxing::linux::itself(&exe).to_path_buf();
 
         #[cfg(unix)]
         {

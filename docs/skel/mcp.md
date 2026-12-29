@@ -88,7 +88,7 @@ With [`--read-only`](exec.md#read-only) and after Shift+Tab the model has no suc
 - **The sandbox**, as strict as that of the session's commands: Skel's keys and logins stay out of
   sight, and nothing can be written in the Skel home. If the commands have the whole disk, a server
   still has the project and the temporary folders alone. If no sandbox can be made, it does not start.
-  On Linux the Skel that runs makes it, whatever program is at its path by then.
+  The Skel that runs makes it, whatever program is at its path by then.
 - **A temporary folder of its own** as `TMPDIR`, where no command can write. It goes with the server.
   The session's commands and other servers can read what is in it.
 - **Its end.** It ends with the session. Skel closes its input, and stops it if that is not enough,

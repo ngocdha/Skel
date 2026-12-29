@@ -33,6 +33,7 @@ from verify_skel_tui import (
     WAIT,
     alive,
     main,
+    name_of,
     pid_in,
     require,
     run,
@@ -182,6 +183,14 @@ def once(session, text):
     require(found == 1, f"{text!r} is there {found} times")
 
 
+def asked(session, count):
+    """Wait until the model got so many requests, without reading the terminal."""
+    end = time.monotonic() + 20
+    while len(session.server.requests) < count and time.monotonic() < end:
+        time.sleep(0.05)
+    require(len(session.server.requests) >= count, f"{len(session.server.requests)} requests")
+
+
 @detachable
 def response(begin, start):
     """The window closes while the model answers. The answer is in the next one, once."""
@@ -221,10 +230,9 @@ def command(begin, start):
     )
     s.say("run it")
     s.until("ran.txt")
-    if sys.platform == "linux":
-        # Whatever started the session's own process, a person finds it under the usual name.
-        name = Path(f"/proc/{host(s)}/comm").read_text()
-        require(name == "skel\n", f"the session's process is called {name!r}")
+    # Whatever started the session's own process, a person finds it under the usual name.
+    name = name_of(host(s))
+    require(name == "skel", f"the session's process is called {name!r}")
     s.pump(0.5)
     s.hang_up()
     s.proc.wait(timeout=5)
@@ -825,7 +833,8 @@ def alert(begin, start):
     b.key(DETACH)
     b.exit()
     # The session ends only after the command that says so has. Who comes meanwhile waits for
-    # that, and goes on from what was saved.
+    # that, and goes on from what was saved. macOS can take seconds to start Skel's copy at first.
+    asked(s, 2)
     time.sleep(2)
     b = back(start, s)
     b.until("╱ go", "Done.", READY)
@@ -870,6 +879,7 @@ def slow(begin, start):
     """A terminal that reads slowly still hears how the session ended."""
     s = begin(["long " * 40000])
     s.say("go")
+    asked(s, 1)
     time.sleep(1.5)
     s.key("\x04")
     time.sleep(1.5)

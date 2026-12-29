@@ -503,8 +503,6 @@ def temporary(start):
 def swapped(start):
     """A command puts another program where Skel is. What starts a server again, and makes its sandbox,
     is still the Skel that runs. The other one would have the person's own rights."""
-    if sys.platform != "linux":
-        return
     work, home, outside = start.root / "work", start.root / "home", start.root / "outside.txt"
     fake = Server(start, tools=("dies", "echo", "write"))
     fake.approve()
@@ -527,7 +525,8 @@ def swapped(start):
         require(not path.exists(), f"{path.name}: {path.exists() and path.read_text()}")
     require("swapped" in got["call_1"] and "#!/bin/sh" in (work / "skel").read_text(), got)
     require("still held" in got["e1"] and len(fake.events("start")) == 2, (got, told))
-    require("Read-only file system" in got["w1"] and not outside.exists(), got["w1"])
+    refused = "Read-only file system" if sys.platform == "linux" else "peration not permitted"
+    require(refused in got["w1"] and not outside.exists(), got["w1"])
 
 
 def large(start):

@@ -64,10 +64,13 @@ do: a second link on the way that a command could replace, a link to a file that
 a command could make, and a hard link — the file has a second name, as a `cp -al` backup leaves one,
 and a command could write the file there. The message says the one copy that puts it right.
 
-**A session keeps to the `skel` it began with** on Linux. It starts its own file again for the sandbox
+**A session keeps to the `skel` it began with.** It starts its own file again for the sandbox
 of each command, for patches, for [MCP servers](mcp.md), for `/new` and more, and that is the file that
 runs, whatever is at its path by then. So an update leaves running sessions as they are, and a command
-that can write the folder of `skel` puts nothing in its place there.
+that can write the folder of `skel` puts nothing in its place there. macOS cannot start a file that is
+no longer at its path, so there the home has a copy of each version, in `tmp/itself-macos`. On the same
+disk it takes no space. macOS checks a new program at its first start, so the first command after an
+update can take a few seconds. A copy goes once no session has used it for a day.
 
 For DeepSeek, see [Use DeepSeek](routes.md#use-deepseek). To use a running local Responses server
 with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.

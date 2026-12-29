@@ -171,6 +171,9 @@ const FILLED: [&str; 9] = [
     "thread-writer-locks",
     "tmp",
 ];
+/// Where the home has a copy of each Skel that runs, on macOS. See `codex_sandboxing::pin_itself`.
+#[cfg(target_os = "macos")]
+const ITSELF: &str = "itself-macos";
 /// Claude Code's login, from the user's own home. The `claude` profile runs on it.
 const CLAUDE_LOGIN: [&str; 2] = [".claude/.credentials.json", ".claude.json"];
 
@@ -469,7 +472,8 @@ fn homes(home: &Path, given: PathBuf, user: &Path) -> Vec<PathBuf> {
 }
 
 /// What this process starts to have itself again, as for `/new` and for a command on a terminal that
-/// runs outside the sandbox. On Linux that is the file it runs, whatever is at its path by now.
+/// runs outside the sandbox. That is the file it runs, whatever is at its path by now, and on macOS a
+/// copy of it.
 pub(crate) fn itself(paths: &Arg0DispatchPaths) -> Option<PathBuf> {
     let exe = paths.codex_self_exe.as_deref()?;
     Some(codex_sandboxing::linux::itself(exe).to_path_buf())
@@ -496,6 +500,9 @@ pub fn isolate_home() -> anyhow::Result<()> {
         std::env::set_var("CODEX_HOME", &home);
         std::env::set_var("CODEX_SQLITE_HOME", &home);
     }
+    // Before a command can put another program at the path, and before the aliases that lead there.
+    #[cfg(target_os = "macos")]
+    codex_sandboxing::pin_itself(&home.join("tmp").join(ITSELF)).context("find this program")?;
     Ok(())
 }
 
