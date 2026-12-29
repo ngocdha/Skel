@@ -1161,6 +1161,10 @@ async fn session(
             }
             let chosen =
                 effort::Chosen::new(&codex_home, thread_id, own_effort.as_ref()).read_from(source);
+            #[cfg(unix)]
+            if let Some(window) = &mut window {
+                window.works_away(model.away.is_some());
+            }
             let place = match (host.as_mut(), window) {
                 (Some(host), _) => tui::Place::Host(host, visit.visitor, codex_home),
                 (None, Some(window)) => tui::Place::Window(window),

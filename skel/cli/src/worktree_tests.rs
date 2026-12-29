@@ -373,3 +373,32 @@ fn a_session_gets_a_branch_that_nobody_has() {
     assert_eq!(fresh("a", &other.work()).unwrap(), "skel-a");
     assert_eq!(fresh("a", &other.home()).unwrap(), "skel/a");
 }
+
+#[test]
+fn git_is_killed_once_nobody_waits_for_it() {
+    let say = |words: &str| {
+        let mut own = Command::new("sh");
+        own.args(["-c", words]);
+        own
+    };
+    let stop = AtomicBool::new(false);
+    let told = watched(say("echo out; echo err >&2; exit 3"), Some(&stop), None).unwrap();
+    assert_eq!(told.status.code(), Some(3));
+    assert_eq!(
+        (&told.stdout[..], &told.stderr[..]),
+        (&b"out\n"[..], &b"err\n"[..])
+    );
+    // What comes after the limit is not waited for.
+    let told = watched(say("yes"), Some(&stop), Some(1000)).unwrap();
+    assert_eq!(told.stdout.len(), 1000);
+    let began = std::time::Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(200));
+            stop.store(true, Ordering::SeqCst);
+        });
+        assert!(watched(say("exec sleep 60"), Some(&stop), None).is_err());
+    });
+    assert!(watched(say("exec sleep 60"), Some(&stop), None).is_err());
+    assert!(began.elapsed() < Duration::from_secs(20));
+}

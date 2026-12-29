@@ -315,7 +315,7 @@ fn step(text: &str, diff: &str, from: char, to: char) -> anyhow::Result<String> 
 
 /// The hunk that puts one whole text in the place of another, under both names. Nothing where both
 /// are empty, as Git has it.
-fn whole(before: &str, now: &str, a: &str, b: &str) -> String {
+pub fn whole(before: &str, now: &str, a: &str, b: &str) -> String {
     if before == now {
         return String::new();
     }

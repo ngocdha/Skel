@@ -136,7 +136,7 @@ pub(crate) const CREDENTIALS: [&str; 10] = [
 /// in a sandbox reads none of it, since its output goes to the model in use and into the saved
 /// session. Commands do read `skel-output`, `shell_snapshots` and `tmp`, and may read the
 /// settings.
-const PRIVATE: [&str; 15] = [
+const PRIVATE: [&str; 16] = [
     ".env",
     "auth.json",
     "chatgpt-auth",
@@ -154,14 +154,17 @@ const PRIVATE: [&str; 15] = [
     "memories",
     // What the person approved. No command needs it.
     crate::extensions::APPROVALS,
+    // Copies of files. Git makes them outside the sandbox, and can be led to one that no command reads.
+    crate::worktree::BROUGHT,
 ];
 /// What else Skel reads in the home by itself, beside each `NAME.config.toml`: what a command may do,
 /// and what the model is told.
 const SETTINGS: [&str; 4] = ["AGENTS.md", "AGENTS.override.md", "config.toml", "rules"];
 /// Folders of the home that Skel alone fills, some with a file for each session. Nothing in them is a
 /// link that Skel follows, and `tmp` has links to Skel itself.
-const FILLED: [&str; 9] = [
+const FILLED: [&str; 10] = [
     "archived_sessions",
+    crate::worktree::BROUGHT,
     "detached",
     "extension-files",
     "log",
@@ -3173,7 +3176,7 @@ base_url = "http://127.0.0.1:9999/v1"
         "skel-output/t/x.txt",
     ];
     /// What only Skel reads there.
-    const UNREADABLE: [&str; 17] = [
+    const UNREADABLE: [&str; 18] = [
         ".env",
         ".env.old",
         "auth.json",
@@ -3191,6 +3194,7 @@ base_url = "http://127.0.0.1:9999/v1"
         "environments.toml",
         "extension-approvals/copies/x",
         "extension-approvals/records/skill.notes.json",
+        "brought/.new-x/objects/ab/cd",
     ];
 
     /// A home in `cwd` with a profile for `sandbox`, and the files of both lists in it.

@@ -23,6 +23,8 @@ use skel_events::one_row;
 use crate::terminal::complain;
 use crate::worktree::changes;
 use recorded::Recorded;
+#[cfg(unix)]
+pub use recorded::whole;
 
 #[derive(Debug, clap::Args, PartialEq, Eq)]
 pub struct Options {
@@ -95,40 +97,40 @@ async fn find(home: &Path, thread: ThreadId) -> anyhow::Result<(PathBuf, Session
     Ok((file, meta))
 }
 
+/// The commit that a session began at. Fails where its files cannot be compared with one.
+pub fn base(meta: &SessionMetaLine) -> anyhow::Result<&str> {
+    let route = meta.meta.route.as_deref();
+    anyhow::ensure!(
+        !route.is_some_and(crate::route::is_away),
+        "the session's files are on another machine"
+    );
+    let commit = commit(meta);
+    commit.context("the session did not begin at a commit")
+}
+
+fn commit(meta: &SessionMetaLine) -> Option<&str> {
+    let git = meta.git.as_ref();
+    let commit = git.and_then(|git| git.commit_hash.as_ref());
+    commit.map(|commit| commit.0.as_str())
+}
+
 async fn patch(file: &Path, meta: &SessionMetaLine, recorded: bool) -> anyhow::Result<Vec<u8>> {
     let folder = &meta.meta.cwd;
-    let git = meta.git.as_ref();
-    let commit = git
-        .and_then(|git| git.commit_hash.as_ref())
-        .map(|commit| commit.0.as_str());
     let head = |source: &[&str]| {
         let mut head = format!("# Session: {}\n", meta.meta.id);
         head.push_str(&format!(
             "# Folder: {}\n",
             one_row(&folder.to_string_lossy())
         ));
-        let base = commit.unwrap_or("not known");
+        let base = commit(meta).unwrap_or("not known");
         head.push_str(&format!("# Base commit: {}\n", one_row(base)));
         head.extend(source.iter().map(|line| format!("# {}\n", one_row(line))));
         head.push('\n');
         head
     };
     if !recorded {
-        let commit = commit.context("the session did not begin at a commit");
-        let changes = commit.and_then(|commit| {
-            anyhow::ensure!(
-                !meta
-                    .meta
-                    .route
-                    .as_deref()
-                    .is_some_and(crate::route::is_away),
-                "its files are on another machine"
-            );
-            anyhow::ensure!(folder.is_dir(), "its folder is gone");
-            anyhow::ensure!(
-                changes::top(folder)?.is_some(),
-                "its folder is in no Git checkout"
-            );
+        let changes = base(meta).and_then(|commit| {
+            anyhow::ensure!(folder.is_dir(), "the session's folder is gone");
             changes::since(folder, commit)
         });
         match changes {
