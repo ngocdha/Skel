@@ -303,8 +303,11 @@ pub fn more(p: &Pal) -> El {
         let live = app.stage == Stage::Live;
         let idle = live && app.talk.as_ref().is_some_and(|talk| !talk.running());
         let answered = app.talk.as_ref().is_some_and(|talk| talk.answer.is_some());
+        let said = app.has_own_messages();
         let menu = Menu::new("Session")
             .item(Item::new("changes", "Changes"))
+            .item(Item::new("before", "Your previous message").enabled(said))
+            .item(Item::new("after", "Your next message").enabled(said))
             .item(Item::new("compact", "Make room in the context").enabled(idle))
             .separator()
             .item(Item::new("answer", "Copy the last answer").enabled(answered))
@@ -314,6 +317,8 @@ pub fn more(p: &Pal) -> El {
         popup::open(app, menu, "more-button", tx, |app: &mut App, id, tx| {
             match id {
                 Some("changes") => app.toggle_changes(tx),
+                Some("before") => app.go_before(tx),
+                Some("after") => app.go_after(tx),
                 Some("compact") => app.compact(tx),
                 Some("answer") => app.copy_answer(tx),
                 Some("keys") => app.ask_keys(tx),

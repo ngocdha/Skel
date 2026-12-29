@@ -87,6 +87,7 @@ use crate::prefs::Prefs;
 use crate::program::Program;
 use crate::talk::Act;
 use crate::talk::Talk;
+use crate::turns::Turns;
 use crate::words;
 use crate::zoom;
 
@@ -335,6 +336,8 @@ pub struct App {
     pub changes_shown: DiffDocState,
     /// The comments on them, and on answers, that are not sent.
     pub notes: Notes,
+    /// The message of the person that they went to last.
+    pub turns: Turns,
     /// Shows an alert in a folder on the desktop, or takes the last one back.
     pub alert: Option<Alerting>,
     watch: Watch,
@@ -458,6 +461,7 @@ impl App {
             changes: false,
             changes_shown: DiffDocState::new(vec![]),
             notes: Notes::default(),
+            turns: Turns::default(),
             alert: None,
             watch: Watch::default(),
             began: Instant::now(),
@@ -1307,6 +1311,7 @@ impl App {
         self.changes_shown = DiffDocState::new(vec![]);
         self.last_line = None;
         self.notes = Notes::default();
+        self.turns = Turns::default();
         self.branch = None;
     }
 
@@ -1921,6 +1926,7 @@ impl App {
         let acts = self.talk.as_mut().map(|talk| talk.say(text));
         self.act(acts.unwrap_or_default(), tx);
         let name = self.talk.as_ref().map(|talk| talk.feed.name().to_owned());
+        self.turns = Turns::default();
         if let Some(name) = name {
             tx.scroll_to_bottom(format!("scroll-{name}"));
         }
@@ -2221,6 +2227,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= app.poll_offers();
     changed |= app.run_panels(tx);
     app.settle_filter(tx);
+    changed |= app.poll_turns(before, tx);
     changed |= app.poll_remarks();
     changed |= app.count_down(tx);
     changed |= app.wait_for_command(tx);
@@ -2457,7 +2464,7 @@ impl session_view::TimelineHost for App {
         }
     }
     fn timeline_highlighted_row(&self, session: &str) -> Option<&str> {
-        self.remarked_row(session)
+        self.marked_row(session)
     }
     fn on_timeline_selection_change(app: &mut Self, change: &SelectionChange, _: &mut Tx) {
         app.selects(change);

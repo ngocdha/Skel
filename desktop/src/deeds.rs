@@ -53,7 +53,7 @@ const fn own(
 }
 
 /// Those that are used most come first.
-pub static ALL: [Deed; 24] = [
+pub static ALL: [Deed; 26] = [
     own(
         "next",
         "Go to the session that needs you",
@@ -75,6 +75,20 @@ pub static ALL: [Deed; 24] = [
         Some(keys::FIND),
         |app| app.talk.is_some(),
         App::open_find,
+    ),
+    own(
+        "",
+        "Go to your previous message",
+        Some(keys::BEFORE),
+        App::has_own_messages,
+        App::go_before,
+    ),
+    own(
+        "",
+        "Go to your next message",
+        Some(keys::AFTER),
+        App::has_own_messages,
+        App::go_after,
     ),
     own(
         "",

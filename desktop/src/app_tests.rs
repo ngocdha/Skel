@@ -30,6 +30,8 @@ mod frames;
 mod panels;
 #[path = "answers_tests.rs"]
 mod remarks;
+#[path = "turns_tests.rs"]
+mod turns;
 
 /// A window without a screen, and the far ends of its session's pipe.
 pub struct Window {

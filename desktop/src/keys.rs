@@ -57,10 +57,12 @@ pub const QUIT: usize = 7;
 pub const PALETTE: usize = 11;
 pub const NEEDED: usize = 12;
 pub const SETTINGS: usize = 13;
-pub const COMMENT: usize = 14;
+pub const BEFORE: usize = 14;
+pub const AFTER: usize = 15;
+pub const COMMENT: usize = 16;
 
 /// What the keys do, for whoever asks. The words are those of the terminal where it has the key too.
-pub const TOLD: [(&str, &str); 21] = [
+pub const TOLD: [(&str, &str); 22] = [
     ("enter", "send, or tell Skel now"),
     ("shift+enter", "new line"),
     ("/ @", "commands, files"),
@@ -79,6 +81,10 @@ pub const TOLD: [(&str, &str); 21] = [
     ),
     (shortcut!("f"), "find in the session"),
     (
+        concat!(shortcut!("["), " ", shortcut!("]")),
+        "go to your previous message, or the next one",
+    ),
+    (
         shortcut!("/"),
         "comment on the last answer, or on what is selected",
     ),
@@ -93,7 +99,7 @@ pub const TOLD: [(&str, &str); 21] = [
     (shortcut!("q"), "quit"),
 ];
 
-pub static ALL: [Shortcut; 15] = [
+pub static ALL: [Shortcut; 17] = [
     Shortcut {
         name: "New session",
         keys: LazyLock::new(|| Keybind::new("mod+n")),
@@ -165,6 +171,18 @@ pub static ALL: [Shortcut; 15] = [
         keys: LazyLock::new(|| Keybind::new("mod+,")),
         does: |app, tx| app.open_settings(Tab::General, tx),
     },
+    // In the changes the same keys without the first one go from file to file. Page Up and Page Down
+    // are for keyboards that have the brackets behind another key.
+    Shortcut {
+        name: "Previous message",
+        keys: LazyLock::new(|| Keybind::new("mod+[, mod+pageup")),
+        does: App::go_before,
+    },
+    Shortcut {
+        name: "Next message",
+        keys: LazyLock::new(|| Keybind::new("mod+], mod+pagedown")),
+        does: App::go_after,
+    },
     Shortcut {
         name: "Comment",
         keys: LazyLock::new(|| Keybind::new("mod+/")),
@@ -207,6 +225,8 @@ mod tests {
             (PALETTE, "Palette"),
             (NEEDED, "Needs you"),
             (SETTINGS, "Settings"),
+            (BEFORE, "Previous message"),
+            (AFTER, "Next message"),
             (COMMENT, "Comment"),
         ] {
             assert_eq!(ALL[at].name, name);

@@ -19,6 +19,7 @@ mod prefs;
 mod program;
 mod talk;
 mod theme;
+mod turns;
 mod view;
 mod words;
 mod zoom;
