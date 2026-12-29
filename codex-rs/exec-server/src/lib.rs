@@ -59,6 +59,8 @@ mod shell_snapshot_file;
 mod shell_snapshot_process;
 mod telemetry;
 mod trace_context;
+#[cfg(test)]
+mod tracing_test_setup;
 mod websocket_pong_watchdog;
 
 // Shared limits for inbound executor messages across all transports.
