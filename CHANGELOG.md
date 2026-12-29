@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **The desktop window finds a model by itself.** Without a profile it lists the models that run on this
+  device, and one click [writes the profile](docs/skel/desktop.md#use) that `skel init` would. It offers
+  DeepSeek too, and says where the key goes. A new session begins with its first message, which you write
+  before you choose the folder and the model.
+- **The desktop window folds finished steps**, tells each one that failed on a row of its own and lists the
+  files that a turn changed under it. A command that takes long shows its last line. Ctrl+O, ⌘O on a Mac,
+  shows every step as before.
+- **Find in a session**, with Ctrl+F or ⌘F in the desktop window.
 - **The desktop window runs on macOS.** `just package --desktop` builds
   [`Skel.app`](docs/skel/desktop.md#on-macos) there, with the engine in it. Its keys are on Command, Quit
   in the menu and the Dock asks before it stops a turn, as closing does, and notifications come from

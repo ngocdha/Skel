@@ -20,6 +20,10 @@ use codex_core::config::resolve_profile_v2_config_path;
 use codex_core_api::AbsolutePathBuf;
 use codex_http_client::HttpClient;
 use futures::future::join_all;
+use skel_events::window::Add;
+use skel_events::window::Added;
+use skel_events::window::Offer;
+use skel_events::window::Server;
 
 use crate::config;
 use crate::hygiene;
@@ -103,7 +107,7 @@ pub async fn run(home: &AbsolutePathBuf, wanted: Wanted) -> anyhow::Result<()> {
     );
     let env_key = choice.key.then(|| variable(&profile, &choice.base));
     let text = profile_text(&choice, wire, env_key.as_deref());
-    let old = write(home, &profile, &path, &text).await?;
+    let old = write(home, &profile, &path, &text, /*own*/ true).await?;
 
     let mut said = format!(
         "Wrote {}: {} at {}\n",
@@ -123,6 +127,104 @@ pub async fn run(home: &AbsolutePathBuf, wanted: Wanted) -> anyhow::Result<()> {
         Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         done => Ok(done?),
     }
+}
+
+/// The most models of one server that the desktop window offers.
+const OFFERED: usize = 20;
+
+/// The model servers that run on this device, for the desktop window.
+pub async fn search() -> anyhow::Result<Vec<Server>> {
+    let client = servers::client()?;
+    Ok(offers(ask(&client, &usual()).await))
+}
+
+fn offers(found: Vec<(String, Said)>) -> Vec<Server> {
+    let servers = found.into_iter().filter_map(|(base, said)| {
+        let kind = PORTS.iter().find(|(own, _)| Some(*own) == port(&base));
+        let own = Server {
+            name: kind.map_or("Model server", |(_, name)| name).into(),
+            wants_key: said == Said::WantsKey,
+            base: base.clone(),
+            models: vec![],
+        };
+        match said {
+            Said::WantsKey => Some(own),
+            // One that has nothing to choose is still told of: the person may load a model.
+            Said::Models(_) => {
+                let models = choices(&[(base, said)], None).unwrap_or_default();
+                let models = models.into_iter().take(OFFERED).map(|own| Offer {
+                    id: own.model.id,
+                    loaded: own.model.loaded,
+                    context: own.model.context,
+                });
+                let models = models.collect();
+                Some(Server { models, ..own })
+            }
+            Said::Strange(_) | Said::Silent(_) => None,
+        }
+    });
+    servers.collect()
+}
+
+/// Writes a profile for what the person chose in the desktop window, by the same rules as `skel init`
+/// and under a name that no other has.
+pub async fn add(home: &AbsolutePathBuf, wanted: &Add) -> Added {
+    let added = match wanted {
+        Add::Local { base, model } => add_local(home, base, model).await,
+        Add::Deepseek => add_deepseek(home).await,
+    };
+    added.unwrap_or_else(|err| Added::Refused {
+        why: format!("{err:#}"),
+    })
+}
+
+async fn add_local(home: &AbsolutePathBuf, base: &str, model: &str) -> anyhow::Result<Added> {
+    let client = servers::client()?;
+    // It may have gone, or have another model by now.
+    let found = [named(&client, base).await?];
+    let choice = choices(&found, Some(model))?.remove(0);
+    ensure!(
+        !choice.key,
+        "{base} wants a key now. In a terminal, skel init --url {base} --model ID writes a profile \
+         for it"
+    );
+    let wire = servers::wire(&client, &choice.base).await;
+    ensure!(
+        wire != Wire::Neither,
+        "{} has neither the Responses API nor Chat Completions, and Skel needs one of them",
+        choice.base
+    );
+    let (profile, path) = free(home, "local")?;
+    let text = profile_text(&choice, wire, None);
+    write(home, &profile, &path, &text, /*own*/ true).await?;
+    Ok(Added::Profile {
+        name: profile.to_string(),
+        notes: notes(&choice, wire, None, None),
+    })
+}
+
+async fn add_deepseek(home: &AbsolutePathBuf) -> anyhow::Result<Added> {
+    let (profile, path) = free(home, "deepseek")?;
+    let text = include_str!("../../../docs/skel/deepseek.config.toml");
+    write(home, &profile, &path, text, /*own*/ false).await?;
+    Ok(Added::Profile {
+        name: profile.to_string(),
+        notes: vec![],
+    })
+}
+
+/// A profile that is not there yet: `name`, or the same with a number.
+fn free(home: &AbsolutePathBuf, name: &str) -> anyhow::Result<(ProfileV2Name, PathBuf)> {
+    let numbered = (2..100).map(|nth| format!("{name}-{nth}"));
+    for name in std::iter::once(name.to_owned()).chain(numbered) {
+        let profile: ProfileV2Name = name.parse()?;
+        let path = resolve_profile_v2_config_path(home, &profile).to_path_buf();
+        // A link that leads nowhere is somebody's profile too.
+        if !path.exists() && !path.is_symlink() {
+            return Ok((profile, path));
+        }
+    }
+    bail!("there are a hundred profiles called {name} already")
 }
 
 /// The addresses that a server on this device has unless it is told another.
@@ -351,12 +453,14 @@ fn profile_text(choice: &Choice, wire: Wire, env_key: Option<&str>) -> String {
 }
 
 /// Writes the profile for its owner alone, and loads it as a session would. The one that was there
-/// is kept, and comes back if the new one is refused. Returns where the old one is now.
+/// is kept, and comes back if the new one is refused. If its server is the person's `own`, it has to
+/// be on this device or their network. Returns where the old one is now.
 async fn write(
     home: &AbsolutePathBuf,
     profile: &ProfileV2Name,
     path: &Path,
     text: &str,
+    own: bool,
 ) -> anyhow::Result<Option<PathBuf>> {
     let mut old = None;
     if path.exists() || path.is_symlink() {
@@ -365,7 +469,7 @@ async fn write(
         old = Some(kept);
     }
     let written = match create(path, text) {
-        Ok(()) => accepted(home, profile).await,
+        Ok(()) => accepted(home, profile, own).await,
         Err(err) => Err(err).with_context(|| format!("write {}", path.display())),
     };
     let Err(err) = written else {
@@ -406,10 +510,14 @@ fn create(path: &Path, text: &str) -> std::io::Result<()> {
     own.open(path)?.write_all(text.as_bytes())
 }
 
-async fn accepted(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Result<()> {
-    let own = config::check(home, profile).await?;
+async fn accepted(
+    home: &AbsolutePathBuf,
+    profile: &ProfileV2Name,
+    own: bool,
+) -> anyhow::Result<()> {
+    let checked = config::check(home, profile).await?;
     ensure!(
-        own.self_hosted,
+        checked.self_hosted || !own,
         "its server is neither on this device nor on your own network"
     );
     Ok(())

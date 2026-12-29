@@ -653,6 +653,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "opencode-feature-find"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode?rev=749499592f03a9d566f94e3a5feadb7f13cef7a8#749499592f03a9d566f94e3a5feadb7f13cef7a8"
+dependencies = [
+ "memchr",
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-kit",
+ "opencode-search",
+ "opencode-ui",
+ "rune",
+ "rune-kit-core",
+ "session-view",
+]
+
+[[package]]
 name = "opencode-i18n"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/opencode?rev=749499592f03a9d566f94e3a5feadb7f13cef7a8#749499592f03a9d566f94e3a5feadb7f13cef7a8"
@@ -661,6 +677,15 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "opencode-kernel"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode?rev=749499592f03a9d566f94e3a5feadb7f13cef7a8#749499592f03a9d566f94e3a5feadb7f13cef7a8"
+dependencies = [
+ "opencode-i18n",
+ "rune",
 ]
 
 [[package]]
@@ -2240,7 +2265,9 @@ version = "0.0.0"
 dependencies = [
  "libc",
  "opencode-code-view",
+ "opencode-feature-find",
  "opencode-i18n",
+ "opencode-kernel",
  "opencode-kit",
  "opencode-ui",
  "psychoscript",

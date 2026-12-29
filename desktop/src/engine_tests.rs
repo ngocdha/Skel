@@ -4,7 +4,7 @@ use skel_events::window::Home;
 
 use super::*;
 
-const HELLO: &str = r#"{"hello":{"window":5,"version":"1"}}"#;
+const HELLO: &str = r#"{"hello":{"window":6,"version":"1"}}"#;
 const HOME: &str = r#"{"home":{"profiles":[],"sessions":[],"more":false}}"#;
 
 fn heard(text: &str) -> (Vec<Down>, Option<String>) {
@@ -58,7 +58,7 @@ fn an_engine_says_hello_first() {
     // An old Skel knows no such option, and says so in words.
     let (downs, why) = heard("error: unexpected argument '--window'\n");
     assert!(downs.is_empty() && why.unwrap().contains("not the engine"));
-    let other = HELLO.replace("\"window\":5", "\"window\":1");
+    let other = HELLO.replace("\"window\":6", "\"window\":1");
     let (downs, why) = heard(&format!("{other}\n{HOME}\n"));
     assert!(downs.is_empty() && why.unwrap().contains("not of the same version"));
 }
@@ -116,7 +116,7 @@ fn an_engine_that_is_let_go_reads_the_end_of_its_input() {
         std::thread::sleep(Duration::from_millis(5));
     };
     let lines: Vec<_> = told.lines().collect();
-    assert!(lines[0].starts_with(r#"{"hello":{"window":5"#), "{told}");
+    assert!(lines[0].starts_with(r#"{"hello":{"window":6"#), "{told}");
     assert_eq!(lines[1..], [r#"{"check":{"profile":"p"}}"#, "over"]);
 }
 

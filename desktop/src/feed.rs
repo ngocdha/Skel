@@ -12,6 +12,7 @@ use opencode_kit::model::Part;
 use opencode_kit::model::Transcript;
 use serde_json::Value;
 use serde_json::json;
+use session_view::turn_diff::TurnDiffFile;
 use skel_events::Change;
 use skel_events::Compacted;
 use skel_events::Edit;
@@ -26,6 +27,10 @@ use skel_events::printable;
 
 /// The most of a running command's output that is drawn: its end, which is what one looks at.
 const LIVE: usize = 64 << 10;
+
+/// How long a command runs before the window says so, in milliseconds. Most are over by then, and a
+/// row that comes and goes with each of them would only move the others.
+const LONG: i64 = 800;
 
 /// The longest aside that fits a row of a narrow window.
 const SHORT: usize = 48;
@@ -42,6 +47,14 @@ pub struct Feed {
     calls: BTreeMap<String, Call>,
     /// Older context is being replaced.
     compacting: bool,
+    /// The message that the turn began with, by which the view asks what the turn changed.
+    from: Option<String>,
+    /// What the turn that runs has changed.
+    changed: Vec<Change>,
+    /// The files among them that no step has named yet, by which the view knows that there are any.
+    unnamed: Vec<String>,
+    /// The files that each turn changed, by the message it began with.
+    turns: BTreeMap<String, Box<[TurnDiffFile]>>,
 }
 
 #[derive(Default)]
@@ -68,6 +81,8 @@ struct Open {
 }
 
 struct Call {
+    /// When it began, in milliseconds since 1970.
+    began: i64,
     /// Where it stands among the others.
     at: u64,
     step: String,
@@ -101,6 +116,10 @@ impl Feed {
             step: None,
             calls: BTreeMap::new(),
             compacting: false,
+            from: None,
+            changed: vec![],
+            unnamed: vec![],
+            turns: BTreeMap::new(),
         }
     }
 
@@ -118,6 +137,11 @@ impl Feed {
 
     pub fn is_empty(&self) -> bool {
         self.transcript.messages.is_empty()
+    }
+
+    /// The files that the turn which began with the message `from` changed, once it is over.
+    pub fn turn_changes(&self, from: &str) -> Option<&[TurnDiffFile]> {
+        self.turns.get(from).map(AsRef::as_ref)
     }
 
     /// What was said in the session before it was resumed.
@@ -256,6 +280,28 @@ impl Feed {
             .collect()
     }
 
+    /// The command that the turn waits for, if it takes long: what it is, and the last line that it
+    /// printed. Its step is folded, and this is all that is seen of it until it ends.
+    pub fn waits_for(&self, now: i64) -> Option<(String, String)> {
+        let call = self.newest()?;
+        let last = call.output.rsplit(['\n', '\r']);
+        let mut last = last.map(|line| skel_events::one_row(uncoloured(line).trim()));
+        let last = last.find(|line| !line.is_empty()).unwrap_or_default();
+        (now - call.began >= LONG).then(|| (told(&call.tool), last))
+    }
+
+    /// In how many milliseconds [`Self::waits_for`] has something new to say by itself.
+    pub fn long_in(&self, now: i64) -> Option<i64> {
+        let left = LONG - (now - self.newest()?.began);
+        (left > 0).then_some(left)
+    }
+
+    fn newest(&self) -> Option<&Call> {
+        let runs = |call: &&Call| !call.background && call.left.is_none();
+        let commands = self.calls.values().filter(runs);
+        commands.max_by_key(|call| call.at)
+    }
+
     /// What a call does that has not ended.
     pub fn tool(&self, id: &str) -> Option<&Tool> {
         self.calls.get(id).map(|call| &call.tool)
@@ -298,6 +344,8 @@ impl Feed {
 
     fn person(&mut self, text: &str) {
         let id = self.id("message");
+        // What is said to a turn that runs belongs to that turn.
+        self.from.get_or_insert_with(|| id.clone());
         let created = self.now;
         self.put(
             "session.user.message",
@@ -355,13 +403,16 @@ impl Feed {
         let Some(step) = self.step.take() else {
             return;
         };
-        match error {
-            None => self.put("session.step.ended", json!({"assistantMessageID": step.id})),
-            Some(error) => self.put(
-                "session.step.failed",
-                json!({"assistantMessageID": step.id, "error": error}),
-            ),
+        let (kind, mut event) = match error {
+            None => ("session.step.ended", json!({})),
+            Some(error) => ("session.step.failed", json!({"error": error})),
+        };
+        event["assistantMessageID"] = step.id.into();
+        let files = std::mem::take(&mut self.unnamed);
+        if !files.is_empty() {
+            event["files"] = files.into();
         }
+        self.put(kind, event);
     }
 
     /// More of a thought or an answer: `counts` once the engine has it, and before that a preview.
@@ -557,6 +608,7 @@ impl Feed {
         // The view tells a change as made as soon as it has its lines, so they come at its end.
         self.ids += 1;
         let call = Call {
+            began: self.now,
             at: self.ids,
             step,
             tool: tool.clone(),
@@ -604,6 +656,7 @@ impl Feed {
             // The command's own end was drawn long ago.
             return;
         }
+        let failed = failure(&call.tool, finish);
         match finish {
             Finish::Ran { code, output, .. } => {
                 let metadata = json!({"exit": code, "status": "exited"});
@@ -629,6 +682,12 @@ impl Feed {
                     return self.result(&step, id, json!({}), "");
                 };
                 self.result(&step, id, json!({"files": files(changes)}), "");
+                self.changed.extend(changes.iter().cloned());
+                let names = changes.iter().map(|own| {
+                    let path = own.moved_to.as_ref().unwrap_or(&own.path);
+                    printable(&path.to_string_lossy())
+                });
+                self.unnamed.extend(names);
                 for change in changes {
                     if let Some(note) = undrawn(change) {
                         self.note(&note);
@@ -644,6 +703,10 @@ impl Feed {
                     &format!("you said no{}", why.unwrap_or_default()),
                 );
             }
+        }
+        // Steps are folded together, and there one that failed looks like the others.
+        if let Some(failed) = failed {
+            self.note(&failed);
         }
     }
 
@@ -703,6 +766,20 @@ impl Feed {
             let metadata = json!({"interrupted": true, "status": "killed"});
             self.result(&call.step, &id, metadata, &output);
         }
+        // A change that was told after its step was over.
+        if !self.unnamed.is_empty() {
+            self.step();
+        }
+        // The view draws the card of the changed files when it hears of the turn's end.
+        let changed = std::mem::take(&mut self.changed);
+        if let Some(from) = self.from.take()
+            && !changed.is_empty()
+        {
+            let files = files(&changed).to_string();
+            if let Ok(files) = TurnDiffFile::parse_json_bytes(files.as_bytes()) {
+                self.turns.insert(from, files);
+            }
+        }
         let id = self.id("end");
         match end {
             End::Done => {
@@ -730,6 +807,7 @@ impl Call {
     /// What a command that ended left running, which has no place of its own in the transcript.
     fn behind(at: u64, tool: Tool) -> Self {
         Self {
+            began: 0,
             at,
             step: String::new(),
             tool,
@@ -767,6 +845,23 @@ pub fn told(tool: &Tool) -> String {
         }
         Tool::Other { name, .. } => one(name),
     }
+}
+
+/// What is said of a call that did not do what it was for, on a row of its own. A stop is no failure,
+/// and what the person refused they know.
+fn failure(tool: &Tool, finish: &Finish) -> Option<String> {
+    let how = match finish {
+        Finish::Ran { code, .. } if *code != 0 => format!("exit {code}"),
+        Finish::Failed(_) => "failed".into(),
+        _ => return None,
+    };
+    let what = told(tool);
+    let room = SHORT - how.chars().count() - 3;
+    let what = match what.chars().count() > room {
+        true => what.chars().take(room - 1).chain(['…']).collect(),
+        false => what,
+    };
+    Some(format!("{what} · {how}"))
 }
 
 /// The name that the view draws this call by, and what it is asked for.
@@ -845,6 +940,23 @@ fn plain(text: &str) -> String {
         printable(line.rsplit('\r').next().unwrap_or_default())
     });
     lines.collect::<Vec<_>>().join("\n")
+}
+
+/// A line of a program's output without its colours.
+fn uncoloured(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\x1b') {
+        out.push_str(&rest[..at]);
+        // Any other code is shown as what it is.
+        let after = &rest[at..];
+        let end = colour(after).unwrap_or_else(|| {
+            out.push('\x1b');
+            1
+        });
+        rest = &after[end..];
+    }
+    out + rest
 }
 
 /// Where the colour code that `text` begins with ends.

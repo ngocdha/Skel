@@ -139,6 +139,7 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
     let width = session_view::style::dock_w();
     let mut foot = col().key("foot").w_full().max_w(width).px(12.0).gap(6.0);
     foot = foot.children(footer::retrying(app, p, talk));
+    foot = foot.children(footer::runs(app, p));
     foot = foot.children(footer::waiting(app, p, talk));
     if app.shows_keys() && app.stage == Stage::Live {
         foot = foot.child(keys::over_the_box(p, width, cx));
@@ -188,6 +189,7 @@ fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
             .min_w(0.0),
     );
     bar = bar.child(spacer());
+    bar = bar.children(opencode_feature_find::bar(app, p));
     if count > 0 {
         let word = if count == 1 { "change" } else { "changes" };
         let own = button(format!("{count} {word}"), ButtonVariant::Ghost)
@@ -257,7 +259,7 @@ fn changes(app: &App, p: &Pal) -> El {
         ),
     };
     col()
-        .key("changes")
+        .key("changes-panel")
         .role("region")
         .label("Changes")
         .h_full()

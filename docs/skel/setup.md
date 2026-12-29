@@ -25,6 +25,9 @@ a session would.
 | `--model ID` | Takes this model, when the server has several |
 | `--force` | Replaces a profile that is there. The old one becomes `NAME.config.toml.old`, or `.old2` and so on if that is there |
 
+The [desktop window](desktop.md#use) does the same with a click, and calls the profile `local-2` where
+`local` is there.
+
 With several models and no option that picks one, it asks. In a script it lists the options, writes
 nothing and exits with 1.
 
