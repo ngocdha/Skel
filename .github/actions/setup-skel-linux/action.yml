@@ -19,7 +19,7 @@ runs:
       run: |
         sudo apt-get update
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-          build-essential bubblewrap clang cmake libcap-dev libssl-dev pkg-config ripgrep zsh
+          build-essential bubblewrap clang cmake libssl-dev pkg-config ripgrep zsh
 
     - name: Allow the sandbox to run
       shell: bash

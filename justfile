@@ -116,13 +116,3 @@ write-config-schema:
 [no-cd]
 write-hooks-schema:
     cargo run --manifest-path {{ justfile_directory() }}/codex-rs/Cargo.toml -p codex-hooks --bin write_hooks_schema_fixtures
-
-# Run the prebuilt argument-comment Dylint checks across codex-rs. Needs dotslash.
-[no-cd]
-[unix]
-argument-comment-lint *args:
-    {{ justfile_directory() }}/tools/argument-comment-lint/run-prebuilt-linter.py "$@"
-
-[no-cd]
-argument-comment-lint-from-source *args:
-    {{ python }} {{ justfile_directory() }}/tools/argument-comment-lint/run.py {args}

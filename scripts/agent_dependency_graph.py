@@ -40,7 +40,6 @@ SCENARIOS.update(
     {
         "skel": "skel",
         "skel+schema": "skel config-schema",
-        "skel+schema+bwrap": "skel config-schema bwrap",
         "utilities": LEAVES,
         "base": BASE,
         "kit": KIT,

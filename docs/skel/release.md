@@ -28,7 +28,7 @@ themselves. Add `--offline` to any command once the crates are downloaded.
   Rust 1.101.0, and rustup installs it on first use.
 - **A C toolchain.** On macOS, the Xcode command line tools. On Debian or
   Ubuntu, the packages the [CI setup](../../.github/actions/setup-skel-linux/action.yml)
-  installs: `build-essential clang cmake libcap-dev libssl-dev pkg-config`.
+  installs: `build-essential clang cmake libssl-dev pkg-config`.
 - **Git.**
 - **For the suite and the scripts:** Python 3.11 or later, a POSIX shell and
   the OpenSSL command line tool.
@@ -229,7 +229,7 @@ Nothing below needs this repository's CI or its maintainer.
   window has a license that [deny.toml](../../codex-rs/deny.toml) does not allow, or none. It
   needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny), and CI runs it. Before a license
   joins the list, look at which crate brings it: prefer an exception for that crate, and add no
-  copyleft. It sees crates only, not the C sources in `codex-rs/vendor`.
+  copyleft. It sees crates only.
 - **Known advisories.** CI does not check these, as a new one would block changes that have nothing
   to do with it. With cargo-deny installed, `(cd codex-rs && cargo deny check advisories)` checks the lock
   file against the RustSec database. [deny.toml](../../codex-rs/deny.toml)

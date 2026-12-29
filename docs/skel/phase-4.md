@@ -119,7 +119,7 @@ except two `codex-linux-sandbox` integration tests:
 `root_metadata_symlinks_cannot_reopen_approved_denials`. Both use the system
 bubblewrap as a stand-in for the bundled one and need its `--argv0` option,
 added in 0.9.0. Debian 12 ships 0.8.0. Both passed with
-[the repository's bubblewrap](../../codex-rs/bwrap/build.rs), the second only
+[the repository's bubblewrap](https://github.com/ngocdha/Skel/blob/c07787bb03/codex-rs/bwrap/build.rs), the second only
 as root in the container, since it skips itself for an unprivileged user.
 Skel handles 0.8.0 through its own compatibility path.
 
