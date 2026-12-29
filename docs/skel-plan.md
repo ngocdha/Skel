@@ -2057,11 +2057,13 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   copied from it. The last commit that has all of it is
   [`bdd6510c89`](https://github.com/ngocdha/Skel/tree/bdd6510c89). The
   `justfile`, the formatter, Dependabot and the ignore and size lists no
-  longer name any of it. Still here and untouched: the Nix flake, the
+  longer name any of it. Still here and untouched: the
   argument-comment lint's source and its prebuilt wrapper, the upstream docs
   under `docs`, and Bazel mentions inside the crates Core needs.
   On 27 December 2026 the size list and its checker went too, with three stock
   scripts, the update notices and the archived issue forms, which nothing used.
+  On 29 December 2026 the Nix flake went, which could no longer build, with the settings of
+  codespell and markdownlint, which nothing ran.
 - Exclude unused startup work and registrations for apps, MCP, plugins, remote
   environments, analytics, model downloads and background services. Test the
   effective registry and outbound connections with inherited configuration.
