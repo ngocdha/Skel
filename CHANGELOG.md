@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **The desktop window shows [what differs since a session began](docs/skel/desktop.md#changes)**, once for each
+  file and with what commands changed. You tick the files that you have seen. Until now it listed Skel's own
+  edits one by one.
+- **The work of a session in a worktree comes into your checkout with one click.** It changes files, commits
+  nothing, and never goes over work of yours that is not committed. The window's protocol is 8.
+- **Comments on answers** in the desktop window, sent together with those on changed lines. Ctrl+[ and
+  Ctrl+] go from one of your messages to the next.
+- **The right side of the desktop window** can be dragged wider or take the whole width, and opens files that
+  an answer names and all that a command printed, in tabs. Sessions are listed by project.
+- **An arrow key and Enter cannot answer a question by accident** in the desktop window. Pressed while something
+  else had the keys, they could approve a command.
+- **What you drag out of the desktop window is written into a folder of its own.** In `/tmp` a sandboxed command
+  could leave a link that led it to another file of yours.
+- **Skel runs no program that the configuration of a submodule names** when it looks at a session's work, as
+  `skel sessions export --patch` does. A command in the sandbox could write that configuration.
+- **Ctrl+K and Ctrl+J work in the changes** of the desktop window.
 - **Skel's own code is in [`skel`](skel/README.md).** Its five crates were in `codex-rs`, which now holds only
   the engine, from OpenAI Codex. The crates and the `skel` command keep their names. To install from
   source, run `cargo install --locked --path cli` in `skel`.

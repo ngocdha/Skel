@@ -57,7 +57,8 @@ the same subfolder you are in. If there is none, Skel makes one under
 `~/.skel-worktrees`, or beside `SKEL_HOME` if you moved that. A branch that
 does not exist is made too: from the one remote that has it, else from the
 current commit. A worktree and its branch stay until you delete them, or until
-you [prune](#list-prune-and-export-sessions) and nothing needs them.
+you [prune](#list-prune-and-export-sessions) and nothing needs them. The
+[desktop window](desktop.md#changes) can bring the work into your checkout.
 
 - **Programs.** The repository's hooks do not run. If its own configuration
   names a filter program that a checkout would run, as `git lfs install
