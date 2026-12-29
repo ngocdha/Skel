@@ -5,8 +5,8 @@
 - **The desktop window keeps up with large changes.** With hundreds of files changed in a row it took
   longer than a frame for every word that came in, since all of them stood open. A patch that would make
   them more than 20 now has its files [folded](docs/skel/desktop.md#use), and a click opens each. The list
-  of changes reads each change once, not all of them again for every new one. CI checks on Linux and
-  macOS what a frame costs.
+  of changes reads each change once, not all of them again for every new one. CI checks on Linux
+  what a frame costs.
 - **The desktop window runs on macOS.** `just package --desktop` builds
   [`Skel.app`](docs/skel/desktop.md#on-macos) there, with the engine in it. Its keys are on Command, Quit
   in the menu and the Dock asks before it stops a turn, as closing does, and notifications come from
@@ -17,7 +17,8 @@
   to its socket. On Linux it did not before either.
 - **The checks that were for Linux alone run on macOS**: commands on another machine, the benchmark
   runner's own, the window by click and key, and Core's tests of servers in the sandbox. A new
-  [workflow](docs/skel/testing.md#macos-ci) runs the suite on a Mac for every pull request.
+  [workflow](docs/skel/testing.md#macos-ci) runs the suite on a Mac. It is off for now, unless it is
+  started by hand.
 - **An MCP server ends with Skel on macOS too.** What waits beside a server did not notice there that
   Skel was gone. A server that ignores a closed input went on for good, and its folder for temporary
   files stayed.

@@ -6,18 +6,21 @@ name: Skel macOS arm64
 #
 # No check here may be required. GitHub has few Macs for a personal account, whatever the image, and
 # cancels a job for which it finds none in 15 minutes. Such a job says nothing about the change, so no other one makes a failure of that.
+#
+# It is off for now, and runs only when it is started from the Actions tab. To turn it on again, take
+# the marks from the lines below, and from the Mac in skel-desktop.yml.
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "*.md"
-      - "docs/**/*.md"
-      - "desktop/**"
-      - "scripts/desktop_display.py"
-      - "scripts/measure_desktop.py"
-      - "scripts/verify_desktop.py"
-      - ".github/workflows/skel-desktop.yml"
-  pull_request:
+  # push:
+  #   branches: [main]
+  #   paths-ignore:
+  #     - "*.md"
+  #     - "docs/**/*.md"
+  #     - "desktop/**"
+  #     - "scripts/desktop_display.py"
+  #     - "scripts/measure_desktop.py"
+  #     - "scripts/verify_desktop.py"
+  #     - ".github/workflows/skel-desktop.yml"
+  # pull_request:
   workflow_dispatch:
 
 permissions:

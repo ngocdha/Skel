@@ -115,6 +115,10 @@ Nobody has measured it with Skel yet. It takes your key and money, so nothing he
 
 ## macOS CI
 
+**Off for now.** No pull request or push runs tests on a Mac, those of the desktop window included. The
+workflow below can still be started from the Actions tab. To turn it all on again, uncomment its
+triggers and the Mac in [skel-desktop.yml](../../.github/workflows/skel-desktop.yml).
+
 The [macOS workflow](../../.github/workflows/skel-macos.yml) runs the fixtures, the changed crates,
 the Core library and Core's integration tests on GitHub's Apple silicon runners, by the same rule as
 the [Linux one](#linux-ci). It leaves out what no system changes: links, licenses, schemas and the

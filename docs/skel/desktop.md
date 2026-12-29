@@ -195,7 +195,7 @@ python3 scripts/measure_desktop.py desktop/target/release/skel-desktop \
 `frame_times` measures what a frame costs on the processor while something comes in, without a screen
 or a graphics card: beside a patch of 300 files, 300 patches in a row, 300 with words between, and one
 more change with 100 in the list of changes. Each may take only so many times what a short session does
-on the same machine. CI checks it on Linux and macOS.
+on the same machine. CI checks it on Linux.
 
 `verify_desktop.py` clicks and types in the real window against a loopback model, and does one whole
 task without a pointer. On Linux it opens on a display of its own, which takes `kwin_wayland` and
