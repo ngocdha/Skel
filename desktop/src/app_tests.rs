@@ -21,6 +21,7 @@ use skel_events::Subject;
 use skel_events::Tool;
 
 use super::*;
+use crate::changes::Scope;
 use crate::notes::Beside;
 use crate::notes::NOTE;
 
@@ -28,6 +29,8 @@ use crate::notes::NOTE;
 mod frames;
 #[path = "panel_tests.rs"]
 mod panels;
+#[path = "review_tests.rs"]
+mod review;
 
 /// A window without a screen, and the far ends of its session's pipe.
 pub struct Window {
@@ -64,6 +67,7 @@ fn runtime(size: (f32, f32)) -> Runtime<App> {
     state.prefs_file = None;
     state.prefs = Prefs::default();
     state.drafts = Drafts::default();
+    state.seen = Seen::default();
     state.known = Known::Is(Home {
         profiles: vec![
             profile("claude", Confirms::TeamCredits),
@@ -181,19 +185,26 @@ impl Window {
 
     /// What the engine was asked since the last time.
     pub fn told(&self) -> Vec<Request> {
-        let own = self.asked.try_iter().map(|up| match up {
-            Up::Do { run, request } => {
-                assert_eq!(run, Run("r".into()));
-                request
-            }
-            other => panic!("{other:?}"),
-        });
-        own.collect()
+        requests(&self.asked, "r")
     }
 
     pub fn has(&self, key: &str) -> bool {
         self.rt.find(key).is_some()
     }
+}
+
+/// The requests to the engine of this run since the last time. That it is to compare the files is none.
+pub fn requests(asked: &mpsc::Receiver<Up>, own: &str) -> Vec<Request> {
+    let asked = asked.try_iter();
+    let asked = asked.filter(|up| !matches!(up, Up::Compare { .. }));
+    let asked = asked.map(|up| match up {
+        Up::Do { run, request } => {
+            assert_eq!(run.0, own, "it went to another session");
+            request
+        }
+        other => panic!("{other:?}"),
+    });
+    asked.collect()
 }
 
 pub fn ask(id: u64, command: &str, facts: &[(&str, &str)]) -> Event {
@@ -439,7 +450,7 @@ fn a_message_that_is_too_long_stays_in_the_box() {
 fn leaving_closes_the_engines_input_and_still_hears_its_end() {
     let mut w = Window::live();
     w.rt.update(|app, tx| app.leave(Next::Home, tx));
-    assert_eq!(w.asked.try_iter().count(), 1);
+    assert_eq!(w.told(), [Request::Quit]);
     assert_eq!(w.asked.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     assert!(w.rt.state.is_leaving());
     w.says.send(Word::Gone(None)).unwrap();
@@ -1202,7 +1213,7 @@ fn nobody_is_alerted_who_looks_or_does_not_want_it() {
     }
 }
 
-/// A window that shows what two patches changed.
+/// A window that shows what two patches changed, each edit by itself.
 fn changed() -> Window {
     let mut w = Window::opened(WIDE_ENOUGH, saved("a"));
     let patch = |path: &str, edit| skel_events::Tool::Patch {
@@ -1228,7 +1239,10 @@ fn changed() -> Window {
             finish: skel_events::Finish::Patched,
         });
     }
-    w.rt.update(|app, tx| app.toggle_changes(tx));
+    w.rt.update(|app, tx| {
+        app.toggle_changes(tx);
+        app.choose_scope(Scope::Edits, tx);
+    });
     w.waits(0.3);
     w
 }

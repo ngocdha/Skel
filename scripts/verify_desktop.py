@@ -282,7 +282,7 @@ def chat(p):
     p.pictures("empty")
     p.say("do all of it")
     p.until(lambda: (p.cwd / "b.txt").exists(), "the patch")
-    p.sees("2 changes")
+    p.sees("2 files")
     # Its steps are folded, and its files are listed once it is over.
     p.sees("2 Changed files")
     require(not p.shown(text="from-the-command"), "a step that is over stands open")

@@ -156,14 +156,15 @@ impl Aside {
                 }
                 Word::Says(Down::Revoked { panel }) => self.panels.retain(|own| own.name != panel),
                 Word::Says(Down::Over { code, error }) => self.over = Some((code, error)),
+                // It is asked again, and all of it drawn, once the session is in front.
                 Word::Says(Down::Compared(own)) => {
                     if let Some(talk) = &mut self.talk {
-                        talk.compared = Some(own);
+                        talk.compares(own);
                     }
                 }
                 Word::Says(Down::Brought(own)) => {
                     if let Some(talk) = &mut self.talk {
-                        talk.brought = Some(own);
+                        talk.brings(own);
                     }
                 }
                 // The rest answers questions, or comes before a session is there.
@@ -311,9 +312,7 @@ impl App {
         self.lines_have_keys = false;
         self.filter.focused = false;
         self.files.changed();
-        if self.changes {
-            self.show_changes();
-        }
+        self.bring_changes(tx);
         let mut said = self.called();
         if let Some(card) = self.talk.as_mut().and_then(|talk| talk.cards.front_mut()) {
             card.unseen();

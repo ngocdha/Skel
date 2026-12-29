@@ -16,6 +16,7 @@ mod notes;
 mod panel;
 mod prefs;
 mod program;
+mod seen;
 mod talk;
 mod theme;
 mod view;

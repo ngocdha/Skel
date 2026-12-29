@@ -166,7 +166,7 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
 
 fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
     let k = &kit(p);
-    let count = talk.changes.len();
+    let count = talk.changed();
     let first = !app.side_open() || !app.wide();
     let mut bar = parts::top_row(app, first).key("header");
     if first {
@@ -193,7 +193,7 @@ fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
     bar = bar.children(side::needed(app, p));
     bar = bar.children(opencode_feature_find::bar(app, p));
     if count > 0 {
-        let word = if count == 1 { "change" } else { "changes" };
+        let word = if count == 1 { "file" } else { "files" };
         let own = button(format!("{count} {word}"), ButtonVariant::Ghost)
             .on_press(App::toggle_changes)
             .build(k)

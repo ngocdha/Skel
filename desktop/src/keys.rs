@@ -74,7 +74,7 @@ pub const TOLD: [(&str, &str); 20] = [
     (shortcut!("shift+r"), "read-only on or off, between turns"),
     (
         shortcut!("d"),
-        "changes: ↑ ↓ line, [ ] file, enter comments",
+        "changes: ↑ ↓ line, [ ] file, v seen, enter comments",
     ),
     (shortcut!("f"), "find in the session"),
     (shortcut!("b"), "list of sessions"),
