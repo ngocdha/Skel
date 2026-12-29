@@ -98,17 +98,21 @@ fn read(file: Option<&Path>) -> Vec<Draft> {
 }
 
 fn write(file: &Path, drafts: &[Draft]) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt as _;
     if drafts.is_empty() {
         return std::fs::remove_file(file);
-    }
-    if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder)?;
     }
     let drafts = drafts
         .iter()
         .map(|own| json!({"session": own.session, "text": own.text}));
-    let text = Value::from_iter(drafts).to_string();
+    replace(file, &Value::from_iter(drafts).to_string())
+}
+
+/// Writes `text` in the place of what the file has, for the person alone.
+pub fn replace(file: &Path, text: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
     // Another window may read it at this moment.
     let new = file.with_extension(format!("{}.new", std::process::id()));
     let _ = std::fs::remove_file(&new);

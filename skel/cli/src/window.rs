@@ -5,6 +5,8 @@
 //! then on. When the window goes away, however it does, the session ends as when a terminal is
 //! closed.
 
+mod work;
+
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::BufReader;
@@ -60,6 +62,7 @@ use crate::services;
 use crate::sessions;
 use crate::terminal::complain;
 use crate::worktree;
+use work::Job;
 
 /// The hidden first argument of an engine.
 const WINDOW: &str = "--window";
@@ -184,14 +187,18 @@ fn speak(to: File) -> anyhow::Result<(Downs, std::sync::mpsc::Receiver<()>)> {
         .spawn(move || {
             let mut to = BufWriter::new(to);
             while let Some(down) = said.blocking_recv() {
+                let mut is_last = matches!(down, Down::Over { .. });
                 let mut told = window::write(&mut to, &down);
                 // More may wait already, which goes with it.
                 while told.is_ok()
+                    && !is_last
                     && let Ok(down) = said.try_recv()
                 {
+                    is_last = matches!(down, Down::Over { .. });
                     told = window::write(&mut to, &down);
                 }
-                if told.and_then(|()| to.flush()).is_err() {
+                // Whatever is still said by something that ends later is for nobody.
+                if told.and_then(|()| to.flush()).is_err() || is_last {
                     break;
                 }
             }
@@ -289,7 +296,11 @@ async fn desk(ups: &mut Ups, downs: &Downs) -> anyhow::Result<Option<Open>> {
                     told(profile, done)
                 }
                 Up::Key { profile, key } => told(profile, save_key(&home, profile, &key.0).await),
-                Up::Open(_) | Up::Hello(_) | Up::Do { .. } => {
+                Up::Open(_)
+                | Up::Hello(_)
+                | Up::Do { .. }
+                | Up::Compare { .. }
+                | Up::Bring { .. } => {
                     anyhow::bail!("the window said something out of turn")
                 }
             })
@@ -487,6 +498,16 @@ pub struct Front {
     home: Option<AbsolutePathBuf>,
     /// The panels, once the session is there.
     panels: Option<Arc<Mutex<Panels>>>,
+    /// The session's files are on another machine.
+    away: bool,
+    /// Set once nobody waits for what Git says any more.
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Front {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
 }
 
 impl Front {
@@ -499,12 +520,19 @@ impl Front {
             claude: false,
             home: None,
             panels: None,
+            away: false,
+            stop: Arc::default(),
         }
     }
 
     /// The provider that the session's settings came to.
     pub fn uses(&mut self, provider: &str) {
         self.claude = provider == config::CLAUDE;
+    }
+
+    /// Whether the session has its commands and files on another machine.
+    pub fn works_away(&mut self, away: bool) {
+        self.away = away;
     }
 
     /// Returns once the window is gone, while the session still starts. What the window asks of a
@@ -526,6 +554,10 @@ impl Front {
     ) {
         let home = self.home.as_ref();
         let found = home.map(|home| Panels::look(home, &mut session, budget));
+        let home = home.map(AbsolutePathBuf::to_path_buf);
+        let work = work::Worker::new(&session, home, self.away, Arc::clone(&self.stop));
+        let (jobs, asked) = mpsc::unbounded_channel();
+        tokio::spawn(work.serve(asked, self.downs.clone()));
         self.downs.say(Down::Opened {
             run: self.run.clone(),
             session: Box::new(session),
@@ -536,6 +568,7 @@ impl Front {
         }
         let (panels, downs) = (self.panels.clone(), self.downs.clone());
         let (ups, run) = (self.ups.take(), self.run.clone());
+        let stop = Arc::clone(&self.stop);
         tokio::spawn(async move {
             if let Some(mut ups) = ups {
                 while let Some(up) = ups.recv().await {
@@ -546,6 +579,9 @@ impl Front {
                                 send(request);
                             }
                         }
+                        Wanted::Work(job) => {
+                            let _ = jobs.send(job);
+                        }
                         Wanted::Stale => {}
                         Wanted::Nonsense => {
                             fault("the window said something out of turn".into());
@@ -554,6 +590,7 @@ impl Front {
                     }
                 }
             }
+            stop.store(true, Ordering::SeqCst);
             send(Request::Lost);
         });
     }
@@ -604,6 +641,8 @@ fn about_a_panel(panels: &Arc<Mutex<Panels>>, downs: &Downs, request: &Request) 
 #[derive(Debug, PartialEq, Eq)]
 enum Wanted {
     Request(Request),
+    /// Something about the work in the folder.
+    Work(Job),
     /// It was meant for another engine.
     Stale,
     /// No window says this to a session.
@@ -613,7 +652,11 @@ enum Wanted {
 /// What a session does with a word of the window.
 fn wanted(up: Up, own: &Run) -> Wanted {
     match up {
-        Up::Do { run, .. } if run != *own => Wanted::Stale,
+        Up::Do { run, .. } | Up::Compare { run } | Up::Bring { run, .. } if run != *own => {
+            Wanted::Stale
+        }
+        Up::Compare { .. } => Wanted::Work(Job::Compare),
+        Up::Bring { digest, .. } => Wanted::Work(Job::Bring(digest)),
         Up::Do { request, .. } => match request {
             Request::Say(_)
             | Request::Interrupt

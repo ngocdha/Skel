@@ -99,12 +99,13 @@ impl FindHost for App {
         });
         true
     }
-    /// In a narrow window the changes and the sessions lie over it.
+    /// In a narrow window the changes and the sessions lie over it, and in a wide one what has the
+    /// whole width.
     fn timeline_visible(&self) -> bool {
-        self.wide() || !self.changes && !self.side_open()
+        !self.over() && (self.wide() || !self.side_open())
     }
-    fn reveal_timeline(&mut self, _: &str, _: &mut Tx) {
-        self.uncover();
+    fn reveal_timeline(&mut self, _: &str, tx: &mut Tx) {
+        self.uncover(tx);
     }
     fn handle_input_fallback_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.shortcut(ev, tx)

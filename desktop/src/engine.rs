@@ -47,6 +47,10 @@ pub fn running() -> usize {
 
 /// What comes from an engine.
 #[derive(Debug, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "nearly all of them say something"
+)]
 pub enum Word {
     Says(Down),
     /// Its pipe is closed, and nothing more comes. Why, where that is known.

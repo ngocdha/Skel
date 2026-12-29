@@ -1,7 +1,9 @@
-//! How the window is drawn: the sessions at the left, one session in the middle, and its changes
-//! at the right when they are asked for. In a narrow window the sides lie over the middle.
+//! How the window is drawn: the sessions at the left, one session in the middle, and at the right
+//! its changes and what else is asked for. In a narrow window the sides lie over the middle.
 
+pub mod answers;
 pub mod card;
+mod changes;
 mod dialog;
 pub mod footer;
 mod home;
@@ -10,42 +12,30 @@ mod offers;
 mod panel;
 pub mod parts;
 mod providers;
+pub mod right;
 mod settings;
 mod side;
 
-use std::rc::Rc;
-
-use opencode_code_view::diff::DiffViewer;
-use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::palette::kit;
 use opencode_ui::palette::pal;
 use opencode_ui::style;
-use opencode_ui::widgets::BODY;
 use opencode_ui::widgets::button;
 use rune::Cx;
 use rune::El;
-use rune::Tx;
 use rune::col;
 use rune::row;
 use rune::spacer;
 use rune::text;
 use rune_kit::ButtonVariant;
-use rune_kit::SegmentedControl;
-use rune_kit::diff::DiffMode;
 
 use crate::app::App;
-use crate::app::LINES;
 use crate::app::SIDE;
 use crate::app::Stage;
 use crate::keys::ALL;
 use crate::keys::CHANGES as CHANGES_KEY;
-use crate::notes::Beside;
 use crate::theme;
 use crate::words;
-
-/// The share of a wide window that the changes take.
-const CHANGES: f32 = 0.46;
 
 /// The width that is left for the session.
 pub fn middle(app: &App) -> f32 {
@@ -54,12 +44,12 @@ pub fn middle(app: &App) -> f32 {
         return width;
     }
     let side = if app.side_open() { SIDE } else { 0.0 };
-    let changes = if app.changes {
-        (width - side) * CHANGES
-    } else {
-        0.0
-    };
-    width - side - changes
+    let room = width - side;
+    // Under the right side it stays as wide as it is beside it, and so does what is read there.
+    match app.changes {
+        true => room * (1.0 - app.right_share().0),
+        false => room,
+    }
 }
 
 pub fn root(app: &App, cx: &mut Cx<App>) -> El {
@@ -88,18 +78,30 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
         Stage::Live | Stage::Over { .. } => session(app, p, cx),
     };
     let mut across = row().key("window").w_full().h_full().min_h(0.0);
-    let over = !app.wide();
-    if app.side_open() && !over {
+    let narrow = !app.wide();
+    let list = app.side_open();
+    if list && !narrow {
         across = across.child(side::list(app, p).w(SIDE));
     }
-    across = across.child(main.grow(1.0).shrink().min_w(0.0).h_full());
-    if app.changes && !over {
-        let width = app.width.get() - if app.side_open() { SIDE } else { 0.0 };
-        across = across.child(changes(app, p).w(width * CHANGES));
+    let mut main = main.w(middle(app)).h_full();
+    // No key goes to what is covered.
+    if app.over() || narrow && list {
+        main = main.inert();
     }
-    if over && (app.changes || app.side_open()) {
-        // No key goes to what is covered.
-        across = across.inert();
+    across = across.child(main);
+    if app.changes {
+        across = across.children((!app.over()).then(|| right::divider(app, p)));
+        // It is the same element wherever it lies, so that it keeps its keys and its place.
+        let mut right = right::view(app, p).w(app.right_width());
+        if app.over() {
+            let left = app.width.get() - app.right_width();
+            right = right.pin(Some(left), Some(0.0), None, Some(0.0));
+            right = right.paint_order(2).on_escape(App::step_back);
+        }
+        if narrow && list {
+            right = right.inert();
+        }
+        across = across.child(right);
     }
     let mut all = col()
         .key("zoom")
@@ -108,17 +110,11 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
         .fill(p.bg_base)
         .on_layout_tx(|app: &mut App, _, tx| app.laid_out(tx))
         .child(across);
-    if over && app.changes {
-        let mut whole = changes(app, p).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-        if app.side_open() {
-            whole = whole.inert();
-        }
-        all = all.child(whole.paint_order(2).on_escape(App::toggle_changes));
-    }
-    if over && app.side_open() {
+    if narrow && list {
         all = all.child(side::over(app, p));
     }
-    all.children(session_view::overlays(app, p, cx))
+    all.children(answers::beside_selection(app, p, cx))
+        .children(session_view::overlays(app, p, cx))
         .children(dialog::view(app, p, cx))
         .children(opencode_ui::popup::view(app, p))
 }
@@ -147,6 +143,7 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
     foot = foot.children(footer::retrying(app, p, talk));
     foot = foot.children(footer::runs(app, p));
     foot = foot.children(footer::waiting(app, p, talk));
+    foot = foot.children(answers::over_the_box(app, p, cx));
     if app.shows_keys() && app.stage == Stage::Live {
         foot = foot.child(keys::over_the_box(p, width, cx));
     }
@@ -177,7 +174,7 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
 
 fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
     let k = &kit(p);
-    let count = talk.changes.len();
+    let count = talk.changed();
     let first = !app.side_open() || !app.wide();
     let mut bar = parts::top_row(app, first).key("header");
     if first {
@@ -204,7 +201,7 @@ fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
     bar = bar.children(side::needed(app, p));
     bar = bar.children(opencode_feature_find::bar(app, p));
     if count > 0 {
-        let word = if count == 1 { "change" } else { "changes" };
+        let word = if count == 1 { "file" } else { "files" };
         let own = button(format!("{count} {word}"), ButtonVariant::Ghost)
             .on_press(App::toggle_changes)
             .build(k)
@@ -214,121 +211,6 @@ fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
         bar = bar.child(own);
     }
     bar.child(footer::more(p))
-}
-
-/// What was changed since the session was opened here.
-fn changes(app: &App, p: &Pal) -> El {
-    let k = &kit(p);
-    let split = app.changes_shown.state.mode() == DiffMode::Split;
-    let modes = SegmentedControl::new(&["Unified", "Split"], Some(usize::from(split)))
-        .on_pick(|app: &mut App, at: usize, tx: &mut Tx| {
-            let mode = if at == 1 {
-                DiffMode::Split
-            } else {
-                DiffMode::Unified
-            };
-            app.changes_shown.set_mode(mode);
-            tx.instant();
-        })
-        .build(k)
-        .key("changes-mode");
-    // In a narrow window it lies over all of it.
-    let bar = parts::top_row(app, !app.wide())
-        .child(
-            text("Changes")
-                .role("heading")
-                .font(style::UI_MED)
-                .color(p.text),
-        )
-        .child(spacer())
-        .child(modes)
-        .child(parts::close_button(
-            p,
-            "changes-close",
-            "Close the changes",
-            App::toggle_changes,
-        ));
-    let empty = app.talk.as_ref().is_none_or(|talk| talk.changes.is_empty());
-    let body = match empty {
-        true => col().grow(1.0).w_full().center().px(24.0).child(
-            text("Nothing was changed since this session was opened here.")
-                .font(BODY)
-                .color(p.muted)
-                .wrap(),
-        ),
-        false => lines(app, p).child(
-            DiffViewer::new(
-                "changes-view",
-                |app: &App| &app.changes_shown,
-                |app: &mut App| &mut app.changes_shown,
-            )
-            .overview(false)
-            .notes(Rc::new(Beside))
-            .build(app, p),
-        ),
-    };
-    col()
-        .key("changes-panel")
-        .role("region")
-        .label("Changes")
-        .h_full()
-        .fill(p.bg_base)
-        .border_sides([0.0, 0.0, 0.0, 1.0], p.border_muted)
-        .child(bar)
-        .child(body)
-        .children((app.lines_have_keys && !empty).then(|| hint(p)))
-        .children(comments(app, p))
-}
-
-/// Around the lines of the changes: the place that the keys are in, for all of them.
-fn lines(app: &App, p: &Pal) -> El {
-    let own = col()
-        .key(LINES)
-        .role("document")
-        .label("Changed lines")
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .focusable(true)
-        .keyboard_focus_only()
-        .focus_inset(p)
-        .on_key(App::changes_key)
-        .on_focus_within_change(App::lines_have);
-    match app.changes_shown.state.cursor_key() {
-        Some(line) => own.active_descendant(line),
-        None => own,
-    }
-}
-
-/// What the keys do in the changes.
-fn hint(p: &Pal) -> El {
-    let words = "↑ ↓ line · [ ] file · shift+↑ ↓ several · enter comments";
-    let words = text(words).font(style::UI_SMALL).color(p.muted).truncate();
-    row()
-        .key("changes-hint")
-        .w_full()
-        .px(12.0)
-        .py(6.0)
-        .child(words)
-}
-
-/// What becomes of the comments on the changes, while there are any.
-fn comments(app: &App, p: &Pal) -> Option<El> {
-    let count = app.notes.len() + usize::from(app.notes.writes.is_some());
-    if count == 0 || app.stage != Stage::Live {
-        return None;
-    }
-    let words = match count {
-        1 => "Send the comment".to_owned(),
-        count => format!("Send {count} comments"),
-    };
-    let send = button(words, ButtonVariant::Contrast)
-        .on_press(App::send_notes)
-        .build(&kit(p))
-        .key("notes-send");
-    let bar = row().key("notes-bar").w_full().px(12.0).py(8.0).center_y();
-    let bar = bar.border_sides([1.0, 0.0, 0.0, 0.0], p.border_muted);
-    Some(bar.child(spacer()).child(send))
 }
 
 /// The folder where the session works, as it is said everywhere.

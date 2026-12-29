@@ -15,6 +15,7 @@ use super::CLEANS;
 use super::Git;
 use super::at;
 use super::beside;
+use super::is_placed;
 use super::main;
 use super::path;
 use super::place;
@@ -70,7 +71,7 @@ pub fn look(home: &Path, folder: &Path) -> anyhow::Result<Spare> {
         "it is not a worktree that its repository knows of"
     );
     ensure!(
-        place(home, &common, "x")?.parent() == folder.parent(),
+        is_placed(home, &common, folder)?,
         "it is not where Skel puts the worktrees of its repository"
     );
     let hooks = programs(&git, CLEANS)?;

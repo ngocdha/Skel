@@ -344,6 +344,36 @@ async fn a_worktree_goes_only_when_no_session_needs_it() {
     );
 }
 
+#[tokio::test]
+async fn what_was_brought_back_from_a_worktree_goes_with_it() {
+    let own = Repository::new();
+    let folder = own.open("fix").unwrap();
+    let work = crate::worktree::review::Work {
+        home: own.home(),
+        folder: folder.clone(),
+        base: crate::worktree::review::head(&folder).unwrap(),
+        stop: std::sync::Arc::default(),
+    };
+    std::fs::write(folder.join("a.txt"), "uno\n").unwrap();
+    own.git_in(&folder, &["commit", "-qam", "uno"]);
+    let apart = work.compared().apart.unwrap();
+    let brought = work.bring(&apart.digest);
+    assert!(
+        matches!(brought, skel_events::window::Brought::Done { files: 1, .. }),
+        "{brought:?}"
+    );
+    let kept = || {
+        let entries = std::fs::read_dir(own.home().join("brought")).unwrap();
+        entries
+            .filter(|own| is_folder(&own.as_ref().unwrap().path()))
+            .count()
+    };
+    prune(&own, &options(false)).await;
+    assert_eq!((kept(), folder.exists()), (1, true));
+    prune(&own, &options(true)).await;
+    assert_eq!((kept(), folder.exists()), (0, false));
+}
+
 fn at_branch(own: &Repository, branch: &str) -> bool {
     own.work().join(".git/refs/heads").join(branch).exists()
 }

@@ -33,7 +33,6 @@ use crate::cells;
 use crate::cells::Tally;
 use crate::composer::Composer;
 use crate::failure;
-use crate::git::Git;
 use crate::header;
 use crate::help;
 use crate::keys::STAYS;
@@ -54,6 +53,7 @@ use crate::tool::Running;
 use crate::tool::Told;
 use crate::wire::Look;
 use skel_events::files::Files;
+use skel_events::window::GitState;
 
 /// How long a first Ctrl+C at the prompt waits for a second.
 pub(crate) const AGAIN: Duration = Duration::from_secs(2);
@@ -157,7 +157,7 @@ pub(crate) struct App {
     /// The last key was a Ctrl+D that deletes.
     pub(crate) deleting: bool,
     pub(crate) files: Files,
-    pub(crate) git: Option<Git>,
+    pub(crate) git: Option<GitState>,
     /// Something ran that may have changed the project.
     pub(crate) stale: bool,
     pub(crate) turn: Option<Turn>,

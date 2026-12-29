@@ -4,6 +4,7 @@
 
 pub mod attention;
 pub mod files;
+pub mod git;
 mod lossy;
 pub mod palette;
 mod printable;

@@ -3,6 +3,7 @@
 //! A transcript is fed the events of OpenCode's own protocol, which its model takes in memory, so
 //! that the view knows what changed. Nothing here is sent anywhere.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -15,6 +16,7 @@ use opencode_kit::model::ToolStatus;
 use opencode_kit::model::Transcript;
 use serde_json::Value;
 use serde_json::json;
+use session_view::tools;
 use session_view::turn_diff::TurnDiffFile;
 use skel_events::Change;
 use skel_events::Compacted;
@@ -74,6 +76,8 @@ pub struct Feed {
     unnamed: Vec<String>,
     /// The files that each turn changed, by the message it began with.
     turns: BTreeMap<String, Box<[TurnDiffFile]>>,
+    /// The messages that hold an aside of Skel's own, which look like the model's.
+    asides: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -107,8 +111,8 @@ struct Call {
     step: String,
     tool: Tool,
     output: String,
-    /// The output was cut at its start.
-    cut: bool,
+    /// How many bytes were cut from its start.
+    gone: usize,
     /// There is more than what is drawn.
     stale: bool,
     background: bool,
@@ -121,6 +125,15 @@ struct Call {
 pub struct Running {
     pub id: String,
     pub what: String,
+}
+
+/// What is kept of what a command printed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Printed<'a> {
+    /// It runs. How many bytes it printed so far, and the end of them as they came.
+    Runs(usize, &'a str),
+    /// It is over, and the transcript has this.
+    Over(Cow<'a, str>),
 }
 
 impl Feed {
@@ -141,6 +154,7 @@ impl Feed {
             changed: vec![],
             unnamed: vec![],
             turns: BTreeMap::new(),
+            asides: HashSet::new(),
         }
     }
 
@@ -163,6 +177,19 @@ impl Feed {
     /// The files that the turn which began with the message `from` changed, once it is over.
     pub fn turn_changes(&self, from: &str) -> Option<&[TurnDiffFile]> {
         self.turns.get(from).map(AsRef::as_ref)
+    }
+
+    /// Whether this message is an aside of Skel's own, which looks like the model's words.
+    pub fn is_aside(&self, message: &str) -> bool {
+        self.asides.contains(message)
+    }
+
+    /// Whether the text at the place `nth` of this message is still being written. It can become
+    /// another one until it is whole, or go.
+    pub fn is_written(&self, message: &str, nth: usize) -> bool {
+        let is = |own: &Open| !own.thought && own.ordinal == nth;
+        let step = self.step.as_ref().filter(|step| step.id == message);
+        step.is_some_and(|step| step.open.as_ref().is_some_and(is) || step.previewed.iter().any(is))
     }
 
     /// What was said in the session before it was resumed.
@@ -213,7 +240,7 @@ impl Feed {
                     if call.output.len() > 2 * LIVE {
                         let at = call.output.ceil_char_boundary(call.output.len() - LIVE);
                         call.output.drain(..at);
-                        call.cut = true;
+                        call.gone += at;
                     }
                 }
             }
@@ -328,6 +355,52 @@ impl Feed {
         self.calls.get(id).map(|call| &call.tool)
     }
 
+    /// What the call `id` printed.
+    pub fn printed_by(&self, id: &str) -> Option<Printed<'_>> {
+        // One without a step is what a command left behind. Its own end was told long ago.
+        let runs = self.calls.get(id).filter(|call| !call.step.is_empty());
+        if let Some(call) = runs {
+            let count = call.gone + call.output.len();
+            return Some(Printed::Runs(count, &call.output));
+        }
+        let call = self.told_calls().find(|call| call.id == id)?;
+        Some(Printed::Over(tools::output(&call)))
+    }
+
+    /// How the command of the call `id` ended, where that says anything.
+    pub fn how(&self, id: &str) -> Option<String> {
+        let call = self.told_calls().find(|call| call.id == id)?;
+        let own = call.summary();
+        match own.exit() {
+            _ if own.interrupted => Some("stopped".into()),
+            code => code.map(|code| format!("exit {code}")),
+        }
+    }
+
+    /// The commands, with those that are over. The newest is the first.
+    pub fn commands(&self) -> impl Iterator<Item = (&str, &str)> {
+        let calls = self.told_calls();
+        calls.filter_map(|call| Some((call.id, call.summary().command()?)))
+    }
+
+    /// The calls in the transcript, the newest first.
+    fn told_calls(&self) -> impl Iterator<Item = tools::Call<'_>> {
+        let messages = self.transcript.messages.iter().rev();
+        let parts = messages.filter_map(|message| match message {
+            Message::Assistant(own) => Some(own.parts.iter().rev()),
+            _ => None,
+        });
+        parts.flatten().filter_map(|part| match part {
+            Part::Tool(own) => Some(tools::Call::from_payload(
+                &own.id,
+                &own.name,
+                &own.status,
+                &own.payload,
+            )),
+            _ => None,
+        })
+    }
+
     /// A failure in the person's words.
     pub fn failed(&mut self, text: &str, now: i64) {
         self.now = now;
@@ -389,6 +462,8 @@ impl Feed {
             }
             self.words(false, &quote, true);
             self.close();
+            self.asides
+                .extend(self.step.as_ref().map(|own| own.id.clone()));
             self.end_step(None);
             return;
         }
@@ -634,7 +709,7 @@ impl Feed {
             step,
             tool: tool.clone(),
             output: String::new(),
-            cut: false,
+            gone: 0,
             stale: false,
             background: false,
             left: None,
@@ -696,7 +771,14 @@ impl Feed {
                 self.result(&step, id, json!({"status": "exited"}), &output);
             }
             Finish::Read(what) | Finish::Done(what) => {
-                self.result(&step, id, json!({}), &printed(what));
+                let what = printed(what);
+                // With this a file that was read has a row of its own, where it can be opened. The
+                // view puts others in one line.
+                let metadata = match &call.tool {
+                    Tool::Read { .. } => json!({"loaded": [what]}),
+                    _ => json!({}),
+                };
+                self.result(&step, id, metadata, &what);
             }
             Finish::Patched => {
                 let Tool::Patch { changes } = &call.tool else {
@@ -885,7 +967,7 @@ impl Call {
             step: String::new(),
             tool,
             output: String::new(),
-            cut: false,
+            gone: 0,
             stale: false,
             background: true,
             left: None,
@@ -893,7 +975,7 @@ impl Call {
     }
 
     fn printed(&self) -> String {
-        let cut = if self.cut { "…\n" } else { "" };
+        let cut = if self.gone > 0 { "…\n" } else { "" };
         format!("{cut}{}", printed(&self.output))
     }
 }

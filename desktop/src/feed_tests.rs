@@ -421,8 +421,12 @@ fn only_the_end_of_a_long_output_is_kept_while_it_runs() {
     }
     feed.settle();
     let call = &feed.calls["a"];
-    assert!(call.output.len() <= 2 * LIVE && call.cut);
+    assert!(call.output.len() <= 2 * LIVE && call.gone > 0);
     assert!(call.printed().starts_with('…'));
+    // All of it is counted, so that whoever has a part of it knows what is new.
+    let count = 100 * "ự\n".repeat(1_000).len();
+    let printed = Printed::Runs(count, &call.output);
+    assert_eq!(feed.printed_by("a"), Some(printed));
     let rev = feed.rev();
     feed.settle();
     assert_eq!(feed.rev(), rev, "nothing new is nothing to draw");

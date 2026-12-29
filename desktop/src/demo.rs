@@ -9,6 +9,10 @@ use skel_events::Said;
 use skel_events::Session;
 use skel_events::Tool;
 use skel_events::Usage;
+use skel_events::window::Apart;
+use skel_events::window::Brought;
+use skel_events::window::Compared;
+use skel_events::window::GitState;
 use skel_events::window::Home;
 use skel_events::window::Listed;
 use skel_events::window::Profile;
@@ -42,18 +46,28 @@ pub fn session() -> Session {
     }
 }
 
-/// The saved sessions beside it.
+/// The saved sessions beside it. One of their projects is long, two have one name, and in some a session
+/// has another profile than the rest or cannot be opened here.
 pub fn home(now_ms: i64) -> Home {
     let now = u64::try_from(now_ms / 1000).unwrap_or_default();
+    let (hosted, device) = (Some("hosted"), Some("device"));
+    // What was asked first, the profile, the folder, and how many hours ago it was used.
     let saved = [
-        ("Fix the failing test in the parser", "hosted", "parser", 60),
-        (
-            "Why does the build take four minutes?",
-            "hosted",
-            "website",
-            7_200,
-        ),
-        ("Rename the config module", "device", "parser", 90_000),
+        ("Fix the failing test in the parser", hosted, "parser", 0),
+        ("Why is the build so slow?", hosted, "website", 2),
+        ("Keep the comments of a moved file", hosted, "parser", 3),
+        ("Rename the config module", device, "parser", 24),
+        ("Let a list end with a comma", hosted, "parser", 26),
+        ("Say where a string began", hosted, "parser", 48),
+        ("Draw the header anew", hosted, "website", 50),
+        ("Answer in the server's words", hosted, "work/api", 72),
+        ("Read numbers with underscores", hosted, "parser", 96),
+        ("Find out what allocates most", hosted, "parser", 120),
+        ("Write the page about prices", None, "website", 140),
+        ("Try the other tokenizer", hosted, "parser", 144),
+        ("Log in without a password", device, "old/api", 200),
+        ("Move the tests beside the code", device, "old/api", 220),
+        ("Take the old options away", hosted, "parser", 264),
     ];
     let sessions = saved.into_iter().enumerate();
     let sessions = sessions.map(|(at, (asked, profile, folder, ago))| Listed {
@@ -62,10 +76,11 @@ pub fn home(now_ms: i64) -> Home {
             at => format!("demo-{at}"),
         },
         asked: asked.into(),
-        profile: Some(profile.into()),
+        profile: profile.map(Into::into),
         folder: format!("/home/you/{folder}").into(),
-        used: now.saturating_sub(ago),
-        busy: at == 0,
+        used: now.saturating_sub(ago * 3600),
+        // The first is open here, and the other one in another window.
+        busy: matches!(at, 0 | 6),
     });
     let profile = |name: &str, model: &str| Profile {
         name: name.into(),
@@ -203,4 +218,58 @@ pub fn turn(at: usize) -> Vec<Event> {
         },
     ]);
     events
+}
+
+/// What differs since that session began: what its turns edited, what a command wrote, and what the
+/// person did. With one turn it works in the person's own folder, and otherwise in a worktree.
+pub fn compared(turns: usize) -> Compared {
+    let change = |path: &str, edit| Change {
+        path: format!("/home/you/parser/{path}").into(),
+        moved_to: None,
+        edit,
+    };
+    if turns == 0 {
+        return Compared::default();
+    }
+    let words = (1..60).map(|at| format!("word {at}\n"));
+    let changes = vec![
+        change(
+            "Cargo.toml",
+            Edit::Changed("@@ -7,3 +7,4 @@ edition\n \n [dependencies]\n memchr = \"2\"\n+unicode-ident = \"1\"\n".into()),
+        ),
+        change("docs/old-grammar.md", Edit::Removed("# The grammar before 1.0\n\nWords, and nothing else.\n".into())),
+        change("src/parse.rs", Edit::Changed(DIFF.into())),
+        change("src/words/table.rs", Edit::Added("//! Written by `build.rs`.\n\npub static FIRST: [bool; 4] = [true, false, false, true];\n".into())),
+        change("tests/empty.rs", Edit::Added("#[test]\nfn an_empty_text_has_no_tokens() {\n    assert!(parse(\"\").is_empty());\n}\n".into())),
+        change("tests/long.txt", Edit::Added(words.collect())),
+    ];
+    let apart = Apart {
+        into: "/home/you/code/parser".into(),
+        branch: Some("main".into()),
+        digest: "demo".into(),
+        files: changes.len(),
+        blocked: None,
+    };
+    Compared {
+        changes,
+        untold: vec!["/home/you/parser/docs/railroad.png".into()],
+        fault: None,
+        git: Some(GitState {
+            head: "skel/fix-the-failing-test".into(),
+            ahead: 1,
+            staged: 1,
+            changed: 2,
+            untracked: 4,
+            ..GitState::default()
+        }),
+        apart: (turns > 1).then_some(apart),
+    }
+}
+
+/// What becomes of its work once it is brought back.
+pub fn brought(apart: &Apart) -> Brought {
+    Brought::Done {
+        into: apart.into.clone(),
+        files: apart.files,
+    }
 }

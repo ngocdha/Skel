@@ -101,8 +101,9 @@ class Window:
         self.calls = 0
         # On macOS other windows are in front of it.
         self.covered = BEHIND.keys() <= env.keys()
-        # The folder for temporary files is the only one that it writes pictures to.
-        self.pictures = env.get("TMPDIR")
+        # The folder for temporary files is the only one that it writes pictures to, and it has its own.
+        state = env.get("XDG_STATE_HOME") or Path(env["HOME"]) / ".local/state"
+        self.pictures = Path(state) / "skel-desktop-tmp"
         deadline = time.monotonic() + 20
         while True:
             try:

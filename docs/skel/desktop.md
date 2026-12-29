@@ -22,8 +22,8 @@ The archive holds `skel`, `skel-desktop`, `skel-panel`, the desktop entry, the i
 licenses. `~/.local/bin` has to be on the `PATH` of your desktop session for the entry to work. To
 remove it, delete `skel-desktop` and `skel-panel` from `~/.local/bin`, `skel-desktop` from
 `~/.local/share/applications` and `~/.local/share/icons/hicolor`, the folder
-`~/.local/share/doc/skel-desktop`, and `~/.config/skel-desktop.json` and
-`~/.local/state/skel-desktop-drafts.json`.
+`~/.local/share/doc/skel-desktop`, and `~/.config/skel-desktop.json` and what begins with
+`skel-desktop-` in `~/.local/state`.
 
 It is tested on Wayland with a Vulkan driver. Rune also has X11 and drawing on the processor, which
 nobody has tried with it yet.
@@ -43,7 +43,7 @@ checked it. To have the same `skel` in a terminal, link to it:
 ln -s /Applications/Skel.app/Contents/MacOS/skel ~/.local/bin/skel
 ```
 
-To remove it, delete the app and the two files named [below](#use) it remembers things in.
+To remove it, delete the app and what is named [below](#what-it-keeps).
 
 ## Use
 
@@ -59,7 +59,7 @@ folder again, but not your home folder, where logins are kept.
 profile, by the rules of `skel init`. It also offers the [services](#providers). It replaces no profile that is there: a second one is
 called `local-2`.
 
-On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
+On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R. Those with Tab stay on Ctrl.
 
 | Key | Does |
 | --- | --- |
@@ -74,7 +74,12 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
 | Page Up, Page Down | read on in a question |
 | Tab, Shift+Tab | the next part of the window, the one before; in the list of sessions use the arrows |
 | Ctrl+N, Ctrl+B, Ctrl+D | new session, list of sessions, changes |
-| ↑ ↓, `[` `]`, Enter | in the changes: line, file, write a comment; with Shift the arrows mark several lines |
+| Ctrl+Shift+D | give the right side the whole width, and back |
+| Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+W | on the right side: the next tab, the one before, close it |
+| ↑ ↓, `[` `]`, `v`, Enter | in the changes: line, file, seen, write a comment; with Shift the arrows mark several lines |
+| ↑ ↓, Space, Enter | in the list of changed files: file, seen, show it |
+| Ctrl+[, Ctrl+] | go to your previous message, or the next one; also Ctrl+Page Up and Ctrl+Page Down |
+| Ctrl+/ | comment on the last answer, or on what is selected in one |
 | Ctrl+F, Ctrl+G | find in what was said, the next match |
 | Ctrl+O | show every step and thought, or fold them |
 | Ctrl+Shift+R | [read-only](exec.md#read-only) on or off, between turns |
@@ -95,7 +100,7 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
   `skel/fix-the-parser`. So several can work on one project. It begins at the last commit: what is not
   committed stays behind. It is the [worktree of the command line](sessions.md#work-in-a-worktree), with
   the same limits, and stays until `skel sessions prune --apply` finds that nothing needs it. The settings
-  say which way new sessions begin.
+  say which way new sessions begin. The work comes back with [one click](#changes).
 - **The folder** is found in a list: those that were used before, by any part of their path, or one that you
   write from `~` or `/`, where Tab goes into a folder and Enter takes it. **Browse** asks the system's own
   dialog.
@@ -109,6 +114,14 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
 - **Steps** are folded into a row such as "Ran 2 commands · Read 1 file", which opens with a click. One that
   failed is also told on a row of its own, and a command that takes long shows its last line until it
   ends. When a turn is over, the files that it changed are listed under it, each with its diff.
+- **Files and output beside the session.** A click on a file that an answer names opens it on the right, at
+  the line that is named. So does the button of a command for all that it printed; `/output` shows the last
+  one. Only text of up to 2 MB in the session's folder opens. There is room for 12 tabs beside the
+  changes. Drag the line between the two sides, or press it twice for the usual width. A question always
+  brings the session back into view.
+- **Comments on answers.** Select some words and press **Comment**, or use the button under an answer for all
+  of it. An answer that is still being written takes none. Comments on answers and on
+  [changes](#changes) wait together and go out as one message, which quotes what each is about.
 - **Find** looks through your messages and the answers of the session that are shown, not through what
   commands printed. A question that comes meanwhile waits: no key in the search answers it.
 - **Without a pointer.** What a key opens gets the keys, and closing it gives them back. In a new
@@ -128,14 +141,13 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
 - **Size.** The window follows the text size of your system, which is GNOME's
   `text-scaling-factor`, or that of macOS. The keys go from 80 to 200 percent on top of that. A larger size never
   leaves a window fewer than 320 by 380 points, so that a question stays in view.
-- **Sessions.** A list of more than eight has a filter. It keeps those of the 100 newest that have
-  every word in what was asked first, the folder or the profile. Esc empties it.
+- **Sessions** are listed by project, below the open ones. A worktree is under the checkout that it belongs
+  to. Each project shows its five newest, folds with a click, and has a `+` for a new session there. A list
+  of more than eight has a filter. It keeps those of the 100 newest that have every word in what was
+  asked first, the project, the folder or the profile. Esc empties it.
 - **Large changes come folded**, also when every step is shown. Of the files that are changed in a row, 20
   stand open then. A patch that would make them more has its new files folded, and a click opens each.
-  The list of changes shows all of them.
-- **Comments on changes.** Point at a line in the changes and click its `+`, or press Enter on it.
-  To comment on several lines, mark their numbers first. The comments wait until you send them, and
-  go out as one message with the lines they are about.
+  The [changes](#changes) show all of them.
 - **Notifications** come when Skel needs you, is done or stopped on an error, while the window does
   not have the focus. They name the folder and nothing else. On macOS only the app has them, not
   `skel-desktop` alone, and the system asks you for permission at the first one, which is lost. The settings are the
@@ -149,9 +161,42 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
   the Dock of a Mac. When you log out nothing waits for an answer.
 - **The `PATH` of commands** is that of a login shell, so on a Mac they find what `~/.zprofile` adds.
 
-What it remembers is in `~/.config/skel-desktop.json`: the theme, the size, the last folder and
-profile, what you picked and starred, the other settings, and the panels you switched off. The 24 newest drafts are in
-`~/.local/state/skel-desktop-drafts.json`, for you alone, unless `persistence` under `[history]` is
+### Changes
+
+Ctrl+D shows what differs in the session's folder since the session began, with one entry for each file, also
+after you resumed it. It has what commands changed too, and in a folder that you share with the session
+your own changes. Files that Git ignores are left out, and those that are no text or too large are only
+named. A file that became a link or can be run now says so. **Each edit** in the menu above lists
+Skel's own edits one by one instead. The window shows that by itself where there is nothing to compare with,
+as outside of Git, and says why.
+
+- **Seen.** Tick a file to fold it. A file that changes again loses its tick.
+- **Comments on lines.** Point at a line and click its `+`, or press Enter on it. For several lines, mark
+  their numbers first. A comment stays with its lines while the file changes. If they are gone, it is on
+  an entry called "earlier".
+- **Git.** The line under the session counts the files that are changed, new, staged and in conflict, and
+  the commits that the branch is ahead and behind.
+
+**Bring into my checkout** takes the work of a session [in a worktree](#use) into the checkout that the
+worktree was made from. It asks first, and names the folder, its branch and the number of files.
+
+- It changes files and commits nothing, so you look at them and commit as usual. What was committed in
+  the worktree comes too, and what Git ignores does not.
+- All of it comes or none. It never goes over work of yours that is not committed: where both changed a
+  file, it says so, and you commit or stash yours first. If your commits and the session's do not fit
+  together, it shows the `git merge` that lets you settle that.
+- A second time it brings only what is new since.
+
+### What it keeps
+
+| Where | What |
+| --- | --- |
+| `~/.config/skel-desktop.json` | The theme, the size, the last folder and profile, what you picked and starred, the other settings, and the panels you switched off |
+| `~/.local/state/skel-desktop-drafts.json` | The 24 newest drafts |
+| `~/.local/state/skel-desktop-seen.json` | Which files you ticked, as digests without a name or text |
+| `~/.local/state/skel-desktop-tmp` | What you drag out of the window, until it starts again. In `/tmp` a sandboxed command could choose where that is written |
+
+Only you can read the last three. Neither drafts nor ticks are kept if `persistence` under `[history]` is
 `"none"`.
 
 ## Providers
@@ -236,8 +281,7 @@ JavaScript without a few parts such as `eval`.
 
 ## Not in the window
 
-`@` file names, `/` commands (it says so and sends nothing), images, search in earlier messages,
-`--detachable`, `--ssh`, `--codex-defaults` and sessions of a profile that was not
+Images, the terminal's `/` commands beyond those that it lists, search in earlier messages, `--detachable`, `--ssh`, `--codex-defaults` and sessions of a profile that was not
 recorded. Use the terminal interface for those.
 
 ## Check it
@@ -256,7 +300,7 @@ python3 scripts/measure_desktop.py desktop/target/release/skel-desktop \
 `frame_times` measures what a frame costs on the processor while something comes in, without a screen
 or a graphics card: beside a patch of 300 files with every step
 shown and with the steps folded, 300 patches in a row, 300 with words between, and one
-more change with 100 in the list of changes. Each may take only so many times what a short session does
+more change with 100 in the list of changes, what differs in 300 files, and 100 sessions. Each may take only so many times what a short session does
 on the same machine. CI checks it on Linux.
 
 `verify_desktop.py` clicks and types in the real window against a loopback model, and does one whole
@@ -267,7 +311,7 @@ the notification is not checked.
 With `--claude` it takes a [fixture build](claude-code.md#check-it-offline) and shows every state of an
 account.
 
-Measured on 28 December 2026 on an AMD graphics card (memory is Pss, in MB):
+Measured on 28 December 2026, before the right side had tabs, on an AMD graphics card (memory is Pss, in MB):
 
 | | Limit | Measured |
 | --- | --- | --- |
