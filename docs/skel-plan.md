@@ -2438,7 +2438,9 @@ the live checks are repeated if there was one.
    a two-task pilot to learn the effect size and the cost of a run. The
    24-task holdout is optional and is built only to publish a claim.
    The [runner, its ceiling and labels, and the two pilot tasks](skel/benchmark.md)
-   are built and checked offline. The other ten tasks and live runs are not.
+   are built and checked offline, and so are two tasks with a
+   [planted instruction](skel/benchmark.md#planted-instructions), which are extra
+   to the 12 and run apart. The other ten tasks and live runs are not.
 2. Measure the Phase 5 defaults, which were adopted without a comparison.
    Score hosted spend per verified pass first, with input, output and cache
    tokens beside it, and wall time second.
