@@ -118,7 +118,7 @@ does extra parsing for patches. [Responses routing](../../codex-rs/core/src/tool
 can construct a call for an unknown name. The [journal](../../codex-rs/history/src/tool_journal.rs#L102)
 checks an argument object and hashes it. Only during
 [sequential execution](../../codex-rs/core/src/session/turn.rs#L3426) does
-[`read`](../../codex-rs/skel/src/read.rs#L105) enforce unsigned offsets,
+[`read`](../../skel/cli/src/read.rs#L105) enforce unsigned offsets,
 nonblank paths and the 1–200 limit. The earlier command has already finished.
 
 Give each direct handler a side-effect-free parse step
@@ -198,7 +198,7 @@ completion yielded `turn.completed`, exit 0 and no `message` event. A
 whitespace-only answer behaved the same way. Chat rejected both. An
 incomplete Responses message containing `PART` was displayed as the final answer.
 
-[Terminal completion](../../codex-rs/skel/src/terminal.rs#L480) treats
+[Terminal completion](../../skel/cli/src/terminal.rs#L480) treats
 `last_agent_message` as optional and emits success regardless.
 [Chat](../../codex-rs/codex-api/src/sse/chat.rs#L227) already checks for
 nonblank content on a normal stop.
@@ -215,8 +215,8 @@ follow-up produced `turn.failed` and exit 1. The denial remained visible on
 stderr. A caller looking at the final record could retry a request the
 operator had already declined.
 
-[The terminal](../../codex-rs/skel/src/terminal.rs#L413) remembers denial
-in a local flag, then [returns on error](../../codex-rs/skel/src/terminal.rs#L468)
+[The terminal](../../skel/cli/src/terminal.rs#L413) remembers denial
+in a local flag, then [returns on error](../../skel/cli/src/terminal.rs#L468)
 before consulting it.
 
 Emit a structured denial when it occurs and preserve it in
@@ -242,8 +242,8 @@ changes to exercise the verifier, with no evidence a live model made them.
 
 ### 10. Sign-out can silently skip remote revocation
 
-[Login accepts a grant without a refresh token](../../codex-rs/skel/src/chatgpt/oauth.rs#L224).
-With that synthetic grant, [logout](../../codex-rs/skel/src/chatgpt.rs#L397)
+[Login accepts a grant without a refresh token](../../skel/cli/src/chatgpt/oauth.rs#L224).
+With that synthetic grant, [logout](../../skel/cli/src/chatgpt.rs#L397)
 took the `(None, _) => true` branch, erased local credentials and printed
 only local success. The next offline status marked the signed-out label
 with `*` before asking for sign-in. The [documented guidance](chatgpt.md#check-a-chatgpt-subscription)
@@ -258,7 +258,7 @@ or remote token state was tested.
 
 With an empty temporary HOME and `SKEL_HOME=$HOME/.codex/child`, even
 `skel --help` returned 1 and left both directories behind.
-[`isolate_home`](../../codex-rs/skel/src/config.rs#L165) creates the target
+[`isolate_home`](../../skel/cli/src/config.rs#L165) creates the target
 before checking its canonical location. No existing file was overwritten.
 
 Resolve the nearest existing ancestor, validate the intended

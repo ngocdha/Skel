@@ -21,7 +21,6 @@ members = [
     "code-mode",
     "code-mode-protocol",
     "codex-home",
-    "claude-code",
     "cloud-config",
     "collaboration-mode-templates",
     "connectors",
@@ -62,10 +61,11 @@ members = [
     "file-search",
     "file-watcher",
     "linux-sandbox",
-    "skel",
-    "skel-draw",
-    "skel-events",
-    "skel-tui",
+    "../skel/claude-code",
+    "../skel/cli",
+    "../skel/draw",
+    "../skel/events",
+    "../skel/tui",
     "login",
     "codex-mcp",
     "memories/read",
@@ -161,10 +161,10 @@ codex-backend-client = { path = "backend-client" }
 codex-build-info = { path = "build-info" }
 codex-client = { path = "codex-client" }
 codex-collaboration-mode-templates = { path = "collaboration-mode-templates" }
-codex-claude-code = { path = "claude-code" }
-skel-draw = { path = "skel-draw" }
-skel-events = { path = "skel-events" }
-skel-tui = { path = "skel-tui" }
+codex-claude-code = { path = "../skel/claude-code" }
+skel-draw = { path = "../skel/draw" }
+skel-events = { path = "../skel/events" }
+skel-tui = { path = "../skel/tui" }
 codex-cloud-config = { path = "cloud-config" }
 codex-code-mode = { path = "code-mode" }
 codex-code-mode-protocol = { path = "code-mode-protocol" }

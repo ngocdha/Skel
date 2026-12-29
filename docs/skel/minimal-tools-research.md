@@ -16,7 +16,7 @@ establish one optimal editing format for every model.
 | `exec_command` | `cmd` string | Start a command in the approved workspace. Return bounded output and either an exit status or a live session ID. Use for search, builds and tests. |
 | `write_stdin` | `session_id` integer, `chars` string | Continue an owned, live process. An empty string polls. Reject stale sessions. Never relaunch the command to poll it. |
 | `apply_patch` | `patch` string | Propose a create, update or deletion. Parse the complete patch and use the existing verification, permissions and approval path. |
-| [`read`](../../codex-rs/skel/src/read.rs) | `path` string, optional integer `offset` and `limit` | Return numbered UTF-8 text under the turn’s filesystem permissions without shell quoting. Start at line 1 by default. Return the next line number or null at EOF. |
+| [`read`](../../skel/cli/src/read.rs) | `path` string, optional integer `offset` and `limit` | Return numbered UTF-8 text under the turn’s filesystem permissions without shell quoting. Start at line 1 by default. Return the next line number or null at EOF. |
 
 These are proposed minimal arguments for a portable profile. The existing
 [shell schemas](../../codex-rs/core/src/tools/handlers/shell_spec.rs#L32)

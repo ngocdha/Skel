@@ -75,13 +75,17 @@ skel resume --profile device THREAD_ID
 
 | Owner | Responsibility |
 | --- | --- |
-| New `codex-rs/skel/` | Arguments, input, plain terminal rendering, JSONL, approval UI, interrupt, exit status and shutdown. No shared or always-on daemon; see the [background rule](#background-sessions). |
-| New `codex-rs/skel-tui/` | The terminal interface, forked from Localix CLI, and drawn by the rules of its [design note](skel/terminal-interface-design.md). It knows the engine only through its own events and requests, and depends on no workspace crate. Its state and drawing stay with the session. The terminal's side only relays, so a session can outlive it. |
-| New `codex-rs/skel-events/` | What the engine tells an interface and is asked by it, and the [window's protocol](#desktop-window). Its only dependencies are `serde` and `serde_json`. |
+| New `skel/cli/` | Arguments, input, plain terminal rendering, JSONL, approval UI, interrupt, exit status and shutdown. No shared or always-on daemon; see the [background rule](#background-sessions). |
+| New `skel/tui/` | The terminal interface, forked from Localix CLI, and drawn by the rules of its [design note](skel/terminal-interface-design.md). It knows the engine only through its own events and requests, and depends on no workspace crate. Its state and drawing stay with the session. The terminal's side only relays, so a session can outlive it. |
+| New `skel/events/` | What the engine tells an interface and is asked by it, and the [window's protocol](#desktop-window). Its only dependencies are `serde` and `serde_json`. |
 | New `desktop/` | The [desktop window](#desktop-window), in a workspace of its own. `skel-events` is all it takes from Skel. |
 | [Core API](../codex-rs/core-api/src/lib.rs#L66) and [ThreadManager](../codex-rs/core/src/thread_manager.rs#L1554) | Thread lifecycle, context, model turns, tool routing, verification events and rollouts. Use direct imports from core and protocol where the facade omits types. |
 | [Model client](../codex-rs/core/src/client.rs#L3016) and [codex-api](../codex-rs/codex-api/src/endpoint/session.rs#L19) | Choose one wire API per session. Keep both HTTP clients in process and reuse transport, authentication and cancellation. |
 | [Tool orchestrator](../codex-rs/core/src/tools/orchestrator.rs#L44), executor and [helper dispatch](../codex-rs/arg0/src/lib.rs#L110) | Authorize, sandbox, execute and capture results once for either protocol. Keep validated patches and resumable commands. |
+
+**Skel's own crates are in `skel/`** since 29 December 2026. Every crate in `codex-rs/` is one of Codex's,
+with Skel's changes, and stays where upstream has it, so that [security fixes](skel/upstream.md) still
+apply. All of them are one Cargo workspace, which is in `codex-rs/`.
 
 Use `exec_command`, `wait_command` (today `write_stdin`), `apply_patch` and `read` as the
 [shared toolset](skel/minimal-tools-research.md) where supported.
@@ -167,7 +171,7 @@ JSON over the engine's stdin and stdout.
   session. The window asks such questions of a second, short-lived engine while a session runs.
   This keeps the [background rule](#background-sessions): nothing outlives the window.
 
-**The protocol** is [`window.rs`](../codex-rs/skel-events/src/window.rs), which has its number.
+**The protocol** is [`window.rs`](../skel/events/src/window.rs), which has its number.
 
 | Rule | Why |
 | --- | --- |
@@ -241,7 +245,7 @@ commands of the session could write it, a script that it is given or a folder of
 of `elsewhere` changed.
 
 The settings for plugins, hooks, skills and `[mcp_servers]` inherited from Codex still do nothing.
-The code is [extensions.rs](../codex-rs/skel/src/extensions.rs), and
+The code is [extensions.rs](../skel/cli/src/extensions.rs), and
 [Extensions](skel/extensions.md) says how to use it and what it does not protect against.
 
 ### Panels
@@ -280,7 +284,7 @@ file names or command lines, and the window shows both already. The rule was to 
 each need something new, so **panels end here** until somebody has a panel that they miss.
 
 [The window's page](skel/desktop.md#panels) says how to add and write one. The code is
-[panels.rs](../codex-rs/skel/src/panels.rs) in the engine and
+[panels.rs](../skel/cli/src/panels.rs) in the engine and
 [panel.rs](../desktop/src/panel.rs) in the window.
 
 ### Skills
@@ -307,7 +311,7 @@ all the same, because Skel links it ([changelog](../CHANGELOG.md)). Goose's way 
 safely is not needed, since a session opens none.
 
 [Skills](skel/skills.md) says how to use them. The code is
-[skills.rs](../codex-rs/skel/src/skills.rs).
+[skills.rs](../skel/cli/src/skills.rs).
 
 ### MCP servers
 
@@ -321,11 +325,11 @@ new is who decides.
 | The model is offered the tools that `extension.toml` names and no other. | The person reads each name before they say yes. A server can add a tool, or change what it says of one. |
 | Each call is asked about, with the server, the tool and all that is sent. A yes is for once, or for that tool until the session ends or the tool says something else of itself. | A server's hints are its own word. No policy, reviewer or hook answers. |
 | Where nobody can be asked, only a tool that the person's own settings name is offered. | A run in the background must not stop, or widen anything. |
-| An interface asks about the servers that wait once it has asked about the skills, one at a time ([asks.rs](../codex-rs/skel/src/extensions/asks.rs)). A no ends those of its kind alone. A yes that comes after the first request counts from the next session on. | One rule and one order for both. A server that came later would change the start of each request. |
+| An interface asks about the servers that wait once it has asked about the skills, one at a time ([asks.rs](../skel/cli/src/extensions/asks.rs)). A no ends those of its kind alone. A yes that comes after the first request counts from the next session on. | One rule and one order for both. A server that came later would change the start of each request. |
 | No tool of a server in a read-only, an ephemeral or a remote session. | Nobody knows what a tool changes, an ephemeral run records no call, and a server here would work on the wrong machine. |
 | The sandbox is that of the session's commands, without the network. `network` and `unsandboxed` are rights that the person reads. | A server then gives the model nothing that a command would not, until somebody says so. |
 | No word of `run`, no first line of a script and no folder of `PATH` may lead to where commands write. | Else a command could become the server, and have its network and its token. |
-| A file elsewhere that one of these names is compared with what it was at the yes, before each start, unless only root can change it ([named.rs](../codex-rs/skel/src/extensions/named.rs)). | A command can still change it: with a grant, from another project, or by a hard link. What an interpreter loads by itself stays open. |
+| A file elsewhere that one of these names is compared with what it was at the yes, before each start, unless only root can change it ([named.rs](../skel/cli/src/extensions/named.rs)). | A command can still change it: with a grant, from another project, or by a hard link. What an interpreter loads by itself stays open. |
 | Code on the command line is refused, as in `sh -c`. | Nobody would see to what it starts. |
 | Each server has a temporary folder of its own in the Skel home. | Commands write in the one of the session. |
 | Skel starts itself beside each server, on Linux by the file that it runs and not by its path. That process takes the approval again, makes the sandbox and ends the server when Skel is gone or the yes is. | Each start passes the same checks, also the third one, and nothing outlives a crash. A command can have put another program at the path. |
@@ -339,7 +343,7 @@ person names few. **Next, if somebody needs it:** servers over HTTP, which want 
 for the address, and images from a tool.
 
 [MCP servers](skel/mcp.md) says how to add one and what holds it. The code is
-[mcp.rs](../codex-rs/skel/src/mcp.rs) and [serve.rs](../codex-rs/skel/src/mcp/serve.rs). Core's part hangs
+[mcp.rs](../skel/cli/src/mcp.rs) and [serve.rs](../skel/cli/src/mcp/serve.rs). Core's part hangs
 on `mcp_tools_only` in its [config](../codex-rs/core/src/config/mod.rs).
 
 ### Keep Core whole
@@ -361,7 +365,7 @@ parts of plugins, connectors and apps. The [changelog](../CHANGELOG.md) lists th
   fixes are easier to port into a Core that stays close to the original.
 - **Edits are still allowed.** Change Core to fix a bug or to do something an
   extension can't, such as replacing history at a checkpoint. Put new tools in
-  `codex-rs/skel` and register them the way [`read`](../codex-rs/skel/src/read.rs)
+  `skel/cli` and register them the way [`read`](../skel/cli/src/read.rs)
   is. List each Core edit in the changelog.
 - **Core already differs from stock.** At `1961ac9ba0` Skel has added 1,635
   lines and removed 179 across 35 Core source files, not counting test files.
@@ -456,7 +460,7 @@ fixture traces and dependency inventory. [Steps and exit check](skel-history.md#
 
 ### Phase 1. Replace the front end
 
-Done. `codex-rs/skel` runs threads through `ThreadManager` with approvals,
+Done. `skel/cli` runs threads through `ThreadManager` with approvals,
 interrupt and resume. [Steps and exit check](skel-history.md#phase-1-replace-the-front-end).
 
 ### Phase 1.5. Clean up repository metadata
@@ -642,7 +646,7 @@ no output was cut and no argument rejected. So the request check passed,
 but the changed tools were not exercised. That needs the Skel prompt,
 which still recommends `cat` and `sed`, and the multi-step task.
 
-The same day the [Skel prompt](../codex-rs/skel/src/prompt.md) landed behind
+The same day the [Skel prompt](../skel/cli/src/prompt.md) landed behind
 `skel_prompt`, off by default. It is about 430 tokens against about 5,190
 for the fallback, names only the four tools and recommends `read`. Batch
 runs get the line that no one will answer. With `skel_prompt` and
@@ -767,7 +771,7 @@ the command does not inherit.
      already lean. Dropping `max_output_tokens` and shortening two
      descriptions took them to 3,265 characters, about 60 tokens fewer.
 2. **Redesign the four tools.** Skel ships `exec_command`, `wait_command`,
-   [`read`](../codex-rs/skel/src/read.rs) and `apply_patch`, as decided on
+   [`read`](../skel/cli/src/read.rs) and `apply_patch`, as decided on
    18 December 2026. Keep search, builds and tests in the shell. Every route
    already exposes this set, so the work is in how the tools behave. Several
    changes below come from [oppi](#design-precedents), whose numbers are from
@@ -1053,7 +1057,7 @@ it sent before, so the Stage B live checks still stand. The
 default until 23 December 2026, then on for `hosted_responses` only, and since
 25 December it is on for every route. It turns on the tool and the meter together, joins the route
 fingerprint as every optional feature does, and adds `checkpoint` to the
-[tool list](../codex-rs/skel/src/tools.rs) only when on. Until
+[tool list](../skel/cli/src/tools.rs) only when on. Until
 25 December Skel refused it on Chat routes. Core
 refuses the tool where automatic compaction is disabled.
 
@@ -1686,13 +1690,13 @@ failure it finds is an action sequence that becomes a fixture. Allow about
     no step and is unchanged.
 
 **A second model: the interface and its bridge, 24 December 2026.** It is
-[`tui/model.rs`](../codex-rs/skel/src/tui/model.rs), a unit test of the `skel`
+[`tui/model.rs`](../skel/cli/src/tui/model.rs), a unit test of the `skel`
 crate. It tries every order in which keys, requests, operations and Core's
 events can meet, within a small bound.
 
 - **What is real.** The interface, without its terminal
   (`skel_tui::headless`, behind a feature only the tests turn on), the
-  [bridge](../codex-rs/skel/src/tui/bridge.rs) and Core's event types. For this
+  [bridge](../skel/cli/src/tui/bridge.rs) and Core's event types. For this
   the bridge's decisions were split from the calls that carry them out, so it
   takes one event or request and says what is to be done.
 - **What is written by hand.** Core: its operation queue, turns, stops,
@@ -1782,7 +1786,7 @@ events can meet, within a small bound.
   picture of Core whenever Core's turn, stop or approval code is updated.
 
 **A third model, for the Claude Code route, 25 December 2026.**
-[`flow_model.rs`](../codex-rs/claude-code/src/flow_model.rs) runs one conversation
+[`flow_model.rs`](../skel/claude-code/src/flow_model.rs) runs one conversation
 between Skel and Claude Code. All of Skel's side is the real `Flow`, which decides
 and does no input or output, and is given real JSON. Claude Code is written by hand
 from what 2.1.355 was seen to do.
@@ -2078,7 +2082,7 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   only its own tools. One piece of unused work was left: Core copied seven
   bundled skills into the home and scanned the skill folders at session
   start and before each turn, though Skel shows none of these to
-  the model. [config.rs](../codex-rs/skel/src/config.rs) now turns bundled
+  the model. [config.rs](../skel/cli/src/config.rs) now turns bundled
   skills off and sets `skip_host_skill_discovery`. The requests are the same
   as before apart from their random message IDs.
   [verify_skel_startup.py](../scripts/verify_skel_startup.py) runs with the
@@ -2142,7 +2146,7 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   Names match exactly and only after `models.json`, so no model that Skel
   already knew changes.
   **Resume no longer compares the window, 23 December 2026.** It was part of the
-  [route digest](../codex-rs/skel/src/route.rs), so each catalog update could lock
+  [route digest](../skel/cli/src/route.rs), so each catalog update could lock
   users out of saved threads. Resume now uses the current window and compacts
   before the first step when the history does not fit. Routes, permissions and
   tools are compared as before.
@@ -2253,7 +2257,7 @@ The links below are pinned to the commit reviewed.
    - Print `--cd` in the resume hint whenever the session needs it. The hint
      leaves it out today for every session.
 6. **More history on resume.** Make the number of earlier messages shown a
-   setting. It is fixed at 12 in [tui.rs](../codex-rs/skel/src/tui.rs). They come
+   setting. It is fixed at 12 in [tui.rs](../skel/cli/src/tui.rs). They come
    from the saved session, so nothing new is stored. herdr can save the screen
    itself, but leaves that [off by default](https://github.com/herdrdev/herdr/blob/fc0f99a5c54e40e60270c4f91c20ebaef03bb924/docs/next/website/src/content/docs/session-state.mdx) because output
    can hold secrets. Past commands and their output stay out of scope.
@@ -2372,7 +2376,7 @@ network interruption.
 | --- | --- |
 | Model requests | Every request of a new, an unattended, a detachable and a resumed session is identical to the build before this phase on both release routes, apart from random IDs and times. |
 | Stage A | Unit tests, 8 new cases in the [terminal fixture](../scripts/verify_skel_tui.py) and 1 in the [startup fixture](../scripts/verify_skel_startup.py). |
-| Stage B | 18 cases in the [detach fixture](../scripts/verify_skel_detach.py), and leaving and coming back in the [model](../codex-rs/skel/src/tui/model.rs). |
+| Stage B | 18 cases in the [detach fixture](../scripts/verify_skel_detach.py), and leaving and coming back in the [model](../skel/cli/src/tui/model.rs). |
 | Stage C | 15 cases in the [SSH fixture](../scripts/verify_skel_ssh.py). By hand on 24 December 2026: the real OpenSSH 10.6 client and server on one machine, with the pipe between them cut and then frozen. The cut was noticed at once and the frozen link after 75 s. Both times the same session came back and each command ran once. |
 
 Three rounds of review, each finding checked by a second reader, found faults in
@@ -2654,7 +2658,7 @@ every check on what may run. The cost was one decoder, since the shared Chat
 history already leaves thoughts out of requests.
 
 Do not remove the Chat code. The Claude Code profile uses its
-[history and tool schema conversion](../codex-rs/skel/src/config.rs).
+[history and tool schema conversion](../skel/cli/src/config.rs).
 
 Thinking is never sent back. A server that wants it returned during tool calls,
 such as DeepSeek in thinking mode, refuses the next request. Use its Responses

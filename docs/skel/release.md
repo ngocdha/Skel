@@ -14,12 +14,12 @@ files, npm workspace, SDKs and release scripts were removed on 24 December
 | Run the suite | `python3 scripts/test_skel.py` | `just test-skel` |
 | Lint Skel's own code | `python3 scripts/clippy_skel.py` | `just clippy-skel` |
 | Package | `python3 scripts/package_skel.py` | `just package` |
-| Install | `(cd codex-rs && cargo install --locked --path skel)` | `just install` |
+| Install | `(cd skel && cargo install --locked --path cli)` | `just install` |
 
-Run Cargo from inside `codex-rs`, as the subshells do. That is where rustup
-finds the pinned toolchain and Cargo finds the
-[workspace settings](../../codex-rs/.cargo/config.toml). The scripts do this
-themselves. Add `--offline` to any command once the crates are downloaded.
+Run Cargo from inside `codex-rs`, which has the workspace, or from `skel`, as the subshells do.
+That is where rustup finds the pinned toolchain and Cargo finds the
+[workspace settings](../../codex-rs/.cargo/config.toml), to which `skel` has links. The scripts
+do this themselves. Add `--offline` to any command once the crates are downloaded.
 `just` is optional: every recipe runs the command beside it.
 
 ## Prerequisites
@@ -191,7 +191,7 @@ python3 scripts/report_skel_build.py --rebuild --binary codex-rs/target/release/
   `python3 scripts/agent_dependency_graph.py --members skel > docs/skel/skel-members.tsv`.
 - `--build` times the release build as the target folder stands, and says
   whether it was empty. `--rebuild` times it again after touching
-  `skel/src/main.rs`, which recompiles Skel and links.
+  `skel/cli/src/main.rs`, which recompiles Skel and links.
 - `--binary` adds the binary's size, the time `skel --version` takes, the
   time from launch to the first model request, and the resident memory two
   seconds into waiting on the model. The times and the memory are medians
@@ -220,7 +220,7 @@ Nothing below needs this repository's CI or its maintainer.
   [Cargo.lock](../../codex-rs/Cargo.lock) pins every version and checksum,
   and every command here passes `--locked`.
 - **What must stay out.** `python3 scripts/check_skel_graph.py` fails if the build reaches the desktop
-  window's crates, WezTerm's or any package outside `codex-rs` that the lock file lacks.
+  window's crates, WezTerm's or any package outside `codex-rs` and `skel` that the lock file lacks.
 - **Graph drift.** `python3 scripts/report_skel_build.py` compares the
   packages Skel reaches with the [recorded list](skel-members.tsv) and
   prints any difference. `python3 scripts/agent_dependency_graph.py skel`

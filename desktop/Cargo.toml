@@ -11,7 +11,7 @@ description = "Skel's desktop window. It draws a session and leaves everything e
 
 [dependencies]
 # The one crate it shares with Skel.
-skel-events = { path = "../codex-rs/skel-events" }
+skel-events = { path = "../skel/events" }
 
 # OpenCode's timeline, code views and widgets, and the Rune that their commit is built with. All
 # are pinned, and none is patched.

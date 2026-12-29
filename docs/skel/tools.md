@@ -3,7 +3,7 @@
 Part of [Skel's guide](README.md).
 
 A profile can turn on stock default features and the ten listed as
-`OPTIONAL` in [config.rs](../../codex-rs/skel/src/config.rs). Skel refuses
+`OPTIONAL` in [config.rs](../../skel/cli/src/config.rs). Skel refuses
 any other feature at startup and on resume, including `token_budget` and
 `context_management`, whether it comes from a profile, a project or managed
 policy. A model catalog cannot turn on context resets either.
@@ -35,7 +35,7 @@ Skel offers at most `exec_command`, `wait_command`, `apply_patch`, `read`,
 `checkpoint`, in a session with [skills](skills.md) `read_skill` and, in a profile that turns on the
 feature `request_permissions_tool`, `request_permissions`. To these come the tools of
 [MCP servers](mcp.md) that you approved and named, as `mcp__SERVER__TOOL`. The
-[list](../../codex-rs/skel/src/tools.rs) applies to every request on new and resumed threads. A catalog
+[list](../../skel/cli/src/tools.rs) applies to every request on new and resumed threads. A catalog
 entry cannot add to it, and neither can a server.
 
 Skel has a prompt and tools of its own, and they are the default. The settings
@@ -81,7 +81,7 @@ Only a `hosted_responses` session can be newer than the settings: one from after
 
 ## What each tool does
 
-Both protocols use the same [`read`](../../codex-rs/skel/src/read.rs) handler.
+Both protocols use the same [`read`](../../skel/cli/src/read.rs) handler.
 It opens a file under the turn’s filesystem permissions
 without starting a shell. For example, `{"path":"src/main.rs","offset":21,"limit":10}`
 requests lines 21 through 30 relative to the working directory. Absolute
@@ -172,7 +172,7 @@ and a limit above 10,000 tokens changed nothing.
 ## Skel's prompt
 
 `skel_prompt` replaces each model's prompt with
-[Skel's own](../../codex-rs/skel/src/prompt.md), about 430 tokens. It names
+[Skel's own](../../skel/cli/src/prompt.md), about 430 tokens. It names
 only four of the tools, which are `exec_command`, `wait_command`, `read` and
 `apply_patch`, and tells batch runs that no one will
 answer. Your own

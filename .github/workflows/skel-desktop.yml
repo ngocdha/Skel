@@ -7,7 +7,7 @@ on:
     branches: [main]
     paths: &paths
       - "desktop/**"
-      - "codex-rs/skel-events/**"
+      - "skel/events/**"
       - "scripts/desktop_display.py"
       - "scripts/measure_desktop.py"
       - "scripts/verify_desktop.py"

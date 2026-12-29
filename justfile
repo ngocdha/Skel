@@ -32,7 +32,7 @@ package *args:
 
 # Build the release binary and copy it to Cargo's bin directory.
 install *args:
-    cargo install --locked --path skel {args}
+    cargo install --locked --path ../skel/cli {args}
 
 # Run the CLI version of the file-search crate.
 file-search *args:

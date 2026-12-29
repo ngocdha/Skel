@@ -43,8 +43,8 @@ You need Git, [rustup](https://rustup.rs), a C toolchain and, on Linux, `bubblew
 
 ```sh
 git clone https://github.com/ngocdha/Skel
-cd Skel/codex-rs
-cargo install --locked --path skel
+cd Skel/skel
+cargo install --locked --path cli
 ```
 
 Skel needs a model. Start a server on your machine that speaks the Responses API, such as
@@ -99,6 +99,14 @@ pictures on this page show the real programs with a scripted stand-in for the mo
 These were small tasks, many of them on earlier builds. Nothing here says that Skel is faster or
 cheaper than another agent. Asked only to look, a small local model sometimes changed files, so
 add [`--read-only`](docs/skel/exec.md#read-only) for that. [Where Skel stands](docs/skel/status.md) has the runs and the plan.
+
+## What is where
+
+| Folder | What it holds |
+| --- | --- |
+| [`skel`](skel) | Skel itself: the program, its terminal interface and the rest of its own crates |
+| [`desktop`](desktop) | The desktop window |
+| [`codex-rs`](codex-rs) | The engine, from OpenAI Codex |
 
 ## More
 

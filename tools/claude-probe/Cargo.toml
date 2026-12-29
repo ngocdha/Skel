@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-codex-claude-code = { path = "../../codex-rs/claude-code" }
+codex-claude-code = { path = "../../skel/claude-code" }
 serde_json = "1"
 signal-hook = "0.3"
 tempfile = "3"

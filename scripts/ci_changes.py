@@ -15,8 +15,6 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-# Core's integration tests do not cover Skel's own crates.
-NOT_CORE = ("codex-rs/skel/", "codex-rs/skel-draw/", "codex-rs/skel-events/", "codex-rs/skel-tui/")
 # What only the desktop window's workflow tests.
 DESKTOP = (
     "desktop/",
@@ -43,7 +41,7 @@ LICENSES = (
 def needs_suite(path):
     """Whether this is more than prose.
 
-    The .md files in codex-rs hold prompts that are compiled in, and the fixtures read
+    The .md files in codex-rs and skel hold prompts that are compiled in, and the fixtures read
     the profiles in docs/skel. The desktop window has a workspace and a workflow of its own.
     """
     if path.startswith(DESKTOP):
@@ -53,14 +51,15 @@ def needs_suite(path):
 
 
 def needs_core(path):
-    return path.startswith(CORE) and not path.startswith(NOT_CORE)
+    """Whether Core's integration tests cover this. They build nothing of Skel's crates in skel/."""
+    return path.startswith(CORE)
 
 
 def needs_licenses(path):
     """Whether this can change which crates either workspace uses, or how they are judged."""
     folder, _, name = path.partition("/")
     return path in LICENSES or (
-        folder in ("codex-rs", "desktop")
+        folder in ("codex-rs", "skel", "desktop")
         and name.rpartition("/")[2] in ("Cargo.lock", "Cargo.toml", "deny.toml")
     )
 

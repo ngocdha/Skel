@@ -139,14 +139,14 @@ suite above, unless only `.md` files at the root or in `docs`, or only the deskt
 window, changed. Its parts run at the same time, each on a machine of its own:
 
 - **What Skel is built from**, by [check_skel_graph.py](../../scripts/check_skel_graph.py), which
-  fails if the desktop window, WezTerm or anything else from outside `codex-rs` becomes part of
-  Skel's build. It builds nothing.
+  fails if the desktop window, WezTerm or anything else from outside `codex-rs` and `skel` becomes
+  part of Skel's build. It builds nothing.
 - **Fixtures**, then the [build report](release.md#build-report).
 - **Changed crates**: every crate that differs from stock Codex, whatever the pull request
   changes. The three Stateright models are among their tests: the
   [tool journal](../../codex-rs/history/tests/journal_model.rs), the
-  [terminal interface](../../codex-rs/skel/src/tui/model.rs) and the
-  [conversation with Claude Code](../../codex-rs/claude-code/src/flow_model.rs).
+  [terminal interface](../../skel/cli/src/tui/model.rs) and the
+  [conversation with Claude Code](../../skel/claude-code/src/flow_model.rs).
 - **Linux sandbox**, by [check_linux_sandbox.py](../../scripts/check_linux_sandbox.py),
   which fails if a sandbox test skipped itself unexpectedly.
 - **Core library**, then the [schemas](release.md#schemas), which fail if
@@ -160,7 +160,7 @@ says that it skipped itself.
 prose.
 
 **Licenses of the crates**, by [check_licenses.py](../../scripts/check_licenses.py), are checked
-when a `Cargo.toml`, a lock file, the list or the check changes, in `codex-rs` or in `desktop`. It
+when a `Cargo.toml`, a lock file, the list or the check changes, in `codex-rs`, `skel` or `desktop`. It
 fails on a crate whose license [deny.toml](../../codex-rs/deny.toml) does not allow, and shows that
 on planted crates first.
 
