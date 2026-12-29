@@ -30,13 +30,17 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         None => return vec![],
         Some(Dialog::Link(url)) => return link(p, url, cx),
         Some(Dialog::Keys) => return super::keys::dialog(p, cx),
+        Some(Dialog::Palette) => return super::offers::palette(app, p, cx),
         Some(Dialog::Leave(next)) => next,
     };
     let k = &kit(p);
     let runs = app.talk.as_ref().is_some_and(|talk| talk.running());
     // It can end while this asks. Leaving stays the person's to say.
-    let works = app.works();
+    let works = app.stops(next);
+    // The window takes every session along.
+    let many = matches!(next, Next::Quit) && app.at_work() > usize::from(app.works());
     let title = match (runs, works, next) {
+        _ if many => "Stop what Skel is doing?",
         (true, ..) => "Stop what Skel is doing?",
         (_, true, _) => "Stop what runs in the background?",
         (.., Next::Quit) => "Skel is done. Close the window?",
@@ -44,10 +48,15 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     };
     let what = match next {
         Next::Quit => "Closing the window stops",
-        Next::Home | Next::Open(_) => "Leaving this session stops",
+        Next::Home | Next::Open(_) | Next::Bring(_) => "Leaving this session stops",
     };
     let saved = "What was said and done is saved, and you can go on from there.";
     let what = match works {
+        true if many => {
+            let count = app.at_work();
+            let word = if count == 1 { "session" } else { "sessions" };
+            format!("{what} {count} {word} with every command they run. {saved}")
+        }
         true => format!("{what} its turn and every command it runs. {saved}"),
         false => saved.to_owned(),
     };

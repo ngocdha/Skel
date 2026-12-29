@@ -24,6 +24,7 @@ use rune::spacer;
 use rune::text;
 use rune_kit::ButtonVariant;
 use rune_kit::TextInput;
+use skel_events::attention::Attention;
 use skel_events::one_row;
 use skel_events::window::Listed;
 
@@ -33,6 +34,7 @@ use super::parts;
 use crate::app::App;
 use crate::app::Known;
 use crate::app::LISTED;
+use crate::app::Opened;
 use crate::app::SIDE;
 use crate::app::saved_key;
 use crate::keys;
@@ -62,6 +64,7 @@ pub fn over(app: &App, p: &Pal) -> El {
 pub fn list(app: &App, p: &Pal) -> El {
     let k = &kit(p);
     let head = row()
+        .key("side-head")
         .w_full()
         .h(style::HEADER_H)
         .px(12.0)
@@ -79,6 +82,7 @@ pub fn list(app: &App, p: &Pal) -> El {
         .help("New session")
         .help_keys(keys::ALL[keys::NEW].caps());
     let foot = row()
+        .key("side-foot")
         .w_full()
         .px(12.0)
         .py(8.0)
@@ -93,8 +97,9 @@ pub fn list(app: &App, p: &Pal) -> El {
         .fill(p.bg_deep)
         .border_sides([0.0, 1.0, 0.0, 0.0], p.border_muted)
         .child(head)
-        .child(row().w_full().px(12.0).pb(8.0).child(new))
+        .child(row().key("side-new").w_full().px(12.0).pb(8.0).child(new))
         .children(filter(app, p))
+        .children(open(app, p))
         .child(body(app, p))
         .children(panel::all(app, p))
         .child(foot)
@@ -122,11 +127,12 @@ fn filter(app: &App, p: &Pal) -> Option<El> {
             .on_action(App::clear_filter);
     }
     let field = field.build(&kit(p)).key("filter").w_full();
-    Some(row().w_full().px(12.0).pb(8.0).child(field))
+    let own = row().key("side-filter").w_full();
+    Some(own.px(12.0).pb(8.0).child(field))
 }
 
 /// What a saved session is called in the list.
-fn asked(saved: &Listed) -> String {
+pub fn asked(saved: &Listed) -> String {
     let asked = one_row(saved.asked.trim());
     match asked.is_empty() {
         true => "Untitled".to_owned(),
@@ -152,7 +158,7 @@ fn body(app: &App, p: &Pal) -> El {
             .w_full()
             .child(text(words).font(BODY).color(p.muted).wrap().w_full())
     };
-    let fill = |own: El| own.grow(1.0).min_h(0.0);
+    let fill = |own: El| own.key("side-body").grow(1.0).min_h(0.0);
     let home = match &app.known {
         Known::Asked => {
             let own = status_row(p, "sessions-loading", "Looking for sessions");
@@ -187,11 +193,19 @@ fn body(app: &App, p: &Pal) -> El {
     // One stop for Tab, and the arrows go through them.
     let mut rows = col().w_full().px(8.0).gap(2.0).role("list").focus_group();
     let mut none = true;
-    for saved in home.sessions.iter().filter(|own| wanted(app, own)) {
+    // Those that are open have a list of their own above this one.
+    let grouped = grouped(app);
+    let own = |saved: &&Listed| {
+        let above = grouped && (open == Some(saved.id.as_str()) || app.is_aside(&saved.id));
+        !above && wanted(app, saved)
+    };
+    for saved in home.sessions.iter().filter(own) {
         rows = rows.child(entry(app, p, saved, open == Some(saved.id.as_str()), now));
         none = false;
     }
-    if none {
+    if none && app.filter.text.trim().is_empty() {
+        rows = rows.child(said("No others yet.".into()).key("saved-none"));
+    } else if none {
         let words = format!(
             "No session matches. The filter looks at what was asked first, the folder and the \
              profile, in the {LISTED} newest sessions."
@@ -203,6 +217,121 @@ fn body(app: &App, p: &Pal) -> El {
     }
     let port = col().w_full().grow(1.0).min_h(0.0);
     scroller("sessions").build::<App>(p, port, rows)
+}
+
+/// Whether the open sessions have a list of their own: once there is more than the one in front.
+fn grouped(app: &App) -> bool {
+    app.open_sessions().iter().any(|own| !own.front)
+}
+
+/// What a session is at, in the signs and words of the window's title.
+pub fn sign(p: &Pal, own: &Opened) -> (&'static str, &'static str, Color) {
+    match own.at {
+        _ if own.leaving => ("○", "saving", p.muted),
+        Some(Attention::Asked) => ("▲", "needs you", p.warning),
+        Some(Attention::Working) => ("○", "working", p.info),
+        Some(Attention::Done) => ("✓", "done", p.success),
+        Some(Attention::Failed) => ("✗", "failed", p.danger),
+        Some(Attention::Idle) => ("╱", "open", p.muted),
+        None => ("✗", "ended", p.danger),
+    }
+}
+
+/// The sessions that are open here, those that wait for an answer first.
+fn open(app: &App, p: &Pal) -> Option<El> {
+    if !grouped(app) {
+        return None;
+    }
+    let mut rows = col().w_full().px(8.0).gap(2.0).role("list").focus_group();
+    for own in app.open_sessions() {
+        rows = rows.child(opened(app, p, &own));
+    }
+    let head = |words: &'static str| {
+        let own = text(words).font(style::UI_SMALL).color(p.faint);
+        own.px(16.0).pt(4.0).pb(4.0)
+    };
+    // The saved ones keep room for a few.
+    let port = col().w_full().max_h(app.height.get() * 0.4).min_h(0.0);
+    let list = scroller("open-sessions").build::<App>(p, port, rows);
+    let own = col().key("open").w_full().child(head("Open")).child(list);
+    Some(own.child(head("Saved").pt(12.0)))
+}
+
+fn opened(app: &App, p: &Pal, own: &Opened) -> El {
+    let (mark, word, ink) = sign(p, own);
+    let name = one_row(&own.name);
+    let place = words::name(&own.folder);
+    let can = !own.front && !own.leaving;
+    let id = own.id.clone();
+    let words = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(text(name.clone()).font(style::UI).color(p.text).truncate())
+        .child(
+            row()
+                .gap(4.0)
+                .min_w(0.0)
+                .child(
+                    text(format!("{mark} {word}"))
+                        .font(style::UI_SMALL)
+                        .color(ink),
+                )
+                .child(
+                    text(format!("· {place}"))
+                        .font(style::UI_SMALL)
+                        .color(p.muted)
+                        .truncate()
+                        .shrink()
+                        .min_w(0.0),
+                ),
+        );
+    row()
+        .key(saved_key(&own.id))
+        .role("button")
+        .label(format!("{name}, {word}, {place}"))
+        .help(folder(app, &own.folder))
+        .w_full()
+        .px(8.0)
+        .py(6.0)
+        .center_y()
+        .radius(6.0)
+        .focusable(can)
+        .disabled(!can)
+        .focus_inset(p)
+        .fill(if own.front {
+            p.pressed
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(if can { p.hover } else { Color::TRANSPARENT })
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            if can {
+                if !app.wide() {
+                    app.side = Some(false);
+                }
+                app.bring(&id, tx);
+            }
+        })
+        .child(words)
+}
+
+/// That another session waits for an answer, where the list does not show it.
+pub fn needed(app: &App, p: &Pal) -> Option<El> {
+    if app.side_open() && app.wide() {
+        return None;
+    }
+    let all = app.needed();
+    let words = match all.as_slice() {
+        [] => return None,
+        [own] => format!("▲ {} needs you", one_row(&own.name)),
+        all => format!("▲ {} sessions need you", all.len()),
+    };
+    let own = parts::quiet_button(p, "needed-button", words)
+        .on_press(App::go_needed)
+        .help_keys(keys::ALL[keys::NEEDED].caps());
+    Some(own.fill(p.pressed))
 }
 
 fn entry(app: &App, p: &Pal, saved: &Listed, active: bool, now: u64) -> El {

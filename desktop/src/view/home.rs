@@ -11,6 +11,7 @@ use opencode_ui::widgets::BODY_MED;
 use opencode_ui::widgets::button;
 use opencode_ui::widgets::status_row;
 use rune::Color;
+use rune::Cx;
 use rune::El;
 use rune::TextStyle;
 use rune::Tx;
@@ -45,6 +46,7 @@ fn page(app: &App, p: &Pal, key: &'static str, column: El) -> El {
     if !app.side_open() || !app.wide() {
         bar = bar.child(parts::side_button(p));
     }
+    bar = bar.child(spacer()).children(super::side::needed(app, p));
     let port = col().w_full().grow(1.0).min_h(0.0);
     let body = row()
         .w_full()
@@ -66,7 +68,7 @@ fn quiet(p: &Pal, words: impl Into<String>) -> El {
     text(words.into()).font(BODY).color(p.muted).wrap().w_full()
 }
 
-pub fn form(app: &App, p: &Pal) -> El {
+pub fn form(app: &App, p: &Pal, cx: &Cx<App>) -> El {
     let k = &kit(p);
     let resumes = app.form.resume.as_ref();
     let title = if resumes.is_some() {
@@ -122,7 +124,8 @@ pub fn form(app: &App, p: &Pal) -> El {
         column = column.child(own);
     } else {
         let first = session_view::composer::composer(app, p);
-        column = column.child(col().key("form-first").w_full().child(first));
+        let first = col().key("form-first").w_full().gap(6.0).child(first);
+        column = column.child(first.children(super::offers::over_the_box(app, p, cx)));
         let field = TextInput::new(&app.form.folder)
             .label("Folder")
             .placeholder("~/project")
@@ -141,7 +144,8 @@ pub fn form(app: &App, p: &Pal) -> El {
             .child(quiet(
                 p,
                 "Skel works in this folder. What it may do there is in the profile.",
-            ));
+            ))
+            .children(shared(app, p));
         column = column.child(own);
         let mut all = col().w_full().gap(4.0).role("radiogroup").label("Model");
         for profile in app.profiles() {
@@ -183,6 +187,20 @@ pub fn form(app: &App, p: &Pal) -> El {
         last = last.child(why.wrap().shrink().min_w(0.0));
     }
     page(app, p, "home", column.child(last))
+}
+
+/// Two sessions in one folder change the same files.
+fn shared(app: &App, p: &Pal) -> Option<El> {
+    let folder = words::typed(&app.form.folder.text, app.home_folder.as_deref())?;
+    app.shares(&folder).then(|| {
+        text("Another session is open in this folder. Both would change the same files.")
+            .key("shared")
+            .role("status")
+            .font(BODY)
+            .color(p.warning)
+            .wrap()
+            .w_full()
+    })
 }
 
 /// What to know of the profile that was just added, while it is the chosen one.

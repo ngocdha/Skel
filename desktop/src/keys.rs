@@ -49,11 +49,20 @@ pub(crate) use shortcut;
 pub const NEW: usize = 0;
 pub const SIDE: usize = 1;
 pub const CHANGES: usize = 2;
+pub const STEPS: usize = 4;
+pub const FIND: usize = 5;
+pub const READ_ONLY: usize = 6;
+pub const QUIT: usize = 7;
+pub const PALETTE: usize = 11;
+pub const NEEDED: usize = 12;
 
 /// What the keys do, for whoever asks. The words are those of the terminal where it has the key too.
-pub const TOLD: [(&str, &str); 16] = [
+pub const TOLD: [(&str, &str); 19] = [
     ("enter", "send, or tell Skel now"),
     ("shift+enter", "new line"),
+    ("/ @", "commands, files"),
+    (shortcut!("k"), "find a command or a session"),
+    (shortcut!("j"), "the next session that needs you"),
     ("esc", "stop, close, or say no"),
     ("↑ ↓", "earlier messages"),
     ("1 to 4", "answer a question"),
@@ -76,7 +85,7 @@ pub const TOLD: [(&str, &str); 16] = [
     (shortcut!("q"), "quit"),
 ];
 
-pub static ALL: [Shortcut; 11] = [
+pub static ALL: [Shortcut; 13] = [
     Shortcut {
         name: "New session",
         keys: LazyLock::new(|| Keybind::new("mod+n")),
@@ -133,6 +142,16 @@ pub static ALL: [Shortcut; 11] = [
         keys: LazyLock::new(|| Keybind::new("mod+0")),
         does: |app, tx| app.zoom(None, tx),
     },
+    Shortcut {
+        name: "Palette",
+        keys: LazyLock::new(|| Keybind::new("mod+k")),
+        does: App::open_palette,
+    },
+    Shortcut {
+        name: "Needs you",
+        keys: LazyLock::new(|| Keybind::new("mod+j")),
+        does: App::go_needed,
+    },
 ];
 
 #[cfg(test)]
@@ -163,6 +182,12 @@ mod tests {
             (NEW, "New session"),
             (SIDE, "Sessions"),
             (CHANGES, "Changes"),
+            (STEPS, "Steps"),
+            (FIND, "Find"),
+            (READ_ONLY, "Read-only"),
+            (QUIT, "Quit"),
+            (PALETTE, "Palette"),
+            (NEEDED, "Needs you"),
         ] {
             assert_eq!(ALL[at].name, name);
         }

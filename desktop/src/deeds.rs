@@ -1,0 +1,211 @@
+//! What the person can have the window do, in one list: `/` in the message box offers what has a
+//! name there, and the palette has all of it. The names are those of the terminal where it has them.
+
+use crate::app::App;
+use crate::app::Next;
+use crate::app::Stage;
+use crate::keys;
+use crate::prefs::Look;
+use crate::talk::Talk;
+use crate::view::footer;
+use rune::Tx;
+
+pub struct Deed {
+    /// What follows the `/`, or nothing where only the palette has it.
+    pub name: &'static str,
+    pub words: &'static str,
+    /// Its shortcut, by the place among them.
+    pub key: Option<usize>,
+    /// Whether there is something to do it to now.
+    pub can: fn(&App) -> bool,
+    pub does: fn(&mut App, &mut Tx),
+}
+
+impl Deed {
+    pub fn caps(&self) -> Vec<String> {
+        self.key.map(|at| keys::ALL[at].caps()).unwrap_or_default()
+    }
+}
+
+fn live(app: &App) -> bool {
+    app.stage == Stage::Live && !app.is_leaving()
+}
+
+fn talks(app: &App, own: fn(&Talk) -> bool) -> bool {
+    live(app) && app.talk.as_ref().is_some_and(own)
+}
+
+const fn own(
+    name: &'static str,
+    words: &'static str,
+    key: Option<usize>,
+    can: fn(&App) -> bool,
+    does: fn(&mut App, &mut Tx),
+) -> Deed {
+    Deed {
+        name,
+        words,
+        key,
+        can,
+        does,
+    }
+}
+
+/// Those that are used most come first.
+pub static ALL: [Deed; 19] = [
+    own(
+        "next",
+        "Go to the session that needs you",
+        Some(keys::NEEDED),
+        |app| !app.needed().is_empty(),
+        App::go_needed,
+    ),
+    own("new", "New session", Some(keys::NEW), |_| true, App::fresh),
+    own(
+        "changes",
+        "Show the changes",
+        Some(keys::CHANGES),
+        |app| app.talk.is_some(),
+        App::toggle_changes,
+    ),
+    own(
+        "find",
+        "Find in the session",
+        Some(keys::FIND),
+        |app| app.talk.is_some(),
+        App::open_find,
+    ),
+    own(
+        "effort",
+        "How hard the model thinks",
+        None,
+        |app| talks(app, |talk| !talk.session.efforts.is_empty()),
+        footer::effort_menu,
+    ),
+    own(
+        "read-only",
+        "Read-only on or off: no edits, no network, nothing asked",
+        Some(keys::READ_ONLY),
+        |app| talks(app, |talk| !talk.running()),
+        App::read_only,
+    ),
+    own(
+        "ps",
+        "Commands in the background, to stop one",
+        None,
+        |app| talks(app, |talk| !talk.feed.background().is_empty()),
+        footer::running_menu,
+    ),
+    own(
+        "open",
+        "Show every step, or fold them",
+        Some(keys::STEPS),
+        |app| app.talk.is_some(),
+        App::unfold,
+    ),
+    own(
+        "copy",
+        "Copy the last answer",
+        None,
+        |app| app.talk.as_ref().is_some_and(|talk| talk.answer.is_some()),
+        |app, tx| app.copy_answer(tx),
+    ),
+    own(
+        "compact",
+        "Make room: a summary replaces the older conversation",
+        None,
+        |app| talks(app, |talk| !talk.running()),
+        App::compact,
+    ),
+    own("help", "What the keys do", None, |_| true, App::ask_keys),
+    own(
+        "leave",
+        "End this session; it can be opened again",
+        None,
+        live,
+        |app, tx| app.go(Next::Home, tx),
+    ),
+    own(
+        "quit",
+        "Close the window",
+        Some(keys::QUIT),
+        |_| true,
+        |app, tx| app.go(Next::Quit, tx),
+    ),
+    own(
+        "",
+        "Show or hide the list of sessions",
+        Some(keys::SIDE),
+        |_| true,
+        App::toggle_side,
+    ),
+    own(
+        "",
+        "Add a model",
+        None,
+        |app| app.stage == Stage::Home && !app.adds,
+        |app, tx| app.show_adds(true, tx),
+    ),
+    own(
+        "",
+        "Copy the command that resumes this session",
+        None,
+        |app| app.talk.is_some(),
+        |app, tx| {
+            if let Some(talk) = &app.talk {
+                tx.copy(talk.session.resume());
+            }
+        },
+    ),
+    own(
+        "",
+        "Theme: as the system",
+        None,
+        |app| app.prefs.look != Look::System,
+        |app, tx| app.set_look(Look::System, tx),
+    ),
+    own(
+        "",
+        "Theme: light",
+        None,
+        |app| app.prefs.look != Look::Light,
+        |app, tx| app.set_look(Look::Light, tx),
+    ),
+    own(
+        "",
+        "Theme: dark",
+        None,
+        |app| app.prefs.look != Look::Dark,
+        |app, tx| app.set_look(Look::Dark, tx),
+    ),
+];
+
+/// The one that is called `name` after a `/`, also by what other tools call it.
+pub fn named(name: &str) -> Option<&'static Deed> {
+    let name = match name {
+        "clear" => "new",
+        "exit" => "quit",
+        "keys" => "help",
+        "diff" => "changes",
+        name => name,
+    };
+    ALL.iter()
+        .find(|own| !own.name.is_empty() && own.name == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_name_is_a_command_and_stands_for_one_deed() {
+        for own in ALL.iter().filter(|own| !own.name.is_empty()) {
+            let typed = format!("/{}", own.name);
+            assert_eq!(crate::words::command(&typed), Some(typed.as_str()));
+            assert_eq!(ALL.iter().filter(|other| other.name == own.name).count(), 1);
+            assert_eq!(named(own.name).map(|own| own.words), Some(own.words));
+        }
+        assert!(named("").is_none() && named("usage").is_none());
+        assert_eq!(named("clear").map(|own| own.name), Some("new"));
+    }
+}

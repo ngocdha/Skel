@@ -4,6 +4,7 @@
 mod app;
 mod card;
 mod changes;
+mod deeds;
 mod demo;
 mod drafts;
 mod engine;

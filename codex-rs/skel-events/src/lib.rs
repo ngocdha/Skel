@@ -3,11 +3,13 @@
 //! desktop window takes them as lines of JSON, by the protocol in [`window`].
 
 pub mod attention;
+pub mod files;
 mod lossy;
 pub mod palette;
 mod printable;
 pub mod terms;
 pub mod window;
+pub mod within;
 
 pub use printable::one_row;
 pub use printable::printable;

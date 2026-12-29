@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::mpsc;
 use std::time::Duration;
 use std::time::Instant;
 use std::time::SystemTime;
@@ -44,6 +45,7 @@ use skel_events::Alert;
 use skel_events::Request;
 use skel_events::attention::Attention;
 use skel_events::attention::Watch;
+use skel_events::files::Files;
 use skel_events::window::Add;
 use skel_events::window::Added;
 use skel_events::window::Confirms;
@@ -79,6 +81,18 @@ use crate::talk::Talk;
 use crate::words;
 use crate::zoom;
 
+#[path = "aside.rs"]
+mod aside;
+#[path = "offers.rs"]
+mod offers;
+
+pub use aside::Opened;
+pub use offers::Found;
+pub use offers::Offer;
+pub use offers::PALETTE;
+pub use offers::found_key;
+pub use offers::offer_key;
+
 /// The most saved sessions that are listed.
 pub const LISTED: usize = 100;
 /// A list of more sessions than this has a filter.
@@ -111,6 +125,8 @@ pub enum Dialog {
     Link(String),
     /// What the keys do.
     Keys,
+    /// Every action and session, by what is written.
+    Palette,
 }
 
 /// What comes after the session that is left.
@@ -118,6 +134,8 @@ pub enum Dialog {
 pub enum Next {
     Home,
     Open(Open),
+    /// A session that is open here already.
+    Bring(String),
     Quit,
 }
 
@@ -185,6 +203,12 @@ pub struct App {
     pub standings: BTreeMap<String, Known<Standing>>,
     pub form: Form,
 
+    /// The sessions that are open and not in front.
+    asides: Vec<aside::Aside>,
+    /// How many were opened, and which of them is in front.
+    count: u64,
+    order: u64,
+
     engine: Option<Engine>,
     pub stage: Stage,
     pub talk: Option<Talk>,
@@ -201,11 +225,22 @@ pub struct App {
     leaving: bool,
     after: Option<Next>,
     pub dialog: Option<Dialog>,
+    /// The files that an `@` can name, of the folder they are listed for.
+    files: Files,
+    files_of: Option<PathBuf>,
+    listed: Option<mpsc::Receiver<Vec<String>>>,
+    /// The place of the mark in what `/` or `@` offers.
+    pub offered: usize,
+    /// The person closed that list.
+    offers_closed: bool,
+    /// What is written where every action and session is found, and the place of the mark there.
+    pub palette: TextEdit,
+    pub palette_at: usize,
 
     /// What the person wrote is more than the engine takes at once.
     pub too_long: bool,
-    /// What was written as a command, and stays in the message box.
-    pub no_command: Option<String>,
+    /// What was written as a command and stays in the message box, and why nothing came of it.
+    pub no_command: Option<(String, String)>,
     /// The question has the keys.
     pub card_has_keys: bool,
     /// The lines of the changes have them, or a comment there.
@@ -301,6 +336,9 @@ impl App {
             added: None,
             begins: false,
             standings: BTreeMap::new(),
+            asides: vec![],
+            count: 0,
+            order: 0,
             engine: None,
             stage: Stage::Home,
             talk: None,
@@ -312,6 +350,13 @@ impl App {
             leaving: false,
             after: None,
             dialog: None,
+            files: Files::default(),
+            files_of: None,
+            listed: None,
+            offered: 0,
+            offers_closed: false,
+            palette: TextEdit::new(""),
+            palette_at: 0,
             too_long: false,
             no_command: None,
             card_has_keys: false,
@@ -464,7 +509,10 @@ impl App {
     /// line, which asks for consent.
     pub fn opens(&self, saved: &Listed) -> bool {
         let open = self.talk.as_ref().map(|talk| &talk.session.thread_id);
-        saved.profile.is_some() && !saved.busy && open != Some(&saved.id)
+        saved.profile.is_some()
+            && !saved.busy
+            && open != Some(&saved.id)
+            && !self.is_aside(&saved.id)
     }
 
     /// Whether the list has a filter: a long one, and any while someone writes there or has. What
@@ -834,7 +882,7 @@ impl App {
             self.form.confirmed = None;
             // What is in the message box is what the session begins with.
             self.begins = self.form.resume.is_none() && !self.edit.text.trim().is_empty();
-            self.go(Next::Open(open), tx);
+            self.turn_to(Next::Open(open), tx);
         } else if let Err(why) = self.wanted() {
             // The page says it too, but not to whoever only hears it.
             tx.announce(why.to_owned(), LiveRegion::Polite);
@@ -843,6 +891,10 @@ impl App {
 
     /// Goes on with a saved session: at once where nothing has to be confirmed for it.
     pub fn resume(&mut self, saved: Listed, tx: &mut Tx) {
+        // It is here already, and goes on.
+        if self.is_aside(&saved.id) {
+            return self.bring(&saved.id, tx);
+        }
         let Some(profile) = saved.profile.clone() else {
             return;
         };
@@ -853,8 +905,8 @@ impl App {
         self.choose(&profile);
         let plain = self.chosen().map(|own| own.confirms) == Some(Confirms::Nothing);
         match self.wanted() {
-            Ok(open) if plain => self.go(Next::Open(open), tx),
-            _ => self.go(Next::Home, tx),
+            Ok(open) if plain => self.turn_to(Next::Open(open), tx),
+            _ => self.turn_to(Next::Home, tx),
         }
     }
 
@@ -890,23 +942,31 @@ impl App {
         self.form.confirmed = None;
         self.adds = false;
         self.filter.focused = false;
-        self.go(Next::Home, tx);
+        self.turn_to(Next::Home, tx);
     }
 
-    /// Whether something runs that the end of the session would stop.
+    /// Whether something runs that the end of the session in front would stop.
     pub fn works(&self) -> bool {
-        let works = |talk: &Talk| talk.running() || !talk.feed.background().is_empty();
-        self.stage == Stage::Live && !self.leaving && self.talk.as_ref().is_some_and(works)
+        let talk = self.talk.as_ref();
+        self.stage == Stage::Live && !self.leaving && talk.is_some_and(aside::works)
     }
 
     /// Leaves what is open for what is `next`, once the person knows what that stops.
     pub fn go(&mut self, next: Next, tx: &mut Tx) {
-        if self.works() {
+        if self.stops(&next) {
             self.ask_to_leave(next, tx);
         } else {
             self.leave(next, tx);
         }
         tx.instant();
+    }
+
+    /// Whether `next` ends something that runs. The window takes every session along.
+    pub fn stops(&self, next: &Next) -> bool {
+        match next {
+            Next::Quit => self.at_work() > 0,
+            _ => self.works(),
+        }
     }
 
     fn ask_to_leave(&mut self, next: Next, tx: &mut Tx) {
@@ -955,6 +1015,11 @@ impl App {
                 tx.blur();
                 self.open(open);
             }
+            Next::Bring(id) => {
+                self.close();
+                self.bring(&id, tx);
+                self.look();
+            }
             Next::Quit => tx.quit(),
         }
         tx.instant();
@@ -964,8 +1029,7 @@ impl App {
     /// is not saved, so what was written there waits for the next one in the same folder.
     fn draft_name(&self) -> Option<String> {
         let talk = self.talk.as_ref()?;
-        let unsaved = !talk.session.resumed && first(talk).is_none() && talk.told.is_empty();
-        Some(match unsaved {
+        Some(match is_unsaved(talk) {
             true => format!("new in {}", talk.session.cwd.display()),
             false => talk.session.thread_id.clone(),
         })
@@ -1095,14 +1159,7 @@ impl App {
     }
 
     fn give_back(&mut self, text: &str) {
-        let own = self.edit.text.trim();
-        let text = match own.is_empty() {
-            true => text.to_owned(),
-            false => format!("{text}\n\n{own}"),
-        };
-        let focused = self.edit.focused;
-        self.edit = TextEdit::new(&text);
-        self.edit.focused = focused;
+        give_back(&mut self.edit, text);
     }
 
     /// Another question is in front, or none any more.
@@ -1156,14 +1213,25 @@ impl App {
 
     /// Waits until the question in front is on the screen. Until then nothing can be meant for it.
     fn watch(&self, tx: &mut Tx) {
-        if let Some(id) = self.talk.as_ref().and_then(Talk::front) {
+        let Some(talk) = &self.talk else { return };
+        let run = talk.run.clone();
+        if let Some(id) = talk.front() {
             tx.after_presented(move |app: &mut App, outcome, tx| {
+                // Another session can be in front by now, with a question of the same number.
+                if !app.is_run(&run) {
+                    return;
+                }
                 // Of a window that is hidden it is told anew once that is over.
                 if matches!(outcome, rune::PresentedOutcome::Presented(_)) && !app.covered() {
                     app.on_screen(id, tx);
                 }
             });
         }
+    }
+
+    /// Whether the session in front is of this run. Every engine counts its questions from one.
+    pub fn is_run(&self, run: &Run) -> bool {
+        self.talk.as_ref().is_some_and(|talk| talk.run == *run)
     }
 
     /// The question `id` is on the screen.
@@ -1274,6 +1342,8 @@ impl App {
             changed = true;
             match word {
                 Word::Says(Down::Opened { run, session }) => {
+                    self.count += 1;
+                    self.order = self.count;
                     self.branch = words::branch(&session.cwd);
                     self.watch = Watch::new(session.alerts);
                     // Without any, those of this window stay.
@@ -1301,6 +1371,10 @@ impl App {
                 Word::Says(Down::Event(event)) => {
                     let ended = matches!(event, skel_events::Event::TurnEnded { .. });
                     let heard = matches!(event, skel_events::Event::Heard(_));
+                    // It may have made a file, or taken one away.
+                    if ended || matches!(event, skel_events::Event::Finished { .. }) {
+                        self.files.changed();
+                    }
                     let now = self.now_ms;
                     if let Some(talk) = &mut self.talk {
                         let before = talk.changes.len();
@@ -1365,11 +1439,7 @@ impl App {
         let now = self.now_ms;
         let acts = self.talk.as_mut().map(|talk| talk.lost(now));
         self.act(acts.unwrap_or_default(), tx);
-        let why = match self.over.take() {
-            Some((0, _)) => None,
-            Some((_, error)) => error.or(why),
-            None => Some(why.unwrap_or_else(|| "The engine ended without a word".into())),
-        };
+        let why = ended_by(self.over.take(), why);
         let left = std::mem::take(&mut self.leaving);
         self.dialog = None;
         // The person meant to leave, and has.
@@ -1437,8 +1507,13 @@ impl App {
         }
         let now = self.clock;
         let says_no = self.escape_says_no();
-        let card = self.talk.as_mut().and_then(|talk| talk.cards.front_mut());
-        let Some(card) = card else { return false };
+        let Some(talk) = &mut self.talk else {
+            return false;
+        };
+        let run = talk.run.clone();
+        let Some(card) = talk.cards.front_mut() else {
+            return false;
+        };
         // A page at a time, so that all of it passes before their eyes.
         let page = match ev.key {
             Key::PageDown => 1,
@@ -1446,7 +1521,7 @@ impl App {
             _ => 0,
         };
         if page != 0 {
-            tx.scroll_page(request_key(card.ask.id), page);
+            tx.scroll_page(request_key(&run, card.ask.id), page);
             return true;
         }
         let bare = !(ev.mods.ctrl || ev.mods.alt || ev.mods.cmd || ev.mods.logo);
@@ -1509,11 +1584,11 @@ impl App {
         if text.is_empty() || self.stage != Stage::Live || self.leaving || self.shows_keys() {
             return;
         }
-        self.no_command = words::command(&text).map(str::to_owned);
-        if self.no_command.is_some() {
-            tx.instant();
-            return;
+        if let Some(command) = words::command(&text) {
+            let command = command.to_owned();
+            return self.command(&command, &text, tx);
         }
+        self.no_command = None;
         self.too_long = is_too_long(&text);
         if self.too_long {
             tx.instant();
@@ -1748,7 +1823,14 @@ impl App {
 
     /// The window's title says what the session is at, as that of a terminal does.
     fn titled(&self) -> String {
-        let Some(talk) = self.talk.as_ref().filter(|_| self.stage == Stage::Live) else {
+        let talk = self.talk.as_ref().filter(|_| self.stage == Stage::Live);
+        // One that waits for an answer comes before what the session in front is at.
+        if talk.is_none_or(|talk| talk.attention() != Attention::Asked)
+            && let Some(own) = self.needed().first()
+        {
+            return Attention::Asked.title(&words::name(&own.folder), /*ascii*/ false);
+        }
+        let Some(talk) = talk else {
             return "Skel".into();
         };
         let folder = words::name(&talk.session.cwd);
@@ -1784,6 +1866,7 @@ impl App {
     /// The person closes the window, or something else ends it. Every engine is let go.
     pub fn quit(&mut self) {
         self.keep_draft();
+        self.quit_asides();
         self.tell(None);
         self.panels.clear();
         self.leaving = true;
@@ -1813,8 +1896,8 @@ pub fn saved_key(id: &str) -> String {
 }
 
 /// The scrolling part of a question.
-pub fn request_key(id: u64) -> String {
-    format!("ask-request-{id}")
+pub fn request_key(run: &Run, id: u64) -> String {
+    format!("ask-request-{}-{id}", run.0)
 }
 
 /// The keys of elements that others look for.
@@ -1823,6 +1906,32 @@ pub const KEYS: &str = "keys-table";
 pub const LINES: &str = "changes-lines";
 pub const CARD: &str = "ask-card";
 pub const WHY: &str = "ask-why";
+
+/// Whether nothing was said in this session, which is not saved then.
+fn is_unsaved(talk: &Talk) -> bool {
+    !talk.session.resumed && first(talk).is_none() && talk.told.is_empty() && talk.held.is_empty()
+}
+
+/// Puts `text` before what is written in `edit`.
+fn give_back(edit: &mut TextEdit, text: &str) {
+    let own = edit.text.trim();
+    let text = match own.is_empty() {
+        true => text.to_owned(),
+        false => format!("{text}\n\n{own}"),
+    };
+    let focused = edit.focused;
+    *edit = TextEdit::new(&text);
+    edit.focused = focused;
+}
+
+/// Why a session ended, by the engine's last word on it or else by what became of the engine.
+fn ended_by(over: Option<(u8, Option<String>)>, why: Option<String>) -> Option<String> {
+    match over {
+        Some((0, _)) => None,
+        Some((_, error)) => error.or(why),
+        None => Some(why.unwrap_or_else(|| "The engine ended without a word".into())),
+    }
+}
 
 /// What a session is called: what was asked first.
 pub fn title(talk: &Talk) -> String {
@@ -1853,7 +1962,8 @@ pub fn setup(app: &mut App, waker: Waker) {
 pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     let before = std::mem::replace(&mut app.clock, now);
     app.now_ms = now_ms();
-    let mut changed = app.hear_desk() | app.hear_engine(tx) | app.come(tx);
+    let mut changed = app.hear_desk() | app.hear_engine(tx) | app.hear_asides(tx) | app.come(tx);
+    changed |= app.poll_offers();
     changed |= app.run_panels(tx);
     app.settle_filter(tx);
     changed |= app.count_down(tx);
@@ -1954,7 +2064,7 @@ fn last_folder(prefs: &Prefs, home: Option<&Path>) -> Option<PathBuf> {
 /// The close button. A turn that runs is stopped by it, which the person has to know.
 pub fn on_close(app: &mut App, tx: &mut Tx) -> rune::CloseResponse {
     // Whoever closes it again while it asks means it.
-    if app.works() && app.dialog != Some(Dialog::Leave(Next::Quit)) {
+    if app.stops(&Next::Quit) && app.dialog != Some(Dialog::Leave(Next::Quit)) {
         app.ask_to_leave(Next::Quit, tx);
         tx.instant();
         return rune::CloseResponse::Defer;
@@ -2154,11 +2264,23 @@ impl ComposerHost for App {
     fn composer_placeholder(&self) -> String {
         match self.composer_busy() {
             true => "Add something while Skel works".into(),
-            false => "What should Skel do?".into(),
+            false => "What should Skel do? @ names a file, / a command".into(),
         }
     }
     fn composer_accepts_images(&self) -> bool {
         false
+    }
+    fn composer_active_popup(&self) -> Option<&'static str> {
+        self.offers_list()
+    }
+    fn composer_active_option(&self) -> Option<String> {
+        let shown = !self.offers().is_empty();
+        shown.then(|| offer_key(self.marked()))
+    }
+    fn composer_on_change(&mut self, tx: &mut Tx) {
+        self.offered = 0;
+        self.offers_closed = false;
+        tx.follow_edge();
     }
     fn composer_toolbar_items(&self, p: &Pal, _: &str, _: bool) -> Vec<El> {
         crate::view::footer::toolbar(self, p)
@@ -2167,7 +2289,7 @@ impl ComposerHost for App {
         if self.edit.is_composing() {
             return false;
         }
-        if self.shortcut(ev, tx) || self.page_keys(ev, tx) {
+        if self.offers_key(ev, tx) || self.shortcut(ev, tx) || self.page_keys(ev, tx) {
             return true;
         }
         // Without a message the session begins all the same. The box sends nothing that is empty.

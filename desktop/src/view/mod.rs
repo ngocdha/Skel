@@ -6,6 +6,7 @@ mod dialog;
 pub mod footer;
 mod home;
 mod keys;
+mod offers;
 mod panel;
 pub mod parts;
 mod side;
@@ -35,7 +36,6 @@ use crate::app::App;
 use crate::app::LINES;
 use crate::app::SIDE;
 use crate::app::Stage;
-use crate::app::title;
 use crate::keys::ALL;
 use crate::keys::CHANGES as CHANGES_KEY;
 use crate::notes::Beside;
@@ -77,7 +77,7 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     style::set_narrow(!app.wide());
     let p = &pal(app.dark(cx.system_dark()));
     let main = match &app.stage {
-        Stage::Home => home::form(app, p),
+        Stage::Home => home::form(app, p, cx),
         Stage::Opening => home::opening(p),
         Stage::Live | Stage::Over { .. } => session(app, p, cx),
     };
@@ -144,6 +144,9 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
     if app.shows_keys() && app.stage == Stage::Live {
         foot = foot.child(keys::over_the_box(p, width, cx));
     }
+    if app.stage == Stage::Live {
+        foot = foot.children(offers::over_the_box(app, p, cx));
+    }
     foot = match (&app.stage, talk.cards.front()) {
         (Stage::Live, _) if app.is_leaving() => {
             let words = "Saving the session and stopping what it runs";
@@ -151,7 +154,8 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
         }
         (Stage::Over { why }, _) => foot.child(home::over(app, p, why.as_deref())),
         (_, Some(question)) => {
-            let own = card::view(app, p, question, talk.cards.len() - 1, cx);
+            let more = talk.cards.len() - 1;
+            let own = card::view(app, p, &talk.run, question, more, cx);
             foot.child(own)
                 .child(session_view::composer::composer(app, p))
         }
@@ -179,7 +183,7 @@ fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
         bar = bar.child(parts::side_button(p));
     }
     bar = bar.child(
-        text(app.name.clone().unwrap_or_else(|| title(talk)))
+        text(app.called())
             .key("title")
             .role("heading")
             .font(style::UI_MED)
@@ -189,6 +193,7 @@ fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
             .min_w(0.0),
     );
     bar = bar.child(spacer());
+    bar = bar.children(side::needed(app, p));
     bar = bar.children(opencode_feature_find::bar(app, p));
     if count > 0 {
         let word = if count == 1 { "change" } else { "changes" };
