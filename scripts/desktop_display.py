@@ -71,15 +71,24 @@ class Display:
         if self.kwin is None:
             self.folder.cleanup()
             return
-        if self.kwin.poll() is None:
-            os.killpg(self.kwin.pid, signal.SIGTERM)
-            try:
-                self.kwin.wait(5)
-            except subprocess.TimeoutExpired:
-                os.killpg(self.kwin.pid, signal.SIGKILL)
-                self.kwin.wait()
+        if not self.ends(signal.SIGTERM, 5):
+            self.ends(signal.SIGKILL, 5)
         self.log.close()
         self.folder.cleanup()
+
+    def ends(self, how, seconds):
+        """Whether all of the display ended on this signal. KWin outlives the `dbus-run-session` that
+        started it, and writes its settings last, which would bring the folder back."""
+        deadline = time.monotonic() + seconds
+        try:
+            os.killpg(self.kwin.pid, how)
+            while time.monotonic() < deadline:
+                self.kwin.poll()
+                os.killpg(self.kwin.pid, 0)
+                time.sleep(0.01)
+        except ProcessLookupError:
+            return True
+        return False
 
 
 class Window:

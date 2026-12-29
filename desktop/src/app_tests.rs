@@ -24,6 +24,8 @@ use super::*;
 use crate::notes::Beside;
 use crate::notes::NOTE;
 
+#[path = "frame_tests.rs"]
+mod frames;
 #[path = "panel_tests.rs"]
 mod panels;
 

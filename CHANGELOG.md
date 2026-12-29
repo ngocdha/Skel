@@ -22,6 +22,11 @@
   the Git branch of an open one. The header names the folder too.
 - **The top row of the desktop window is its title bar on a Mac.** The three buttons of the system sit in the
   middle of that row, at every size, and nothing of Skel lies under them. They covered its logo and name.
+- **The desktop window keeps up with large changes.** With every step shown and hundreds of files changed
+  in a row, it took longer than a frame for each word that came in, since all of the files stood open. A
+  patch that would make them more than 20 now has its files [folded](docs/skel/desktop.md#use), and a
+  click opens each. The list of changes reads each change once, not all of them again for every new
+  one. CI checks on Linux what a frame costs.
 - **The desktop window finds a model by itself.** Without a profile it lists the models that run on this
   device, and one click [writes the profile](docs/skel/desktop.md#use) that `skel init` would. It offers
   DeepSeek too, and says where the key goes. A new session begins with its first message, which you write
@@ -40,10 +45,14 @@
   to its socket. On Linux it did not before either.
 - **The checks that were for Linux alone run on macOS**: commands on another machine, the benchmark
   runner's own, the window by click and key, and Core's tests of servers in the sandbox. A new
-  [workflow](docs/skel/testing.md#macos-ci) runs the suite on a Mac for every pull request.
+  [workflow](docs/skel/testing.md#macos-ci) runs the suite on a Mac. It is off for now, unless it is
+  started by hand.
 - **An MCP server ends with Skel on macOS too.** What waits beside a server did not notice there that
   Skel was gone. A server that ignores a closed input went on for good, and its folder for temporary
   files stayed.
+- **The temporary files of an MCP server that will not end are removed.** Skel killed what removes them
+  at the moment it began, so on a busy device the folder stayed until the next session with a server.
+  Such a server now has 1 second after it is told to end, and no longer 2.
 - **Another program in the place of `skel` no longer runs outside the sandbox on macOS**, as already on
   Linux. A command that could write the folder of `skel` could put another program there, and the next
   command ran that one with your own rights. macOS starts files by their path alone, so Skel now keeps

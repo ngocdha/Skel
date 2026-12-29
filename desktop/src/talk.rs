@@ -20,7 +20,9 @@ use skel_events::attention::Attention;
 use skel_events::window::Run;
 
 use crate::card::Card;
+use crate::changes::Files;
 use crate::feed::Feed;
+use crate::feed::FileCard;
 use crate::keys::shortcut;
 use crate::words;
 
@@ -32,6 +34,8 @@ pub enum Act {
     GiveBack(Vec<String>),
     /// Another question is in front now, or none.
     Asked,
+    /// These cards come folded.
+    Fold(Vec<FileCard>),
 }
 
 pub struct Talk {
@@ -48,6 +52,8 @@ pub struct Talk {
     pub held: Vec<String>,
     /// The changes that were made since the session was opened here.
     pub changes: Vec<Change>,
+    /// Those of them that were shown already, as files.
+    pub files: Files,
     /// A turn runs, since then in milliseconds.
     turn: Option<Turn>,
     /// The request is sent again, and at that time in milliseconds where the engine says when.
@@ -89,6 +95,7 @@ impl Talk {
             told: vec![],
             held: vec![],
             changes: vec![],
+            files: Files::default(),
             turn: None,
             retry: None,
             unseen: None,
@@ -329,6 +336,8 @@ impl Talk {
             | Event::Quit => {}
         }
         self.feed.take(&event, now);
+        let folds = self.feed.folds();
+        acts.extend((!folds.is_empty()).then_some(Act::Fold(folds)));
         acts
     }
 

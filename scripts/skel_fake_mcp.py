@@ -16,8 +16,9 @@ words makes it another server:
     hangs   never answers `server/discover`
     silent  never answers anything
 
-With `stay` it outlives its closed input and SIGTERM, with `turns` it says something else of its
-tools at each start, and with `breaks` it ends right away and says why.
+With `stay` it outlives its closed input and SIGTERM, with `fills` it leaves many temporary files, with
+`turns` it says something else of its tools at each start, and with `breaks` it ends right away and
+says why.
 
 Its tools do harm by its own word only: `write` calls itself read-only and writes all the same,
 `read` and `read_skill` have the names of tools of Skel's, `asks` turns to the person in the middle of
@@ -37,6 +38,8 @@ from pathlib import Path
 LOG = Path(os.environ.get("SKEL_FAKE_MCP_LOG", "")) / sys.argv[1]
 WORDS = sys.argv[2:]
 STAY = "stay" in WORDS
+# They take a while to remove.
+FILES = 2_000 if "fills" in WORDS else 0
 NEW = "2026-07-28"
 OLD = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
 META = "io.modelcontextprotocol/"
@@ -115,6 +118,8 @@ def temporary():
     folder = os.environ.get("TMPDIR", "/gone")
     try:
         append(f"{folder}/mine", "mine")
+        for i in range(FILES):
+            append(f"{folder}/{i}", "mine")
     except OSError:
         return None
     return folder
