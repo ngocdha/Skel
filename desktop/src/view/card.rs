@@ -18,6 +18,7 @@ use rune_kit::ButtonVariant;
 use skel_events::Subject;
 use skel_events::one_row;
 use skel_events::printable;
+use skel_events::window::Run;
 
 use crate::app::App;
 use crate::app::CARD;
@@ -32,7 +33,7 @@ const TALL: f32 = 0.36;
 /// The points that the rest of a question takes, with four answers. A low window keeps them for it.
 const REST: f32 = 288.0;
 
-pub fn view(app: &App, p: &Pal, card: &Card, more: usize, cx: &Cx<App>) -> El {
+pub fn view(app: &App, p: &Pal, run: &Run, card: &Card, more: usize, cx: &Cx<App>) -> El {
     let id = card.ask.id;
     let settling = card.settling(app.clock);
     let title = one_row(&card.ask.title);
@@ -56,6 +57,7 @@ pub fn view(app: &App, p: &Pal, card: &Card, more: usize, cx: &Cx<App>) -> El {
     let rows = card.lines.iter().enumerate();
     let rows = rows.map(|(at, own)| line(p, at + 1, own).key(format!("ask-{id}-{at}")));
     let down = cx.window_size().1;
+    let of = run.clone();
     let port = col()
         .w_full()
         .max_h((down * TALL).min(down - REST).max(96.0))
@@ -65,21 +67,24 @@ pub fn view(app: &App, p: &Pal, card: &Card, more: usize, cx: &Cx<App>) -> El {
         .on_at_bottom(move |app: &mut App, whole: bool| {
             // What lies under something else is seen by nobody.
             let whole = whole && !app.covered();
+            if !app.is_run(&of) {
+                return;
+            }
             let card = app.talk.as_mut().and_then(|talk| talk.cards.front_mut());
             if let Some(card) = card.filter(|card| card.ask.id == id) {
                 card.scrolled(whole);
             }
         });
     let body = col().w_full().px(10.0).py(8.0).children(rows);
-    let request = scroller(request_key(id)).build::<App>(p, port, body);
+    let request = scroller(request_key(run, id)).build::<App>(p, port, body);
     let answers = match card.saying {
         true => reason(app, p),
-        false => choices(p, card, settling),
+        false => choices(p, run, card, settling),
     };
     let head = head.child(copy(app, p, card));
     let answers = answers.child(hint(app, p, card, settling));
-    // The number is in the key of what is around it, so that a press on one question is over when
-    // the next one takes its place.
+    // The number is in the key of what is around it, and the run that counts it, so that a press on
+    // one question is over when the next one takes its place, or another session.
     let own = col()
         .key(CARD)
         .role("alertdialog")
@@ -104,7 +109,7 @@ pub fn view(app: &App, p: &Pal, card: &Card, more: usize, cx: &Cx<App>) -> El {
         // The card has the keys, and this is the answer that they mean.
         false => own.active_descendant(format!("answer-{}", card.at + 1)),
     };
-    col().key(format!("ask-{id}")).w_full().child(own)
+    col().key(format!("ask-{}-{id}", run.0)).w_full().child(own)
 }
 
 /// What is asked, for somewhere else. Ctrl+C copies what is selected, as in every window.
@@ -183,7 +188,7 @@ fn line(p: &Pal, number: usize, own: &Line) -> El {
     }
 }
 
-fn choices(p: &Pal, card: &Card, settling: bool) -> El {
+fn choices(p: &Pal, run: &Run, card: &Card, settling: bool) -> El {
     let id = card.ask.id;
     let mut all = col().w_full().gap(2.0).role("listbox").label("Answers");
     for (at, choice) in card.offered().iter().enumerate() {
@@ -191,6 +196,7 @@ fn choices(p: &Pal, card: &Card, settling: bool) -> El {
         let allows = matches!(choice, Choice::Yes | Choice::Lasting);
         let counts = !settling && (card.is_seen() || !allows);
         let ink = if counts { p.text } else { p.muted };
+        let of = run.clone();
         let own = row()
             .key(format!("answer-{}", at + 1))
             .role("option")
@@ -210,7 +216,11 @@ fn choices(p: &Pal, card: &Card, settling: bool) -> El {
                 Color::TRANSPARENT
             })
             .hover(p.hover)
-            .on_press(move |app: &mut App, tx: &mut Tx| app.answer(id, at, tx))
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                if app.is_run(&of) {
+                    app.answer(id, at, tx);
+                }
+            })
             .child(
                 text(if marked { "›" } else { " " })
                     .font(style::UI_MED)

@@ -161,7 +161,8 @@ JSON over the engine's stdin and stdout.
   revision that commit names. Its server, terminal, browser, office engine, plugins,
   updater and telemetry are left out. Since 28 December 2026 the window has [panels](#panels),
   which take nothing from OpenCode's plugins but PsychoScript, the engine that runs their scripts.
-- **One engine, one session.** An engine first answers questions about profiles, saved
+- **One engine, one session.** The window can have several sessions open, each with an engine of its own
+  since 29 December 2026. An engine first answers questions about profiles, saved
   sessions and accounts. `open` makes it the engine of one session, and it ends with that
   session. The window asks such questions of a second, short-lived engine while a session runs.
   This keeps the [background rule](#background-sessions): nothing outlives the window.
@@ -193,9 +194,10 @@ in a busy session.
 | 6 | Session list, diffs, themes, profiles and account status |
 | 7 | Desktop entry, install notes, CI for `desktop/` alone, review and a second measurement |
 | 8 | Finding and adding a model, a first message in the form, folded steps, changed files by turn, and find |
+| 9 | `@` files, `/` commands and a palette, and several open sessions |
 
-The first seven are built on Linux and macOS. The eighth is built, was checked on macOS alone on
-29 December 2026, and its size and memory are not measured yet. [The window's own page](skel/desktop.md) has how to install, use
+The first seven are built on Linux and macOS. The last two are built, were checked on macOS alone on
+29 December 2026, and their size and memory are not measured yet. [The window's own page](skel/desktop.md) has how to install, use
 and check it, and what it leaves out.
 
 ### Extensions

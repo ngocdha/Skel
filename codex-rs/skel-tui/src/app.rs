@@ -40,7 +40,6 @@ use crate::keys::STAYS;
 use crate::keys::Tone;
 use crate::logo;
 use crate::markdown;
-use crate::mention::Files;
 use crate::panel::Fold;
 use crate::panel::List;
 use crate::panel::Panel;
@@ -54,6 +53,7 @@ use crate::tool;
 use crate::tool::Running;
 use crate::tool::Told;
 use crate::wire::Look;
+use skel_events::files::Files;
 
 /// How long a first Ctrl+C at the prompt waits for a second.
 pub(crate) const AGAIN: Duration = Duration::from_secs(2);

@@ -14,7 +14,7 @@ use std::time::Instant;
 
 /// What `command` printed, given nothing to read, if it ended well within `wait`; past it, it is
 /// killed. What is waited for is the output's end.
-pub(crate) fn within(mut command: Command, wait: Duration) -> Option<Vec<u8>> {
+pub fn within(mut command: Command, wait: Duration) -> Option<Vec<u8>> {
     let mut child = (command.stdin(Stdio::null()))
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -43,7 +43,7 @@ pub(crate) fn within(mut command: Command, wait: Duration) -> Option<Vec<u8>> {
 /// Whether `command` took `input` and exited well within `wait`; past it, it is killed. Its
 /// output goes nowhere and is not waited for: a clipboard tool may leave a child behind that
 /// keeps it open (xclip's, serving the selection), so only the exit says it is done.
-pub(crate) fn exits_within(mut command: Command, input: Vec<u8>, wait: Duration) -> bool {
+pub fn exits_within(mut command: Command, input: Vec<u8>, wait: Duration) -> bool {
     let spawned = (command.stdin(Stdio::piped()))
         .stdout(Stdio::null())
         .stderr(Stdio::null())

@@ -28,10 +28,10 @@ use crate::notes::NOTE;
 mod panels;
 
 /// A window without a screen, and the far ends of its session's pipe.
-struct Window {
-    rt: Runtime<App>,
+pub(super) struct Window {
+    pub rt: Runtime<App>,
     asked: mpsc::Receiver<Up>,
-    says: mpsc::Sender<Word>,
+    pub says: mpsc::Sender<Word>,
 }
 
 fn profile(name: &str, confirms: Confirms) -> Profile {
@@ -42,7 +42,7 @@ fn profile(name: &str, confirms: Confirms) -> Profile {
     }
 }
 
-fn session() -> Session {
+pub(super) fn session() -> Session {
     Session {
         profile: "p".into(),
         model: "m".into(),
@@ -72,9 +72,20 @@ fn runtime(size: (f32, f32)) -> Runtime<App> {
     crate::window(state, false).headless_runtime(size, Env::new(true, 1.0))
 }
 
+/// A window with the form of a new session.
+pub(super) fn form() -> Runtime<App> {
+    runtime((1100.0, 760.0))
+}
+
 impl Window {
+    /// One without a session.
+    pub fn over(rt: Runtime<App>) -> Self {
+        let (_, asked, says) = Engine::pretend();
+        Self { rt, asked, says }
+    }
+
     /// One with a session that has a turn running.
-    fn live() -> Self {
+    pub fn live() -> Self {
         Self::sized((1100.0, 760.0))
     }
 
@@ -85,7 +96,7 @@ impl Window {
     }
 
     /// One with a session in which nothing runs.
-    fn opened(size: (f32, f32), session: Session) -> Self {
+    pub fn opened(size: (f32, f32), session: Session) -> Self {
         let mut rt = runtime(size);
         let (engine, asked, says) = Engine::pretend();
         rt.update(move |app, _| {
@@ -118,7 +129,7 @@ impl Window {
         });
     }
 
-    fn written(&self) -> &str {
+    pub fn written(&self) -> &str {
         &self.rt.state.edit.text
     }
 
@@ -127,47 +138,47 @@ impl Window {
         self.waits(0.1);
     }
 
-    fn happens(&mut self, event: Event) {
+    pub fn happens(&mut self, event: Event) {
         self.hears(Down::Event(event));
     }
 
-    fn waits(&mut self, seconds: f64) {
+    pub fn waits(&mut self, seconds: f64) {
         for _ in 0..(seconds * 60.0).ceil() as usize {
             self.rt.frame(1.0 / 60.0);
         }
     }
 
     /// A question that has been on the screen for a while.
-    fn is_asked(&mut self, id: u64, facts: &[(&str, &str)]) {
+    pub fn is_asked(&mut self, id: u64, facts: &[(&str, &str)]) {
         self.happens(ask(id, "ls", facts));
         self.is_shown(id);
         self.waits(1.0);
     }
 
     /// No screen shows anything here, so it has to be said.
-    fn is_shown(&mut self, id: u64) {
+    pub fn is_shown(&mut self, id: u64) {
         self.rt.update(move |app, tx| app.on_screen(id, tx));
     }
 
-    fn key(&mut self, key: Key) {
+    pub fn key(&mut self, key: Key) {
         let mods = Mods::NONE;
         self.rt.key(KeyEvent { key, mods });
         self.waits(0.05);
     }
 
-    fn types(&mut self, text: &str) {
+    pub fn types(&mut self, text: &str) {
         for own in text.chars() {
             self.key(Key::Text(own.to_string()));
         }
     }
 
-    fn click(&mut self, key: &str) {
+    pub fn click(&mut self, key: &str) {
         self.rt.click(key);
         self.waits(0.05);
     }
 
     /// What the engine was asked since the last time.
-    fn told(&self) -> Vec<Request> {
+    pub fn told(&self) -> Vec<Request> {
         let own = self.asked.try_iter().map(|up| match up {
             Up::Do { run, request } => {
                 assert_eq!(run, Run("r".into()));
@@ -178,12 +189,12 @@ impl Window {
         own.collect()
     }
 
-    fn has(&self, key: &str) -> bool {
+    pub fn has(&self, key: &str) -> bool {
         self.rt.find(key).is_some()
     }
 }
 
-fn ask(id: u64, command: &str, facts: &[(&str, &str)]) -> Event {
+pub(super) fn ask(id: u64, command: &str, facts: &[(&str, &str)]) -> Event {
     let own = |(name, value): &(&str, &str)| ((*name).into(), (*value).into());
     Event::Ask(Ask {
         id,
@@ -194,7 +205,7 @@ fn ask(id: u64, command: &str, facts: &[(&str, &str)]) -> Event {
     })
 }
 
-fn answers(id: u64, allow: bool) -> Vec<Request> {
+pub(super) fn answers(id: u64, allow: bool) -> Vec<Request> {
     vec![Request::Answer {
         id,
         allow,
@@ -711,13 +722,13 @@ fn leaving_waits_for_an_answer_when_the_turn_ends_meanwhile() {
         end: skel_events::End::Done,
         unread: vec![],
     };
-    // By the close button, and for a new session.
+    // By the close button, and by the menu of the session.
     for closes in [true, false] {
         for answer in ["leave-stay", "leave-stop"] {
             let mut w = Window::live();
             match closes {
                 true => drop(w.rt.request_close()),
-                false => w.click("new-session"),
+                false => w.rt.update(|app, tx| app.go(Next::Home, tx)),
             }
             w.waits(0.5);
             w.happens(done());
@@ -767,7 +778,7 @@ fn the_next_session_waits_until_the_last_is_saved() {
         unread: vec![],
     };
     w.happens(ended);
-    w.click("new-session");
+    w.rt.update(|app, tx| app.go(Next::Home, tx));
     assert_eq!(w.told(), [Request::Quit]);
     assert!(w.rt.state.talk.is_some());
     let over = Down::Over {
@@ -1320,7 +1331,7 @@ fn chord(key: char, shift: bool) -> KeyEvent {
 }
 
 impl Window {
-    fn chord(&mut self, key: char, shift: bool) {
+    pub fn chord(&mut self, key: char, shift: bool) {
         self.rt.key(chord(key, shift));
         self.waits(0.05);
     }
@@ -1374,16 +1385,16 @@ fn the_keys_draw_the_window_larger_and_smaller_and_that_is_kept() {
 
 #[test]
 fn the_keys_for_the_size_work_wherever_the_keys_are() {
-    // In a field of the form, and with nothing chosen at all.
+    // In the message box of the form.
     let mut rt = runtime((1100.0, 760.0));
     rt.frame(0.0);
-    rt.click("folder");
+    rt.click("prompt");
     rt.frame(0.1);
-    assert!(rt.state.form.folder.focused);
+    assert!(rt.state.edit.focused);
     rt.key(chord('=', false));
     rt.frame(0.2);
     assert_eq!(rt.zoom(), 1.1);
-    assert_eq!(rt.state.form.folder.text, "/");
+    assert_eq!(rt.state.edit.text, "");
     // While a question waits, and it answers nothing.
     let mut w = Window::live();
     w.is_asked(1, &[]);
@@ -1498,7 +1509,7 @@ fn every_page_holds_at_the_largest_size() {
         });
         w.waits(0.3);
         let across = w.rt.viewport().0;
-        let (x, _) = w.rt.find("side/side-button").expect("the button");
+        let (x, _) = w.rt.find("side/side-head/side-button").expect("the button");
         assert!(x + 14.0 <= across, "{x} of {across} at {size:?}");
         let found = w.rt.a11y_audit();
         assert!(found.is_empty(), "{size:?}: {found:#?}");
@@ -1532,7 +1543,7 @@ const SAVED: [(&str, &str, Option<&str>); 10] = [
 ];
 
 /// Lists the first `count` of them, as if the engine had.
-fn lists(rt: &mut Runtime<App>, count: usize, more: bool) {
+pub(super) fn lists(rt: &mut Runtime<App>, count: usize, more: bool) {
     let saved = |(at, (asked, folder, profile)): (usize, &(&str, &str, Option<&str>))| Listed {
         id: at.to_string(),
         asked: (*asked).into(),
@@ -2019,7 +2030,6 @@ fn a_new_session_has_the_keys_in_its_form() {
     lists(&mut w.rt, 10, false);
     w.click("filter");
     w.chord('n', false);
-    w.says.send(Word::Gone(None)).unwrap();
     w.waits(0.1);
     // No engine looks for profiles here. They are told all the same.
     w.rt.update(|app, tx| {
@@ -2039,7 +2049,7 @@ fn what_enter_presses_is_seen() {
     let mut w = Window::live();
     // The person writes, so nothing shows a ring.
     w.types("a word");
-    w.chord('n', false);
+    w.rt.update(|app, tx| app.go(Next::Home, tx));
     w.waits(0.3);
     assert!(w.shows("leave-stay"));
     w.key(Key::Enter);
@@ -2303,22 +2313,17 @@ fn what_comes_to_lie_over_the_message_box_gets_the_keys() {
 fn whoever_stays_in_a_narrow_window_has_the_keys() {
     let mut w = Window::sized((500.0, 600.0));
     lists(&mut w.rt, 3, false);
-    w.chord('b', false);
-    w.waits(0.3);
-    assert_eq!(w.focused(), "saved-0");
-    w.key(Key::Enter);
+    w.rt.update(|app, tx| app.go(Next::Home, tx));
     w.waits(0.3);
     assert!(w.shows("leave-stay"));
     w.key(Key::Enter);
     w.waits(0.3);
     w.types("on");
     assert_eq!((w.written(), w.told()), ("on", vec![]));
-    // The changes lay under the list. They still cover the message box, so they have the keys.
+    // The changes still cover the message box, so they have the keys.
     w.chord('d', false);
-    w.chord('b', false);
     w.waits(0.3);
-    assert_eq!(w.focused(), "saved-0");
-    w.key(Key::Enter);
+    w.rt.update(|app, tx| app.go(Next::Home, tx));
     w.waits(0.3);
     w.key(Key::Enter);
     w.waits(0.3);
@@ -2406,7 +2411,10 @@ fn whoever_goes_through_the_window_by_key_answers_no_question() {
         w.key(Key::Enter);
         w.waits(0.2);
         assert_eq!(w.told(), [], "{key}");
-        assert_eq!(w.rt.state.talk.as_ref().unwrap().front(), Some(1));
+        let app = &w.rt.state;
+        let front = app.talk.as_ref().and_then(Talk::front);
+        // Another session was chosen, and the question waits aside.
+        assert_eq!(front == Some(1), app.needed().is_empty(), "{key}");
         // Nor are they moved when it goes.
         if key == LINES {
             w.key(Key::Escape);
@@ -2425,7 +2433,7 @@ fn whoever_goes_through_the_window_by_key_answers_no_question() {
 
 impl Window {
     /// Whether some text on the screen has `words` in it.
-    fn reads(&self, words: &str) -> bool {
+    pub fn reads(&self, words: &str) -> bool {
         reads(&self.rt, words)
     }
 }
@@ -2479,7 +2487,7 @@ fn changes_a_file(id: &str) -> [Event; 2] {
     ]
 }
 
-fn done() -> Event {
+pub(super) fn done() -> Event {
     Event::TurnEnded {
         end: End::Done,
         unread: vec![],
@@ -2712,4 +2720,38 @@ fn what_was_written_for_a_new_session_goes_to_no_other() {
     w.goes_to(session());
     assert_eq!(w.written(), "fix it");
     assert_eq!(w.told(), []);
+}
+
+/// A Mac draws its three buttons into the top row, at the left.
+#[test]
+fn nothing_lies_under_the_buttons_of_the_system() {
+    const TAKEN: f32 = 76.0;
+    let clear = |w: &mut Window, what: &str| {
+        w.rt.set_chrome_insets(rune::ChromeInsets::new(TAKEN, 0.0, 48.0));
+        w.waits(0.3);
+        assert_eq!(w.rt.state.inset.get(), TAKEN, "{what}");
+        let mut seen = 0;
+        for own in w.rt.elements() {
+            let words = own.text.is_some() || own.role == "button";
+            let [x, y, _, height] = own.rect;
+            if words && y + height <= 48.0 {
+                seen += 1;
+                assert!(x >= TAKEN, "{what}: {:?} at {x}", own.key);
+            }
+        }
+        assert!(seen > 0, "{what}");
+    };
+    for size in [(1100.0, 760.0), (480.0, 760.0), (420.0, 400.0)] {
+        let mut w = changed();
+        w.rt.set_viewport(size, 1.0);
+        clear(&mut w, "the session");
+        w.rt.update(App::toggle_side);
+        clear(&mut w, "the list");
+        w.rt.update(App::toggle_side);
+        w.rt.update(App::toggle_changes);
+        clear(&mut w, "the changes");
+        w.rt.update(App::toggle_changes);
+        w.rt.update(App::fresh);
+        clear(&mut w, "the form");
+    }
 }

@@ -7,7 +7,7 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use crate::within::within;
+use skel_events::within::within;
 
 /// How long git may take: past it, the footer keeps what it showed.
 const WAIT: Duration = Duration::from_secs(3);

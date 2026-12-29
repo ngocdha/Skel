@@ -1,4 +1,4 @@
-//! `@` in the composer: the workspace's files and folders, found by the letters typed after it, so
+//! `@` in a message box, of either interface: the workspace's files and folders, found by the letters typed after it, so
 //! one is named by its path and the agent reads it. Lines of a file can follow its name, as in
 //! `@parse#2-4`. The list is read when an `@` is first there, and again at a later one once
 //! something ran that may have changed it, on a thread of its own: the interface draws on
@@ -14,7 +14,7 @@ use std::sync::PoisonError;
 use std::thread;
 use std::time::Duration;
 
-use super::within::within;
+use crate::within::within;
 
 /// Files listed at most: a larger tree is cut, not walked to its end.
 const MOST: usize = 20_000;
@@ -24,10 +24,10 @@ const SHOWN: usize = 8;
 const GIT_WAIT: Duration = Duration::from_secs(3);
 
 /// Where the list goes once read: to the interface's thread, as an input that wakes it.
-pub(crate) type Arrive = Arc<dyn Fn(Vec<String>) + Send + Sync>;
+pub type Arrive = Arc<dyn Fn(Vec<String>) + Send + Sync>;
 
 #[derive(Default)]
-pub(crate) struct Files {
+pub struct Files {
     root: Option<PathBuf>,
     arrive: Option<Arrive>,
     /// The list is as the files are, as far as is known here; and it is being read.
@@ -39,7 +39,6 @@ pub(crate) struct Files {
     last: Mutex<Option<(String, Vec<String>)>>,
 }
 
-#[cfg(feature = "headless")]
 impl Clone for Files {
     /// The list as it is. Only one interface can wait for a new one.
     fn clone(&self) -> Self {
@@ -53,7 +52,7 @@ impl Clone for Files {
 }
 
 impl Files {
-    pub(crate) fn new(root: PathBuf, arrive: Arrive) -> Self {
+    pub fn new(root: PathBuf, arrive: Arrive) -> Self {
         Self {
             root: Some(root),
             arrive: Some(arrive),
@@ -63,7 +62,7 @@ impl Files {
 
     /// Starts reading the list where it is not known, off the interface's thread; it comes back
     /// through the [`Arrive`] given, to be [`Files::loaded`]. An older one is offered meanwhile.
-    pub(crate) fn load(&mut self) {
+    pub fn load(&mut self) {
         let (Some(root), Some(arrive)) = (self.root.clone(), self.arrive.clone()) else {
             return;
         };
@@ -77,17 +76,17 @@ impl Files {
     }
 
     /// Something ran that may have made a file or taken one away.
-    pub(crate) fn changed(&mut self) {
+    pub fn changed(&mut self) {
         self.fresh = false;
     }
 
     /// Whether a file that is not in the list is none as far as is known here.
-    pub(crate) fn known(&self) -> bool {
+    pub fn known(&self) -> bool {
         self.fresh && !self.reading
     }
 
     /// The list, read. A folder ends in a `/`.
-    pub(crate) fn loaded(&mut self, list: Vec<String>) {
+    pub fn loaded(&mut self, list: Vec<String>) {
         self.reading = false;
         self.last = Mutex::default();
         let mut folders = BTreeSet::new();
@@ -102,7 +101,7 @@ impl Files {
     }
 
     /// The files and folders that `query` could name, the closest first, each with the lines it asks for.
-    pub(crate) fn matching(&self, query: &str) -> Vec<String> {
+    pub fn matching(&self, query: &str) -> Vec<String> {
         // A frame asks for the same more than once.
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         if last.as_ref().is_none_or(|(asked, _)| asked != query) {
@@ -143,8 +142,8 @@ impl Files {
         closest.into_iter().map(|(.., path)| path.clone()).collect()
     }
 
-    #[cfg(test)]
-    pub(crate) fn with(list: Vec<String>) -> Self {
+    /// One with this list, for tests.
+    pub fn with(list: Vec<String>) -> Self {
         let mut files = Self::default();
         files.loaded(list);
         files.fresh = true;
@@ -277,5 +276,5 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
 }
 
 #[cfg(test)]
-#[path = "mention_tests.rs"]
+#[path = "files_tests.rs"]
 mod tests;

@@ -48,15 +48,16 @@ To remove it, delete the app and the two files named [below](#use) it remembers 
 ## Use
 
 Start it from your desktop, or with `skel-desktop [FOLDER]`, which on macOS is in
-`Skel.app/Contents/MacOS`. Write what Skel should do, choose a folder and a model, which is a
-[profile](README.md#choose-a-route), and press Enter. Without a message Enter only opens the session. It runs the
+`Skel.app/Contents/MacOS`. Write what Skel should do and press Enter. The folder and the
+model, which is a [profile](README.md#choose-a-route), are two buttons in the message box, as they were the
+last time. Without a message Enter only opens the session. It runs the
 `skel` beside it, or else the one on the `PATH`; `--engine FILE` names another. It offers the last
 folder again, but not your home folder, where logins are kept.
 
 **The first time**, without any profile, the window looks which model servers run on this device, at the
 [ports that `skel init` knows](setup.md#skel-init), and lists their models. **Use this** writes the
 profile, by the rules of `skel init`. It also offers DeepSeek, which gets your code and costs money, and
-then says where its key goes. The window never asks for a key. **Add a model** under the models does the
+then says where its key goes. The window never asks for a key. **Add a model** in the list of models does the
 same later. It replaces no profile that is there: a second one is called `local-2`.
 
 On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
@@ -64,6 +65,9 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
 | Key | Does |
 | --- | --- |
 | Enter, Shift+Enter | send, or begin a new line |
+| `@`, `/` | name a file of the folder, or do one of the window's commands |
+| Ctrl+K | find a command or a session |
+| Ctrl+J | go to the next session that needs you |
 | Esc | stop the turn, or say no to a question |
 | ↑ ↓ | earlier messages, also from other sessions in this folder; the first ↑ takes back one that was not sent yet |
 | 1 to 4, or arrows and Enter | answer a question, while its card has the keys. For an [extension](extensions.md#approve-it) that may leave the sandbox or use the network a number only marks the answer |
@@ -77,6 +81,21 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
 | Ctrl+L, Ctrl+Q | write, quit |
 | Ctrl+=, Ctrl+-, Ctrl+0 | larger, smaller, normal size |
 
+- **Files and commands.** After an `@` the window lists the files that match, by the rules of the
+  terminal: the arrows mark one, Tab or Enter puts its path into the message, and Esc closes the list.
+  Lines can follow, as in `@parse#2-4`. A `/` at the beginning lists the commands that have something to
+  do now, such as `/compact` or `/effort`. A command never goes to the model, one that does not exist
+  neither.
+- **The folder** is found in a list: those that were used before, by any part of their path, or one that you
+  write from `~` or `/`, where Tab goes into a folder and Enter takes it. **Browse** asks the system's own
+  dialog.
+- **Several sessions.** Another session does not end the one before. That one works on, and the open
+  ones are at the top of the list with what they are at. One that needs you comes first, and in a narrow
+  window the header says so. Its question waits: no key or click answers it before you went there and it
+  was on the screen for half a second. **Leave the session** in its menu ends one. Up to four that have
+  nothing to do stay open aside. Of more, the one you left first is saved and ended, and opens again from
+  the list. Each open session is a process of its own, and all of them end with the window. Two
+  sessions in one folder change the same files, which the form of a new session says.
 - **Steps** are folded into a row such as "Ran 2 commands · Read 1 file", which opens with a click. One that
   failed is also told on a row of its own, and a command that takes long shows its last line until it
   ends. When a turn is over, the files that it changed are listed under it, each with its diff.
@@ -112,7 +131,7 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
 - **Drafts.** What you wrote and did not send, comments too, comes back with its session. What you wrote
   for a new session, before you opened another one, is kept until the window closes.
 - **Links** in an answer show their whole address and ask before they open.
-- **Closing the window** stops the turn and its commands, and saves the session. It asks first if
+- **Closing the window** stops every turn and its commands, and saves each session. It asks first if
   something runs, and waits for your answer even if that ends meanwhile. So does Quit in the menu or
   the Dock of a Mac. When you log out nothing waits for an answer.
 - **Keys of servers.** A program that is started from the desktop does not see what your shell

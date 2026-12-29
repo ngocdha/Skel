@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Several sessions at once in the desktop window.** A new session, or another one from the list, no
+  longer ends the one before: it [works on](docs/skel/desktop.md#use), and the list says which one needs
+  you, works or is done. Ctrl+J goes to the next one that needs you. A question is answered only in
+  its own session, once it is on the screen.
+- **Files and commands in the desktop window's message box**: `@` lists the files of the folder and `/`
+  the window's commands, as in the terminal. Ctrl+K finds a command or a session by its words.
+- **A new session in the desktop window is one message box.** Its folder and its model are two buttons in it.
+  The [folder](docs/skel/desktop.md#use) is found among those that were used before, by its path, or in the
+  system's dialog. The list tells each session's folder, what it is at or when it was used, its name, and
+  the Git branch of an open one. The header names the folder too.
+- **The top row of the desktop window is its title bar on a Mac.** The three buttons of the system sit in the
+  middle of that row, at every size, and nothing of Skel lies under them. They covered its logo and name.
 - **The desktop window finds a model by itself.** Without a profile it lists the models that run on this
   device, and one click [writes the profile](docs/skel/desktop.md#use) that `skel init` would. It offers
   DeepSeek too, and says where the key goes. A new session begins with its first message, which you write

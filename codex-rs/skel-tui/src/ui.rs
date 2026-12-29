@@ -31,7 +31,6 @@ use crate::git;
 use crate::git::Git;
 use crate::keys::UNWRITTEN;
 use crate::live;
-use crate::mention::Files;
 use crate::relay;
 use crate::screen::Cursor;
 use crate::screen::Screen;
@@ -40,6 +39,7 @@ use crate::text::Line;
 use crate::wire::Down;
 use crate::wire::Look;
 use crate::wire::Up;
+use skel_events::files::Files;
 
 /// How long the interface waits for input while nothing moves.
 const IDLE: Duration = Duration::from_secs(1);
