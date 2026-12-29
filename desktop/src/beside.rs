@@ -931,7 +931,8 @@ impl App {
         if !listed || !self.files.known() {
             self.right.asked.set(true);
         }
-        let own = names::codes(answer).filter(|_| listed).filter_map(|code| {
+        let all = names::codes(answer).take(names::CODES);
+        let own = all.filter(|_| listed).filter_map(|code| {
             let (path, lines) = self.right.names.find(code, folder)?;
             let more = !code.trim_start_matches("./").starts_with(path);
             let whole = match lines {

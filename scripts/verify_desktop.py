@@ -158,7 +158,7 @@ class Person:
             if rest:
                 self.w("wait", idle=True, timeout=10)
             # The window writes only into its own folder for such things.
-            own = Path(self.env["TMPDIR"]) / f"{name}.png"
+            own = self.w.pictures / f"{name}.png"
             self.w.snap(own)
             shutil.move(own, Path(self.options.pictures) / own.name)
 
@@ -263,6 +263,19 @@ class Person:
     def close(self):
         for window in self.windows:
             window.close()
+
+
+def temporary(p):
+    """The window's own temporary files are where no command can write, and the engine's where they were."""
+    p.open()
+    p.start()
+    require(p.w.pictures.stat().st_mode & 0o777 == 0o700, "others can use the window's temporary folder")
+    if sys.platform == "linux":
+        own = Path(f"/proc/{p.w.process.pid}/task").glob("*/children")
+        engines = [Path("/proc") / child for each in own for child in each.read_text().split()]
+        require(engines, "the window has no engine")
+        said = f"TMPDIR={p.env['TMPDIR']}".encode()
+        require(all(said in one.joinpath("environ").read_bytes().split(b"\0") for one in engines), "the engine has another folder")
 
 
 def chat(p):
@@ -1605,6 +1618,7 @@ def alerted(p):
 
 CASES = {
     "chat": chat,
+    "temporary": temporary,
     "zoom": zoom,
     "filter": filter_,
     "drafts": drafts,

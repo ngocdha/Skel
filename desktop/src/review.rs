@@ -120,6 +120,11 @@ impl Review {
         }
     }
 
+    /// Whether the view has all that differs, whoever changed it.
+    pub fn shows_all(&self) -> bool {
+        self.sheet.scope == Some(Scope::Began)
+    }
+
     /// The names in the list of files, in its order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         let files = self.sheet.entries.iter().map(|own| own.name.as_str());
@@ -734,7 +739,8 @@ impl App {
         let apart = own.apart.clone()?;
         // Where all of it is there already, that is said beside what differs.
         let any = apart.files > 0 || !own.changes.is_empty() || !own.untold.is_empty();
-        any.then_some(About { apart })
+        // Without a comparison nobody can see what it is.
+        (any && own.fault.is_none()).then_some(About { apart })
     }
 
     /// Asks whether the work is to go into the person's checkout.
@@ -743,6 +749,10 @@ impl App {
         let Some(talk) = &mut self.talk else { return };
         if about.is_none() || talk.review.brings || tx.key_repeat() {
             return;
+        }
+        // Skel's own edits are not all of it, and a yes is for what they could see.
+        if !talk.review.shows_all() {
+            return self.choose_scope(Scope::Began, tx);
         }
         talk.review.asked = Some(Asked {
             about,

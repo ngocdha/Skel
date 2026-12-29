@@ -350,7 +350,8 @@ fn file(p: &Pal, review: &Review, at: usize) -> El {
     };
     let (added, removed) = (own.added, own.removed);
     let name = own.name.clone();
-    let label = format!("{name}, {word}, {added} added, {removed} removed{seen}");
+    let kind = own.kind.map(|kind| format!(", {kind}")).unwrap_or_default();
+    let label = format!("{name}, {word}{kind}, {added} added, {removed} removed{seen}");
     let (file, folder) = parted(&own.name, &own.path);
     let ink_of_name = if own.seen { p.muted } else { p.text };
     let shows = name.clone();
@@ -368,6 +369,7 @@ fn file(p: &Pal, review: &Review, at: usize) -> El {
             .on_press(move |app: &mut App, tx: &mut Tx| app.show_file(&shows, false, tx))
             .child(small(sign.into(), ink).w(12.0))
             .child(named(file, folder, ink_of_name))
+            .children(own.kind.map(|kind| small(kind.into(), p.warning)))
             .child(small(format!("+{added}"), p.success))
             .child(small(format!("-{removed}"), p.danger).pr(4.0)),
     )
@@ -492,6 +494,7 @@ fn back(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
     };
     let words = match brings {
         true => "Bringing it there",
+        false if !talk.review.shows_all() => "Show all that it would bring",
         false => "Bring into my checkout",
     };
     let bring = button(words, ButtonVariant::Neutral)

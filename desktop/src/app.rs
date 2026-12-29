@@ -1871,6 +1871,14 @@ impl App {
         if !own {
             tx.focus(CARD, true);
         }
+        // An arrow was for what had them. So it only brings them here, and no Enter right after it
+        // is an answer.
+        if !own && matches!(key, card::Key::Up | card::Key::Down) {
+            card.disturbed(now);
+            wake(card, tx);
+            tx.instant();
+            return true;
+        }
         if tx.key_repeat() && !matches!(key, card::Key::Up | card::Key::Down) {
             return true;
         }

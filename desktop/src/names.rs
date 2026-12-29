@@ -10,6 +10,11 @@ use std::path::Path;
 /// The first and the last line that are meant, counted from one.
 pub type Lines = (u32, u32);
 
+/// So many files with one name are looked through for the end of a path, and no more.
+const SAME: usize = 2_000;
+/// So many pieces of code are looked up in one answer. It is done before a frame is drawn.
+pub const CODES: usize = 500;
+
 /// The files of a folder, to be found by their names.
 #[derive(Default)]
 pub struct Names {
@@ -57,15 +62,16 @@ impl Names {
         };
         let name = last(path);
         let from = self.files.partition_point(|own| last(own) < name);
-        let all = self.files[from..].iter();
-        let all = all.take_while(|own| last(own) == name).map(String::as_str);
-        if let Some(own) = all.clone().find(|own| *own == path) {
-            return Some(own);
+        let all = &self.files[from..];
+        let all = &all[..all.partition_point(|own| last(own) == name)];
+        if let Ok(at) = all.binary_search_by(|own| own.as_str().cmp(path)) {
+            return Some(&all[at]);
         }
         // The end of a path is enough where one file alone has it. A plain word is no path.
-        if word.starts_with('/') || !path.contains(['/', '.']) {
+        if word.starts_with('/') || !path.contains(['/', '.']) || all.len() > SAME {
             return None;
         }
+        let all = all.iter().map(String::as_str);
         let ends = |own: &&str| {
             let before = own.strip_suffix(path);
             before.is_some_and(|before| before.ends_with('/'))
@@ -235,6 +241,23 @@ mod tests {
             assert_eq!(names.find(word, Path::new("/w")), found, "{word}");
         }
         assert_eq!(Names::default().find("a.rs", Path::new("/w")), None);
+    }
+
+    #[test]
+    fn an_answer_cannot_make_the_window_look_for_long() {
+        let list: Vec<String> = (0..50_000).map(|at| format!("d{at}/mod.rs")).collect();
+        let names = Names::new(&list);
+        let folder = Path::new("/w");
+        let start = std::time::Instant::now();
+        for _ in 0..CODES {
+            assert_eq!(names.find("x/mod.rs", folder), None);
+            assert_eq!(
+                names.find("d49999/mod.rs", folder),
+                Some(("d49999/mod.rs", None))
+            );
+        }
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
     }
 
     #[test]

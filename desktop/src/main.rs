@@ -22,6 +22,7 @@ mod prefs;
 mod program;
 mod seen;
 mod talk;
+mod temp;
 mod theme;
 mod turns;
 mod view;
@@ -114,6 +115,8 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
+    // SAFETY: nothing before this starts a thread.
+    unsafe { temp::keep_apart() };
     theme::register();
     opencode_i18n_en();
     let folder = args

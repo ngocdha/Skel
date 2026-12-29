@@ -1309,6 +1309,22 @@ fn what_is_in_the_way_of_the_work_is_said() {
 }
 
 #[test]
+fn all_of_the_work_is_shown_before_it_can_be_brought() {
+    let mut w = Window::works_apart(&[long("/b", "b"), long("/d", "d")]);
+    w.rt.update(|app, tx| app.choose_scope(Scope::Edits, tx));
+    w.waits(0.1);
+    assert!(w.reads("Show all that it would bring"));
+    w.click("bring");
+    w.waits(0.2);
+    assert!(w.rt.state.dialog.is_none());
+    assert_eq!(w.files().len(), 2);
+    assert!(w.reads("Bring into my checkout"));
+    w.click("bring");
+    w.waits(0.2);
+    assert!(w.shows("bring-not"));
+}
+
+#[test]
 fn enter_and_escape_bring_nothing() {
     let mut w = Window::works_apart(&[long("/b", "b")]);
     for closes in [Key::Enter, Key::Escape] {

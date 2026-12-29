@@ -3,6 +3,7 @@
 //! new. What the person had in those before is found again in them, by the file and by the line.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::Path;
 
 use opencode_code_view::notes::LineRange;
@@ -45,6 +46,8 @@ pub struct Entry {
     /// Its place among the changes. A file as it was before has none: it is there for the comments on it.
     pub at: Option<usize>,
     pub status: FileStatus,
+    /// What it is now besides its lines, where that changed.
+    pub kind: Option<&'static str>,
     pub added: usize,
     pub removed: usize,
     /// The person has seen it as it is now.
@@ -58,6 +61,7 @@ impl Entry {
             path: file.path().into(),
             at: None,
             status: file.status,
+            kind: None,
             added: file.additions(),
             removed: file.deletions(),
             seen: false,
@@ -133,20 +137,32 @@ impl Sheet {
         let mut before: Vec<_> = entries.into_iter().zip(files).map(Some).collect();
         let mut files = vec![];
         let mut times: HashMap<String, usize> = HashMap::new();
+        // A file can be called as another one's second change is here.
+        let paths_now = now.iter().map(|own| near_name(last(own), cwd));
+        let paths_now: HashSet<String> = paths_now.collect();
         for (at, change) in now.iter().enumerate() {
             let known = known.get(at).copied().flatten();
             let known = known.and_then(|nth| before.get_mut(nth)?.take());
             let (mut own, mut file) = known.unwrap_or_else(|| {
                 let file = file(change, cwd);
-                (Entry::of(&file), file)
+                let own = Entry {
+                    kind: kind(change),
+                    ..Entry::of(&file)
+                };
+                (own, file)
             });
             own.at = Some(at);
             let time = times.entry(own.path.clone()).or_insert(0);
-            *time += 1;
             // A comment is about one of them.
-            let name = match *time {
-                1 => own.path.clone(),
-                time => format!("{}{AGAIN}{time}", own.path),
+            let name = loop {
+                *time += 1;
+                if *time == 1 {
+                    break own.path.clone();
+                }
+                let name = format!("{}{AGAIN}{time}", own.path);
+                if !paths_now.contains(&name) {
+                    break name;
+                }
             };
             if own.name != name || file.path() != name {
                 rename(&mut file, &name);
@@ -171,7 +187,9 @@ impl Sheet {
             let nth = stay.iter().position(|own| own.0 == from);
             let nth = nth.unwrap_or_else(|| {
                 let taken = |name: &String| {
-                    moves.names.contains(name) || stay.iter().any(|own| own.1 == *name)
+                    moves.names.contains(name)
+                        || paths_now.contains(name)
+                        || stay.iter().any(|own| own.1 == *name)
                 };
                 let mut names = (1..).map(|time| match time {
                     1 => format!("{}{EARLIER}", paths[from]),
@@ -230,6 +248,11 @@ impl Sheet {
         all.sort_by_key(|at| self.entries[*at].name != moves.names[from]);
         all.into_iter()
             .find_map(|to| Some((to, moves.range(files, (from, to), range)?)))
+    }
+
+    /// The path of the file that is called so in the view.
+    pub fn path<'a>(&'a self, name: &'a str) -> &'a str {
+        self.place(name).map_or(name, |at| &self.entries[at].path)
     }
 
     pub fn place(&self, name: &str) -> Option<usize> {
@@ -448,18 +471,21 @@ fn rename(file: &mut FileDiff, name: &str) {
     }
 }
 
-/// The path in the name of an entry.
-pub fn path(name: &str) -> &str {
-    let counts = |own: &str| own.parse::<usize>().is_ok();
-    if let Some((path, time)) = name.rsplit_once(AGAIN)
-        && counts(time)
-    {
-        return path;
-    }
-    match name.rsplit_once(EARLIER) {
-        Some((path, "")) => path,
-        Some((path, time)) if time.strip_prefix(' ').is_some_and(counts) => path,
-        _ => name,
+/// What a file is now that it was not, by the modes that Git says before the lines. A link's only line
+/// is where it leads, and what can be run looks no different.
+fn kind(change: &Change) -> Option<&'static str> {
+    let Edit::Changed(diff) = &change.edit else {
+        return None;
+    };
+    let mut lines = diff.lines();
+    let was = lines.next()?.strip_prefix("old mode ")?;
+    let is = lines.next()?.strip_prefix("new mode ")?;
+    match (was, is) {
+        (_, "120000") => Some("now a link"),
+        ("120000", "100755") => Some("no link now, can be run"),
+        ("120000", _) => Some("no link now"),
+        (_, "100755") => Some("can be run now"),
+        _ => Some("cannot be run now"),
     }
 }
 
@@ -726,13 +752,52 @@ mod tests {
         view.gets(Scope::Edits, &[added, again, removed]);
         let names = view.names();
         assert_eq!(names, ["a.rs", "a.rs · change 2", "a.rs · change 3"]);
-        assert!(names.iter().all(|own| path(own) == "a.rs"));
+        assert!(names.iter().all(|own| view.sheet.path(own) == "a.rs"));
         assert_eq!(view.files[1].status, FileStatus::Modified);
-        for own in ["a · change x", "a · earlier x", "a · earlier3"] {
-            assert_eq!(path(own), own);
+    }
+
+    #[test]
+    fn a_file_that_is_called_like_another_ones_change_is_told_apart_too() {
+        let own = |path: &str| change(path, Edit::Added("1\n".into()));
+        let odd = "/w/a.rs · change 2";
+        for all in [
+            [own("/w/a.rs"), own("/w/a.rs"), own(odd)],
+            [own(odd), own("/w/a.rs"), own("/w/a.rs")],
+            // Two names that are shown as one.
+            [own("/w/a\tb"), own("/w/a b"), own("/w/a b · change 2")],
+        ] {
+            let mut view = View::default();
+            view.gets(Scope::Edits, &all);
+            let names: HashSet<&str> = view.names().into_iter().collect();
+            assert_eq!(names.len(), 3, "{names:?}");
         }
-        assert_eq!(path("a · earlier"), "a");
-        assert_eq!(path("a · earlier 3"), "a");
+        let mut view = View::default();
+        view.gets(Scope::Began, &[own(odd)]);
+        assert_eq!(view.sheet.path("a.rs · change 2"), "a.rs · change 2");
+        // So is one that is called like a file as it was.
+        view.gets(Scope::Began, &[own("/w/b"), own("/w/c")]);
+        view.comment("b", Side::New, (1, 1));
+        view.gets(Scope::Began, &[own("/w/b · earlier"), own("/w/c")]);
+        let names: HashSet<&str> = view.names().into_iter().collect();
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert_eq!(view.sheet.path(&view.notes[0].file), "b");
+    }
+
+    #[test]
+    fn a_link_and_what_can_be_run_are_said() {
+        let modes = |was: &str, is: &str, rest: &str| {
+            let own = format!("old mode {was}\nnew mode {is}\n{rest}");
+            kind(&change("/w/a", Edit::Changed(own)))
+        };
+        let lines = "--- a\n+++ b\n@@ -1 +1 @@\n-1\n+/etc/passwd\n";
+        assert_eq!(modes("100644", "120000", lines), Some("now a link"));
+        assert_eq!(modes("120000", "100644", lines), Some("no link now"));
+        assert_eq!(modes("100644", "100755", ""), Some("can be run now"));
+        assert_eq!(modes("100755", "100644", ""), Some("cannot be run now"));
+        assert_eq!(kind(&change("/w/a", Edit::Changed(lines.into()))), None);
+        // A line of the file cannot say it.
+        let said = "@@ -1 +1 @@\n-old mode 100644\n+new mode 100755\n";
+        assert_eq!(kind(&change("/w/a", Edit::Changed(said.into()))), None);
     }
 
     #[test]

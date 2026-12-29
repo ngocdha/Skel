@@ -32,7 +32,7 @@ use crate::answers::Marks;
 use crate::answers::Passage;
 use crate::answers::Remark;
 use crate::app::App;
-use crate::changes;
+use crate::changes::Sheet;
 
 /// The box of a comment that is being written.
 pub const NOTE: &str = "note";
@@ -117,7 +117,8 @@ impl Notes {
 
     pub fn on_lines(&self) -> impl Iterator<Item = (String, &str)> {
         self.all.iter().map(|own| {
-            let about = format!("{} {}", heading(&own.at), one_line(&own.quoted));
+            let place = format!("{}, {}", own.at.file, numbers(own.at.range));
+            let about = format!("{place}: {}", one_line(&own.quoted));
             (about, own.said.as_str())
         })
     }
@@ -198,7 +199,8 @@ impl Notes {
     }
 
     /// All of them as one message, and none is left. One that is still being written goes along.
-    pub fn take(&mut self, files: &[FileDiff]) -> Option<String> {
+    /// `sheet` knows the files by their names in the view.
+    pub fn take(&mut self, files: &[FileDiff], sheet: &Sheet) -> Option<String> {
         self.add(files);
         self.add_remark();
         let mut all = std::mem::take(&mut self.all);
@@ -226,7 +228,8 @@ impl Notes {
             (file, own.at.range.ordered())
         });
         for own in &all {
-            message.push_str(&format!("\n\n{}\n", heading(&own.at)));
+            message.push_str("\n\n");
+            head(&mut message, sheet.path(&own.at.file), own.at.range);
             quote(&mut message, &own.quoted);
             message.push_str(&own.said);
         }
@@ -266,17 +269,29 @@ fn one_line(lines: &[String]) -> String {
     one_row(&format!("{first}{more}"))
 }
 
-/// `src/a.rs, lines 3-5`, and that they are gone where the change removed them.
-fn heading(at: &Place) -> String {
-    let lines = match at.range.ordered() {
+/// `lines 3-5`, and that they are gone where the change removed them.
+fn numbers(range: LineRange) -> String {
+    let lines = match range.ordered() {
         (from, to) if from == to => format!("line {from}"),
         (from, to) => format!("lines {from}-{to}"),
     };
-    let removed = match at.range.anchor_side() {
+    let removed = match range.anchor_side() {
         Side::Old => " before the change",
         Side::New => "",
     };
-    format!("{}, {lines}{removed}:", changes::path(&at.file))
+    lines + removed
+}
+
+/// `src/a.rs, lines 3-5:` in a line of its own. A name can be a whole
+/// sentence, which would pass for the person's own. Any with more than a word is quoted.
+fn head(message: &mut String, path: &str, range: LineRange) {
+    let lines = numbers(range);
+    let word = |own: char| own.is_alphanumeric() || own.is_ascii_graphic();
+    if path.chars().all(word) {
+        return message.push_str(&format!("{path}, {lines}:\n"));
+    }
+    message.push_str(&format!("In the file with this name, {lines}:\n"));
+    quote(message, &[one_row(path)]);
 }
 
 /// The lines of `file` in `range`, on the side that the comment is under.
@@ -490,6 +505,8 @@ impl App {
     /// The comments as one message, which leaves none.
     pub fn take_notes(&mut self) -> Option<String> {
         let files = files(&self.changes_shown);
-        self.notes.take(files)
+        let none = Sheet::default();
+        let sheet = self.talk.as_ref().map_or(&none, |talk| &talk.review.sheet);
+        self.notes.take(files, sheet)
     }
 }

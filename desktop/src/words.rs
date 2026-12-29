@@ -1,6 +1,8 @@
 //! What the window says in words of its own, in the voice of the terminal interface: Skel is the
 //! one who acts, plain words come first, and a hint names the next step.
 
+use std::io::Read as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -173,6 +175,22 @@ pub fn tokens(count: u64) -> String {
     }
 }
 
+/// The text of a small file of Git's. The window waits for it, and a command can have put anything in its
+/// place: a pipe that nobody writes to, or a file without an end.
+fn small(path: &Path) -> Option<String> {
+    const MOST: u64 = 64 << 10;
+    // Opening a device can already do something.
+    path.metadata().ok().filter(std::fs::Metadata::is_file)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    let file = options.open(path).ok()?;
+    file.metadata().ok().filter(std::fs::Metadata::is_file)?;
+    let mut text = String::new();
+    file.take(MOST + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= MOST).then_some(text)
+}
+
 /// The top of the checkout that `folder` is in.
 pub fn repository(folder: &Path) -> Option<&Path> {
     folder.ancestors().find(|own| own.join(".git").exists())
@@ -192,7 +210,7 @@ pub struct Project {
 pub fn project(folder: &Path) -> Project {
     let worktree = || {
         let top = repository(folder)?;
-        let link = std::fs::read_to_string(top.join(".git")).ok()?;
+        let link = small(&top.join(".git"))?;
         let own = top.join(link.strip_prefix("gitdir:")?.trim());
         // It can be relative, or go through a link.
         let own = own.canonicalize().unwrap_or(own);
@@ -219,11 +237,11 @@ pub fn project(folder: &Path) -> Project {
 pub fn branch(folder: &Path) -> Option<String> {
     let git = repository(folder)?.join(".git");
     // In a linked worktree it is a file that names the folder.
-    let git = match std::fs::read_to_string(&git) {
-        Ok(file) => git.parent()?.join(file.strip_prefix("gitdir:")?.trim()),
-        Err(_) => git,
+    let git = match small(&git) {
+        Some(file) => git.parent()?.join(file.strip_prefix("gitdir:")?.trim()),
+        None => git,
     };
-    let head = std::fs::read_to_string(git.join("HEAD")).ok()?;
+    let head = small(&git.join("HEAD"))?;
     let head = head.trim();
     let name = match head.strip_prefix("ref: refs/heads/") {
         Some(name) => name,
@@ -432,5 +450,24 @@ mod tests {
         assert_eq!(branch(&at("w")).as_deref(), Some("01234567"));
         std::fs::write(at("w/.git"), "nonsense").unwrap();
         assert_eq!(branch(&at("w")), None);
+    }
+
+    #[test]
+    fn nothing_in_the_place_of_a_file_of_gits_holds_the_window_up() {
+        let root = tempfile::tempdir().unwrap();
+        let at = |name: &str| root.path().join(name);
+        std::fs::create_dir_all(at("pipe")).unwrap();
+        let pipe = at("pipe/.git");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        std::fs::create_dir_all(at("device")).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", at("device/.git")).unwrap();
+        std::fs::create_dir_all(at("large")).unwrap();
+        let large = std::fs::File::create(at("large/.git")).unwrap();
+        large.set_len(1 << 40).unwrap();
+        for name in ["pipe", "device", "large"] {
+            assert_eq!(branch(&at(name)), None, "{name}");
+            assert_eq!(project(&at(name)).path, at(name));
+        }
     }
 }
