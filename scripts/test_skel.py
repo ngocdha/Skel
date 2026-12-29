@@ -222,9 +222,9 @@ def cargo_env():
 
 
 def crate_for_path(path):
-    """Return the Cargo package name for a path under codex-rs/, if any."""
+    """Return the Cargo package name for a path under codex-rs/ or skel/, if any."""
     candidate = (ROOT / path).resolve().parent
-    while candidate != WORKSPACE and WORKSPACE in candidate.parents:
+    while any(folder in candidate.parents for folder in (WORKSPACE, ROOT / "skel")):
         manifest = candidate / "Cargo.toml"
         if manifest.is_file():
             with manifest.open("rb") as handle:

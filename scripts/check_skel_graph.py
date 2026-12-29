@@ -4,9 +4,10 @@
     python3 scripts/check_skel_graph.py --self-check
 
 It follows Skel's normal and build dependencies, on every platform, and fails on a package from
-`desktop/`, `third_party/` or any other place outside `codex-rs`, on one that `Cargo.lock` lacks,
-and on the desktop window's and WezTerm's crates by name, wherever they come from. It names the
-package and the chain that leads to it. It builds nothing, but Cargo may download locked crates.
+`desktop/`, `third_party/` or any other place outside `codex-rs` and `skel`, on one that
+`Cargo.lock` lacks, and on the desktop window's and WezTerm's crates by name, wherever they come
+from. It names the package and the chain that leads to it. It builds nothing, but Cargo may
+download locked crates.
 
 report_skel_build.py reports every other change of the package list, and fails on none.
 """
@@ -34,8 +35,8 @@ def problem(package, locked, root):
         for folder in ("desktop", "third_party"):
             if manifest.is_relative_to(root / folder):
                 return f"it lies in {folder}/"
-        if not manifest.is_relative_to(root / "codex-rs"):
-            return f"it lies outside codex-rs, at {manifest}"
+        if not any(manifest.is_relative_to(root / folder) for folder in ("codex-rs", "skel")):
+            return f"it lies outside codex-rs and skel, at {manifest}"
     elif (name, package["version"], source) not in locked:
         return f"Cargo.lock has no {package['version']} from {source}"
     return None
@@ -82,7 +83,7 @@ def self_check():
             return [{"pkg": name, "dep_kinds": [{"kind": kind, "target": None}]}]
 
         packages = [
-            package("skel", None, "codex-rs/skel"),
+            package("skel", None, "skel/cli"),
             package("middle", None, "codex-rs/middle"),
             package(name, source, folder),
         ]
@@ -99,14 +100,16 @@ def self_check():
         (None, graph("serde", registry, outside)),
         (None, graph("serde", git, outside)),
         (None, graph("own")),
+        (None, graph("own", folder="skel/x")),
         # A test may use what the program may not.
         (None, graph("rune", git, outside, kind="dev")),
         ("lies in desktop/", graph("innocent", folder="desktop/x")),
         ("lies in third_party/", graph("innocent", folder="third_party/x")),
         ("lies in third_party/", graph("innocent", folder="third_party/x", kind="build")),
-        ("lies outside codex-rs", graph("innocent", folder="tools/x")),
+        ("lies outside codex-rs and skel", graph("innocent", folder="tools/x")),
         # The name begins like the folder's and is another's.
-        ("lies outside codex-rs", graph("innocent", folder="codex-rs-2/x")),
+        ("lies outside codex-rs and skel", graph("innocent", folder="codex-rs-2/x")),
+        ("lies outside codex-rs and skel", graph("innocent", folder="skel-2/x")),
         ("Cargo.lock has no 1.0.0", graph("serde", registry, outside, locked=False)),
         ("desktop window", graph("rune", git, outside)),
         ("desktop window", graph("rune-kit-core", git, outside, kind="build")),

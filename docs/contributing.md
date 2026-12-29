@@ -8,7 +8,7 @@ the agent. Preserve the [baseline](skel/baseline/README.md). From upstream Codex
 takes only [selected security fixes](skel/upstream.md), so do not port its features.
 
 For thin CLI changes, run these checks from the repository root. Rustup
-selects Rust 1.101.0 inside `codex-rs`.
+selects Rust 1.101.0 inside `codex-rs` and `skel`.
 
 ```sh
 (cd codex-rs && cargo build --locked -p skel)

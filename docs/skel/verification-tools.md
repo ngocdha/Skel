@@ -22,7 +22,7 @@ tested.
 
 ## What was found
 
-Fixed in [`skel-tui`](../../codex-rs/skel-tui/src), each with a plain test that fails without the
+Fixed in [`skel-tui`](../../skel/tui/src), each with a plain test that fails without the
 fix:
 
 - **An answer in a script of more than one byte a letter was not paced.** A frame's share is
@@ -66,7 +66,7 @@ for two hand-overs and did not end for three.
 | --- | --- |
 | The tests as they were | 11 |
 | 3,000 random sessions with Proptest | 28 |
-| The plain sweep, [`nothing_from_outside_skel_is_drawn_as_more_than_text`](../../codex-rs/skel-tui/src/app_tests.rs) | 37 |
+| The plain sweep, [`nothing_from_outside_skel_is_drawn_as_more_than_text`](../../skel/tui/src/app_tests.rs) | 37 |
 | All tests now | 43 |
 
 The sweep sends text that would drive a terminal through every event, card, panel and form of

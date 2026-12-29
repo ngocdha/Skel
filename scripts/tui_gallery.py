@@ -17,8 +17,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-WORKSPACE = Path(__file__).resolve().parents[1] / "codex-rs"
-CRATE = WORKSPACE / "skel-tui"
+ROOT = Path(__file__).resolve().parents[1]
+WORKSPACE = ROOT / "codex-rs"
+CRATE = ROOT / "skel/tui"
 # Its own, so that it never waits for another build in the checkout.
 TARGET = WORKSPACE / "target" / "tui-gallery"
 PAGE = TARGET / "index.html"
@@ -145,7 +146,7 @@ def main():
         "--output",
         type=Path,
         default=PAGE,
-        help=f"the page (default: {PAGE.relative_to(WORKSPACE.parent)})",
+        help=f"the page (default: {PAGE.relative_to(ROOT)})",
     )
     parser.add_argument(
         "--offline", action="store_true", help="let Cargo download nothing"

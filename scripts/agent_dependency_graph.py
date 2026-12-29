@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import subprocess
 import tomllib
 from collections import Counter
@@ -195,7 +196,8 @@ def main():
             gnu = reachable(linux, roots)
             print("package\tmacOS\tLinux\tmanifest")
             for name in sorted(reachable(manifests, roots)):
-                path = sources[name].parent.relative_to(WORKSPACE) / "Cargo.toml"
+                # Skel's own crates lie beside the workspace's folder.
+                path = Path(os.path.relpath(sources[name].parent, WORKSPACE), "Cargo.toml")
                 print(
                     f"{name}\t{int(name in darwin)}\t{int(name in gnu)}\t{path.as_posix()}"
                 )

@@ -129,8 +129,8 @@ Skel speaks MCP 2026-07-28, and the older protocols down to 2024-11-05 with a se
 know it. Such a server can take ten seconds longer to start, if it does not answer to the new one. The
 first request waits until each server is ready or has failed, and Esc ends the wait.
 
-The code is [mcp.rs](../../codex-rs/skel/src/mcp.rs) for a session and
-[serve.rs](../../codex-rs/skel/src/mcp/serve.rs) for the process that stands beside each server.
+The code is [mcp.rs](../../skel/cli/src/mcp.rs) for a session and
+[serve.rs](../../skel/cli/src/mcp/serve.rs) for the process that stands beside each server.
 [The fixture](../../scripts/verify_skel_mcp.py) drives hostile servers in the real sandbox:
 
 ```sh

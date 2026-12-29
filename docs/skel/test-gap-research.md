@@ -12,7 +12,8 @@ were read first, so covered cases are left out.
 **Confirmed** means a throwaway test or probe ran on this checkout and
 showed the behaviour. Every probe was removed afterwards. **Suspected** means
 the code supports the idea but nothing was run. Paths are relative to
-`codex-rs/` unless they start with `scripts/` or `docs/`. No probe used live
+`codex-rs/` unless they start with `scripts/` or `docs/`. Skel's own crates have since
+moved from there to `skel/`, where `skel/src` is `skel/cli/src`. No probe used live
 inference, and none ran on Linux.
 
 ## Bugs found
@@ -91,7 +92,7 @@ failed with “operation not permitted”. From inside the sandbox, a command co
 `codex_linux_sandbox_exe` lives at
 `CODEX_HOME/tmp/arg0-linux/codex-arg0*/codex-linux-sandbox`
 ([arg0/src/lib.rs:428-490](../../codex-rs/arg0/src/lib.rs#L428), passed in at
-[skel/src/config.rs:577](../../codex-rs/skel/src/config.rs#L577)), and the host
+[skel/src/config.rs:577](../../skel/cli/src/config.rs#L577)), and the host
 runs that path as the sandbox launcher
 ([sandboxing/src/linux.rs:173](../../codex-rs/sandboxing/src/linux.rs#L173)).
 A command that replaces it would make the next command in the same session
@@ -102,7 +103,7 @@ This needs only a run from `~`, or a `SKEL_HOME` inside a project, `/tmp` or
 `$TMPDIR`. Under every profile the home also stays readable: `.env`,
 `auth.json` and other sessions' histories. Only the ChatGPT and Claude routes
 check that their own credential paths are unreadable
-([skel/src/config.rs:789-831](../../codex-rs/skel/src/config.rs#L789)).
+([skel/src/config.rs:789-831](../../skel/cli/src/config.rs#L789)).
 Add the resolved `CODEX_HOME` as a read-only carve-out of any writable root,
 or refuse to start when the policy can write it.
 Since 27 December 2026 sandboxed commands cannot read these files either
@@ -232,7 +233,7 @@ Each should fail with “Failed to find expected lines”.
 
 ### 9. The resume fingerprint ignores some policy features
 
-`route::identity` ([skel/src/route.rs:41-51](../../codex-rs/skel/src/route.rs#L41))
+`route::identity` ([skel/src/route.rs:41-51](../../skel/cli/src/route.rs#L41))
 hashes a fixed list of nine features. A probe toggled each feature that a
 profile may enable and compared `policy_sha256`:
 
@@ -317,18 +318,18 @@ everything when it does not.
 A probe saved a cut `seq 1 5000`, then sent SIGKILL during `sleep 60`. The
 file under `skel-output/<thread>/` survived. A fresh session in the same
 home left it in place, because `SavedOutputGuard::new`
-([skel/src/main.rs:289-318](../../codex-rs/skel/src/main.rs#L289)) clears
+([skel/src/main.rs:289-318](../../skel/cli/src/main.rs#L289)) clears
 only its own thread. Saved output can hold secrets, and the README says it
 lasts only as long as the session.
 
 ### 15. Provider error text reaches the terminal unescaped
 
 Approval prompts, warnings and final answers go through `printable`
-([skel/src/terminal.rs:175](../../codex-rs/skel/src/terminal.rs#L175)).
+([skel/src/terminal.rs:175](../../skel/cli/src/terminal.rs#L175)).
 Errors do not. `EventMsg::Error` and `TurnComplete.error` become
-`bail!("{}", message)` ([terminal.rs:479, 482](../../codex-rs/skel/src/terminal.rs#L479)),
+`bail!("{}", message)` ([terminal.rs:479, 482](../../skel/cli/src/terminal.rs#L479)),
 and `main` prints `skel: {err:#}` raw to stderr
-([main.rs:144](../../codex-rs/skel/src/main.rs#L144)). A hosted provider
+([main.rs:144](../../skel/cli/src/main.rs#L144)). A hosted provider
 or local server that puts escape sequences in an error message, such as an
 OSC 52 clipboard write, reaches the user's terminal. This was confirmed by
 reading the code only.
@@ -425,7 +426,7 @@ These looked risky but held up, so they need a regression test at most.
   A complete intent that only lacks its newline is kept, which makes resume
   refuse. That is the conservative direction.
 - The fingerprint stays stable across processes even though each run gets a
-  new arg0 helper directory ([route.rs:94](../../codex-rs/skel/src/route.rs#L94)).
+  new arg0 helper directory ([route.rs:94](../../skel/cli/src/route.rs#L94)).
   Every cold-resume fixture exercises this.
 - `TCIFLUSH` is 0 on Linux and 1 on macOS, matching each platform's header.
 - `read` does not hang on a FIFO, `/dev/zero` or a directory, thanks to

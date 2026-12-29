@@ -4,7 +4,7 @@
 
 **Go for Phase 3.5.** The seat holder confirmed that usage credits and paid
 overage were disabled. The pinned CLI confirmed a first-party Claude.ai Team
-login. The [shared transport](../../codex-rs/claude-code/) passed a Low plumbing
+login. The [shared transport](../../skel/claude-code/) passed a Low plumbing
 check and repeated Medium repairs. The [Skel profile](claude-code.md#use-claude-code)
 then passed a real repair and cold resume, with unchanged Responses and Chat suites.
 Phase 4 qualification continues separately.

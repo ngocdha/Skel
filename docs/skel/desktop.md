@@ -283,7 +283,7 @@ the window was behind others, where it draws less. The size of a release was not
 
 ## How it is built
 
-`desktop/` is a workspace of its own, and [`skel-events`](../../codex-rs/skel-events/src/lib.rs) is
+`desktop/` is a workspace of its own, and [`skel-events`](../../skel/events/src/lib.rs) is
 all it shares with Skel. The timeline, the message box, the diffs and the widgets are OpenCode's
 crates, unpatched, on the [Rune](https://github.com/anomalyco/rune) revision of the same commit.
 

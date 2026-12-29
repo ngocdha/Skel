@@ -16,9 +16,9 @@ from pathlib import Path
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
-# Left out: the rest of codex-rs. Its Markdown is stock Codex's documents and prompts and the
-# vendored bubblewrap's, and some of their links were broken before Skel.
-SKEL = re.compile(r"(?!codex-rs/)|codex-rs/skel[^/]*/")
+# Left out. Its Markdown is from elsewhere, such as stock Codex's documents and prompts, and some of
+# their links were broken before Skel.
+STOCK = "codex-rs/"
 WEB = re.compile(r"(?:https?|mailto):|//", re.I)
 QUOTE = re.compile(r"^ {0,3}(?:> ?)+", re.M)
 # A code block can begin on the line of a list item.
@@ -180,7 +180,7 @@ def main():
         stdout=subprocess.PIPE,
         text=True,
     ).stdout.split("\0")
-    files = [ROOT / name for name in names if name and SKEL.match(name)]
+    files = [ROOT / name for name in names if name and not name.startswith(STOCK)]
     # A file that is deleted and not yet staged has no links.
     files = [file for file in files if file.is_file()]
     known, checked, broken = {}, 0, 0

@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE = ROOT / "codex-rs"
 MEMBERS = ROOT / "docs/skel/skel-members.tsv"
 # The file whose change stands for a one-line edit to Skel itself.
-TOUCHED = WORKSPACE / "skel/src/main.rs"
+TOUCHED = ROOT / "skel/cli/src/main.rs"
 RUNS = 5
 # How long the session waits on the model before its memory is read.
 SETTLE = 2.0

@@ -145,19 +145,19 @@ dangerous", not "before more".
 
 ## How the interface is built
 
-The interface is the [`skel-tui`](../../codex-rs/skel-tui/src/lib.rs) crate.
+The interface is the [`skel-tui`](../../skel/tui/src/lib.rs) crate.
 It knows the engine only through the events and requests in that file.
 Its state and its drawing stay with the session, and
-[`relay.rs`](../../codex-rs/skel-tui/src/relay.rs) is all that runs at the
+[`relay.rs`](../../skel/tui/src/relay.rs) is all that runs at the
 terminal: it writes what it is sent and passes on keys. In an ordinary session
 the two are threads of one process. In one that can detach a socket is between
-them ([`detach.rs`](../../codex-rs/skel/src/detach.rs)).
-[`skel/src/tui/bridge.rs`](../../codex-rs/skel/src/tui/bridge.rs) translates
-between them and Core, and [`skel/src/tui.rs`](../../codex-rs/skel/src/tui.rs)
+them ([`detach.rs`](../../skel/cli/src/detach.rs)).
+[`skel/cli/src/tui/bridge.rs`](../../skel/cli/src/tui/bridge.rs) translates
+between them and Core, and [`skel/cli/src/tui.rs`](../../skel/cli/src/tui.rs)
 carries out what it says. What is shown of a response before Core has it comes from
-[`preview.rs`](../../codex-rs/skel/src/preview.rs), which looks at the provider's
+[`preview.rs`](../../skel/cli/src/preview.rs), which looks at the provider's
 events on their way to Core and changes none. A
-[model](../../codex-rs/skel/src/tui/model.rs) checks both in every order in which
+[model](../../skel/cli/src/tui/model.rs) checks both in every order in which
 messages, stops, compactions, commands and their approvals can meet, also while
 the terminal goes and comes. It leaves out reads, patches, permissions, `/effort`,
 a stop from `/ps`, a yes that lasts and what a command leaves behind with `&`. After a change
@@ -168,7 +168,7 @@ cargo test --offline --locked --profile dev-small -p skel tui::model
 ```
 
 To see a change to how the interface looks or moves without building Skel, run
-the [demo](../../codex-rs/skel-tui/examples/demo.rs) from `codex-rs`. It plays a
+the [demo](../../skel/tui/examples/demo.rs) from `codex-rs`. It plays a
 script in place of the engine: no model is asked, no command is run and no file
 is changed. Name a scene (`answer`, `drawings`, `tools`, `approval`, `background`, `compact`
 or `error`) on the command line or as a prompt. Any other prompt plays them all.
@@ -176,13 +176,13 @@ or `error`) on the command line or as a prompt. Any other prompt plays them all.
 What other interfaces do, and what of it fits here, is in the
 [research note](terminal-interface-research.md) and the
 [comparison with opencode-native](opencode-native-comparison.md). Formulas and diagrams are laid out by the
-[`skel-draw`](../../codex-rs/skel-draw/src/lib.rs) crate.
+[`skel-draw`](../../skel/draw/src/lib.rs) crate.
 
 ```sh
 cargo run --offline --locked --profile dev-small -p skel-tui --example demo -- tools
 ```
 
-To see its states side by side, draw the [gallery](../../codex-rs/skel-tui/examples/gallery/main.rs)
+To see its states side by side, draw the [gallery](../../skel/tui/examples/gallery/main.rs)
 from the repository root:
 
 ```sh
@@ -203,4 +203,4 @@ fonts, how dim text looks and the terminal's own sixteen colours differ between
 terminals, so check a colour in the demo too. Motion shows in the demo only. A
 dashed line marks the window's top, above which a terminal has scrolled. Add a
 state to `SHOTS` in the gallery, or to the
-[scenes](../../codex-rs/skel-tui/examples/scenes/mod.rs) that the demo plays too.
+[scenes](../../skel/tui/examples/scenes/mod.rs) that the demo plays too.

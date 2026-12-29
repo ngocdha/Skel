@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Skel's own code is in [`skel`](skel/README.md).** Its five crates were in `codex-rs`, which now holds only
+  the engine, from OpenAI Codex. The crates and the `skel` command keep their names. To install from
+  source, run `cargo install --locked --path cli` in `skel`.
 - **Several sessions at once in the desktop window.** A new session, or another one from the list, no
   longer ends the one before: it [works on](docs/skel/desktop.md#use), and the list says which one needs
   you, works or is done. Ctrl+J goes to the next one that needs you. A question is answered only in
@@ -884,7 +887,7 @@
   - Before every prompt Skel checks that usage credits are off, and sends nothing
     otherwise. Credits that Claude Code reports as in use end the turn. The earlier check
     missed one of the two fields that say so.
-  - A third [Stateright model](codex-rs/claude-code/src/flow_model.rs) runs the code that
+  - A third [Stateright model](skel/claude-code/src/flow_model.rs) runs the code that
     decides what to send, over every order of calls, billing reports, messages, stops and
     restarts in a small bound.
   - Core edits: `client/proposal.rs` and the one place that calls it.
@@ -1059,7 +1062,7 @@
   - Older sessions resume, and requests to the model are the same.
   - On macOS network access opened Docker's socket and the SSH agent's in the same
     way. The socket that looks up names stays open there.
-- New [demo](codex-rs/skel-tui/examples/demo.rs) of the terminal interface: a
+- New [demo](skel/tui/examples/demo.rs) of the terminal interface: a
   `skel-tui` example that plays scripted scenes without building Skel or
   asking a model.
 - Fixed a flaky test in `codex-exec-server`,
@@ -1112,7 +1115,7 @@
   - Core streams a command's output from its first byte. It used to drop what
     a command printed before its start was recorded, so the interface missed
     the first line until the command ended.
-  - A second [Stateright model](codex-rs/skel/src/tui/model.rs) runs the
+  - A second [Stateright model](skel/cli/src/tui/model.rs) runs the
     interface and its bridge to Core in every order that keys and events can
     meet, within a small bound. It found seven faults, now fixed. The
     [plan](docs/skel-plan.md#stage-b-model-managed-context) describes them and how

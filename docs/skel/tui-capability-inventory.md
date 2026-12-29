@@ -5,7 +5,8 @@ An inventory of what Skel can do, compared with its
 25 December 2026 at `2c6679dc3e`. Six readers each took one area of the code,
 one merged their findings and looked for gaps, and two tried to refute every
 entry. They corrected 23 of the 106, and the corrections are included. Nothing
-was run: every entry is read from the code, and line numbers move.
+was run: every entry is read from the code, and line numbers move. Skel's own crates
+have since moved from `codex-rs` to `skel`.
 
 **Most of it was built the same day**, with a redesign of the whole interface
 that the [design note](terminal-interface-design.md) records. The tables below are

@@ -21,7 +21,7 @@ network, against one local stand-in for a model that gave both the same answers 
 
 | Quality | In Skel |
 | --- | --- |
-| Formulas are drawn, not shown as TeX | Its code, in [`skel-draw`](../../codex-rs/skel-draw/src/lib.rs). `mini` does not have this. |
+| Formulas are drawn, not shown as TeX | Its code, in [`skel-draw`](../../skel/draw/src/lib.rs). `mini` does not have this. |
 | Mermaid diagrams are drawn | Its code for flowcharts and sequence diagrams. A reply and a dotted edge are dashed, since it tells them apart by colour alone or not at all. |
 | `@file#2-4` names lines, and folders are offered | Its behaviour. The lines go to the model as `file:2-4`. |
 | Letters that begin words find a file | Its idea. On 22 searches among Skel's own 5,945 files, its scorer put the file wanted at a mean reciprocal rank of 0.70, Skel's old rule at 0.75 and the new one at 0.81. |

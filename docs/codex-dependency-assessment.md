@@ -26,7 +26,7 @@ row separates the subsequent `read` change from Chat.
   Cargo manifests and lockfiles under `codex-rs`. Their normalized macOS
   Cargo trees match line for line, including depth and features. All four
   revisions reach the same 941 package IDs and the same set of enabled
-  features per package. The [`read` tool](../codex-rs/skel/src/read.rs) promoted
+  features per package. The [`read` tool](../skel/cli/src/read.rs) promoted
   `codex-extension-api`, `codex-tools`, `futures` and `serde` to direct
   dependencies. All four were already in the build.
 - **Source.** Phase 3 added 1,636 and removed 44 Rust lines across 20 files
@@ -95,8 +95,8 @@ still matter when copying member manifests unchanged.
 
 The last row is the whole workspace. Replacing the sample with Skel swapped
 one root and added
-[`codex-cloud-config`](../codex-rs/skel/src/config.rs) for managed policy
-and [`codex-claude-code`](../codex-rs/claude-code/) for hosted proposals.
+[`codex-cloud-config`](../skel/cli/src/config.rs) for managed policy
+and [`codex-claude-code`](../skel/claude-code/) for hosted proposals.
 The latter shares its transport with the standalone probe. The
 schema generator is a development root. Count bubblewrap separately only
 if shipped. Its vendored files are outside the package count.

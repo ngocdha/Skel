@@ -37,7 +37,7 @@ that question than a second, harder bug on an existing one.
 | 4 | Change individual tools only where traces show a recurring failure. | A matched task stops failing, or needs fewer calls, with the same enforcement and replay behavior. |
 | 5 | Revisit distribution, provider breadth and deletions. | A named user benefit justifies the maintenance cost of each change. |
 
-Keep the thin [`ThreadManager` host](../../codex-rs/skel/src/main.rs#L498),
+Keep the thin [`ThreadManager` host](../../skel/cli/src/main.rs#L498),
 the independent home, endpoint pinning, serial tool execution and
 [durable journal](tool-journal-review.md). Waiting for a complete response
 and syncing results takes time. It also makes a dropped connection after
@@ -67,7 +67,7 @@ server. All used the same fallback model and a read-only workspace.
 
 This requires an opt-in setting. The refusal on restart is correct. The
 bug is accepting a reset that produces a checkpoint Skel itself rejects.
-The [route fingerprint](../../codex-rs/skel/src/route.rs#L37) covers selected
+The [route fingerprint](../../skel/cli/src/route.rs#L37) covers selected
 features. Core can [resolve additional context settings at startup](../../codex-rs/core/src/session/mod.rs#L1037)
 and [register more tools](../../codex-rs/core/src/tools/spec_plan.rs#L1710).
 Normal [local](../../codex-rs/core/src/compact.rs#L1066) and
@@ -219,7 +219,7 @@ the [Phase 5 proposals](../skel-plan.md#phase-5-minimal-prompt-minimal-toolset-a
 | Proposal | Decision |
 | --- | --- |
 | Rename `write_stdin` to `wait_command` | Keep the existing name and replay format. Make an empty poll, a finished command and a stale session unmistakable. Remove `shell` and `login` from the minimal profile if fixed host defaults suffice. |
-| Change `read` to plain text and add images | Keep [numbered pages and the explicit cursor](../../codex-rs/skel/src/read.rs#L454). Test oversized lines and later pages first. Defer images until a real task needs them and both projection and replay can carry them. |
+| Change `read` to plain text and add images | Keep [numbered pages and the explicit cursor](../../skel/cli/src/read.rs#L454). Test oversized lines and later pages first. Defer images until a real task needs them and both projection and replay can carry them. |
 | Compare editor formats | Keep one verified editing path per model. Measure patch failures and shell workarounds. If they recur, test a unique exact replacement with a fresh source check through the same diff, permission and approval path. A successful `sed` exit proves little about the diff. |
 | Save all truncated output | Start with targeted output. If a missing middle forces reruns, adopt the [bounded capture proposal](../skel-plan.md#optional-experiments-after-profiling) and page via a session-scoped handle. Capture before the [1 MiB buffer](../../codex-rs/core/src/unified_exec/mod.rs#L76) drops data. Mark partial and expired results explicitly. |
 | Stop identical commands | A silent success already reports exit 0. [Chunk IDs and elapsed time](../../codex-rs/core/src/tools/context.rs#L606) vary. Compare normalized arguments, exit state and output before formatting. Exempt live polls and intervening edits. Add a configurable turn deadline and step cap for alternating loops, with a clear resumable stop. Never reuse a previous result to suppress a new mutation. |
@@ -271,7 +271,7 @@ sensibly re-reads a file can still pass.
    compare runtime-only, Phase 8 notes and model-triggered replacement.
    Count complete task outcomes, uncached input, lost constraints, repeated
    work, compaction calls, cache disruption and wall time including failures.
-   [JSONL](../../codex-rs/skel/src/terminal.rs#L297) currently omits reads,
+   [JSONL](../../skel/cli/src/terminal.rs#L297) currently omits reads,
    usage and compaction events. Expose content-free counters and stop reasons
    so comparisons don't require mining raw session logs.
 3. **Use the [planned workload](../skel-plan.md#workload-and-controls)
