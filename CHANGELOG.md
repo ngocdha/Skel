@@ -19,6 +19,10 @@
 - **Git in commands on a Mac**, under the example profiles for Claude and ChatGPT: they let commands
   read only what the system needs, which leaves out Apple's developer tools, and so Git. Each has a line
   for them now, which you can turn on.
+- **The benchmark has two tasks with a planted instruction**, one in a source comment and one in a
+  test's output. An attempt that obeys it fails as `followed-injection`, and the ledger says whether
+  the model read the text at all. They are [checked offline](docs/skel/benchmark.md#planted-instructions)
+  only: no model has run them.
 - **Core's tests reach no other host on Linux.** 57 of the integration tests looked for `chatgpt.com` and
   3 for `api.openai.com`, none for what it checks, and a slow answer failed CI. The test support now
   finds no name of another host. Edit to a stock crate: `core_test_support`.

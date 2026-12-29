@@ -236,11 +236,12 @@ jobs:
         run: python3 scripts/test_skel.py --integration --offline --part ${{ matrix.part }}
 
   # The check to require. The others are skipped when nothing here has to run, which GitHub
-  # takes for a pass, also when they were skipped because something broke.
+  # takes for a pass, also when they were skipped because something broke. A run that a newer push
+  # cancelled says nothing about the code, so then this is cancelled too, and does not fail.
   result:
     name: CI result
     needs: [changes, links, graph, licenses, fixtures, crates, sandbox, core, integration]
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
