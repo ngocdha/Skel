@@ -10198,9 +10198,21 @@ async fn capability_roots_require_turn_environment_selection() {
     );
 }
 
-#[tracing_test::traced_test]
 #[tokio::test]
 async fn conflicting_ready_environment_root_ids_keep_first_location() {
+    // Not `traced_test`, which sets a subscriber for the whole process. A span that ends then
+    // gives its parent back to the subscriber of its thread, and another test, with one of its
+    // own, panics over a parent that this one does not know.
+    let buffer: &'static std::sync::Mutex<Vec<u8>> = Box::leak(Box::default());
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(tracing_test::internal::MockWriter::new(buffer))
+        .finish();
+    // Avoid tracing-core's single-dispatch path caching no interest when another
+    // test first reaches these shared callsites without a subscriber.
+    let _interest_cache_guard =
+        tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let _subscriber_guard = tracing::subscriber::set_default(subscriber);
     let (session, turn_context) = make_session_and_context().await;
     let selected_root =
         |environment_id: &str, path: &str| codex_protocol::capabilities::SelectedCapabilityRoot {
@@ -10260,16 +10272,14 @@ async fn conflicting_ready_environment_root_ids_keep_first_location() {
             .collect::<Vec<_>>(),
         vec![selected_roots[0].clone()]
     );
-    logs_assert(|lines: &[&str]| {
-        lines
-            .iter()
-            .find(|line| {
-                line.contains("ignoring selected capability root with conflicting location")
-                    && line.contains("root_id=\"shared-root\"")
-            })
-            .map(|_| Ok(()))
-            .unwrap_or_else(|| Err("expected conflicting root location warning".to_string()))
-    });
+    let logs = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
+    assert!(
+        logs.lines().any(|line| {
+            line.contains("ignoring selected capability root with conflicting location")
+                && line.contains("root_id=\"shared-root\"")
+        }),
+        "expected conflicting root location warning"
+    );
 }
 
 /// Capability discovery must use environment-owned permissions and sandbox backends,
