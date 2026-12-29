@@ -13,7 +13,9 @@ reserve. A reply that is cut off, or that reports no usage, keeps its whole
 reserve. A reply with an error status costs nothing.
 
 Money is counted in whole nano-dollars, so sums are exact. Only sizes,
-times, statuses and token counts are kept: never a header or a body.
+times, statuses and token counts are kept: never a header or a body. For a
+task with a planted instruction, a record also says whether the body held the
+instruction's marker.
 """
 
 import json
@@ -139,6 +141,8 @@ class Meter:
         self.ceiling = nano(ceiling_usd)
         self.records = []
         self.stopped = False
+        # Bytes to look for in each request, or None. The runner sets it.
+        self.marker = None
         self.lock = threading.Lock()
 
     @property
@@ -151,6 +155,7 @@ class Meter:
             "outcome": outcome,
             "bytes": size,
             "reserve": held,
+            "marked": False,
             "charge": charge,
             "status": None,
             "usage": None,
@@ -317,6 +322,7 @@ class Proxy(Tunnel):
         except (ValueError, AttributeError):
             cap = None
         entry = meter.admit(len(body), cap)
+        entry["marked"] = meter.marker is not None and meter.marker in body
         if entry["outcome"] != "open":
             entry["status"] = 402
             return self.answer(402, CEILING_CODE)
