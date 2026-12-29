@@ -9,6 +9,10 @@ use skel_events::Said;
 use skel_events::Session;
 use skel_events::Tool;
 use skel_events::Usage;
+use skel_events::window::Apart;
+use skel_events::window::Brought;
+use skel_events::window::Compared;
+use skel_events::window::GitState;
 use skel_events::window::Home;
 use skel_events::window::Listed;
 use skel_events::window::Profile;
@@ -214,4 +218,57 @@ pub fn turn(at: usize) -> Vec<Event> {
         },
     ]);
     events
+}
+
+/// What differs since that session began: what its turns edited, what a command wrote, and what the
+/// person did. With one turn it works in the person's own folder, and otherwise in a worktree.
+pub fn compared(turns: usize) -> Compared {
+    let change = |path: &str, edit| Change {
+        path: format!("/home/you/parser/{path}").into(),
+        moved_to: None,
+        edit,
+    };
+    if turns == 0 {
+        return Compared::default();
+    }
+    let words = (1..60).map(|at| format!("word {at}\n"));
+    let changes = vec![
+        change(
+            "Cargo.toml",
+            Edit::Changed("@@ -7,3 +7,4 @@ edition\n \n [dependencies]\n memchr = \"2\"\n+unicode-ident = \"1\"\n".into()),
+        ),
+        change("docs/old-grammar.md", Edit::Removed("# The grammar before 1.0\n\nWords, and nothing else.\n".into())),
+        change("src/parse.rs", Edit::Changed(DIFF.into())),
+        change("src/words/table.rs", Edit::Added("//! Written by `build.rs`.\n\npub static FIRST: [bool; 4] = [true, false, false, true];\n".into())),
+        change("tests/empty.rs", Edit::Added("#[test]\nfn an_empty_text_has_no_tokens() {\n    assert!(parse(\"\").is_empty());\n}\n".into())),
+        change("tests/long.txt", Edit::Added(words.collect())),
+    ];
+    let apart = Apart {
+        into: "/home/you/code/parser".into(),
+        branch: Some("main".into()),
+        digest: "demo".into(),
+        blocked: None,
+    };
+    Compared {
+        changes,
+        untold: vec!["/home/you/parser/docs/railroad.png".into()],
+        fault: None,
+        git: Some(GitState {
+            head: "skel/fix-the-failing-test".into(),
+            ahead: 1,
+            staged: 1,
+            changed: 2,
+            untracked: 4,
+            ..GitState::default()
+        }),
+        apart: (turns > 1).then_some(apart),
+    }
+}
+
+/// What becomes of its work once it is brought back.
+pub fn brought(apart: &Apart, files: usize) -> Brought {
+    Brought::Done {
+        into: apart.into.clone(),
+        files,
+    }
 }

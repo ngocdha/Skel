@@ -18,7 +18,7 @@ use skel_events::printable;
 use crate::feed;
 
 /// How long a card must be left alone before it takes an answer, in seconds.
-const QUIET: f64 = 0.5;
+pub const QUIET: f64 = 0.5;
 
 /// The answers, in the order of their digits. A digit means the same on every card, so the yes
 /// that lasts, which not every card has, comes last.

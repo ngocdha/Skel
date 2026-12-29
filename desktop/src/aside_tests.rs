@@ -14,14 +14,7 @@ struct End {
 
 impl End {
     fn told(&self) -> Vec<Request> {
-        let own = self.asked.try_iter().map(|up| match up {
-            Up::Do { run, request } => {
-                assert_eq!(run.0, self.run, "it went to another session");
-                request
-            }
-            other => panic!("{other:?}"),
-        });
-        own.collect()
+        requests(&self.asked, self.run)
     }
 
     fn says(&self, w: &mut Window, event: Event) {

@@ -152,12 +152,7 @@ fn a_session_begins_with_the_effort_that_was_chosen() {
     };
     says.send(Word::Says(opened)).unwrap();
     w.waits(0.2);
-    let told: Vec<_> = asked.try_iter().collect();
-    let told = told.into_iter().map(|up| match up {
-        Up::Do { request, .. } => request,
-        other => panic!("{other:?}"),
-    });
     // It counts from the next turn on, so it is said before the message.
     let wanted = [Request::Effort("high".into()), Request::Say("go".into())];
-    assert_eq!(told.collect::<Vec<_>>(), wanted);
+    assert_eq!(requests(&asked, "r"), wanted);
 }

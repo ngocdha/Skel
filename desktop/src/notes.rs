@@ -73,6 +73,12 @@ impl Notes {
         self.all.len()
     }
 
+    /// The places of all comments, that of the one that is being written too.
+    pub fn places(&mut self) -> impl Iterator<Item = &mut Place> {
+        let all = self.all.iter_mut().map(|own| &mut own.at);
+        all.chain(&mut self.writes)
+    }
+
     /// Begins a comment on `line`, or on the marked lines if it is one of them.
     fn begin(&mut self, file: &str, side: Option<Side>, line: u32) {
         let marked = self.marked.clone().filter(|own| {

@@ -83,6 +83,8 @@ use crate::panel::State;
 use crate::prefs::Look;
 use crate::prefs::Prefs;
 use crate::program::Program;
+use crate::seen;
+use crate::seen::Seen;
 use crate::talk::Act;
 use crate::talk::Talk;
 use crate::words;
@@ -98,6 +100,8 @@ mod models;
 mod offers;
 #[path = "projects.rs"]
 mod projects;
+#[path = "review.rs"]
+mod review;
 
 pub use aside::Opened;
 pub use folders::FOLDERS;
@@ -116,6 +120,10 @@ pub use projects::asked;
 pub use projects::fold_key;
 pub use projects::new_key;
 pub use projects::whole_key;
+pub use review::FILE;
+pub use review::FILES;
+pub use review::Review;
+pub use review::file_key;
 
 /// The most saved sessions that are listed.
 pub const LISTED: usize = 100;
@@ -147,6 +155,8 @@ pub enum Dialog {
     Leave(Next),
     /// The model wrote a link, whose words can name another place than it opens.
     Link(String),
+    /// Whether the work of a worktree goes into the person's checkout.
+    BringBack,
     /// What the keys do.
     Keys,
     /// Every action and session, by what is written.
@@ -232,6 +242,8 @@ pub struct App {
     pub edit: TextEdit,
     history: PromptHistory<String>,
     drafts: Drafts,
+    /// What the person has seen of the changes, in every session.
+    seen: Seen,
     pub prefs: Prefs,
     prefs_file: Option<PathBuf>,
     pub home_folder: Option<PathBuf>,
@@ -391,6 +403,10 @@ impl App {
                 std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
                 home_folder.as_deref(),
             )),
+            seen: Seen::new(seen::file(
+                std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
+                home_folder.as_deref(),
+            )),
             form: Form {
                 folder: TextEdit::new(folder.unwrap_or_default()),
                 profile: prefs.profile.clone(),
@@ -486,6 +502,7 @@ impl App {
             talk.happened(event, self.now_ms);
         }
         talk.feed.settle();
+        talk.compares(demo::compared(shown));
         self.talk = Some(talk);
         self.stage = Stage::Live;
         self.known = Known::Is(demo::home(self.now_ms));
@@ -1460,6 +1477,7 @@ impl App {
             card.unseen();
             self.watch(tx);
         }
+        self.watch_bring_back(tx);
         tx.instant();
     }
 
@@ -1545,6 +1563,7 @@ impl App {
     fn hear_engine(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
         let mut patched = false;
+        let mut compared = None;
         // As many as a frame has time for.
         for _ in 0..500 {
             let Some(word) = self.engine.as_ref().and_then(Engine::next) else {
@@ -1589,6 +1608,7 @@ impl App {
                     if std::mem::take(&mut self.begins) {
                         self.say(tx);
                     }
+                    self.begin_changes();
                     // The one before it is free by now.
                     self.look();
                 }
@@ -1599,6 +1619,8 @@ impl App {
                     if ended || matches!(event, skel_events::Event::Finished { .. }) {
                         self.files.changed();
                     }
+                    let step = matches!(&event, skel_events::Event::Finished { finish, .. }
+                        if review::may_change(finish));
                     let now = self.now_ms;
                     if let Some(talk) = &mut self.talk {
                         let before = talk.changes.len();
@@ -1615,6 +1637,9 @@ impl App {
                             .talk
                             .as_ref()
                             .and_then(|talk| words::branch(&talk.session.cwd));
+                    }
+                    if ended || step && self.shows_changes() {
+                        self.ask_changes();
                     }
                 }
                 Word::Says(Down::Panel(own)) => {
@@ -1641,15 +1666,9 @@ impl App {
                     | Down::Models { .. },
                 ) => {}
                 Word::Says(Down::Compared(own)) => {
-                    if let Some(talk) = &mut self.talk {
-                        talk.compared = Some(own);
-                    }
+                    compared = self.talk.as_mut().map(|talk| talk.compares(own));
                 }
-                Word::Says(Down::Brought(own)) => {
-                    if let Some(talk) = &mut self.talk {
-                        talk.brought = Some(own);
-                    }
-                }
+                Word::Says(Down::Brought(own)) => self.hear_brought(own, tx),
                 Word::Gone(why) => self.gone(why, tx),
             }
         }
@@ -1657,8 +1676,10 @@ impl App {
             talk.feed.settle();
         }
         // Once a frame, however many came: it costs all the files.
-        if patched && self.changes {
-            self.show_changes();
+        match compared {
+            Some(again) => self.hear_compared(again, tx),
+            None if patched => self.redraw_changes(tx),
+            None => {}
         }
         changed
     }
@@ -1954,24 +1975,10 @@ impl App {
         }
     }
 
-    fn show_changes(&mut self) {
-        if let Some(talk) = &mut self.talk {
-            let files = talk.files.of(&talk.changes, &talk.session.cwd);
-            // The files that were there stay in their places, and so does what is marked in them.
-            let (line, marked) = {
-                let shown = &self.changes_shown.state;
-                (shown.cursor(), shown.selection())
-            };
-            self.changes_shown.set_files(files);
-            self.changes_shown.state.set_selection(marked);
-            self.changes_shown.state.set_cursor(line);
-        }
-    }
-
     pub fn toggle_changes(&mut self, tx: &mut Tx) {
         self.changes = self.talk.is_some() && !self.changes;
         if self.changes {
-            self.show_changes();
+            self.open_changes(tx);
         }
         // The keys go to what a key opened, and to what lies on top.
         match self.changes {
@@ -1992,7 +1999,7 @@ impl App {
         self.filter.focused = false;
         let key = match changes::mark(&mut self.changes_shown.state, self.last_line) {
             true => LINES,
-            false => "changes-close",
+            false => self.no_lines(),
         };
         tx.focus_when_shown(key, true);
     }
@@ -2019,6 +2026,11 @@ impl App {
             DiffAction::Comment(range) => self.comment(range, tx),
             // It is the no of a question that waits, and closes what lies over the session.
             _ if ev.key == Key::Escape && self.wide() && !self.escape_says_no() => self.focus(tx),
+            _ if !(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt)
+                && matches!(&ev.key, Key::Text(own) if own == "v") =>
+            {
+                self.see_here(tx);
+            }
             // There is no file or part of one further on. It is no letter of a message for that.
             // With Ctrl or Command it is a key of the window.
             _ if !(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt)
@@ -2213,6 +2225,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
         | app.hear_asides(tx)
         | app.come(tx);
     changed |= app.poll_offers();
+    changed |= app.poll_changes(before, tx);
     changed |= app.run_panels(tx);
     app.settle_filter(tx);
     changed |= app.count_down(tx);
@@ -2285,6 +2298,10 @@ pub fn on_focus(app: &mut App, focused: bool, tx: &mut Tx) {
     if focused {
         app.tell(None);
         app.back(tx);
+        // They may have changed something elsewhere, or what kept the work from being brought back.
+        if app.shows_changes() {
+            app.ask_changes();
+        }
     }
 }
 
@@ -2338,8 +2355,9 @@ pub fn on_quit_request(app: &mut App, why: rune::QuitReason, tx: &mut Tx) -> run
 /// The engines save their sessions and stop what they run before this process is gone.
 pub fn on_quit(app: &mut App, done: rune::QuitCleanup, _: &mut Tx) {
     app.quit();
+    let seen = app.seen.clone();
     std::thread::spawn(move || {
-        while engine::running() > 0 {
+        while engine::running() > 0 || seen.is_writing() {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         done.finish();
