@@ -139,7 +139,9 @@ pub fn toolbar(app: &App, p: &Pal) -> Vec<El> {
     // It holds the button that sends at the end of the row.
     let room = || spacer().key("room").h(28.0).min_w(0.0);
     let Some(talk) = &app.talk else {
-        return vec![room()];
+        let mut all = super::home::chosen(app, p);
+        all.push(room());
+        return all;
     };
     let mut row = row()
         .key("may")

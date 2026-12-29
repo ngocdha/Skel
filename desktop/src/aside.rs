@@ -40,6 +40,7 @@ pub struct Opened {
     pub name: String,
     pub folder: PathBuf,
     pub profile: String,
+    pub branch: Option<String>,
     pub front: bool,
     /// What it is at. `None` once it ended by itself.
     pub at: Option<Attention>,
@@ -363,24 +364,27 @@ impl App {
 
     /// Every session that is open here: those that need the person first, then as they were opened.
     pub fn open_sessions(&self) -> Vec<Opened> {
-        let own = |talk: &Talk, name: &Option<String>, at, front, leaving| Opened {
+        let own = |talk: &Talk, name: &Option<String>, branch: &Option<String>, at| Opened {
             id: talk.session.thread_id.clone(),
             name: name.clone().unwrap_or_else(|| title(talk)),
             folder: talk.session.cwd.clone(),
             profile: talk.session.profile.clone(),
-            front,
+            branch: branch.clone(),
+            front: false,
             at,
-            leaving,
+            leaving: false,
         };
         let asides = self.asides.iter().filter_map(|aside| {
             let talk = aside.talk.as_ref()?;
-            let own = own(talk, &aside.name, aside.at(), false, aside.leaving);
+            let mut own = own(talk, &aside.name, &aside.branch, aside.at());
+            own.leaving = aside.leaving;
             Some((aside.order, own))
         });
         let mut all: Vec<_> = asides.collect();
         if let Some(talk) = &self.talk {
             let at = (self.stage == Stage::Live).then(|| talk.attention());
-            let own = own(talk, &self.name, at, true, self.leaving);
+            let mut own = own(talk, &self.name, &self.branch, at);
+            (own.front, own.leaving) = (true, self.leaving);
             all.push((self.order, own));
         }
         all.sort_by_key(|(order, own)| (!own.needs_you(), *order));

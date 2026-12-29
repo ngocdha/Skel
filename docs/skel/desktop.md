@@ -48,15 +48,16 @@ To remove it, delete the app and the two files named [below](#use) it remembers 
 ## Use
 
 Start it from your desktop, or with `skel-desktop [FOLDER]`, which on macOS is in
-`Skel.app/Contents/MacOS`. Write what Skel should do, choose a folder and a model, which is a
-[profile](README.md#choose-a-route), and press Enter. Without a message Enter only opens the session. It runs the
+`Skel.app/Contents/MacOS`. Write what Skel should do and press Enter. The folder and the
+model, which is a [profile](README.md#choose-a-route), are two buttons in the message box, as they were the
+last time. Without a message Enter only opens the session. It runs the
 `skel` beside it, or else the one on the `PATH`; `--engine FILE` names another. It offers the last
 folder again, but not your home folder, where logins are kept.
 
 **The first time**, without any profile, the window looks which model servers run on this device, at the
 [ports that `skel init` knows](setup.md#skel-init), and lists their models. **Use this** writes the
 profile, by the rules of `skel init`. It also offers DeepSeek, which gets your code and costs money, and
-then says where its key goes. The window never asks for a key. **Add a model** under the models does the
+then says where its key goes. The window never asks for a key. **Add a model** in the list of models does the
 same later. It replaces no profile that is there: a second one is called `local-2`.
 
 On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
@@ -85,6 +86,9 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
   Lines can follow, as in `@parse#2-4`. A `/` at the beginning lists the commands that have something to
   do now, such as `/compact` or `/effort`. A command never goes to the model, one that does not exist
   neither.
+- **The folder** is found in a list: those that were used before, by any part of their path, or one that you
+  write from `~` or `/`, where Tab goes into a folder and Enter takes it. **Browse** asks the system's own
+  dialog.
 - **Several sessions.** Another session does not end the one before. That one works on, and the open
   ones are at the top of the list with what they are at. One that needs you comes first, and in a narrow
   window the header says so. Its question waits: no key or click answers it before you went there and it

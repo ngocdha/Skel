@@ -64,7 +64,11 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     // The window's size is in the points that are left at the size it is drawn at, here and below.
     let scale = cx.env().scale;
     let system = cx.system_text_scale();
-    cx.zoom(app.fit.at(app.prefs.zoom, system, cx.window_size(), scale));
+    let zoom = app.fit.at(app.prefs.zoom, system, cx.window_size(), scale);
+    cx.zoom(zoom);
+    // The system's buttons stay in the middle of the top row at every size.
+    cx.titlebar_height(style::HEADER_H * zoom);
+    app.inset.set(cx.chrome_insets().leading);
     // Enter presses the button that has the focus, and nothing else.
     cx.press_on_return();
     opencode_ui::scroller::set_device_scale(scale);
@@ -78,7 +82,7 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     let p = &pal(app.dark(cx.system_dark()));
     let main = match &app.stage {
         Stage::Home => home::form(app, p, cx),
-        Stage::Opening => home::opening(p),
+        Stage::Opening => home::opening(app, p),
         Stage::Live | Stage::Over { .. } => session(app, p, cx),
     };
     let mut across = row().key("window").w_full().h_full().min_h(0.0);
@@ -172,17 +176,19 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
 fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
     let k = &kit(p);
     let count = talk.changes.len();
-    let mut bar = row()
-        .key("header")
-        .w_full()
-        .h(style::HEADER_H)
-        .px(12.0)
-        .gap(8.0)
-        .center_y();
-    if !app.side_open() || !app.wide() {
+    let first = !app.side_open() || !app.wide();
+    let mut bar = parts::top_row(app, first).key("header");
+    if first {
         bar = bar.child(parts::side_button(p));
     }
-    bar = bar.child(
+    let place = text(format!("{} /", words::name(&talk.session.cwd)))
+        .key("header-folder")
+        .help(folder(app, &talk.session.cwd))
+        .font(style::UI)
+        .color(p.muted)
+        .truncate()
+        .max_w(160.0);
+    bar = bar.child(place).child(
         text(app.called())
             .key("title")
             .role("heading")
@@ -224,12 +230,8 @@ fn changes(app: &App, p: &Pal) -> El {
         })
         .build(k)
         .key("changes-mode");
-    let bar = row()
-        .w_full()
-        .h(style::HEADER_H)
-        .px(12.0)
-        .gap(8.0)
-        .center_y()
+    // In a narrow window it lies over all of it.
+    let bar = parts::top_row(app, !app.wide())
         .child(
             text("Changes")
                 .role("heading")

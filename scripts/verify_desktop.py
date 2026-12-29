@@ -112,9 +112,21 @@ class Person:
         self.keys(f"text:{text}", "Enter")
 
     def start(self, profile="freehand"):
-        self.tap(f"profile-{profile}")
+        self.model(profile)
         self.tap("start")
         self.opens()
+
+    def model(self, profile):
+        """Chooses it in the message box of a new session, unless it is chosen."""
+        self.there("model-button")
+        if self.shown(key="model-button")[0]["label"] == f"Model: {profile}":
+            return
+        self.tap("model-button")
+        self.until(lambda: self.shown(role="menuitemradio"), "the models")
+        found = [own for own in self.shown(role="menuitemradio") if own["label"].startswith(profile)]
+        require(found, f"no {profile} among the models")
+        self.w.tap(found[0]["path"])
+        self.gone(role="menuitemradio")
 
     def opens(self):
         """The session is there, whose message box is not that of the form."""
@@ -831,6 +843,44 @@ def menus(p):
     p.quits(lambda: p.keys("cmd+q"))
 
 
+def folders(p):
+    """The folder of a new session: by its path, by the ones that were used, and by the system."""
+    (p.root / "other/deep").mkdir(parents=True)
+    config = p.root / "home/config.toml"
+    trust = f'[projects.{json.dumps(str(p.root / "other/deep"))}]\ntrust_level = "trusted"\n'
+    config.write_text(config.read_text() + trust)
+    p.server.script = [run("echo x > here.txt", "call_1"), "There."]
+    p.open()
+    p.there("folder-button")
+    p.pictures("fresh")
+    p.tap("prompt")
+    p.keys("text:make a file")
+    p.tap("folder-button")
+    p.there("folders-input")
+    p.sees("Browse")
+    p.picture("folders-used")
+    p.keys("text:~/oth", "Tab")
+    p.sees("deep")
+    p.picture("folders-path")
+    p.keys("Down", "Enter")
+    p.gone(key="folders-input")
+    p.until(lambda: p.shown(key="folder-button")[0]["label"] == "Folder: ~/other/deep", "the folder")
+    # What was written is still there, and Enter begins with it.
+    p.until(lambda: p.written() == "make a file", "the message")
+    p.keys("Enter")
+    p.opens()
+    p.sees("There.")
+    require((p.root / "other/deep/here.txt").exists(), "it works elsewhere")
+    p.sees("deep /")
+    p.pictures("header")
+    # It is among those that were used from here on.
+    p.tap("new-session")
+    p.tap("folder-button")
+    p.sees("Used before")
+    p.sees("~/other/deep")
+    p.quits(lambda: p.keys("Escape", "cmd+q"))
+
+
 def ended(p):
     """SIGTERM ends the window in order."""
     p.server.script = [run(WAIT.format("cmd"), "call_1")]
@@ -851,10 +901,10 @@ def failures(p):
     )
     p.server.script = [(401, b'{"error":{"message":"bad key"}}'), "Fine now."]
     p.open()
-    p.tap("profile-broken")
+    p.model("broken")
     p.sees("This profile cannot be read")
     p.picture("profile-broken")
-    p.tap("profile-keyed")
+    p.model("keyed")
     p.sees("The key is missing")
     p.sees("NO_SUCH_KEY")
     p.picture("key-missing")
@@ -1324,6 +1374,7 @@ CASES = {
     "switch": switch,
     "live": live,
     "menus": menus,
+    "folders": folders,
     "ended": ended,
     "failures": failures,
     "themes": themes,
@@ -1332,7 +1383,7 @@ CASES = {
 
 def account(p, case):
     p.open(engine=p.options.claude)
-    p.tap("profile-claude")
+    p.model("claude")
     if case == "signed_out":
         p.sees("You are signed out")
         p.sees("claude auth login")
@@ -1353,10 +1404,10 @@ def account(p, case):
         p.sees("Confirm the box above first")
         p.pictures("claude-ready")
         p.tap("start")
-        require(not p.shown(key="prompt"), "it started without the person's word")
+        require(not p.shown(key="place"), "it started without the person's word")
         p.tap("confirm")
         p.tap("start")
-        p.there("prompt")
+        p.opens()
         p.say("SCRIPT:" + json.dumps([{"text": "HELLO-35"}]))
         if case == "credits_on":
             p.sees("usage credits are on")
@@ -1369,13 +1420,13 @@ def account(p, case):
                 p.gone(text=word)
             # The next session is another one, and has to be confirmed anew.
             p.tap("new-session")
-            p.tap("profile-claude")
+            p.model("claude")
             p.sees("Confirm the box above first")
     if case not in ("ok", "personal", "credits_on"):
-        require(not p.shown(key="prompt"), "there is a session")
+        require(not p.shown(key="place"), "there is a session")
         p.tap("start")
         time.sleep(0.5)
-        require(not p.shown(key="prompt"), "it started with an account that does not fit")
+        require(not p.shown(key="place"), "it started with an account that does not fit")
 
 
 ACCOUNTS = ("signed_out", "personal", "api_key", "credits", "credits_on", "ok")

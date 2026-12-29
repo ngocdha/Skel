@@ -63,13 +63,8 @@ pub fn over(app: &App, p: &Pal) -> El {
 
 pub fn list(app: &App, p: &Pal) -> El {
     let k = &kit(p);
-    let head = row()
+    let head = parts::top_row(app, true)
         .key("side-head")
-        .w_full()
-        .h(style::HEADER_H)
-        .px(12.0)
-        .gap(8.0)
-        .center_y()
         .child(parts::logo(p, 20.0))
         .child(text("skel").font(style::H3).color(p.text))
         .child(spacer())
@@ -195,12 +190,18 @@ fn body(app: &App, p: &Pal) -> El {
     let mut none = true;
     // Those that are open have a list of their own above this one.
     let grouped = grouped(app);
+    let front = app.open_sessions().into_iter().find(|own| own.front);
     let own = |saved: &&Listed| {
         let above = grouped && (open == Some(saved.id.as_str()) || app.is_aside(&saved.id));
         !above && wanted(app, saved)
     };
     for saved in home.sessions.iter().filter(own) {
-        rows = rows.child(entry(app, p, saved, open == Some(saved.id.as_str()), now));
+        // The one in front says what it is at.
+        let front = front.as_ref().filter(|own| own.id == saved.id);
+        rows = rows.child(match front {
+            Some(own) => opened(app, p, own),
+            None => entry(app, p, saved, now),
+        });
         none = false;
     }
     if none && app.filter.text.trim().is_empty() {
@@ -263,49 +264,15 @@ fn opened(app: &App, p: &Pal, own: &Opened) -> El {
     let place = words::name(&own.folder);
     let can = !own.front && !own.leaving;
     let id = own.id.clone();
-    let words = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(2.0)
-        .child(text(name.clone()).font(style::UI).color(p.text).truncate())
-        .child(
-            row()
-                .gap(4.0)
-                .min_w(0.0)
-                .child(
-                    text(format!("{mark} {word}"))
-                        .font(style::UI_SMALL)
-                        .color(ink),
-                )
-                .child(
-                    text(format!("· {place}"))
-                        .font(style::UI_SMALL)
-                        .color(p.muted)
-                        .truncate()
-                        .shrink()
-                        .min_w(0.0),
-                ),
-        );
-    row()
-        .key(saved_key(&own.id))
-        .role("button")
-        .label(format!("{name}, {word}, {place}"))
-        .help(folder(app, &own.folder))
-        .w_full()
-        .px(8.0)
-        .py(6.0)
-        .center_y()
-        .radius(6.0)
-        .focusable(can)
-        .disabled(!can)
-        .focus_inset(p)
-        .fill(if own.front {
-            p.pressed
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(if can { p.hover } else { Color::TRANSPARENT })
+    let profile = one_row(&own.profile);
+    let under = match &own.branch {
+        Some(branch) => format!("on {} · {profile}", one_row(branch)),
+        None => profile,
+    };
+    let state = format!("{mark} {word}");
+    let label = format!("{name}, {word}, {place}, {under}");
+    let words = lines(p, [place, name, under], (state, ink), true);
+    session_row(app, p, &own.id, &own.folder, (own.front, can), label)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             if can {
                 if !app.wide() {
@@ -315,6 +282,67 @@ fn opened(app: &App, p: &Pal, own: &Opened) -> El {
             }
         })
         .child(words)
+}
+
+/// What is told of a session: its folder and what it is at, its name, and what else there is.
+fn lines(
+    p: &Pal,
+    [place, name, under]: [String; 3],
+    (state, ink): (String, Color),
+    on: bool,
+) -> El {
+    let small = |words: String| {
+        let own = text(words).font(style::UI_SMALL).color(p.muted);
+        own.truncate().shrink().min_w(0.0)
+    };
+    let top = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(small(place))
+        .child(spacer())
+        .child(text(state).font(style::UI_SMALL).color(ink));
+    let name = text(name)
+        .font(style::UI)
+        .color(if on { p.text } else { p.muted })
+        .truncate();
+    col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(top)
+        .child(name)
+        .children((!under.is_empty()).then(|| small(under)))
+}
+
+fn session_row(
+    app: &App,
+    p: &Pal,
+    id: &str,
+    place: &std::path::Path,
+    (active, can): (bool, bool),
+    label: String,
+) -> El {
+    row()
+        .key(saved_key(id))
+        .role("button")
+        .label(label)
+        .help(folder(app, place))
+        .w_full()
+        .px(8.0)
+        .py(6.0)
+        .center_y()
+        .radius(6.0)
+        .focusable(can)
+        .disabled(!can)
+        .focus_inset(p)
+        .fill(if active {
+            p.pressed
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(if can { p.hover } else { Color::TRANSPARENT })
 }
 
 /// That another session waits for an answer, where the list does not show it.
@@ -334,52 +362,20 @@ pub fn needed(app: &App, p: &Pal) -> Option<El> {
     Some(own.fill(p.pressed))
 }
 
-fn entry(app: &App, p: &Pal, saved: &Listed, active: bool, now: u64) -> El {
+fn entry(app: &App, p: &Pal, saved: &Listed, now: u64) -> El {
     let asked = asked(saved);
     let can = app.opens(saved);
-    let state = match (&saved.profile, saved.busy && !active) {
+    let under = match (&saved.profile, saved.busy) {
         (_, true) => "open elsewhere".to_owned(),
         (None, _) => "opens with skel resume".to_owned(),
         (Some(profile), _) => one_row(profile),
     };
-    let under = format!(
-        "{} · {} · {state}",
-        words::name(&saved.folder),
-        words::ago(saved.used, now)
-    );
+    let place = words::name(&saved.folder);
+    let ago = words::ago(saved.used, now);
+    let label = format!("{asked}, {place}, {ago}, {under}");
     let own = saved.clone();
-    let label = format!("{asked}, {under}");
-    let words = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(2.0)
-        .child(
-            text(asked)
-                .font(style::UI)
-                .color(if can || active { p.text } else { p.muted })
-                .truncate(),
-        )
-        .child(text(under).font(style::UI_SMALL).color(p.muted).truncate());
-    row()
-        .key(saved_key(&saved.id))
-        .role("button")
-        .label(label)
-        .help(folder(app, &saved.folder))
-        .w_full()
-        .px(8.0)
-        .py(6.0)
-        .center_y()
-        .radius(6.0)
-        .focusable(can)
-        .disabled(!can)
-        .focus_inset(p)
-        .fill(if active {
-            p.pressed
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(if can { p.hover } else { Color::TRANSPARENT })
+    let words = lines(p, [place, asked, under], (ago, p.muted), can);
+    session_row(app, p, &saved.id, &saved.folder, (false, can), label)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             if !can {
                 return;

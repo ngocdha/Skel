@@ -83,10 +83,14 @@ use crate::zoom;
 
 #[path = "aside.rs"]
 mod aside;
+#[path = "folders.rs"]
+mod folders;
 #[path = "offers.rs"]
 mod offers;
 
 pub use aside::Opened;
+pub use folders::FOLDERS;
+pub use folders::Place;
 pub use offers::Found;
 pub use offers::Offer;
 pub use offers::PALETTE;
@@ -127,6 +131,8 @@ pub enum Dialog {
     Keys,
     /// Every action and session, by what is written.
     Palette,
+    /// The folder of a new session.
+    Folders,
 }
 
 /// What comes after the session that is left.
@@ -168,6 +174,8 @@ pub struct App {
     pub now_ms: i64,
     pub width: Cell<f32>,
     pub height: Cell<f32>,
+    /// What the system's buttons take of the top row, from its left end. A Mac draws them there.
+    pub inset: Cell<f32>,
     pub fit: zoom::Fit,
     pub view: ViewState,
     pub popup: Popup<App>,
@@ -236,6 +244,10 @@ pub struct App {
     /// What is written where every action and session is found, and the place of the mark there.
     pub palette: TextEdit,
     pub palette_at: usize,
+    /// The folders that fit what is written there, while one is chosen.
+    pub places: Vec<Place>,
+    /// Why the system's dialog for a folder did not come.
+    pub no_browse: Option<String>,
 
     /// What the person wrote is more than the engine takes at once.
     pub too_long: bool,
@@ -305,6 +317,7 @@ impl App {
             now_ms: now_ms(),
             width: Cell::new(1100.0),
             height: Cell::new(760.0),
+            inset: Cell::new(0.0),
             fit: zoom::Fit::default(),
             view: ViewState::default(),
             popup: Popup::default(),
@@ -357,6 +370,8 @@ impl App {
             offers_closed: false,
             palette: TextEdit::new(""),
             palette_at: 0,
+            places: vec![],
+            no_browse: None,
             too_long: false,
             no_command: None,
             card_has_keys: false,
@@ -2264,6 +2279,7 @@ impl ComposerHost for App {
     fn composer_placeholder(&self) -> String {
         match self.composer_busy() {
             true => "Add something while Skel works".into(),
+            false if self.talk.is_none() => "Describe a task. @ names a file, / a command".into(),
             false => "What should Skel do? @ names a file, / a command".into(),
         }
     }

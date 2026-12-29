@@ -15,6 +15,23 @@ use rune_theme_opencode::icons;
 use crate::app::App;
 use crate::keys;
 
+/// A row at the top of the window, which moves it. One that is the `first` from the left keeps clear
+/// of the buttons that a Mac draws there.
+pub fn top_row(app: &App, first: bool) -> El {
+    let clear = match app.inset.get() {
+        inset if first && inset > 0.0 => inset + 12.0,
+        _ => 12.0,
+    };
+    row()
+        .w_full()
+        .h(style::HEADER_H)
+        .pl(clear)
+        .pr(12.0)
+        .gap(8.0)
+        .center_y()
+        .window_drag()
+}
+
 /// Skel's logo, by the numbers of its own drawing: a ring with a gap at its upper right, and an
 /// axis through it.
 static RING: Icon = Icon {
@@ -75,6 +92,19 @@ pub fn quiet_button(p: &Pal, key: &'static str, words: String) -> El {
         .hover(p.hover)
         .press(p.pressed)
         .child(text(words).font(style::UI_SMALL).color(p.muted).truncate())
+}
+
+/// A button that says what is chosen, and opens what there is to choose from.
+pub fn choice_button(p: &Pal, key: &'static str, what: &str, chosen: String) -> El {
+    quiet_button(p, key, chosen.clone())
+        .label(format!("{what}: {chosen}"))
+        .h(28.0)
+        .gap(4.0)
+        .child(
+            icon(&icons::CHEVRON_DOWN, 12.0)
+                .color(p.icon_faint)
+                .a11y_hidden(),
+        )
 }
 
 pub fn side_button(p: &Pal) -> El {

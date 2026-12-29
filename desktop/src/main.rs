@@ -177,8 +177,11 @@ fn window(state: App, looks: bool) -> rune::App<App> {
     }
     let handle = window.handle();
     signals(window.handle());
+    // Its own top row is the title bar, and the system's three buttons are drawn into that.
     #[cfg(target_os = "macos")]
-    let window = window.on_quit_request_with_reason(app::on_quit_request);
+    let window = window
+        .titlebar(rune::Titlebar::new(opencode_ui::style::HEADER_H))
+        .on_quit_request_with_reason(app::on_quit_request);
     window
         .tab_visits_controls(true)
         .on_focus(app::on_focus)

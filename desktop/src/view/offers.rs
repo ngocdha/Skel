@@ -22,6 +22,7 @@ use skel_events::one_row;
 use super::folder;
 use super::side::sign;
 use crate::app::App;
+use crate::app::FOLDERS;
 use crate::app::Found;
 use crate::app::Offer;
 use crate::app::PALETTE;
@@ -114,6 +115,96 @@ pub fn over_the_box(app: &App, p: &Pal, cx: &Cx<App>) -> Option<El> {
 
 fn chord(p: &Pal, caps: Vec<String>) -> El {
     keycap::chord(p, caps, keycap::Size::Sm, keycap::Tone::Quiet).a11y_hidden()
+}
+
+/// Where the folder of a new session is chosen.
+pub fn folders(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
+    let last = app.places.len();
+    let marked = app.palette_at.min(last);
+    let words = "Find a folder, or write a path from ~ or /";
+    let field = style::field(&app.palette, style::UI)
+        .key(FOLDERS)
+        .label("Folder")
+        .role("combobox")
+        .single_line()
+        .w_full()
+        .min_h(44.0)
+        .py(12.0)
+        .px(14.0)
+        .color(p.text)
+        .placeholder(words, p.faint)
+        .caret(p.text, p.selection)
+        .selection_style(p.field_selection)
+        .active_descendant(found_key(marked))
+        .on_edit(|app: &mut App| &mut app.palette)
+        .on_input_change(|app: &mut App, _: &mut Tx| app.find_places())
+        .on_input_key(App::folders_key)
+        .on_submit(|app: &mut App, tx: &mut Tx| {
+            if !tx.key_repeat() {
+                app.take_place(app.palette_at.min(app.places.len()), tx);
+            }
+        });
+    let mut rows = col().w_full().padding(6.0).gap(2.0);
+    let head = match app.places.first() {
+        Some(own) if own.used => Some("Used before"),
+        Some(_) => Some("Folders"),
+        None if app.palette.text.trim().is_empty() => None,
+        None => Some("No folder fits"),
+    };
+    rows = rows.children(head.map(|words| {
+        let head = text(words).key("folders-head").font(style::UI_SMALL);
+        head.color(p.faint).px(8.0).pt(2.0).pb(2.0)
+    }));
+    for (at, own) in app.places.iter().enumerate() {
+        let name = one_row(&words::name(&own.path));
+        let whole = one_row(&folder(app, &own.path));
+        let own = line(p, found_key(at), format!("{name} {whole}"), at == marked)
+            .on_press(move |app: &mut App, tx: &mut Tx| app.take_place(at, tx))
+            .child(text(name).font(style::UI_MED).color(p.text).truncate())
+            .child(said(whole, p.muted).grow(1.0));
+        rows = rows.child(own);
+    }
+    let browse = "Browse…";
+    let own = line(p, found_key(last), browse.into(), marked == last)
+        .on_press(App::browse)
+        .child(said(browse.into(), p.text));
+    rows = rows.child(own);
+    rows = rows.children(app.no_browse.as_ref().map(|why| {
+        let why = text(format!(
+            "The system's dialog did not come: {}",
+            one_row(why)
+        ));
+        let why = why.key("no-browse").role("status").font(style::UI_SMALL);
+        why.color(p.danger).wrap().px(8.0)
+    }));
+    let port = col()
+        .role("listbox")
+        .label("Folders")
+        .w_full()
+        .min_h(0.0)
+        .shrink();
+    let list = scroller("folders-list").build::<App>(p, port, rows);
+    let hint = text("tab goes into a folder · enter takes it")
+        .font(style::UI_SMALL)
+        .color(p.muted);
+    let card = dialog_card(p, DialogKind::List)
+        .key("folders")
+        .label("Choose a folder")
+        .modal_tx(true, App::close_folders)
+        .child(field)
+        .child(rune::hairline(p.border_muted).w_full())
+        .child(list)
+        .child(rune::hairline(p.border_muted).w_full())
+        .child(row().w_full().px(14.0).py(8.0).child(hint));
+    let window = dialog_window(cx, 1.0);
+    sized_modal(
+        "folders",
+        p,
+        DialogSize::Normal,
+        Fit::Anchored,
+        window,
+        card,
+    )
 }
 
 pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {

@@ -72,7 +72,18 @@ fn runtime(size: (f32, f32)) -> Runtime<App> {
     crate::window(state, false).headless_runtime(size, Env::new(true, 1.0))
 }
 
+/// A window with the form of a new session.
+pub(super) fn form() -> Runtime<App> {
+    runtime((1100.0, 760.0))
+}
+
 impl Window {
+    /// One without a session.
+    pub fn over(rt: Runtime<App>) -> Self {
+        let (_, asked, says) = Engine::pretend();
+        Self { rt, asked, says }
+    }
+
     /// One with a session that has a turn running.
     pub fn live() -> Self {
         Self::sized((1100.0, 760.0))
@@ -1374,16 +1385,16 @@ fn the_keys_draw_the_window_larger_and_smaller_and_that_is_kept() {
 
 #[test]
 fn the_keys_for_the_size_work_wherever_the_keys_are() {
-    // In a field of the form, and with nothing chosen at all.
+    // In the message box of the form.
     let mut rt = runtime((1100.0, 760.0));
     rt.frame(0.0);
-    rt.click("folder");
+    rt.click("prompt");
     rt.frame(0.1);
-    assert!(rt.state.form.folder.focused);
+    assert!(rt.state.edit.focused);
     rt.key(chord('=', false));
     rt.frame(0.2);
     assert_eq!(rt.zoom(), 1.1);
-    assert_eq!(rt.state.form.folder.text, "/");
+    assert_eq!(rt.state.edit.text, "");
     // While a question waits, and it answers nothing.
     let mut w = Window::live();
     w.is_asked(1, &[]);
@@ -2709,4 +2720,38 @@ fn what_was_written_for_a_new_session_goes_to_no_other() {
     w.goes_to(session());
     assert_eq!(w.written(), "fix it");
     assert_eq!(w.told(), []);
+}
+
+/// A Mac draws its three buttons into the top row, at the left.
+#[test]
+fn nothing_lies_under_the_buttons_of_the_system() {
+    const TAKEN: f32 = 76.0;
+    let clear = |w: &mut Window, what: &str| {
+        w.rt.set_chrome_insets(rune::ChromeInsets::new(TAKEN, 0.0, 48.0));
+        w.waits(0.3);
+        assert_eq!(w.rt.state.inset.get(), TAKEN, "{what}");
+        let mut seen = 0;
+        for own in w.rt.elements() {
+            let words = own.text.is_some() || own.role == "button";
+            let [x, y, _, height] = own.rect;
+            if words && y + height <= 48.0 {
+                seen += 1;
+                assert!(x >= TAKEN, "{what}: {:?} at {x}", own.key);
+            }
+        }
+        assert!(seen > 0, "{what}");
+    };
+    for size in [(1100.0, 760.0), (480.0, 760.0), (420.0, 400.0)] {
+        let mut w = changed();
+        w.rt.set_viewport(size, 1.0);
+        clear(&mut w, "the session");
+        w.rt.update(App::toggle_side);
+        clear(&mut w, "the list");
+        w.rt.update(App::toggle_side);
+        w.rt.update(App::toggle_changes);
+        clear(&mut w, "the changes");
+        w.rt.update(App::toggle_changes);
+        w.rt.update(App::fresh);
+        clear(&mut w, "the form");
+    }
 }

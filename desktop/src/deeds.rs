@@ -52,7 +52,7 @@ const fn own(
 }
 
 /// Those that are used most come first.
-pub static ALL: [Deed; 19] = [
+pub static ALL: [Deed; 20] = [
     own(
         "next",
         "Go to the session that needs you",
@@ -138,6 +138,13 @@ pub static ALL: [Deed; 19] = [
         Some(keys::SIDE),
         |_| true,
         App::toggle_side,
+    ),
+    own(
+        "",
+        "Choose the folder",
+        None,
+        |app| app.stage == Stage::Home && !app.adds && app.form.resume.is_none(),
+        App::open_folders,
     ),
     own(
         "",
