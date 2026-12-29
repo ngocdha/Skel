@@ -77,7 +77,7 @@ pub const TOLD: [(&str, &str); 20] = [
         "changes: ↑ ↓ line, [ ] file, enter comments",
     ),
     (shortcut!("f"), "find in the session"),
-    (shortcut!("b"), "list of sessions"),
+    (shortcut!("b"), "sessions: ↑ ↓ line, ← → fold a project"),
     (shortcut!("n"), "new session"),
     (
         concat!(shortcut!("="), " ", shortcut!("-")),

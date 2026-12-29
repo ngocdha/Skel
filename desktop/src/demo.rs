@@ -42,18 +42,28 @@ pub fn session() -> Session {
     }
 }
 
-/// The saved sessions beside it.
+/// The saved sessions beside it. One of their projects is long, two have one name, and in some a session
+/// has another profile than the rest or cannot be opened here.
 pub fn home(now_ms: i64) -> Home {
     let now = u64::try_from(now_ms / 1000).unwrap_or_default();
+    let (hosted, device) = (Some("hosted"), Some("device"));
+    // What was asked first, the profile, the folder, and how many hours ago it was used.
     let saved = [
-        ("Fix the failing test in the parser", "hosted", "parser", 60),
-        (
-            "Why does the build take four minutes?",
-            "hosted",
-            "website",
-            7_200,
-        ),
-        ("Rename the config module", "device", "parser", 90_000),
+        ("Fix the failing test in the parser", hosted, "parser", 0),
+        ("Why is the build so slow?", hosted, "website", 2),
+        ("Keep the comments of a moved file", hosted, "parser", 3),
+        ("Rename the config module", device, "parser", 24),
+        ("Let a list end with a comma", hosted, "parser", 26),
+        ("Say where a string began", hosted, "parser", 48),
+        ("Draw the header anew", hosted, "website", 50),
+        ("Answer in the server's words", hosted, "work/api", 72),
+        ("Read numbers with underscores", hosted, "parser", 96),
+        ("Find out what allocates most", hosted, "parser", 120),
+        ("Write the page about prices", None, "website", 140),
+        ("Try the other tokenizer", hosted, "parser", 144),
+        ("Log in without a password", device, "old/api", 200),
+        ("Move the tests beside the code", device, "old/api", 220),
+        ("Take the old options away", hosted, "parser", 264),
     ];
     let sessions = saved.into_iter().enumerate();
     let sessions = sessions.map(|(at, (asked, profile, folder, ago))| Listed {
@@ -62,10 +72,11 @@ pub fn home(now_ms: i64) -> Home {
             at => format!("demo-{at}"),
         },
         asked: asked.into(),
-        profile: Some(profile.into()),
+        profile: profile.map(Into::into),
         folder: format!("/home/you/{folder}").into(),
-        used: now.saturating_sub(ago),
-        busy: at == 0,
+        used: now.saturating_sub(ago * 3600),
+        // The first is open here, and the other one in another window.
+        busy: matches!(at, 0 | 6),
     });
     let profile = |name: &str, model: &str| Profile {
         name: name.into(),

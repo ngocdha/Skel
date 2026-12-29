@@ -2,6 +2,7 @@
 //! one who acts, plain words come first, and a hint names the next step.
 
 use std::path::Path;
+use std::path::PathBuf;
 
 use skel_events::Cause;
 use skel_events::Session;
@@ -119,7 +120,7 @@ pub fn name(path: &Path) -> String {
 }
 
 /// The folder that the person wrote, from `~` or their home.
-pub fn typed(text: &str, home: Option<&Path>) -> Option<std::path::PathBuf> {
+pub fn typed(text: &str, home: Option<&Path>) -> Option<PathBuf> {
     let text = text.trim();
     let path = match (text.strip_prefix('~'), home) {
         (Some(""), Some(home)) => home.to_path_buf(),
@@ -177,23 +178,41 @@ pub fn repository(folder: &Path) -> Option<&Path> {
     folder.ancestors().find(|own| own.join(".git").exists())
 }
 
-/// What the project in `folder` is called. A worktree has the name of its branch, so it goes by that
-/// of the repository.
-pub fn project(folder: &Path) -> String {
-    let main = || {
-        let top = repository(folder).filter(|top| *top == folder)?;
+/// The project that a folder belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Project {
+    /// The folder that has its name.
+    pub path: PathBuf,
+    /// Where new work in it begins.
+    pub folder: PathBuf,
+}
+
+/// The project in `folder`. A worktree has the name of its branch, so it goes by the checkout that it
+/// was made from, and a folder in it by the same one there.
+pub fn project(folder: &Path) -> Project {
+    let worktree = || {
+        let top = repository(folder)?;
         let link = std::fs::read_to_string(top.join(".git")).ok()?;
         let own = top.join(link.strip_prefix("gitdir:")?.trim());
+        // It can be relative, or go through a link.
+        let own = own.canonicalize().unwrap_or(own);
         let all = own.parent().filter(|all| all.ends_with("worktrees"))?;
-        // Beside the files of a checkout it is called `.git`.
         let git = all.parent()?;
-        Some(name(if git.ends_with(".git") {
-            git.parent()?
-        } else {
-            git
-        }))
+        // Beside the files of a checkout it is called `.git`. Without one it can be `.bare`, or has the
+        // name itself.
+        let hidden = git.file_name()?.as_encoded_bytes().starts_with(b".");
+        let mut path = if hidden { git.parent()? } else { git }.to_path_buf();
+        path.extend(folder.strip_prefix(top).ok()?);
+        let folder = match git.ends_with(".git") {
+            true => path.clone(),
+            false => folder.into(),
+        };
+        Some(Project { path, folder })
     };
-    main().unwrap_or_else(|| name(folder))
+    worktree().unwrap_or_else(|| Project {
+        path: folder.into(),
+        folder: folder.into(),
+    })
 }
 
 /// The branch that is checked out in `folder`, by the files of Git alone.
@@ -348,18 +367,53 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_goes_by_the_name_of_its_project() {
+    fn a_worktree_belongs_to_the_checkout_it_was_made_from() {
         let root = tempfile::tempdir().unwrap();
-        let (main, own) = (root.path().join("harbor"), root.path().join("trees/fix"));
-        std::fs::create_dir_all(main.join(".git/worktrees/fix")).unwrap();
-        std::fs::create_dir_all(own.join("sub")).unwrap();
-        let link = format!("gitdir: {}\n", main.join(".git/worktrees/fix").display());
-        std::fs::write(own.join(".git"), link).unwrap();
-        assert_eq!(project(&main), "harbor");
-        assert_eq!(project(&own), "harbor");
-        assert_eq!(project(&own.join("sub")), "sub");
-        assert_eq!(project(&root.path().join("trees")), "trees");
-        assert_eq!(repository(&own.join("sub")), Some(own.as_path()));
+        let root = root.path().canonicalize().unwrap();
+        let at = |own: &str| root.join(own);
+        // The files of Git where they are, and the worktree that says so.
+        let linked = |git: &str, own: &str, says: &str| {
+            std::fs::create_dir_all(at(git).join("worktrees/fix")).unwrap();
+            std::fs::create_dir_all(at(own).join("sub")).unwrap();
+            std::fs::write(at(own).join(".git"), format!("gitdir: {says}\n")).unwrap();
+        };
+        let of = |own: &str| {
+            let own = project(&at(own));
+            (own.path, own.folder)
+        };
+        let same = |own: &str| (at(own), at(own));
+        let whole = at("harbor/.git/worktrees/fix").display().to_string();
+        for says in [whole.as_str(), "../../harbor/.git/worktrees/fix"] {
+            linked("harbor/.git", "trees/fix", says);
+            assert_eq!(of("harbor"), same("harbor"));
+            assert_eq!(of("trees/fix"), same("harbor"));
+            assert_eq!(of("trees/fix/sub"), same("harbor/sub"));
+            assert_eq!(of("trees"), same("trees"));
+            assert_eq!(of("trees/gone"), same("trees/gone"));
+        }
+        assert_eq!(repository(&at("trees/fix/sub")), Some(&*at("trees/fix")));
+        // A repository without a checkout of its own has none where work could begin.
+        linked("quay.git", "quay/fix", "../../quay.git/worktrees/fix");
+        assert_eq!(of("quay/fix"), (at("quay.git"), at("quay/fix")));
+        linked("pier/.bare", "pier/fix", "../.bare/worktrees/fix");
+        assert_eq!(of("pier/fix"), (at("pier"), at("pier/fix")));
+        // The checkout is gone or was moved. It is known by its place all the same.
+        linked(
+            "old/.git",
+            "trees/old",
+            &at("old/.git/worktrees/fix").display().to_string(),
+        );
+        std::fs::remove_dir_all(at("old")).unwrap();
+        assert_eq!(of("trees/old"), same("old"));
+        // A submodule has a link too, and is a project of its own.
+        std::fs::write(
+            at("trees/fix/sub/.git"),
+            "gitdir: ../../../harbor/.git/modules/sub",
+        )
+        .unwrap();
+        assert_eq!(of("trees/fix/sub"), same("trees/fix/sub"));
+        std::fs::write(at("trees/fix/.git"), "nonsense").unwrap();
+        assert_eq!(of("trees/fix"), same("trees/fix"));
     }
 
     #[test]

@@ -1662,12 +1662,13 @@ fn the_filter_is_between_the_new_session_and_the_list() {
     w.rt.update(|_, tx| tx.focus("new-session", true));
     w.waits(0.1);
     let mut order = vec![];
-    // The list is one stop, however long it is, and the arrows go through it.
-    for key in [Key::Tab, Key::Tab, Key::Down, Key::Down, Key::Up, Key::End] {
+    // The list is one stop, however long it is, and the arrows go through it. Those of one project
+    // stand together.
+    for key in [Key::Tab, Key::Tab, Key::Down, Key::Up, Key::End] {
         w.key(key);
         order.push(w.focused());
     }
-    let list = ["saved-0", "saved-1", "saved-2", "saved-1", "saved-9"];
+    let list = ["saved-0", "saved-2", "saved-0", "saved-9"];
     assert_eq!(
         (order[0].as_str(), &order[1..]),
         ("input", &list.map(String::from)[..])
