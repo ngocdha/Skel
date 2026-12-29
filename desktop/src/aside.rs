@@ -296,7 +296,6 @@ impl App {
         self.swap(&mut own);
         self.fold(&own.folds);
         self.dialog = None;
-        self.adds = false;
         self.arrives = false;
         self.card_has_keys = false;
         self.lines_have_keys = false;

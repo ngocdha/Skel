@@ -170,16 +170,20 @@ pub fn place(app: &App, p: &Pal, talk: &Talk) -> El {
         .gap(10.0)
         .center_y()
         .h(24.0);
+    let cwd = &talk.session.cwd;
+    let project = app.project(cwd);
     let place = match app.wide() {
-        true => folder(app, &talk.session.cwd),
-        false => words::name(&talk.session.cwd),
+        // The path of a worktree is long, and says less than whose it is.
+        _ if project != words::name(cwd) => format!("worktree of {project}"),
+        true => folder(app, cwd),
+        false => project,
     };
     let mut at = row()
         .gap(4.0)
         .center_y()
         .shrink()
         .min_w(0.0)
-        .child(small(place, p.info));
+        .child(small(place, p.info).key("cwd").help(folder(app, cwd)));
     if let Some(branch) = &app.branch {
         at = at.child(small(format!("on {branch}"), p.muted));
     }
@@ -235,6 +239,9 @@ pub fn running_menu(app: &mut App, tx: &mut Tx) {
     });
 }
 
+/// What the menu of the model has beside the efforts. No effort is called so.
+const ANOTHER: &str = "another model";
+
 /// The model, and how hard it thinks, which can be changed.
 fn model(app: &App, p: &Pal, talk: &Talk) -> El {
     let name = one_row(&talk.session.model);
@@ -242,7 +249,7 @@ fn model(app: &App, p: &Pal, talk: &Talk) -> El {
         Some(effort) => format!("{name} · {}", one_row(effort)),
         None => name,
     };
-    if talk.session.efforts.is_empty() || app.stage != Stage::Live {
+    if app.stage != Stage::Live {
         return text(said)
             .key("model")
             .font(style::UI_SMALL)
@@ -250,7 +257,7 @@ fn model(app: &App, p: &Pal, talk: &Talk) -> El {
             .truncate();
     }
     parts::quiet_button(p, "effort-button", said)
-        .help("How hard the model thinks")
+        .help("The model, and how hard it thinks")
         .expanded(app.popup.open_at("effort-button"))
         .menu_button("effort-button", effort_menu)
 }
@@ -258,7 +265,10 @@ fn model(app: &App, p: &Pal, talk: &Talk) -> El {
 /// How hard the model can think, to choose from.
 pub fn effort_menu(app: &mut App, tx: &mut Tx) {
     let Some(talk) = &app.talk else { return };
-    let mut menu = Menu::new("Effort").above().group("From the next turn on");
+    let mut menu = Menu::new("Model").above();
+    if !talk.session.efforts.is_empty() {
+        menu = menu.group("Effort, from the next turn on");
+    }
     for (effort, what) in &talk.session.efforts {
         let chosen = talk.effort.as_ref() == Some(effort);
         let mut own = Item::new(effort, one_row(effort)).radio(chosen);
@@ -267,11 +277,16 @@ pub fn effort_menu(app: &mut App, tx: &mut Tx) {
         }
         menu = menu.item(own);
     }
+    let another = Item::new(ANOTHER, "Another model");
+    let menu = menu.separator();
+    let menu = menu.item(another.note("in a new session"));
     popup::open(app, menu, "effort-button", tx, |app: &mut App, id, tx| {
-        if let Some(id) = id {
-            app.set_effort(id);
-            tx.instant();
+        match id {
+            Some(ANOTHER) => app.pick_model(tx),
+            Some(id) => app.set_effort(id),
+            None => {}
         }
+        tx.instant();
     });
 }
 

@@ -303,3 +303,85 @@ fn an_alert_of_a_session_aside_names_its_folder() {
     assert!(w.rt.state.titled().contains("needs you"));
     drop(two);
 }
+
+/// The form of a new session, with a Git repository in its folder.
+fn repository() -> (tempfile::TempDir, Window) {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join(".git")).unwrap();
+    let mut w = Window::over(form());
+    let folder = root.path().display().to_string();
+    w.rt.update(move |app, tx| {
+        app.form.folder = TextEdit::new(folder);
+        app.standings
+            .insert("p".into(), Known::Is(Standing::None { missing: None }));
+        app.choose("p");
+        app.edit = TextEdit::new("  Fix it\nnow");
+        tx.instant();
+    });
+    w.waits(0.2);
+    (root, w)
+}
+
+#[test]
+fn a_new_session_can_work_in_a_worktree_of_its_own() {
+    let (_root, mut w) = repository();
+    assert!(w.has("place-button"));
+    let wanted = |w: &Window| w.rt.state.wanted().unwrap().worktree;
+    assert_eq!(wanted(&w), None);
+    w.rt.update(|app, tx| app.set_apart(true, tx));
+    w.waits(0.1);
+    assert_eq!(wanted(&w).as_deref(), Some("Fix it"));
+    assert!(w.has("shared") && w.reads("new branch from the last commit"));
+    let found = w.rt.a11y_audit();
+    assert!(found.is_empty(), "{found:#?}");
+    // One that goes on has its folder already.
+    w.rt.update(|app, _| {
+        app.form.resume = Some(Listed {
+            folder: "/".into(),
+            ..Listed::default()
+        });
+    });
+    assert_eq!(wanted(&w), None);
+    // Nor is there one without a repository.
+    w.rt.update(|app, _| {
+        app.form.resume = None;
+        app.form.folder = TextEdit::new("/");
+    });
+    w.waits(0.1);
+    assert_eq!(wanted(&w), None);
+    assert!(!w.has("place-button"));
+}
+
+#[test]
+fn a_folder_that_is_worked_in_offers_a_worktree() {
+    let (root, mut w) = repository();
+    let cwd = root.path().to_path_buf();
+    let (engine, _asked, says) = Engine::pretend();
+    w.rt.update(move |app, _| app.engine = Some(engine));
+    let opened = Down::Opened {
+        run: Run("one".into()),
+        session: Box::new(Session {
+            cwd,
+            ..called("one")
+        }),
+    };
+    says.send(Word::Says(opened)).unwrap();
+    says.send(Word::Says(Down::Event(Event::Heard("x".into()))))
+        .unwrap();
+    w.waits(0.2);
+    w.click("new-session");
+    w.rt.update(|app, tx| {
+        app.known = Known::Is(Home {
+            profiles: vec![skel_events::window::Profile {
+                name: "p".into(),
+                ..skel_events::window::Profile::default()
+            }],
+            ..Home::default()
+        });
+        tx.instant();
+    });
+    w.waits(0.2);
+    assert!(w.reads("Both would change the same files"));
+    w.click("use-worktree");
+    assert!(w.rt.state.is_apart() && !w.has("use-worktree"));
+}

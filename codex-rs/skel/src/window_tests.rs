@@ -58,7 +58,19 @@ fn a_window_asks_only_for_what_is_its_own() {
             profile: "p".into(),
         },
         Up::Search,
-        Up::Add(window::Add::Deepseek),
+        Up::Models {
+            profile: "p".into(),
+        },
+        Up::Add(window::Add::Service(window::NewProfile::of(
+            window::Service::Deepseek,
+        ))),
+        Up::SignIn {
+            profile: "p".into(),
+        },
+        Up::Key {
+            profile: "p".into(),
+            key: window::Secret("k".into()),
+        },
         Up::Open(Open::default()),
     ] {
         assert_eq!(wanted(up, &own), Wanted::Nonsense);
@@ -74,6 +86,8 @@ fn a_session_of_the_window_is_checked_like_a_command_line() -> anyhow::Result<()
         resume: Some(id.into()),
         team_credits_disabled: true,
         chatgpt_account: None,
+        worktree: None,
+        model: None,
     };
     let args = Args::of_window(&open)?;
     assert!(args.verified_credits_disabled && args.verified_chatgpt_account.is_none());
@@ -99,6 +113,15 @@ fn a_session_of_the_window_is_checked_like_a_command_line() -> anyhow::Result<()
     };
     let args = Args::of_window(&plain)?;
     assert!(!args.verified_credits_disabled && args.command.is_none());
+    assert_eq!(args.worktree, None);
+    let apart = Open {
+        worktree: Some("Fix it".into()),
+        model: Some("claude-opus-5-6".into()),
+        ..plain
+    };
+    let args = Args::of_window(&apart)?;
+    assert_eq!(args.worktree.as_deref(), Some("skel/fix-it"));
+    assert_eq!(args.picked.as_deref(), Some("claude-opus-5-6"));
     for wrong in [
         Open {
             folder: "here".into(),
@@ -110,6 +133,15 @@ fn a_session_of_the_window_is_checked_like_a_command_line() -> anyhow::Result<()
         },
         Open {
             resume: Some("latest".into()),
+            ..open.clone()
+        },
+        Open {
+            model: Some("m".into()),
+            ..open.clone()
+        },
+        // It has its folder already.
+        Open {
+            worktree: Some("x".into()),
             ..open
         },
     ] {
@@ -276,6 +308,17 @@ async fn a_look_lists_profiles_and_what_is_wrong_with_them() -> anyhow::Result<(
         ]
     );
     assert_eq!(found.profiles[2].provider.as_deref(), Some("own"));
+    assert_eq!(
+        found.profiles[2].key.as_deref(),
+        Some("SKEL_TEST_NO_SUCH_KEY")
+    );
+    // What there is a profile for is offered no more.
+    let offers = [
+        window::Service::Deepseek,
+        window::Service::Openrouter,
+        window::Service::Other,
+    ];
+    assert_eq!(found.offers, offers);
     assert!(found.sessions.is_empty() && !found.more);
     let gone = Arc::new(AtomicBool::new(false));
     assert_eq!(
@@ -291,6 +334,14 @@ async fn a_look_lists_profiles_and_what_is_wrong_with_them() -> anyhow::Result<(
             "{unknown}: {own:?}"
         );
     }
+    // A key goes where the next engine reads it, and only for a profile that wants one.
+    assert!(save_key(&home, "claude", "sk-1").await.is_err());
+    let saved = save_key(&home, "keyed", "sk-1").await?;
+    assert_eq!(saved, Standing::None { missing: None });
+    let env = std::fs::read_to_string(folder.path().join(".env"))?;
+    assert_eq!(env, "SKEL_TEST_NO_SUCH_KEY='sk-1'\n");
+    // Nor is there anything to sign in to.
+    assert!(sign_in(&home, "keyed", gone.clone()).await.is_err());
     // No login was ever made, and to ask makes none.
     let own = standing(&home, "plan", gone).await;
     assert!(matches!(own, Standing::SignedOut { .. }), "{own:?}");

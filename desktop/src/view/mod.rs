@@ -9,6 +9,8 @@ mod keys;
 mod offers;
 mod panel;
 pub mod parts;
+mod providers;
+mod settings;
 mod side;
 
 use std::rc::Rc;
@@ -181,7 +183,7 @@ fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
     if first {
         bar = bar.child(parts::side_button(p));
     }
-    let place = text(format!("{} /", words::name(&talk.session.cwd)))
+    let place = text(format!("{} /", app.project(&talk.session.cwd)))
         .key("header-folder")
         .help(folder(app, &talk.session.cwd))
         .font(style::UI)

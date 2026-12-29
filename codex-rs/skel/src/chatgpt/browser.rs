@@ -1,4 +1,6 @@
 //! A one-shot loopback redirect keeps ID-token hints out of terminal output and argv.
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -41,6 +43,9 @@ pub(super) struct Attempt {
     redirect: String,
     client: Option<String>,
 }
+
+/// How often it is looked whether somebody still waits.
+const LOOKS: Duration = Duration::from_millis(200);
 
 fn random() -> String {
     URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
@@ -116,20 +121,27 @@ impl Attempt {
         if webbrowser::open(&launch).is_err() {
             eprintln!("Open this one-time link on this computer: {launch}");
         }
-        self.receive()
+        self.receive(&AtomicBool::new(false))
     }
 
-    pub(super) fn receive(self) -> Result<Grant> {
+    /// As [`Self::wait`], for a person at a window, until `stop`. No terminal shows them a link.
+    pub fn wait_until(self, stop: &AtomicBool) -> Result<Grant> {
+        webbrowser::open(&format!("http://{}{}", self.host, self.start))
+            .context("Your browser did not open. Run skel --profile chatgpt login in a terminal")?;
+        self.receive(stop)
+    }
+
+    pub(super) fn receive(self, stop: &AtomicBool) -> Result<Grant> {
         let deadline = Instant::now() + Duration::from_secs(600);
         let mut launched = false;
         loop {
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .context("ChatGPT sign-in timed out")?;
-            let req = self
-                .server
-                .recv_timeout(remaining)?
-                .context("ChatGPT sign-in timed out")?;
+            ensure!(!stop.load(Ordering::SeqCst), "The sign-in was given up");
+            let Some(req) = self.server.recv_timeout(remaining.min(LOOKS))? else {
+                continue;
+            };
             if req.method() != &Method::Get
                 || !req
                     .headers()
@@ -246,7 +258,7 @@ mod tests {
         let attempt = Attempt::new("host", None, false)?;
         let host = attempt.host.clone();
         let start = attempt.start.clone();
-        let handle = std::thread::spawn(move || attempt.receive());
+        let handle = std::thread::spawn(move || attempt.receive(&AtomicBool::new(false)));
         let launch = get(&host, &start)?;
         let url = launch
             .lines()
@@ -284,6 +296,21 @@ mod tests {
             q["code_challenge"],
             URL_SAFE_NO_PAD.encode(Sha256::digest(grant.verifier.as_bytes()))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn nobody_waits_for_a_browser_once_it_is_given_up() -> Result<()> {
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let attempt = Attempt::new("host", None, false)?;
+        let seen = std::sync::Arc::clone(&stop);
+        let handle = std::thread::spawn(move || attempt.receive(&seen));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!handle.is_finished());
+        stop.store(true, Ordering::SeqCst);
+        let given_up = handle.join().map_err(|_| anyhow::anyhow!("listener"))?;
+        let why = given_up.err().context("it went on")?;
+        assert_eq!(why.to_string(), "The sign-in was given up");
         Ok(())
     }
 

@@ -4,6 +4,7 @@
 use crate::app::App;
 use crate::app::Next;
 use crate::app::Stage;
+use crate::app::Tab;
 use crate::keys;
 use crate::prefs::Look;
 use crate::talk::Talk;
@@ -52,7 +53,7 @@ const fn own(
 }
 
 /// Those that are used most come first.
-pub static ALL: [Deed; 20] = [
+pub static ALL: [Deed; 22] = [
     own(
         "next",
         "Go to the session that needs you",
@@ -74,6 +75,13 @@ pub static ALL: [Deed; 20] = [
         Some(keys::FIND),
         |app| app.talk.is_some(),
         App::open_find,
+    ),
+    own(
+        "model",
+        "Choose a model, for a new session",
+        None,
+        |app| !app.profiles().is_empty(),
+        App::pick_model,
     ),
     own(
         "effort",
@@ -117,6 +125,13 @@ pub static ALL: [Deed; 20] = [
         |app| talks(app, |talk| !talk.running()),
         App::compact,
     ),
+    own(
+        "settings",
+        "Settings",
+        Some(keys::SETTINGS),
+        |_| true,
+        |app, tx| app.open_settings(Tab::General, tx),
+    ),
     own("help", "What the keys do", None, |_| true, App::ask_keys),
     own(
         "leave",
@@ -143,15 +158,15 @@ pub static ALL: [Deed; 20] = [
         "",
         "Choose the folder",
         None,
-        |app| app.stage == Stage::Home && !app.adds && app.form.resume.is_none(),
+        |app| app.stage == Stage::Home && app.form.resume.is_none(),
         App::open_folders,
     ),
     own(
         "",
-        "Add a model",
+        "Providers: sign in, give a key, or add a model",
         None,
-        |app| app.stage == Stage::Home && !app.adds,
-        |app, tx| app.show_adds(true, tx),
+        |_| true,
+        |app, tx| app.open_settings(Tab::Providers, tx),
     ),
     own(
         "",
@@ -194,6 +209,7 @@ pub fn named(name: &str) -> Option<&'static Deed> {
         "exit" => "quit",
         "keys" => "help",
         "diff" => "changes",
+        "config" => "settings",
         name => name,
     };
     ALL.iter()

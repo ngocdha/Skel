@@ -32,6 +32,7 @@ use skel_events::one_row;
 use crate::SAVED_OUTPUT;
 use crate::detach;
 use crate::effort;
+use crate::models;
 use crate::sessions;
 use crate::worktree::spare;
 use crate::worktree::spare::Spare;
@@ -305,6 +306,7 @@ fn beside(root: &Path) -> HashMap<ThreadId, Vec<PathBuf>> {
     };
     look("detached", |name| name.strip_suffix(".log"));
     look(effort::FOLDER, |name| Some(name));
+    look(models::FOLDER, |name| Some(name));
     // Core removes one with its session, unless that is killed.
     look("shell_snapshots", |name| name.split('.').next());
     found

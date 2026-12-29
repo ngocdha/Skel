@@ -3,10 +3,6 @@
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::palette::kit;
-use opencode_ui::popup;
-use opencode_ui::popup::Item;
-use opencode_ui::popup::Menu;
-use opencode_ui::popup::MenuButton as _;
 use opencode_ui::scroller::scroller;
 use opencode_ui::style;
 use opencode_ui::widgets::BODY;
@@ -36,9 +32,9 @@ use crate::app::Known;
 use crate::app::LISTED;
 use crate::app::Opened;
 use crate::app::SIDE;
+use crate::app::Tab;
 use crate::app::saved_key;
 use crate::keys;
-use crate::prefs::Look;
 use crate::words;
 
 /// The list over the session, in a window that has no room beside it.
@@ -81,7 +77,7 @@ pub fn list(app: &App, p: &Pal) -> El {
         .w_full()
         .px(12.0)
         .py(8.0)
-        .child(look_button(app, p))
+        .child(settings_button(p))
         .child(spacer())
         .child(parts::quiet_button(p, "keys-button", "? keys".into()).on_press(App::ask_keys));
     col()
@@ -261,7 +257,7 @@ fn open(app: &App, p: &Pal) -> Option<El> {
 fn opened(app: &App, p: &Pal, own: &Opened) -> El {
     let (mark, word, ink) = sign(p, own);
     let name = one_row(&own.name);
-    let place = words::name(&own.folder);
+    let place = app.project(&own.folder);
     let can = !own.front && !own.leaving;
     let id = own.id.clone();
     let profile = one_row(&own.profile);
@@ -370,7 +366,7 @@ fn entry(app: &App, p: &Pal, saved: &Listed, now: u64) -> El {
         (None, _) => "opens with skel resume".to_owned(),
         (Some(profile), _) => one_row(profile),
     };
-    let place = words::name(&saved.folder);
+    let place = app.project(&saved.folder);
     let ago = words::ago(saved.used, now);
     let label = format!("{asked}, {place}, {ago}, {under}");
     let own = saved.clone();
@@ -388,23 +384,11 @@ fn entry(app: &App, p: &Pal, saved: &Listed, now: u64) -> El {
         .child(words)
 }
 
-fn look_button(app: &App, p: &Pal) -> El {
-    let k = &kit(p);
-    let look = app.prefs.look;
-    button(format!("Theme: {}", look.name()), ButtonVariant::GhostMuted)
-        .build(k)
-        .key("look-button")
-        .expanded(app.popup.open_at("look-button"))
-        .menu_button("look-button", |app: &mut App, tx: &mut Tx| {
-            let mut menu = Menu::new("Theme").above();
-            for own in Look::ALL {
-                menu = menu.item(Item::new(own.name(), own.name()).radio(app.prefs.look == own));
-            }
-            popup::open(app, menu, "look-button", tx, |app: &mut App, id, tx| {
-                let own = Look::ALL.into_iter().find(|own| Some(own.name()) == id);
-                if let Some(own) = own {
-                    app.set_look(own, tx);
-                }
-            });
-        })
+fn settings_button(p: &Pal) -> El {
+    button("Settings", ButtonVariant::GhostMuted)
+        .on_press(|app: &mut App, tx: &mut Tx| app.open_settings(Tab::General, tx))
+        .build(&kit(p))
+        .key("settings-button")
+        .help("Settings")
+        .help_keys(keys::ALL[keys::SETTINGS].caps())
 }

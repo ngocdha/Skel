@@ -193,6 +193,63 @@ fn path(bytes: &[u8]) -> PathBuf {
     String::from_utf8_lossy(bytes).into_owned().into()
 }
 
+/// The most letters that the words of a session give the name of its branch.
+const NAMED: usize = 40;
+
+/// The name of a branch that is not there yet, for a session that begins with `words`: `skel/` and the
+/// first of them, with a number where that is taken. T3 Code names the branches of its threads so.
+pub fn fresh(words: &str, from: &Path) -> anyhow::Result<String> {
+    let name = slug(words);
+    // Without a repository Git is not started, and `open` says what is wrong.
+    if !from.ancestors().any(|dir| dir.join(".git").exists()) {
+        return Ok(format!("skel/{name}"));
+    }
+    let listed = at(from).ask(&[
+        "for-each-ref",
+        "--format=%(refname)",
+        "refs/heads",
+        "refs/remotes",
+    ])?;
+    let listed = String::from_utf8_lossy(&listed.unwrap_or_default()).to_lowercase();
+    // A branch of a remote with this name would be followed, and be no new one.
+    let taken = |name: &str| {
+        listed
+            .lines()
+            .any(|own| match own.strip_prefix("refs/heads/") {
+                Some(own) => own == name || own.starts_with(&format!("{name}/")),
+                None => own.ends_with(&format!("/{name}")),
+            })
+    };
+    // Git keeps branches as files, so none can be in one that is called `skel`.
+    let own = listed.lines().any(|own| own == "refs/heads/skel");
+    let first = format!("skel{}{name}", if own { '-' } else { '/' });
+    let numbered = (2..1000).map(|nth| format!("{first}-{nth}"));
+    std::iter::once(first.clone())
+        .chain(numbered)
+        .find(|name| !taken(name))
+        .with_context(|| format!("there are too many branches called {first}"))
+}
+
+/// The first words, as a part of a branch's name.
+fn slug(words: &str) -> String {
+    let mut name = String::new();
+    let plain = |c: char| !c.is_ascii_alphanumeric();
+    for word in words.split(plain).filter(|word| !word.is_empty()) {
+        let dash = usize::from(!name.is_empty());
+        if name.len() + dash + word.len() > NAMED {
+            break;
+        }
+        if dash > 0 {
+            name.push('-');
+        }
+        name.push_str(&word.to_ascii_lowercase());
+    }
+    match name.is_empty() {
+        true => "session".into(),
+        false => name,
+    }
+}
+
 /// The folder to start in for `branch` of the repository `from` is in. `home` is the Skel home,
 /// beside which new worktrees go. Without `create` only an existing one is taken.
 pub fn open(branch: &str, from: &Path, home: &Path, create: bool) -> anyhow::Result<PathBuf> {

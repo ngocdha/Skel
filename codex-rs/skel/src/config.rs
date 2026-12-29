@@ -885,12 +885,72 @@ impl Route {
     }
 }
 
+/// Puts `model` in the place of the one in `own`, and returns the settings that say so. What the profile
+/// says of its own model alone goes: the window, and an effort that the other one does not take.
+async fn pick(own: &mut ConfigToml, model: &str) -> anyhow::Result<Vec<(String, TomlValue)>> {
+    ensure!(
+        !model.trim().is_empty() && !model.contains(char::is_control),
+        "this cannot name a model"
+    );
+    let text = |own: &str| TomlValue::String(own.into());
+    let mut picks = vec![("model".to_owned(), text(model))];
+    own.model = Some(model.into());
+    if own.model_context_window.is_some() {
+        let base = own_provider(own).and_then(|own| own.base_url.clone());
+        let window = match base.filter(|base| self_hosted(base)) {
+            Some(base) => crate::init::context(&base, model).await,
+            None => {
+                let listed = StaticModelsManager::bundled();
+                let listed = listed.get_model_info(model, &Default::default()).await;
+                let known = listed.origin != ModelOrigin::Synthetic;
+                listed.context_window.filter(|_| known)
+            }
+        };
+        let window = window.with_context(|| {
+            format!(
+                "The profile says how much context its own model has, and nobody says it of {model}. \
+                 Write a profile for that model"
+            )
+        })?;
+        picks.push(("model_context_window".into(), TomlValue::Integer(window)));
+        own.model_context_window = Some(window);
+    }
+    let (levels, first) = crate::models::levels(model);
+    let fits = |own: &codex_protocol::openai_models::ReasoningEffort| {
+        levels.iter().any(|level| level.effort == *own)
+    };
+    if let Some(effort) = &own.model_reasoning_effort
+        && !levels.is_empty()
+        && !fits(effort)
+    {
+        let first = first.unwrap_or_else(|| levels[levels.len() / 2].effort.clone());
+        picks.push(("model_reasoning_effort".into(), text(&first.to_string())));
+        own.model_reasoning_effort = Some(first);
+    }
+    Ok(picks)
+}
+
+/// Loads a profile as it is, for the tests.
+#[cfg(test)]
 pub async fn load(
     home: AbsolutePathBuf,
     profile: ProfileV2Name,
     paths: Arg0DispatchPaths,
     ephemeral: bool,
     directory: Option<PathBuf>,
+) -> anyhow::Result<Config> {
+    load_with(home, profile, paths, ephemeral, directory, None).await
+}
+
+/// The settings of a session with `profile`, all of them checked. The model that the person `picked` has
+/// the place of the profile's own.
+pub async fn load_with(
+    home: AbsolutePathBuf,
+    profile: ProfileV2Name,
+    paths: Arg0DispatchPaths,
+    ephemeral: bool,
+    directory: Option<PathBuf>,
+    picked: Option<&str>,
 ) -> anyhow::Result<Config> {
     // Use one physical directory for bootstrap, project layers and tool permissions.
     let cwd = match directory {
@@ -951,6 +1011,14 @@ pub async fn load(
         auth.chatgpt_base_url.is_none() && base.openai_base_url.is_none(),
         "hosted endpoint overrides are unsupported"
     );
+    // The person picked another model of the same provider. All that is checked of a profile's own is
+    // checked of it too.
+    let mut chosen = base.clone();
+    let picks = match picked {
+        Some(model) if base.model.as_deref() != Some(model) => pick(&mut chosen, model).await?,
+        _ => vec![],
+    };
+    let base = &chosen;
     let route = Route::select(id, base)?;
     let (claude, chatgpt) = (route == Route::ClaudeCode, route == Route::ChatGpt);
     let shared_key = match base.model_providers.get(id) {
@@ -1037,6 +1105,7 @@ pub async fn load(
         settings.push(("skills.bundled.enabled".into(), TomlValue::Boolean(false)));
         // Nor any agents. Core then opens no role file, which a project could name or link to.
         settings.push(("agents.enabled".into(), TomlValue::Boolean(false)));
+        settings.extend(picks.iter().cloned());
         ConfigBuilder::default()
             .codex_home(home.to_path_buf())
             .loader_overrides(loader)
@@ -1817,11 +1886,14 @@ pub async fn provider(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow
         .context("select model_provider explicitly")
 }
 
+/// The provider that a profile with the settings `own` names, where they say what it is.
+pub fn own_provider(own: &ConfigToml) -> Option<&ModelProviderInfo> {
+    own.model_providers.get(own.model_provider.as_deref()?)
+}
+
 /// The variable that a profile with the settings `own` wants its key in, if that is not set.
 pub fn missing_key(own: &ConfigToml) -> Option<String> {
-    let provider = own.model_provider.as_deref();
-    let provider = provider.and_then(|id| own.model_providers.get(id));
-    let key = provider.and_then(|provider| provider.env_key.clone());
+    let key = own_provider(own).and_then(|provider| provider.env_key.clone());
     let is_set = |key: &String| std::env::var(key).is_ok_and(|own| !own.trim().is_empty());
     key.filter(|key| !is_set(key))
 }
@@ -2845,6 +2917,66 @@ stream_max_retries = 4
                 }
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_model_that_was_picked_is_checked_as_the_profiles_own() -> anyhow::Result<()> {
+        use codex_config::ProfileV2Name;
+        use codex_protocol::openai_models::ReasoningEffort;
+
+        use super::load_with;
+        let folder = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(folder.path())?;
+        let cwd = tempfile::tempdir()?;
+        let write = |name: &str, text: &str| {
+            std::fs::write(folder.path().join(format!("{name}.config.toml")), text)
+        };
+        write(
+            "claude",
+            include_str!("../../../docs/skel/claude.config.toml"),
+        )?;
+        write(
+            "plan",
+            include_str!("../../../docs/skel/chatgpt.config.toml"),
+        )?;
+        let own = "model = 'own'\nmodel_provider = 'o'\nmodel_context_window = 4096\n\
+                   [model_providers.o]\nname = 'O'\nbase_url = 'https://api.example.com/v1'\n\
+                   env_key = 'SKEL_OWN_TEST_KEY'\nwire_api = 'responses'\n";
+        write("own", own)?;
+        let with = |profile: &str, picked: &'static str| {
+            let profile = profile.parse::<ProfileV2Name>();
+            let (home, cwd) = (home.clone(), cwd.path().to_path_buf());
+            async move {
+                let paths = Arg0DispatchPaths::default();
+                Box::pin(load_with(
+                    home,
+                    profile?,
+                    paths,
+                    true,
+                    Some(cwd),
+                    Some(picked),
+                ))
+                .await
+            }
+        };
+        let config = with("claude", "claude-opus-5-6").await?;
+        assert_eq!(config.model.as_deref(), Some("claude-opus-5-6"));
+        let catalog = config.model_catalog.context("a catalog")?;
+        assert_eq!(catalog.models[0].context_window, Some(976_000));
+        // It is of the same provider, and has to be a model of that.
+        assert!(with("claude", "gpt-6-sol").await.is_err());
+        assert!(with("claude", "").await.is_err());
+        // An effort that the other model takes stays, and the window of the profile's own goes.
+        let config = with("plan", "gpt-6-sol").await?;
+        assert_eq!(config.model_reasoning_effort, Some(ReasoningEffort::Low));
+        let config = with("own", "glm-5.3").await?;
+        assert_eq!(config.model_context_window, Some(1_000_000));
+        let unknown = with("own", "nobody-knows").await.err().context("taken")?;
+        assert!(format!("{unknown:#}").contains("nobody-knows"));
+        // The profile's own is no choice, and changes nothing.
+        let config = with("own", "own").await?;
+        assert_eq!(config.model_context_window, Some(4096));
         Ok(())
     }
 

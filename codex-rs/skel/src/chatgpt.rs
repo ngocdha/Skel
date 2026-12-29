@@ -404,6 +404,30 @@ pub fn standing(home: &Path) -> Result<skel_events::window::Standing> {
     })
 }
 
+/// Signs in from the desktop window, in the person's browser, until `stop`. The login goes where
+/// `skel --profile chatgpt login` puts it, and the window hears nothing of it.
+#[cfg(unix)]
+pub async fn sign_in(
+    home: &codex_core_api::AbsolutePathBuf,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<()> {
+    check_environment()?;
+    let api = api(home).await?;
+    let mut store = Store::open(home)?;
+    let label = store.data.active.clone();
+    let label = label.unwrap_or_else(|| "default".into());
+    let account = store.data.accounts.get(&label);
+    // Someone who did not allow the plan's use is asked for that again.
+    let saved = account.and_then(|own| own.credentials.as_ref());
+    let consent = saved.is_some_and(|own| !own.direct());
+    store.save()?;
+    let attempt = browser::Attempt::new(&store.data.ext_agent_host_id, account, consent)?;
+    let grant = tokio::task::spawn_blocking(move || attempt.wait_until(&stop))
+        .await
+        .map_err(|_| anyhow::anyhow!("Browser sign-in interrupted"))??;
+    api.exchange(&mut store, &label, grant).await
+}
+
 /// A per-launch attestation is scoped to one selected registration. The model
 /// catalog checks plan permission only. It cannot establish spending controls.
 pub async fn authorize(config: &mut codex_core_api::Config, label: &str) -> Result<String> {

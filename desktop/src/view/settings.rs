@@ -1,0 +1,279 @@
+//! The settings: a few choices with a line on each, and the services. The layout is that of T3 Code's
+//! settings, with what this window has.
+
+use opencode_ui::focus::FocusExt;
+use opencode_ui::palette::Pal;
+use opencode_ui::palette::kit;
+use opencode_ui::scroller::scroller;
+use opencode_ui::style;
+use opencode_ui::widgets::BODY;
+use opencode_ui::widgets::BODY_MED;
+use opencode_ui::widgets::DialogKind;
+use opencode_ui::widgets::DialogSize;
+use opencode_ui::widgets::Fit;
+use opencode_ui::widgets::button;
+use opencode_ui::widgets::dialog_card;
+use opencode_ui::widgets::dialog_window;
+use opencode_ui::widgets::sized_modal;
+use rune::Color;
+use rune::Cx;
+use rune::El;
+use rune::Tx;
+use rune::col;
+use rune::row;
+use rune::spacer;
+use rune::text;
+use rune_kit::ButtonVariant;
+use rune_kit::SegmentedControl;
+
+use super::home::quiet;
+use super::parts;
+use super::providers;
+use crate::app::App;
+use crate::app::Tab;
+use crate::prefs::Look;
+
+/// The width from which the names of the pages stand beside them.
+const BESIDE: f32 = 640.0;
+
+pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
+    let window = dialog_window(cx, 1.0);
+    let beside = window[0] >= BESIDE;
+    let names = Tab::ALL.iter().map(|own| name(app, p, *own, beside));
+    let names = match beside {
+        true => col()
+            .w(150.0)
+            .h_full()
+            .padding(8.0)
+            .gap(2.0)
+            .fill(p.bg_deep)
+            .children(names),
+        false => row().w_full().px(8.0).pt(8.0).gap(2.0).children(names),
+    };
+    let names = names
+        .key("settings-names")
+        .role("tablist")
+        .label("Settings");
+    let head = row()
+        .w_full()
+        .h(style::HEADER_H)
+        .px(16.0)
+        .center_y()
+        .child(
+            text(app.tab.name())
+                .key("settings-title")
+                .role("heading")
+                .font(BODY_MED)
+                .color(p.text),
+        )
+        .child(spacer())
+        .child(parts::close_button(
+            p,
+            "settings-close",
+            "Close the settings",
+            App::close_settings,
+        ));
+    let page = match app.tab {
+        Tab::General => general(app, p),
+        Tab::Providers => providers::page(app, p),
+        Tab::About => about(app, p),
+    };
+    let port = col().w_full().grow(1.0).min_h(0.0);
+    let page = col().w_full().px(16.0).pb(20.0).child(page);
+    let page = scroller(app.tab.name()).build::<App>(p, port, page);
+    let page = col()
+        .key("settings-page")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .min_h(0.0)
+        .child(head)
+        .child(page);
+    let all = match beside {
+        true => row().w_full().h_full().min_h(0.0),
+        false => col().w_full().h_full().min_h(0.0),
+    };
+    let card = dialog_card(p, DialogKind::List)
+        .key("settings")
+        .label("Settings")
+        .clip_soft(0.0)
+        .modal_tx(true, App::close_settings)
+        .child(all.child(names).child(page));
+    sized_modal("settings", p, DialogSize::Large, Fit::Fixed, window, card)
+}
+
+fn name(app: &App, p: &Pal, own: Tab, beside: bool) -> El {
+    let here = app.tab == own;
+    let tab = row()
+        .key(format!("settings-{}", own.name()))
+        .role("tab")
+        .a11y_selected(here)
+        .label(own.name())
+        .px(10.0)
+        .h(30.0)
+        .center_y()
+        .radius(6.0)
+        .focusable(true)
+        .focus_inset(p)
+        .fill(if here { p.pressed } else { Color::TRANSPARENT })
+        .hover(p.hover)
+        .on_press(move |app: &mut App, tx: &mut Tx| app.open_settings(own, tx))
+        .child(text(own.name()).font(style::UI).color(p.text));
+    if beside { tab.w_full() } else { tab }
+}
+
+/// One choice: what it is called, what it does, and where it is made. In a narrow window that is below.
+fn choice(app: &App, p: &Pal, name: &'static str, what: &str, own: El) -> El {
+    let words = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(text(name).font(BODY_MED).color(p.text))
+        .child(quiet(p, what));
+    let all = match app.width.get() >= BESIDE {
+        true => row().gap(16.0).center_y(),
+        false => col().gap(8.0),
+    };
+    all.key(format!("choice-{name}"))
+        .role("group")
+        .label(name)
+        .w_full()
+        .px(12.0)
+        .py(10.0)
+        .radius(8.0)
+        .fill(p.layer1)
+        .child(words)
+        .child(own)
+}
+
+fn pick(
+    p: &Pal,
+    key: &'static str,
+    words: &[&str],
+    at: usize,
+    does: impl Fn(&mut App, usize, &mut Tx) + Clone + 'static,
+) -> El {
+    let own = SegmentedControl::new(words, Some(at)).on_pick(does);
+    row().child(own.build(&kit(p)).key(key))
+}
+
+fn general(app: &App, p: &Pal) -> El {
+    let k = &kit(p);
+    let looks = Look::ALL.map(Look::name);
+    let look = Look::ALL.iter().position(|own| *own == app.prefs.look);
+    let look = pick(p, "set-look", &looks, look.unwrap_or(0), |app, at, tx| {
+        app.set_look(Look::ALL[at.min(2)], tx);
+    });
+    let step =
+        |key: &'static str, words: &'static str, name: &'static str, larger: Option<bool>| {
+            button(words, ButtonVariant::Neutral)
+                .on_press(move |app: &mut App, tx: &mut Tx| app.zoom(larger, tx))
+                .build(k)
+                .key(key)
+                .label(name)
+        };
+    let size = row()
+        .gap(6.0)
+        .center_y()
+        .child(step("set-smaller", "−", "Smaller", Some(false)))
+        .child(
+            text(format!("{}%", app.prefs.zoom))
+                .key("set-size")
+                .font(BODY)
+                .color(p.text),
+        )
+        .child(step("set-larger", "+", "Larger", Some(true)))
+        .child(step("set-normal", "Normal", "Normal size", None));
+    let steps = pick(
+        p,
+        "set-steps",
+        &["Folded", "Shown"],
+        usize::from(app.prefs.steps),
+        |app, at, tx| app.set_steps(at == 1, tx),
+    );
+    let apart = pick(
+        p,
+        "set-apart",
+        &["In the folder", "In a worktree"],
+        usize::from(app.prefs.apart),
+        |app, at, tx| app.set_apart(at == 1, tx),
+    );
+    let keys = button("Show", ButtonVariant::Neutral)
+        .on_press(|app: &mut App, tx: &mut Tx| {
+            app.close_settings(tx);
+            app.ask_keys(tx);
+        })
+        .build(k)
+        .key("set-keys");
+    let prune = "skel sessions prune";
+    let copied = match session_view::copied::is_copied(app, "set-prune") {
+        true => "Copied",
+        false => "Copy the command",
+    };
+    let prune = button(copied, ButtonVariant::Neutral)
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            tx.copy(prune);
+            session_view::copied::mark_copied(app, "set-prune", tx);
+        })
+        .build(k)
+        .key("set-prune");
+    let all = [
+        choice(app, p, "Theme", "Light, dark, or as your system is.", look),
+        choice(app, p, "Size", "How large the whole window is drawn.", size),
+        choice(
+            app,
+            p,
+            "Steps",
+            "Whether what Skel did stands open, or is folded into a row.",
+            steps,
+        ),
+        choice(
+            app,
+            p,
+            "New sessions work",
+            "In a worktree each has a folder and a branch of its own, so that several can work on one \
+             project. It begins at the last commit.",
+            apart,
+        ),
+        choice(
+            app,
+            p,
+            "Old worktrees",
+            "They stay until you clean up. skel sessions prune lists what nothing needs any more, and \
+             deletes only with --apply.",
+            prune,
+        ),
+        choice(app, p, "Keys", "What each key does.", keys),
+    ];
+    col().w_full().gap(8.0).children(all)
+}
+
+fn about(app: &App, p: &Pal) -> El {
+    let fact = |name: &'static str, words: String| {
+        let words = text(words).font(BODY).color(p.text).wrap_anywhere();
+        row()
+            .w_full()
+            .gap(12.0)
+            .child(text(name).font(BODY).color(p.muted).w(72.0))
+            .child(words.selectable(true).shrink().min_w(0.0))
+    };
+    let engine = match &app.program {
+        Ok(own) => own.path().display().to_string(),
+        Err(why) => why.clone(),
+    };
+    col()
+        .w_full()
+        .gap(10.0)
+        .child(fact("Version", env!("CARGO_PKG_VERSION").into()))
+        .child(fact("Engine", skel_events::printable(&engine)))
+        .child(quiet(
+            p,
+            "What a session may do, its ceilings and its notifications are in the files of Skel's \
+             home, which is ~/.skel unless SKEL_HOME says otherwise.",
+        ))
+}
+
+#[cfg(test)]
+#[path = "settings_tests.rs"]
+mod tests;

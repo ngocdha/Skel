@@ -9,6 +9,7 @@ use rune::Tx;
 
 use crate::app::App;
 use crate::app::Next;
+use crate::app::Tab;
 
 pub struct Shortcut {
     /// What it does, for whoever reads the table.
@@ -55,9 +56,10 @@ pub const READ_ONLY: usize = 6;
 pub const QUIT: usize = 7;
 pub const PALETTE: usize = 11;
 pub const NEEDED: usize = 12;
+pub const SETTINGS: usize = 13;
 
 /// What the keys do, for whoever asks. The words are those of the terminal where it has the key too.
-pub const TOLD: [(&str, &str); 19] = [
+pub const TOLD: [(&str, &str); 20] = [
     ("enter", "send, or tell Skel now"),
     ("shift+enter", "new line"),
     ("/ @", "commands, files"),
@@ -82,10 +84,11 @@ pub const TOLD: [(&str, &str); 19] = [
         "larger, smaller",
     ),
     (shortcut!("0"), "normal size"),
+    (shortcut!(","), "settings"),
     (shortcut!("q"), "quit"),
 ];
 
-pub static ALL: [Shortcut; 13] = [
+pub static ALL: [Shortcut; 14] = [
     Shortcut {
         name: "New session",
         keys: LazyLock::new(|| Keybind::new("mod+n")),
@@ -152,6 +155,11 @@ pub static ALL: [Shortcut; 13] = [
         keys: LazyLock::new(|| Keybind::new("mod+j")),
         does: App::go_needed,
     },
+    Shortcut {
+        name: "Settings",
+        keys: LazyLock::new(|| Keybind::new("mod+,")),
+        does: |app, tx| app.open_settings(Tab::General, tx),
+    },
 ];
 
 #[cfg(test)]
@@ -188,6 +196,7 @@ mod tests {
             (QUIT, "Quit"),
             (PALETTE, "Palette"),
             (NEEDED, "Needs you"),
+            (SETTINGS, "Settings"),
         ] {
             assert_eq!(ALL[at].name, name);
         }

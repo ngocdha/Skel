@@ -1,8 +1,8 @@
 //! The desktop window's protocol: `skel --window` is the engine, and the window that started it
 //! writes to its stdin and reads its stdout. Every message is one line of JSON.
 //!
-//! Both say [`Hello`] first. The engine then answers [`Up::Look`], [`Up::Check`], [`Up::Search`] and
-//! [`Up::Add`] until
+//! Both say [`Hello`] first. The engine then answers [`Up::Look`], [`Up::Check`], [`Up::Search`],
+//! [`Up::Add`], [`Up::SignIn`] and [`Up::Key`] until
 //! [`Up::Open`] makes it the engine of one session, which it stays until it ends. From then on it
 //! takes only [`Up::Do`], with the [`Run`] that [`Down::Opened`] named.
 //!
@@ -28,7 +28,7 @@ use crate::lossy;
 
 /// The number of this protocol. The two programs are installed together, so with another number
 /// they do not talk at all.
-pub const WINDOW: u32 = 6;
+pub const WINDOW: u32 = 7;
 
 /// The longest line the engine takes. A prompt can hold a pasted file.
 pub const MOST_UP: usize = 16 << 20;
@@ -76,15 +76,25 @@ pub enum Down {
     Hello(Hello),
     /// The answer to [`Up::Look`].
     Home(Home),
-    /// The answer to [`Up::Check`].
+    /// The answer to [`Up::Check`], and to [`Up::SignIn`] and [`Up::Key`] where they worked.
     Standing {
         profile: String,
         standing: Standing,
+    },
+    /// The answer to [`Up::Models`].
+    Models {
+        profile: String,
+        models: Vec<Model>,
     },
     /// The answer to [`Up::Search`].
     Found(Vec<Server>),
     /// The answer to [`Up::Add`].
     Added(Added),
+    /// The person is not signed in, or their key is not saved, and why.
+    Refused {
+        profile: String,
+        why: String,
+    },
     /// The session is there. Nothing was asked of a model yet.
     Opened {
         run: Run,
@@ -125,10 +135,24 @@ pub enum Up {
     Check {
         profile: String,
     },
+    /// What a profile can run beside its own model.
+    Models {
+        profile: String,
+    },
     /// Which model servers run on this device, and what they have.
     Search,
     /// The person wants a profile for this model. One that is there is never replaced.
     Add(Add),
+    /// Signs in to the account of a profile, in the person's browser. The login stays with the engine.
+    /// It is given up when the window closes the pipe.
+    SignIn {
+        profile: String,
+    },
+    /// Saves the key that a profile wants.
+    Key {
+        profile: String,
+        key: Secret,
+    },
     Open(Open),
     Do {
         run: Run,
@@ -142,8 +166,59 @@ pub enum Up {
 pub enum Add {
     /// One of a server on this device, as [`Down::Found`] told it.
     Local { base: String, model: String },
-    /// DeepSeek's service. It gets the person's code, and costs money.
+    /// A service that the person picked. It gets their code, and most cost money.
+    Service(NewProfile),
+}
+
+/// A service that a profile can be written for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Service {
+    ClaudeCode,
+    Chatgpt,
     Deepseek,
+    Openrouter,
+    /// Any other, or a server of the person's own.
+    Other,
+}
+
+/// The profile that the window wants for a service. What it does not need is left out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewProfile {
+    pub service: Service,
+    pub name: Option<String>,
+    pub url: Option<String>,
+    pub model: Option<String>,
+    /// It speaks Chat Completions, and not the Responses API.
+    pub chat: bool,
+    /// It wants a key. A hosted service always does.
+    pub key: bool,
+}
+
+impl NewProfile {
+    /// One of which nothing more has to be said.
+    pub fn of(service: Service) -> Self {
+        Self {
+            service,
+            name: None,
+            url: None,
+            model: None,
+            chat: true,
+            key: false,
+        }
+    }
+}
+
+/// A key on its way to the engine. What is printed of a message does not show it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(..)")
+    }
 }
 
 /// What became of an [`Up::Add`].
@@ -187,6 +262,14 @@ pub struct Open {
     pub folder: PathBuf,
     /// The saved session to go on with; without it, a new one.
     pub resume: Option<String>,
+    /// A new session has this model of the provider, in the place of the profile's own. It keeps that
+    /// when it is resumed.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// A new session works in a Git worktree of its own, on a new branch that is called after these
+    /// words.
+    #[serde(default)]
+    pub worktree: Option<String>,
     /// The person confirmed for this session that Claude's usage credits and paid overage are off, as
     /// `--verified-credits-disabled` says it.
     pub team_credits_disabled: bool,
@@ -198,6 +281,9 @@ pub struct Open {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Home {
     pub profiles: Vec<Profile>,
+    /// The services that no profile is for yet.
+    #[serde(default)]
+    pub offers: Vec<Service>,
     pub sessions: Vec<Listed>,
     /// There are older sessions than these.
     pub more: bool,
@@ -208,11 +294,28 @@ pub struct Home {
 pub struct Profile {
     pub name: String,
     pub model: Option<String>,
+    /// What the provider is called.
     pub provider: Option<String>,
+    /// The variable that it wants its key in.
+    #[serde(default)]
+    pub key: Option<String>,
     /// What has to be confirmed before a session opens.
     pub confirms: Confirms,
     /// Why its file cannot be read.
     pub fault: Option<String>,
+}
+
+/// A model that a provider has.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    /// Its context in tokens, where that is known.
+    pub context: Option<i64>,
+    /// The efforts it takes, the least first, each with what is said of it.
+    pub efforts: Vec<(String, String)>,
+    /// The one it begins with.
+    pub effort: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,6 +367,8 @@ pub enum Standing {
     },
     /// The person signs in with this command.
     SignedOut { login: String },
+    /// A program that the profile needs is not there. The person gets it with this command.
+    NotInstalled { why: String, command: String },
     /// Signed in, to an account that this profile does not take.
     WrongAccount { why: String, login: String },
     /// Paid usage is on for the seat.
@@ -399,7 +504,7 @@ mod tests {
         );
         assert_eq!(
             said(&Up::Hello(Hello::new("0.1"))),
-            r#"{"hello":{"window":6,"version":"0.1"}}"#
+            r#"{"hello":{"window":7,"version":"0.1"}}"#
         );
         let said = |down: &Down| serde_json::to_string(down).unwrap();
         let down = Down::Event(Event::Withdrawn { id: 7 });
@@ -423,6 +528,19 @@ mod tests {
             said(&Down::Revoked { panel }),
             r#"{"revoked":{"panel":"p"}}"#
         );
+    }
+
+    #[test]
+    fn a_key_is_on_the_wire_and_in_nothing_that_is_printed() {
+        let up = Up::Key {
+            profile: "p".into(),
+            key: Secret("sk-1".into()),
+        };
+        assert_eq!(
+            serde_json::to_string(&up).unwrap(),
+            r#"{"key":{"profile":"p","key":"sk-1"}}"#
+        );
+        assert!(!format!("{up:?}").contains("sk-1"));
     }
 
     #[test]

@@ -114,21 +114,45 @@ mod tests {
         });
         for (value, wrong) in [
             (json!({"cmd": "ls"}), None),
-            (json!({"cmd": "ls", "timeout_ms": 5, "mode": "fast", "paths": ["a"]}), None),
-            (json!({"cmd": "ls", "env": {"tty": true}, "free": {"any": [1]}}), None),
+            (
+                json!({"cmd": "ls", "timeout_ms": 5, "mode": "fast", "paths": ["a"]}),
+                None,
+            ),
+            (
+                json!({"cmd": "ls", "env": {"tty": true}, "free": {"any": [1]}}),
+                None,
+            ),
             (json!([]), Some("the arguments must be an object")),
             (json!({}), Some("`cmd` is missing")),
             (json!({"cmd": 7}), Some("`cmd` must be a string")),
-            (json!({"cmd": "ls", "timeout_ms": 1.5}), Some("`timeout_ms` must be an integer")),
-            (json!({"cmd": "ls", "timeout_ms": "5"}), Some("`timeout_ms` must be an integer")),
+            (
+                json!({"cmd": "ls", "timeout_ms": 1.5}),
+                Some("`timeout_ms` must be an integer"),
+            ),
+            (
+                json!({"cmd": "ls", "timeout_ms": "5"}),
+                Some("`timeout_ms` must be an integer"),
+            ),
             (
                 json!({"cmd": "ls", "mode": "other"}),
                 Some("`mode` must be one of [\"fast\",\"slow\"]"),
             ),
-            (json!({"cmd": "ls", "paths": []}), Some("`paths` needs at least 1 items")),
-            (json!({"cmd": "ls", "paths": ["a", 2]}), Some("`paths[1]` must be a string")),
-            (json!({"cmd": "ls", "env": {}}), Some("`env.tty` is missing")),
-            (json!({"cmd": "ls", "env": {"tty": 1}}), Some("`env.tty` must be true or false")),
+            (
+                json!({"cmd": "ls", "paths": []}),
+                Some("`paths` needs at least 1 items"),
+            ),
+            (
+                json!({"cmd": "ls", "paths": ["a", 2]}),
+                Some("`paths[1]` must be a string"),
+            ),
+            (
+                json!({"cmd": "ls", "env": {}}),
+                Some("`env.tty` is missing"),
+            ),
+            (
+                json!({"cmd": "ls", "env": {"tty": 1}}),
+                Some("`env.tty` must be true or false"),
+            ),
             (
                 json!({"cmd": "ls", "env": {"tty": true, "x": 1}}),
                 Some("`env.x` is not an argument. The tool takes `env.tty`"),

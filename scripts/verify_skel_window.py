@@ -25,7 +25,8 @@ from types import SimpleNamespace
 import verify_skel_tui as tui
 from verify_skel_tui import ESCALATED, alive, call, require, run
 
-HELLO = {"hello": {"window": 6, "version": "test"}}
+HELLO = {"hello": {"window": 7, "version": "test"}}
+DEEPSEEK = {"service": "deepseek", "name": None, "url": None, "model": None, "chat": True, "key": False}
 # The window takes these on a thread of its own, and what it starts inherits that they are blocked.
 BLOCKED = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
 WAIT = "echo $$ > {0}.pid; echo ticking; exec sleep 60"
@@ -291,8 +292,8 @@ def adds(start):
         added = e.until("added")
         require(why in added["refused"]["why"], added)
     require(not list(home.glob("*.config.toml")), "it wrote one all the same")
-    e.say({"add": "deepseek"})
-    e.say({"add": "deepseek"})
+    e.say({"add": {"service": DEEPSEEK}})
+    e.say({"add": {"service": DEEPSEEK}})
     names = [e.until("added")["profile"]["name"] for _ in range(2)]
     require(names == ["deepseek", "deepseek-2"], names)
     own = home / "deepseek.config.toml"
@@ -305,6 +306,62 @@ def adds(start):
     told = e.until("standing")["standing"]
     require(told == {"none": {"missing": "DEEPSEEK_API_KEY"}}, told)
     require(not e.server.requests, "it asked a model")
+    e.leave()
+    e.ends(0)
+
+
+def picks(start):
+    """A new session in a worktree of its own, with another model of its provider. It keeps both."""
+    e = start(["Done.", "Again."])
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost"]
+    for own in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "first", "--allow-empty"]):
+        subprocess.run([*git, *own], cwd=e.cwd, env=e.env, check=True)
+    e.say({"models": {"profile": "freehand"}})
+    models = e.until("models")["models"]
+    require(models and models[0]["id"] == "fixture-model", models)
+    session = e.open(model="another-model", worktree="Fix the test, please")
+    folder = Path(session["cwd"])
+    require(folder != e.cwd and (folder / ".git").is_file(), f"no worktree: {folder}")
+    require("ref: refs/heads/skel/fix-the-test-please" in _head(folder), _head(folder))
+    require(session["model"] == "another-model", session["model"])
+    # What it does is done there, and the folder of the project stays as it was.
+    e.do({"say": "go"})
+    e.until("turn_ended")
+    require(e.server.requests[-1]["model"] == "another-model", "it asked the profile's own model")
+    e.do("quit")
+    e.ends(0)
+    again = start(["Again."])
+    again.cwd = folder
+    session = again.open(resume=session["thread_id"])
+    require(session["resumed"] and session["model"] == "another-model", session["model"])
+    again.do({"say": "more"})
+    again.until("turn_ended")
+    require(again.server.requests[-1]["model"] == "another-model", "it goes on with another model")
+    again.do("quit")
+    again.ends(0)
+
+
+def _head(folder):
+    own = (folder / ".git").read_text().removeprefix("gitdir:").strip()
+    return (folder / own / "HEAD").read_text()
+
+
+def keys(start):
+    """A key goes to its place, and no word of the engine has it."""
+    e = start([])
+    home = Path(e.env["SKEL_HOME"])
+    e.say({"add": {"service": DEEPSEEK}})
+    e.until("added")
+    for key, saved in (("sk-with space", False), ("sk-fixture", True)):
+        e.say({"key": {"profile": "deepseek", "key": key}})
+        kind, own = e.next()
+        require(kind == ("standing" if saved else "refused"), own)
+        require(key not in json.dumps(own), "it repeats the key")
+    env = home / ".env"
+    require("DEEPSEEK_API_KEY='sk-fixture'" in env.read_text(), "the key is not saved")
+    require(env.stat().st_mode & 0o777 == 0o600, "others can read the key")
+    e.say({"sign_in": {"profile": "deepseek"}})
+    require("no login" in e.until("refused")["why"], "it signs in without a login")
     e.leave()
     e.ends(0)
 
@@ -797,6 +854,8 @@ CASES = {
     "hello": said_hello,
     "looks": looks,
     "adds": adds,
+    "picks": picks,
+    "keys": keys,
     "project": project,
     "turn": turn,
     "approvals": approvals,

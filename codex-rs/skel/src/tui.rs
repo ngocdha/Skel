@@ -167,7 +167,7 @@ fn efforts(info: &CatalogModel, config: &Config) -> Vec<(String, String)> {
 
 /// What a Claude Code session may ask for. A change starts another process, which has no prompt
 /// cache.
-fn claude_efforts() -> Vec<(String, String)> {
+pub fn claude_efforts() -> Vec<(String, String)> {
     let said = |effort: &str| match effort {
         "low" => "quick, with little thought",
         "medium" => "what Skel asks for unless told",
@@ -179,7 +179,7 @@ fn claude_efforts() -> Vec<(String, String)> {
 }
 
 /// `levels` as they are offered, with the profile's `own` among them.
-fn offered(
+pub fn offered(
     mut levels: Vec<ReasoningEffortPreset>,
     own: Option<&ReasoningEffort>,
 ) -> Vec<(String, String)> {

@@ -14,7 +14,10 @@ mod extensions;
 mod failure;
 mod hygiene;
 mod init;
+#[cfg(unix)]
+mod key_file;
 mod mcp;
+mod models;
 #[cfg(unix)]
 mod panels;
 mod preview;
@@ -26,6 +29,8 @@ mod read_only;
 mod recall;
 mod route;
 mod servers;
+#[cfg(unix)]
+mod services;
 mod sessions;
 mod skills;
 #[cfg(unix)]
@@ -116,6 +121,9 @@ struct Args {
     /// or `skel sessions prune --apply` finds that nothing needs it.
     #[arg(long, global = true, value_name = "BRANCH")]
     worktree: Option<String>,
+    /// The model that the person picked in the desktop window for a new session.
+    #[arg(skip)]
+    picked: Option<String>,
     /// Say for this run that you checked that usage credits and paid overage are off for your
     /// Claude plan. Skel does not check your settings for you.
     #[arg(long, global = true, alias = "verified-team-credits-disabled")]
@@ -900,7 +908,20 @@ async fn session(
         None => cd,
     };
     let exe = config::itself(&paths);
-    let mut config = config::load(home, profile.clone(), paths, ephemeral, cd).await?;
+    let picked = match &resume {
+        // It keeps the one that it began with.
+        Some(Resume::Thread(thread_id)) => models::picked(&home, *thread_id),
+        _ => args.picked,
+    };
+    let mut config = config::load_with(
+        home,
+        profile.clone(),
+        paths,
+        ephemeral,
+        cd,
+        picked.as_deref(),
+    )
+    .await?;
     // The file can have changed since it was looked at, and this is what the session runs with.
     confirmed.fits(&config.model_provider_id)?;
     let provider = config.model_provider_id.clone();
@@ -1134,6 +1155,10 @@ async fn session(
                 keep: settings.earlier,
                 ..described
             };
+            if let Some(model) = picked.as_deref().filter(|_| !resumed) {
+                models::keep(&codex_home, thread_id, model)
+                    .context("keep which model was picked")?;
+            }
             let chosen =
                 effort::Chosen::new(&codex_home, thread_id, own_effort.as_ref()).read_from(source);
             let place = match (host.as_mut(), window) {

@@ -1,5 +1,8 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use skel_events::window::NewProfile;
+use skel_events::window::Service;
+
 use super::*;
 
 const BASE: &str = "http://127.0.0.1:8080/v1";
@@ -307,7 +310,7 @@ fn the_window_is_offered_what_runs_here() {
 async fn a_profile_from_the_window_takes_no_other_ones_place() {
     let home = home();
     for name in ["deepseek", "deepseek-2"] {
-        let added = add(&home.at, &Add::Deepseek).await;
+        let added = add(&home.at, &Add::Service(NewProfile::of(Service::Deepseek))).await;
         let notes = vec![];
         let name = name.to_owned();
         assert_eq!(added, Added::Profile { name, notes });

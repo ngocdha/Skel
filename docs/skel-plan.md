@@ -178,8 +178,17 @@ JSON over the engine's stdin and stdout.
 | A closed pipe is a closed terminal: the turn is cancelled, its commands stop and the session is saved. | The window can crash or be killed. |
 | The engine moves the pipe off its stdin and stdout before anything else runs. | No command can read an answer, write one or hold the pipe open. |
 
-**Accounts.** The window never reads, stores or asks for a credential. For Claude it uses
-the login of the installed Claude Code, and says how to sign in. Every
+**Accounts.** Changed on 29 December 2026: until then the window never asked for a credential, and only
+named a command to run in a terminal. Now a person signs in and gives a key from its settings. It
+still reads and stores none:
+
+- A sign-in is the engine's work, in the person's browser. For Claude it is the installed Claude
+  Code's own, and for ChatGPT that of `skel login`. The window hears only how the account stands.
+- A key that the person types goes through the pipe to the engine, which saves it in `.env`. The
+  profile says which variable it is for, and the window does not. No message prints it, and the window
+  drops it as it is sent.
+
+Every
 [Team-seat and credit check](skel/claude-code.md#never-spend-claude-credits) stays in the engine, and the person
 confirms for each session that usage credits are off, as `--verified-credits-disabled` does.
 
@@ -195,8 +204,9 @@ in a busy session.
 | 7 | Desktop entry, install notes, CI for `desktop/` alone, review and a second measurement |
 | 8 | Finding and adding a model, a first message in the form, folded steps, changed files by turn, and find |
 | 9 | `@` files, `/` commands and a palette, and several open sessions |
+| 10 | Settings, providers with sign-in and keys, a model and an effort for each new session, and a worktree for each |
 
-The first seven are built on Linux and macOS. The last two are built, were checked on macOS alone on
+The first seven are built on Linux and macOS. The last three are built, were checked on macOS alone on
 29 December 2026, and their size and memory are not measured yet. [The window's own page](skel/desktop.md) has how to install, use
 and check it, and what it leaves out.
 
