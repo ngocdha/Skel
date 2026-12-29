@@ -1,4 +1,8 @@
 [env]
+# A test runs on a thread of 2 MiB unless this says otherwise. Loading a configuration takes more than
+# that in a build that is not optimized. The program itself has threads of 16 MiB.
+RUST_MIN_STACK = "8388608"
+
 # Roughly one arena per four CPUs reduces idle RSS after Linux musl conversations unload.
 JEMALLOC_SYS_WITH_MALLOC_CONF = "narenas_ratio:0.25"
 
