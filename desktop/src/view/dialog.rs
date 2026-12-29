@@ -30,6 +30,8 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         None => return vec![],
         Some(Dialog::Link(url)) => return link(p, url, cx),
         Some(Dialog::Keys) => return super::keys::dialog(p, cx),
+        Some(Dialog::Settings) => return super::settings::view(app, p, cx),
+        Some(Dialog::Models) => return super::offers::models(app, p, cx),
         Some(Dialog::Folders) => return super::offers::folders(app, p, cx),
         Some(Dialog::Palette) => return super::offers::palette(app, p, cx),
         Some(Dialog::Leave(next)) => next,

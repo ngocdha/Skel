@@ -291,7 +291,6 @@ impl App {
         self.close();
         self.swap(&mut own);
         self.dialog = None;
-        self.adds = false;
         self.arrives = false;
         self.card_has_keys = false;
         self.lines_have_keys = false;

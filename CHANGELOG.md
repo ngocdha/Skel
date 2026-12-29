@@ -8,6 +8,14 @@
   its own session, once it is on the screen.
 - **Files and commands in the desktop window's message box**: `@` lists the files of the folder and `/`
   the window's commands, as in the terminal. Ctrl+K finds a command or a session by its words.
+- **The desktop window has settings, and sets up providers.** You sign in to Claude and ChatGPT in your
+  browser, give DeepSeek, OpenRouter and [any other](docs/skel/desktop.md#providers) a key, and see how each
+  stands. Skel saves a key in `.env`, which sandboxed commands cannot read. Until now the window only named
+  commands and files. The window's protocol is 7.
+- **A model and an effort for each new session**, from all of your providers, found by name. A profile is no
+  longer needed for each model. A session keeps the one it began with, also in the terminal.
+- **A new session can work in a Git worktree of its own**, on a branch called after its first words, so that
+  several can work on one project.
 - **A new session in the desktop window is one message box.** Its folder and its model are two buttons in it.
   The [folder](docs/skel/desktop.md#use) is found among those that were used before, by its path, or in the
   system's dialog. The list tells each session's folder, what it is at or when it was used, its name, and

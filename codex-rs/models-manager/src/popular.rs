@@ -2,7 +2,8 @@
 //!
 //! `scripts/update_model_catalog.py` writes `popular-models.json` and explains
 //! how models are chosen. A model found here is treated as an unknown one except
-//! for its limits and image support. It is not offered in model lists.
+//! for its limits and image support. Only Skel's desktop window offers them in a
+//! list, by [`all`].
 
 use std::sync::LazyLock;
 
@@ -29,6 +30,13 @@ static MODELS: LazyLock<Vec<PopularModel>> = LazyLock::new(|| {
         Vec::new()
     })
 });
+
+/// Each with its name, the names it goes by at the services that have it, and its window.
+pub fn all() -> Vec<(String, Vec<String>, i64)> {
+    let all = MODELS.iter();
+    all.map(|own| (own.name.clone(), own.names.clone(), own.window))
+        .collect()
+}
 
 /// Find a model by its exact name. A prefix would let `kimi-k3` answer for
 /// `kimi-k3.1-pro`. Routers add a variant to a namespaced name, as in

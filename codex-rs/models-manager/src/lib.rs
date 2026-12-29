@@ -40,6 +40,9 @@ pub fn bundled_models_response()
     Ok(codex_protocol::openai_models::ModelsResponse { models })
 }
 
+/// Skel: the widely used models that `models.json` does not list.
+pub use popular::all as popular_models;
+
 /// Convert the client version string to a whole version string (e.g. "1.2.3-alpha.4" -> "1.2.3").
 pub fn client_version_to_whole() -> String {
     format!(

@@ -407,7 +407,10 @@ fn a_record_with_a_second_name_is_no_approval() {
         };
         std::fs::hard_link(&path, home.path().join("other")).unwrap();
         let why = home.why();
-        assert!(why.contains("another name"), "second record {second}: {why}");
+        assert!(
+            why.contains("another name"),
+            "second record {second}: {why}"
+        );
     }
 }
 

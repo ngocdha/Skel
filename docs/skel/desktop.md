@@ -48,17 +48,16 @@ To remove it, delete the app and the two files named [below](#use) it remembers 
 ## Use
 
 Start it from your desktop, or with `skel-desktop [FOLDER]`, which on macOS is in
-`Skel.app/Contents/MacOS`. Write what Skel should do and press Enter. The folder and the
-model, which is a [profile](README.md#choose-a-route), are two buttons in the message box, as they were the
+`Skel.app/Contents/MacOS`. Write what Skel should do and press Enter. The folder,
+where in it the session works, the model and its effort are buttons in the message box, as they were the
 last time. Without a message Enter only opens the session. It runs the
 `skel` beside it, or else the one on the `PATH`; `--engine FILE` names another. It offers the last
 folder again, but not your home folder, where logins are kept.
 
 **The first time**, without any profile, the window looks which model servers run on this device, at the
 [ports that `skel init` knows](setup.md#skel-init), and lists their models. **Use this** writes the
-profile, by the rules of `skel init`. It also offers DeepSeek, which gets your code and costs money, and
-then says where its key goes. The window never asks for a key. **Add a model** in the list of models does the
-same later. It replaces no profile that is there: a second one is called `local-2`.
+profile, by the rules of `skel init`. It also offers the [services](#providers). It replaces no profile that is there: a second one is
+called `local-2`.
 
 On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
 
@@ -67,6 +66,7 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
 | Enter, Shift+Enter | send, or begin a new line |
 | `@`, `/` | name a file of the folder, or do one of the window's commands |
 | Ctrl+K | find a command or a session |
+| Ctrl+, | settings |
 | Ctrl+J | go to the next session that needs you |
 | Esc | stop the turn, or say no to a question |
 | ↑ ↓ | earlier messages, also from other sessions in this folder; the first ↑ takes back one that was not sent yet |
@@ -86,6 +86,16 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
   Lines can follow, as in `@parse#2-4`. A `/` at the beginning lists the commands that have something to
   do now, such as `/compact` or `/effort`. A command never goes to the model, one that does not exist
   neither.
+- **The model** is found by its name, among those of all your providers. Your own come first with the ones
+  that you starred. The lists are in Skel's [catalog](routes.md), which asks nobody, and a server on this
+  device or your network is asked itself. A model that is not listed goes by the name that you write. A
+  session keeps its model, also when it is resumed, so the button in a session offers another one for a new
+  session. How hard it thinks can change at any turn. What you picked last is remembered for each profile.
+- **In a worktree** a new session has a folder and a branch of its own, called after your first words, as
+  `skel/fix-the-parser`. So several can work on one project. It begins at the last commit: what is not
+  committed stays behind. It is the [worktree of the command line](sessions.md#work-in-a-worktree), with
+  the same limits, and stays until `skel sessions prune --apply` finds that nothing needs it. The settings
+  say which way new sessions begin.
 - **The folder** is found in a list: those that were used before, by any part of their path, or one that you
   write from `~` or `/`, where Tab goes into a folder and Enter takes it. **Browse** asks the system's own
   dialog.
@@ -134,17 +144,35 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
 - **Closing the window** stops every turn and its commands, and saves each session. It asks first if
   something runs, and waits for your answer even if that ends meanwhile. So does Quit in the menu or
   the Dock of a Mac. When you log out nothing waits for an answer.
-- **Keys of servers.** A program that is started from the desktop does not see what your shell
-  sets. Put the key into `.env` in Skel's home. Sandboxed commands cannot read that file. The `PATH`
-  of commands is that of a login shell, so on a Mac they find what `~/.zprofile` adds.
-- **Claude and ChatGPT.** The window says whether you are signed in and how to do that in a
-  terminal. It never sees a credential. For each session you confirm that paid usage is off, and
-  every [check of the engine](claude-code.md#never-spend-claude-credits) stays.
+- **The `PATH` of commands** is that of a login shell, so on a Mac they find what `~/.zprofile` adds.
 
 What it remembers is in `~/.config/skel-desktop.json`: the theme, the size, the last folder and
-profile, and the panels you switched off. The 24 newest drafts are in
+profile, what you picked and starred, the other settings, and the panels you switched off. The 24 newest drafts are in
 `~/.local/state/skel-desktop-drafts.json`, for you alone, unless `persistence` under `[history]` is
 `"none"`.
+
+## Providers
+
+**Settings → Providers** lists your [profiles](README.md#choose-a-route), how each stands and the one thing it
+needs next. Under them it offers the services that you have none for:
+
+| Service | What it takes |
+| --- | --- |
+| Claude | A click, then you sign in to Claude in your browser. It needs the [version of Claude Code that Skel works with](claude-code.md), and the window says how to get it |
+| ChatGPT | A click, then you sign in to ChatGPT in your browser |
+| DeepSeek | An API key |
+| OpenRouter | The ID of a model that can use tools, and an API key |
+| Another one | A name, an address, a model and which API it has: any service with Chat Completions or the Responses API, or a server of your own. A service on the internet needs https:// and a key |
+
+Each writes a `NAME.config.toml` into Skel's home, which you can change there, and none writes over one.
+What a profile lets commands do is in its file; see [the routes](routes.md).
+
+- **Keys.** Skel saves a key in `.env` in its home, for you alone, and sandboxed commands cannot read that
+  file. The window shows it as dots and keeps none of it. A `.env` that is a link, or that Skel cannot
+  change safely, is left for you to edit. A session that is open goes on with the key that it began with.
+- **Sign-in.** The login goes from your browser to Claude Code or to Skel's engine, and the window never
+  sees it. For each session you confirm that paid usage is off, and every
+  [check of the engine](claude-code.md#never-spend-claude-credits) stays.
 
 ## Panels
 
@@ -206,7 +234,7 @@ JavaScript without a few parts such as `eval`.
 ## Not in the window
 
 `@` file names, `/` commands (it says so and sends nothing), images, search in earlier messages,
-`--detachable`, `--ssh`, `--worktree`, `--codex-defaults` and sessions of a profile that was not
+`--detachable`, `--ssh`, `--codex-defaults` and sessions of a profile that was not
 recorded. Use the terminal interface for those.
 
 ## Check it

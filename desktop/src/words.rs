@@ -172,12 +172,33 @@ pub fn tokens(count: u64) -> String {
     }
 }
 
+/// The top of the checkout that `folder` is in.
+pub fn repository(folder: &Path) -> Option<&Path> {
+    folder.ancestors().find(|own| own.join(".git").exists())
+}
+
+/// What the project in `folder` is called. A worktree has the name of its branch, so it goes by that
+/// of the repository.
+pub fn project(folder: &Path) -> String {
+    let main = || {
+        let top = repository(folder).filter(|top| *top == folder)?;
+        let link = std::fs::read_to_string(top.join(".git")).ok()?;
+        let own = top.join(link.strip_prefix("gitdir:")?.trim());
+        let all = own.parent().filter(|all| all.ends_with("worktrees"))?;
+        // Beside the files of a checkout it is called `.git`.
+        let git = all.parent()?;
+        Some(name(if git.ends_with(".git") {
+            git.parent()?
+        } else {
+            git
+        }))
+    };
+    main().unwrap_or_else(|| name(folder))
+}
+
 /// The branch that is checked out in `folder`, by the files of Git alone.
 pub fn branch(folder: &Path) -> Option<String> {
-    let git = folder
-        .ancestors()
-        .map(|own| own.join(".git"))
-        .find(|own| own.exists())?;
+    let git = repository(folder)?.join(".git");
     // In a linked worktree it is a file that names the folder.
     let git = match std::fs::read_to_string(&git) {
         Ok(file) => git.parent()?.join(file.strip_prefix("gitdir:")?.trim()),
@@ -324,6 +345,21 @@ mod tests {
         assert_eq!(ago(10, 5), "now");
         let said = [999, 1_000, 123_456, 2_500_000].map(tokens);
         assert_eq!(said, ["999", "1.0k", "123k", "2.5M"]);
+    }
+
+    #[test]
+    fn a_worktree_goes_by_the_name_of_its_project() {
+        let root = tempfile::tempdir().unwrap();
+        let (main, own) = (root.path().join("harbor"), root.path().join("trees/fix"));
+        std::fs::create_dir_all(main.join(".git/worktrees/fix")).unwrap();
+        std::fs::create_dir_all(own.join("sub")).unwrap();
+        let link = format!("gitdir: {}\n", main.join(".git/worktrees/fix").display());
+        std::fs::write(own.join(".git"), link).unwrap();
+        assert_eq!(project(&main), "harbor");
+        assert_eq!(project(&own), "harbor");
+        assert_eq!(project(&own.join("sub")), "sub");
+        assert_eq!(project(&root.path().join("trees")), "trees");
+        assert_eq!(repository(&own.join("sub")), Some(own.as_path()));
     }
 
     #[test]

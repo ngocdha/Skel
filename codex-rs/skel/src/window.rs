@@ -52,10 +52,14 @@ use crate::chatgpt;
 use crate::claude;
 use crate::config;
 use crate::init;
+use crate::key_file;
+use crate::models;
 use crate::panels;
 use crate::panels::Panels;
+use crate::services;
 use crate::sessions;
 use crate::terminal::complain;
+use crate::worktree;
 
 /// The hidden first argument of an engine.
 const WINDOW: &str = "--window";
@@ -271,8 +275,20 @@ async fn desk(ups: &mut Ups, downs: &Downs) -> anyhow::Result<Option<Open>> {
                     profile: profile.clone(),
                     standing: standing(&home, profile, Arc::clone(&gone)).await,
                 },
+                Up::Models { profile } => Down::Models {
+                    profile: profile.clone(),
+                    models: match profile.parse() {
+                        Ok(name) => models::of(&home, &name).await.unwrap_or_default(),
+                        Err(_) => vec![],
+                    },
+                },
                 Up::Search => Down::Found(init::search().await?),
                 Up::Add(wanted) => Down::Added(init::add(&home, wanted).await),
+                Up::SignIn { profile } => {
+                    let done = sign_in(&home, profile, Arc::clone(&gone)).await;
+                    told(profile, done)
+                }
+                Up::Key { profile, key } => told(profile, save_key(&home, profile, &key.0).await),
                 Up::Open(_) | Up::Hello(_) | Up::Do { .. } => {
                     anyhow::bail!("the window said something out of turn")
                 }
@@ -300,19 +316,26 @@ async fn desk(ups: &mut Ups, downs: &Downs) -> anyhow::Result<Option<Open>> {
 
 /// What there is to open.
 async fn look(home: &AbsolutePathBuf, folder: Option<&Path>, most: usize) -> anyhow::Result<Home> {
-    let mut profiles = vec![];
+    let (mut profiles, mut settings) = (vec![], vec![]);
     for name in config::profile_names(home) {
-        let (confirms, model, provider, fault) = match config::peek(home, &name).await {
-            Ok(own) => (confirms(&own), own.model, own.model_provider, None),
-            Err(err) => (Confirms::Nothing, None, None, Some(format!("{err:#}"))),
-        };
-        profiles.push(Profile {
-            confirms,
+        let mut profile = Profile {
             name: name.to_string(),
-            model,
-            provider,
-            fault,
-        });
+            ..Profile::default()
+        };
+        match config::peek(home, &name).await {
+            Ok(own) => {
+                let provider = config::own_provider(&own);
+                let called = provider.map(|own| own.name.clone());
+                let called = called.filter(|own| !own.trim().is_empty());
+                profile.key = provider.and_then(|own| own.env_key.clone());
+                profile.confirms = confirms(&own);
+                profile.provider = called.or(own.model_provider.clone());
+                profile.model = own.model.clone();
+                settings.push(own);
+            }
+            Err(err) => profile.fault = Some(format!("{err:#}")),
+        }
+        profiles.push(profile);
     }
     let found = sessions::find(home, folder, None, most.clamp(1, MOST)).await?;
     let sessions = found.saved.iter().map(|(saved, profile)| Listed {
@@ -324,6 +347,7 @@ async fn look(home: &AbsolutePathBuf, folder: Option<&Path>, most: usize) -> any
         busy: found.state(home, &saved.thread_id).is_some(),
     });
     Ok(Home {
+        offers: services::offers(&settings),
         profiles,
         sessions: sessions.collect(),
         more: found.more,
@@ -365,6 +389,52 @@ async fn standing(home: &AbsolutePathBuf, profile: &str, gone: Arc<AtomicBool>) 
     asked.unwrap_or_else(|err| unknown(format!("the check failed: {err}")))
 }
 
+/// What the window hears of a sign-in or a key.
+fn told(profile: &str, done: anyhow::Result<Standing>) -> Down {
+    let profile = profile.to_string();
+    match done {
+        Ok(standing) => Down::Standing { profile, standing },
+        Err(err) => Down::Refused {
+            profile,
+            why: format!("{err:#}"),
+        },
+    }
+}
+
+/// Has the person sign in with their browser, for as long as the window is there.
+async fn sign_in(
+    home: &AbsolutePathBuf,
+    profile: &str,
+    gone: Arc<AtomicBool>,
+) -> anyhow::Result<Standing> {
+    let own = config::peek(home, &named(profile)?).await?;
+    match confirms(&own) {
+        Confirms::ChatgptAccount => chatgpt::sign_in(home, Arc::clone(&gone)).await?,
+        Confirms::TeamCredits => {
+            let gone = Arc::clone(&gone);
+            let done = tokio::task::spawn_blocking(move || claude::sign_in(&gone)).await;
+            done.context("the sign-in failed")??;
+        }
+        Confirms::Nothing => anyhow::bail!("This profile has no login"),
+    }
+    Ok(standing(home, profile, gone).await)
+}
+
+/// Saves the key of `profile`. Which variable it is for is in the profile, and not for the window to
+/// say.
+async fn save_key(home: &AbsolutePathBuf, profile: &str, key: &str) -> anyhow::Result<Standing> {
+    let own = config::peek(home, &named(profile)?).await?;
+    let name = config::own_provider(&own).and_then(|own| own.env_key.as_deref());
+    key_file::save(home, name.context("This profile wants no key")?, key)?;
+    // The next engine reads it as it starts. This one has the variables that it began with.
+    Ok(Standing::None { missing: None })
+}
+
+fn named(profile: &str) -> anyhow::Result<ProfileV2Name> {
+    let name = profile.parse::<ProfileV2Name>();
+    name.context("a profile cannot have this name")
+}
+
 impl Args {
     /// What the command line would say for this session. Everything that is checked of a command
     /// line is checked of these too.
@@ -385,10 +455,18 @@ impl Args {
                 })
                 .context("the window named no session")
         });
-        let profile = open.profile.parse::<ProfileV2Name>();
+        ensure!(
+            open.resume.is_none() || open.worktree.is_none() && open.model.is_none(),
+            "a saved session has its folder and its model already"
+        );
+        let profile = named(&open.profile)?;
+        let worktree = open.worktree.as_deref();
+        let worktree = worktree.map(|words| worktree::fresh(words, &open.folder));
         Ok(Self {
-            profile: Some(profile.context("a profile cannot have this name")?),
+            profile: Some(profile),
+            worktree: worktree.transpose()?,
             cd: Some(open.folder.clone()),
+            picked: open.model.clone(),
             verified_credits_disabled: open.team_credits_disabled,
             verified_chatgpt_account: open.chatgpt_account.clone(),
             command: resume.transpose()?,
@@ -555,7 +633,10 @@ fn wanted(up: Up, own: &Run) -> Wanted {
         | Up::Look { .. }
         | Up::Check { .. }
         | Up::Search
+        | Up::Models { .. }
         | Up::Add(_)
+        | Up::SignIn { .. }
+        | Up::Key { .. }
         | Up::Open(_) => Wanted::Nonsense,
     }
 }

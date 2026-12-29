@@ -107,26 +107,41 @@ class Person:
     def keys(self, *events):
         self.w.keys(*events)
 
+    def reach(self, key):
+        """Scrolls the page of the settings until it shows `key`, and presses that."""
+        self.there(key)
+        for _ in range(30):
+            x, y, across, down = self.shown(key=key)[0]["rect"]
+            if 190 < y and y + down < 660:
+                break
+            self.w("input", events=[{"t": 0, "type": "wheel", "x": 620, "y": 400, "dy": -80 if y > 400 else 80}])
+            time.sleep(0.1)
+        self.w.tap(key)
+
     def say(self, text):
         self.tap("prompt")
         self.keys(f"text:{text}", "Enter")
 
     def start(self, profile="freehand"):
-        self.model(profile)
+        self.there("model-button")
+        if profile != "freehand":
+            self.model(profile)
+            self.gone(key="models-input")
         self.tap("start")
         self.opens()
 
-    def model(self, profile):
-        """Chooses it in the message box of a new session, unless it is chosen."""
-        self.there("model-button")
-        if self.shown(key="model-button")[0]["label"] == f"Model: {profile}":
-            return
+    def model(self, profile, model=None):
+        """Chooses a model of `profile`, or its own, in the picker of a new session."""
         self.tap("model-button")
-        self.until(lambda: self.shown(role="menuitemradio"), "the models")
-        found = [own for own in self.shown(role="menuitemradio") if own["label"].startswith(profile)]
-        require(found, f"no {profile} among the models")
-        self.w.tap(found[0]["path"])
-        self.gone(role="menuitemradio")
+        self.there("models-input")
+        self.keys(f"text:{model or profile}")
+
+        def found():
+            every = self.shown(role="option")
+            return [own for own in every if profile in own["label"] and (not model or model in own["label"])]
+
+        self.until(found, f"a model of {profile}")
+        self.w.tap(found()[0]["path"])
 
     def opens(self):
         """The session is there, whose message box is not that of the form."""
@@ -157,27 +172,19 @@ class Person:
             return json.loads((self.root / "config/skel-desktop.json").read_text()).get(name)
 
     def look(self, name):
-        """The person chooses it in the window's own menu, which may lie over the session."""
-        # The button of the list is there in every window, and says that it is drawn.
-        self.there("side-button")
-        over = not self.shown(key="look-button")
-        if over:
-            self.keys("cmd+b")
-            self.there("side-over")
-        self.choose(name)
-        if over:
-            self.keys("cmd+b")
-            self.gone(key="side-over")
-
-    def choose(self, name):
-        self.tap("look-button")
-        end = time.monotonic() + 10
-        while not (found := self.shown(role="menuitemradio", label=name)):
-            require(time.monotonic() < end, f"no {name} in the menu")
-            time.sleep(0.05)
-        self.w.tap(found[0]["path"])
-        self.gone(role="menuitemradio")
+        """The person chooses it in the settings, which lie over whatever there is."""
+        self.keys("cmd+,")
+        self.there("set-look")
+        self.tap(f"set-look/segment{['System', 'Light', 'Dark'].index(name)}")
         self.until(lambda: self.kept("look") == name, f"{name} to be kept")
+        self.keys("cmd+,")
+        self.gone(key="set-look")
+
+    def settings(self, page):
+        self.keys("cmd+,")
+        self.there("settings-close")
+        self.tap(f"settings-{page}")
+        self.until(lambda: self.shown(key="settings-title")[0].get("text") == page, page)
 
     def pictures(self, name):
         """Both appearances, at the usual width and in a narrow window."""
@@ -881,6 +888,102 @@ def folders(p):
     p.quits(lambda: p.keys("Escape", "cmd+q"))
 
 
+def providers(p):
+    """A person adds services and gives a key, without a terminal or a file."""
+    home = Path(p.env["SKEL_HOME"])
+    env = home / ".env"
+    env.write_text("MINE=1\n")
+    p.server.script = ["Hello from here."]
+    p.open()
+    p.there("model-button")
+    p.settings("Providers")
+    for own in ("claude", "chatgpt", "deepseek", "openrouter", "other"):
+        p.there(f"add-{own}")
+    p.picture("providers")
+    p.tap("add-deepseek")
+    p.sees("API key for DeepSeek")
+    p.tap("key")
+    p.keys("text:sk-with'quote")
+    p.picture("providers-key")
+    p.tap("key-save")
+    p.there("refused")
+    require("quote" not in env.read_text(), "a key that was refused was saved")
+    p.tap("key")
+    p.keys("text:sk-fixture-1", "Enter")
+    p.sees("The key is set")
+    require(env.read_text() == "MINE=1\nDEEPSEEK_API_KEY='sk-fixture-1'\n", "the key is not in .env")
+    require(env.stat().st_mode & 0o777 == 0o600, "others can read the key")
+    require(not p.shown(key="add-deepseek"), "it is offered twice")
+    require("sk-fixture-1" not in json.dumps(p.w("tree")), "the window shows the key")
+    # A server of their own needs no key, and answers at once.
+    p.reach("add-other")
+    p.there("add-name")
+    base = f"http://127.0.0.1:{p.server.server_port}/v1"
+    for key, words in (("add-name", "mine"), ("add-url", base), ("add-model", "fixture-model")):
+        p.reach(key)
+        p.keys(f"text:{words}")
+    p.picture("providers-other")
+    p.reach("add-wire/segment1")
+    p.reach("add-model")
+    p.keys("Enter")
+    p.there("provider-mine")
+    p.keys("Escape")
+    p.gone(key="settings-close")
+    p.tap("start")
+    p.opens()
+    p.say("hi")
+    p.sees("Hello from here.")
+
+
+def apart(p):
+    """A session with another model, in a worktree of its own, beside one in the folder."""
+    p.server.script = [run("echo x > here.txt", "call_1"), "Made it.", "Still here."]
+    for own in (["add", "-A"], ["commit", "-qm", "first"]):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *own]
+        subprocess.run(git, cwd=p.cwd, env=p.env, check=True)
+    p.open()
+    p.there("place-button")
+    p.settings("General")
+    p.picture("settings")
+    p.w("window.resize", width=480, height=760)
+    p.picture("settings-narrow")
+    p.w("window.resize", width=1100, height=760)
+    p.tap("set-apart/segment1")
+    p.keys("Escape")
+    p.gone(key="settings-close")
+    p.sees("new branch from the last commit")
+    p.tap("model-button")
+    p.there("models-input")
+    p.picture("models")
+    p.keys("Escape")
+    p.gone(key="models-input")
+    p.model("freehand", "gpt-elsewhere")
+    p.gone(key="models-input")
+    p.pictures("apart")
+    p.tap("prompt")
+    p.keys("text:Fix the parser", "Enter")
+    p.opens()
+    p.sees("Made it.")
+    require(p.server.requests[-1]["model"] == "gpt-elsewhere", "it asked another model")
+    require(not p.made("here.txt"), "it works in the folder of the project")
+    p.sees("on skel/fix-the-parser")
+    p.sees("work /")
+    p.sees("worktree of work")
+    p.pictures("apart-session")
+    p.gone(text="Working")
+    # It goes on there, with that model, in another window.
+    p.quits(lambda: p.keys("cmd+q"))
+    p.open()
+    p.until(lambda: [own for own in p.shown(role="button") if "Fix the parser" in own["label"]], "the list")
+    [saved] = [own["key"] for own in p.shown(role="button") if own["key"].startswith("saved-")]
+    p.tap(saved)
+    p.opens()
+    p.say("and then")
+    p.sees("Still here.")
+    require(p.server.requests[-1]["model"] == "gpt-elsewhere", "it goes on with another model")
+    p.quits(lambda: p.keys("cmd+q"))
+
+
 def ended(p):
     """SIGTERM ends the window in order."""
     p.server.script = [run(WAIT.format("cmd"), "call_1")]
@@ -901,13 +1004,19 @@ def failures(p):
     )
     p.server.script = [(401, b'{"error":{"message":"bad key"}}'), "Fine now."]
     p.open()
-    p.model("broken")
-    p.sees("This profile cannot be read")
-    p.picture("profile-broken")
-    p.model("keyed")
+    p.settings("Providers")
+    p.sees("Its file has a mistake")
     p.sees("The key is missing")
-    p.sees("NO_SUCH_KEY")
-    p.picture("key-missing")
+    p.picture("providers-trouble")
+    p.keys("Escape")
+    p.gone(key="settings-close")
+    # The picker leads there too.
+    p.tap("model-button")
+    p.there("models-input")
+    p.keys("text:keyed", "Enter")
+    p.there("settings-close")
+    p.keys("Escape")
+    p.gone(key="settings-close")
     p.start()
     p.say("hi")
     p.sees("does not accept")
@@ -929,10 +1038,10 @@ def themes(p):
     p.open()
     for name in ("Light", "Dark"):
         p.look(name)
-        p.sees(f"Theme: {name}")
     p.w.close()
     p.open()
-    p.sees("Theme: Dark")
+    p.there("side")
+    require(p.kept("look") == "Dark", "the look is forgotten")
     # The whole of it works with the keyboard alone.
     p.there("start")
     p.keys("cmd+b")
@@ -1375,6 +1484,8 @@ CASES = {
     "live": live,
     "menus": menus,
     "folders": folders,
+    "providers": providers,
+    "apart": apart,
     "ended": ended,
     "failures": failures,
     "themes": themes,
@@ -1383,12 +1494,22 @@ CASES = {
 
 def account(p, case):
     p.open(engine=p.options.claude)
-    p.model("claude")
+    ready = case in ("ok", "personal", "credits_on")
+    if ready:
+        p.model("claude")
+        p.gone(key="models-input")
+    else:
+        # The only profile there is, so it is the chosen one, and the settings say the same of it.
+        p.settings("Providers")
+        p.there("provider-claude")
+        p.sees({"signed_out": "Signed out", "api_key": "does not fit", "credits": "credits are on"}[case])
+        p.picture(f"claude-{case}-settings")
+        p.keys("Escape")
+        p.gone(key="settings-close")
     if case == "signed_out":
         p.sees("You are signed out")
-        p.sees("claude auth login")
+        p.sees("Sign in with Claude")
         p.pictures("claude-signed-out")
-        p.tap("login-copy")
         # They sign in elsewhere, and look again.
         p.there("check-again")
         p.tap("check-again")
@@ -1420,7 +1541,6 @@ def account(p, case):
                 p.gone(text=word)
             # The next session is another one, and has to be confirmed anew.
             p.tap("new-session")
-            p.model("claude")
             p.sees("Confirm the box above first")
     if case not in ("ok", "personal", "credits_on"):
         require(not p.shown(key="place"), "there is a session")

@@ -1,7 +1,6 @@
 //! What there is before a session and after it: which profile and folder to open, how the
 //! account stands, a session that starts, and one that ended.
 
-use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::palette::kit;
 use opencode_ui::popup;
@@ -25,22 +24,23 @@ use rune::spacer;
 use rune::text;
 use rune_kit::ButtonVariant;
 use skel_events::one_row;
-use skel_events::window::Add;
-use skel_events::window::Confirms;
 use skel_events::window::Profile;
-use skel_events::window::Server;
-use skel_events::window::Standing;
 
 use super::folder;
 use super::parts;
+use super::providers;
+use super::providers::account;
+use super::providers::notice;
+use super::providers::trouble;
 use crate::app::App;
+use crate::app::Dialog;
 use crate::app::Known;
 use crate::app::Next;
 use crate::talk::Talk;
 use crate::words;
 
 const LINE: &str = "Down to the bone.";
-const TITLE: TextStyle = TextStyle::new(20.0, 600.0).lh(28.0);
+pub const TITLE: TextStyle = TextStyle::new(20.0, 600.0).lh(28.0);
 const COLUMN: f32 = 480.0;
 
 /// A page with one column in its middle, which scrolls where the window is low.
@@ -64,11 +64,11 @@ fn page(app: &App, p: &Pal, key: &'static str, column: El) -> El {
         .child(scroller(key).build::<App>(p, port, body))
 }
 
-fn label(p: &Pal, words: &str) -> El {
+pub fn label(p: &Pal, words: &str) -> El {
     text(words.to_owned()).font(BODY_MED).color(p.text)
 }
 
-fn quiet(p: &Pal, words: impl Into<String>) -> El {
+pub fn quiet(p: &Pal, words: impl Into<String>) -> El {
     text(words.into()).font(BODY).color(p.muted).wrap().w_full()
 }
 
@@ -106,9 +106,8 @@ pub fn form(app: &App, p: &Pal, cx: &Cx<App>) -> El {
             );
         }
         Known::Is(home) if home.profiles.is_empty() => {
-            return page(app, p, "home", adds(app, p));
+            return page(app, p, "home", providers::first(app, p));
         }
-        Known::Is(_) if app.adds => return page(app, p, "home", adds(app, p)),
         Known::Is(_) => {}
     }
     if let Some(saved) = resumes {
@@ -128,7 +127,9 @@ pub fn form(app: &App, p: &Pal, cx: &Cx<App>) -> El {
     } else {
         return fresh(app, p, cx);
     }
-    if let Some(profile) = app.chosen() {
+    // Over it the settings say the same of it, with the same buttons.
+    let settings = app.dialog == Some(Dialog::Settings);
+    if let Some(profile) = app.chosen().filter(|_| !settings) {
         column = column.children(account(app, p, profile));
     }
     page(app, p, "home", column.child(begin(app, p, "Go on")))
@@ -182,7 +183,9 @@ fn fresh(app: &App, p: &Pal, cx: &Cx<App>) -> El {
         .child(first)
         .children(shared(app, p))
         .children(added(app, p));
-    if let Some(profile) = app.chosen() {
+    // Over it the settings say the same of it, with the same buttons.
+    let settings = app.dialog == Some(Dialog::Settings);
+    if let Some(profile) = app.chosen().filter(|_| !settings) {
         column = column.children(account(app, p, profile));
     }
     page(
@@ -198,55 +201,90 @@ pub fn chosen(app: &App, p: &Pal) -> Vec<El> {
     if app.form.resume.is_some() {
         return vec![];
     }
-    let place = match app.form_folder() {
-        Some(path) => one_row(&folder(app, &path)),
-        None => "Choose a folder".into(),
+    // The box has room for its name, and the whole path is told to whoever asks.
+    let (place, whole) = match app.form_folder() {
+        Some(path) => (words::name(&path), one_row(&folder(app, &path))),
+        None => ("Choose a folder".into(), "none".into()),
     };
-    let model = match app.form.profile.as_deref() {
-        Some(name) => one_row(name),
-        None => "Choose a model".into(),
+    let model = match app.chosen_model() {
+        Some(own) => one_row(&own.name),
+        None => match &app.form.profile {
+            Some(own) => one_row(own),
+            None => "Choose a model".into(),
+        },
     };
     let at = parts::choice_button(p, "folder-button", "Folder", place)
+        .label(format!("Folder: {whole}"))
         .on_press(App::open_folders)
-        .help("The folder that Skel works in. What it may do there is in the profile.");
+        .help(whole);
+    let of = app.form.profile.as_deref().map(one_row).unwrap_or_default();
     let with = parts::choice_button(p, "model-button", "Model", model)
-        .expanded(app.popup.open_at("model-button"))
-        .menu_button("model-button", models);
-    vec![at, with]
+        .on_press(App::open_models)
+        .help(format!("The model, of {of}"));
+    let mut all = vec![at, with];
+    if let (Some(own), Some(effort)) = (app.chosen_model(), app.chosen_effort())
+        && !own.efforts.is_empty()
+    {
+        let own = parts::short_choice(p, "effort-choice", "Effort", one_row(&effort))
+            .expanded(app.popup.open_at("effort-choice"))
+            .menu_button("effort-choice", efforts);
+        all.push(own);
+    }
+    if app.has_repository() {
+        let place = if app.form.apart {
+            "New worktree"
+        } else {
+            "This folder"
+        };
+        let own = parts::short_choice(p, "place-button", "Works in", place.into())
+            .expanded(app.popup.open_at("place-button"))
+            .menu_button("place-button", places);
+        all.insert(1, own);
+    }
+    all
 }
 
-/// The profiles, each with its model.
-fn models(app: &mut App, tx: &mut Tx) {
-    let mut menu = Menu::new("Model");
-    for profile in app.profiles() {
-        let chosen = app.form.profile.as_deref() == Some(profile.name.as_str());
-        let own = Item::new(format!("profile-{}", profile.name), one_row(&profile.name));
-        let mut own = own.radio(chosen);
-        let under = under(profile);
-        if !under.is_empty() {
-            own = own.note(under);
-        }
-        menu = menu.item(own);
-    }
-    menu = menu.separator().item(Item::new("add", "Add a model"));
-    popup::open(app, menu, "model-button", tx, |app: &mut App, id, tx| {
-        match id {
-            Some("add") => app.show_adds(true, tx),
-            Some(own) => {
-                if let Some(name) = own.strip_prefix("profile-") {
-                    app.choose(name);
-                    // Whoever chose it goes on with the message.
-                    app.write(tx);
-                }
-            }
-            None => {}
+/// Where in the repository the session works.
+fn places(app: &mut App, tx: &mut Tx) {
+    let own = Item::new("folder", "This folder").radio(!app.form.apart);
+    let apart = Item::new("apart", "New worktree").radio(app.form.apart);
+    let menu = Menu::new("Works in")
+        .item(own.note("with the files as they are"))
+        .item(apart.note("a branch of its own, from the last commit"));
+    popup::open(app, menu, "place-button", tx, |app: &mut App, id, tx| {
+        if let Some(id) = id {
+            app.form.apart = id == "apart";
+            app.write(tx);
         }
         tx.instant();
     });
 }
 
+/// How hard the chosen model can think.
+fn efforts(app: &mut App, tx: &mut Tx) {
+    let Some(model) = app.chosen_model() else {
+        return;
+    };
+    let chosen = app.chosen_effort();
+    let mut menu = Menu::new("Effort");
+    for (effort, what) in &model.efforts {
+        let mut own = Item::new(effort, one_row(effort)).radio(chosen.as_ref() == Some(effort));
+        if !what.is_empty() {
+            own = own.note(one_row(what));
+        }
+        menu = menu.item(own);
+    }
+    popup::open(app, menu, "effort-choice", tx, |app: &mut App, id, tx| {
+        if let Some(id) = id {
+            app.choose_effort(id, tx);
+            // Whoever chose it goes on with the message.
+            app.write(tx);
+        }
+    });
+}
+
 /// What a profile runs, in a few words.
-fn under(profile: &Profile) -> String {
+pub fn under(profile: &Profile) -> String {
     let under = match (&profile.fault, &profile.model, &profile.provider) {
         (Some(_), ..) => "its file has a mistake".to_owned(),
         (None, Some(model), Some(provider)) => format!("{model} · {provider}"),
@@ -256,18 +294,38 @@ fn under(profile: &Profile) -> String {
     one_row(&under)
 }
 
-/// Two sessions in one folder change the same files.
+/// What to know of where the session works. Two in one folder change the same files.
 fn shared(app: &App, p: &Pal) -> Option<El> {
     let folder = app.form_folder()?;
-    app.shares(&folder).then(|| {
-        text("Another session is open in this folder. Both would change the same files.")
-            .key("shared")
-            .role("status")
-            .font(BODY)
-            .color(p.warning)
-            .wrap()
-            .w_full()
-    })
+    let said = |words: &'static str, ink: Color| {
+        let words = text(words).key("shared").role("status").font(BODY);
+        words.color(ink).wrap().w_full()
+    };
+    if app.is_apart() {
+        return Some(said(
+            "It works on a new branch from the last commit, in a folder of its own. What is not \
+             committed stays behind.",
+            p.muted,
+        ));
+    }
+    let shared = app.shares(&folder).then(|| {
+        said(
+            "Another session is open in this folder. Both would change the same files.",
+            p.warning,
+        )
+    })?;
+    let apart = app.has_repository().then(|| {
+        let own = button("Use a new worktree", ButtonVariant::Neutral)
+            .on_press(|app: &mut App, tx: &mut Tx| {
+                app.form.apart = true;
+                app.write(tx);
+                tx.instant();
+            })
+            .build(&kit(p))
+            .key("use-worktree");
+        row().child(own)
+    });
+    Some(col().w_full().gap(8.0).child(shared).children(apart))
 }
 
 /// What to know of the profile that was just added, while it is the chosen one.
@@ -280,402 +338,6 @@ fn added(app: &App, p: &Pal) -> Option<El> {
             .map(|own| quiet(p, skel_events::printable(own)));
         col().key("added").role("status").gap(4.0).children(notes)
     })
-}
-
-/// The page that adds a model: what runs on this device, and the hosted one that Skel is made for.
-/// Nothing is sent anywhere before the person chose it.
-fn adds(app: &App, p: &Pal) -> El {
-    let k = &kit(p);
-    let first = app.profiles().is_empty();
-    let title = if first {
-        "Choose a model to start"
-    } else {
-        "Add a model"
-    };
-    let head = row()
-        .gap(12.0)
-        .center_y()
-        .child(parts::logo(p, 40.0))
-        .child(
-            col()
-                .shrink()
-                .min_w(0.0)
-                .child(text(title).role("heading").font(TITLE).color(p.text))
-                .child(quiet(p, "Models on this device keep your code here.")),
-        );
-    let mut column = col().gap(20.0).child(head);
-    let mut here = col().key("servers").w_full().gap(8.0);
-    here = here.child(label(p, "On this device"));
-    here = match &app.servers {
-        None | Some(Known::Asked) => here.child(status_row(
-            p,
-            "servers-loading",
-            "Looking for model servers on this device",
-        )),
-        Some(Known::Failed(why)) => here.child(notice(
-            p,
-            p.danger,
-            "The search did not work",
-            &skel_events::printable(why),
-        )),
-        Some(Known::Is(servers)) if servers.is_empty() => here.child(quiet(
-            p,
-            "No model server runs here. Start llama.cpp, Ollama, LM Studio, vLLM or Unsloth Studio \
-             with a model, then look again.",
-        )),
-        Some(Known::Is(servers)) => here.children(servers.iter().map(|own| server(app, p, own))),
-    };
-    let again = button("Look again", ButtonVariant::Neutral)
-        .disabled(matches!(app.servers, Some(Known::Asked)))
-        .on_press(|app: &mut App, tx: &mut Tx| {
-            app.search();
-            tx.instant();
-        })
-        .build(k)
-        .key("servers-again");
-    column = column.child(here.child(row().child(again)));
-    let hosted = col()
-        .key("hosted")
-        .w_full()
-        .gap(8.0)
-        .child(label(p, "Hosted"))
-        .child(offer(
-            app,
-            p,
-            Add::Deepseek,
-            "DeepSeek",
-            "Sends your prompts and code to DeepSeek, and costs money. It needs a key of yours.",
-        ));
-    column = column.child(hosted);
-    if let Some(why) = &app.not_added {
-        let why = skel_events::printable(why);
-        column =
-            column.child(notice(p, p.danger, "The model was not added", &why).key("not-added"));
-    }
-    let back = button("Back", ButtonVariant::Ghost)
-        .on_press(|app: &mut App, tx: &mut Tx| app.show_adds(false, tx))
-        .build(k)
-        .key("adds-back");
-    column
-        .child(quiet(
-            p,
-            "For any other server put NAME.config.toml in Skel's home, which is ~/.skel unless \
-             SKEL_HOME says otherwise. docs/skel in Skel's source has examples.",
-        ))
-        .children((!first).then(|| row().child(back)))
-}
-
-/// A server on this device, with the models it has.
-fn server(app: &App, p: &Pal, own: &Server) -> El {
-    let name = one_row(&own.name);
-    if own.wants_key {
-        let how = format!("skel init --url {} --model ID", one_row(&own.base));
-        return notice(
-            p,
-            p.warning,
-            &format!("{name} wants a key"),
-            "Nothing was sent to it. Name its model yourself, in a terminal:",
-        )
-        .child(command(app, p, &how, "init-copy"));
-    }
-    if own.models.is_empty() {
-        let why = "It has no model that runs on this device. Load one there, then look again.";
-        return notice(p, p.warning, &format!("{name} runs"), why);
-    }
-    let models = own.models.iter().map(|model| {
-        let mut under = name.clone();
-        match model.loaded {
-            Some(true) => under.push_str(" · loaded"),
-            Some(false) => under.push_str(" · not loaded yet"),
-            None => {}
-        }
-        if let Some(context) = model.context.and_then(|own| u64::try_from(own).ok()) {
-            under.push_str(&format!(" · {} tokens", words::tokens(context)));
-        }
-        let wanted = Add::Local {
-            base: own.base.clone(),
-            model: model.id.clone(),
-        };
-        offer(app, p, wanted, &one_row(&model.id), &under)
-    });
-    col().w_full().gap(8.0).children(models)
-}
-
-/// A model that can be added, and the button that does it.
-fn offer(app: &App, p: &Pal, wanted: Add, name: &str, under: &str) -> El {
-    let key = match &wanted {
-        Add::Local { base, model } => format!("add-{base}-{model}"),
-        Add::Deepseek => "add-deepseek".to_owned(),
-    };
-    let word = match app.adding.as_ref() == Some(&wanted) {
-        true => "Adding",
-        false => "Use this",
-    };
-    let use_it = button(word, ButtonVariant::Neutral)
-        .disabled(app.adding.is_some())
-        .on_press(move |app: &mut App, tx: &mut Tx| app.add(wanted.clone(), tx))
-        .build(&kit(p))
-        .key(key)
-        .label(format!("Use {name}"));
-    row()
-        .w_full()
-        .px(12.0)
-        .py(10.0)
-        .gap(12.0)
-        .center_y()
-        .radius(8.0)
-        .fill(p.layer1)
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(name.to_owned())
-                        .font(BODY_MED)
-                        .color(p.text)
-                        .wrap()
-                        .w_full(),
-                )
-                .child(quiet(p, under)),
-        )
-        .child(use_it)
-}
-
-/// How the account of the chosen profile stands, and what the person has to do or say.
-fn account(app: &App, p: &Pal, profile: &Profile) -> Option<El> {
-    if let Some(fault) = &profile.fault {
-        let own = notice(
-            p,
-            p.danger,
-            "This profile cannot be read",
-            &skel_events::printable(fault),
-        );
-        return Some(own.child(row().child(again_button(p, "profile-again"))));
-    }
-    let standing = match app.standings.get(&profile.name)? {
-        Known::Asked => return Some(status_row(p, "account-loading", "Checking the account")),
-        Known::Failed(why) => {
-            let own = notice(
-                p,
-                p.danger,
-                "The account could not be checked",
-                &one_row(why),
-            );
-            return Some(own.child(row().child(check_again(p, profile))));
-        }
-        Known::Is(standing) => standing,
-    };
-    Some(match standing {
-        Standing::None { missing: None } => return None,
-        Standing::None { missing: Some(key) } => {
-            let key = one_row(key);
-            let why = format!(
-                "This profile reads its key from {key}, which is not set. A program that is \
-                 started from the desktop does not see what your shell sets. Put {key}=... into \
-                 .env in Skel's home."
-            );
-            notice(p, p.warning, "The key is missing", &why)
-                .child(row().child(check_again(p, profile)))
-        }
-        Standing::Ready { labels } => ready(app, p, profile, labels),
-        Standing::SignedOut { login } => {
-            let own = notice(
-                p,
-                p.warning,
-                "You are signed out",
-                "Run this in a terminal, then check again:",
-            );
-            own.child(command(app, p, login, "login-copy"))
-                .child(row().child(check_again(p, profile)))
-        }
-        Standing::WrongAccount { why, login } => {
-            let own = notice(p, p.warning, "This account does not fit", &one_row(why));
-            own.child(quiet(
-                p,
-                "To sign in with another one, run this in a terminal:",
-            ))
-            .child(command(app, p, login, "login-copy"))
-            .child(row().child(check_again(p, profile)))
-        }
-        Standing::CreditsOn { why } => {
-            let own = notice(p, p.danger, "Usage credits are on", &one_row(why));
-            own.child(row().child(check_again(p, profile)))
-        }
-        Standing::Unknown { why } => {
-            let own = notice(
-                p,
-                p.danger,
-                "The account could not be checked",
-                &one_row(why),
-            );
-            own.child(row().child(check_again(p, profile)))
-        }
-    })
-}
-
-/// The account fits, as far as it was asked. What only the person knows, they have to say.
-fn ready(app: &App, p: &Pal, profile: &Profile, labels: &[String]) -> El {
-    let (title, box_says, more) = match profile.confirms {
-        Confirms::ChatgptAccount => (
-            format!(
-                "Signed in as {}",
-                one_row(labels.first().map_or("", String::as_str))
-            ),
-            "This login pays with the plan alone",
-            "I checked its spending controls at chatgpt.com/settings/usage.",
-        ),
-        _ => (
-            "Signed in to a Claude plan".to_owned(),
-            "Usage credits are off for this account",
-            "I checked that paid usage is off. Skel also asks Claude Code before each message, \
-             and sends nothing while credits are on.",
-        ),
-    };
-    let account = app.account(profile);
-    let on = account.is_some() && app.form.confirmed == account;
-    let tick = tick(p, "confirm", on, box_says, more, |app, tx| {
-        app.toggle_confirmed();
-        tx.instant();
-    });
-    let head = row()
-        .gap(8.0)
-        .center_y()
-        .child(text("✓").font(BODY_MED).color(p.success).a11y_hidden())
-        .child(label(p, &title));
-    let once = quiet(p, "You are asked for each session.").font(style::UI_SMALL);
-    let again = row().child(check_again(p, profile));
-    framed(p).child(head).child(tick).child(once).child(again)
-}
-
-/// A box to tick, with what it says. It stands out more than most: a person who misses it
-/// cannot go on, and one who ticks it has to have read it.
-fn tick(
-    p: &Pal,
-    key: &'static str,
-    on: bool,
-    says: &str,
-    more: &str,
-    toggle: impl Fn(&mut App, &mut Tx) + 'static,
-) -> El {
-    let mark = text(if on { "✓" } else { " " }).font(BODY_MED);
-    let square = row()
-        .size(18.0, 18.0)
-        .center()
-        .radius(4.0)
-        .fill(if on { p.accent } else { p.bg_base })
-        .border(1.5, if on { p.accent } else { p.muted })
-        .a11y_hidden()
-        .child(mark.color(p.on_fill));
-    row()
-        .key(key)
-        .role("checkbox")
-        .checked(on)
-        .label(says.to_owned())
-        .description(more.to_owned())
-        .w_full()
-        .gap(10.0)
-        .py(4.0)
-        .radius(6.0)
-        .focusable(true)
-        .focus_default(p)
-        .on_press(toggle)
-        .child(square)
-        .child(
-            col()
-                .shrink()
-                .min_w(0.0)
-                .gap(2.0)
-                .child(label(p, says))
-                .child(quiet(p, more)),
-        )
-}
-
-fn framed(p: &Pal) -> El {
-    col()
-        .key("account")
-        .role("group")
-        .label("Account")
-        .w_full()
-        .padding(12.0)
-        .gap(10.0)
-        .radius(8.0)
-        .fill(p.layer1)
-}
-
-fn notice(p: &Pal, ink: Color, title: &str, why: &str) -> El {
-    let head = row()
-        .gap(8.0)
-        .center_y()
-        .child(text("▲").font(BODY_MED).color(ink).a11y_hidden())
-        .child(label(p, title));
-    framed(p)
-        .role("status")
-        .child(head)
-        .child(quiet(p, why).wrap_anywhere().selectable(true))
-}
-
-/// A command that only the person runs, with a button that copies it.
-fn command(app: &App, p: &Pal, words: &str, key: &'static str) -> El {
-    let own = words.to_owned();
-    let word = match session_view::copied::is_copied(app, key) {
-        true => "Copied",
-        false => "Copy",
-    };
-    let copy = button(word, ButtonVariant::Neutral)
-        .on_press(move |app: &mut App, tx: &mut Tx| {
-            tx.copy(own.clone());
-            session_view::copied::mark_copied(app, key, tx);
-        })
-        .build(&kit(p))
-        .key(key);
-    row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(
-            text(words.to_owned())
-                .key("login-command")
-                .font(style::CODE)
-                .color(p.text)
-                .wrap_anywhere()
-                .selectable(true)
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .px(10.0)
-                .py(6.0)
-                .radius(6.0)
-                .fill(p.bg_base),
-        )
-        .child(copy)
-}
-
-fn check_again(p: &Pal, profile: &Profile) -> El {
-    let name = profile.name.clone();
-    button("Check again", ButtonVariant::Neutral)
-        .on_press(move |app: &mut App, tx: &mut Tx| {
-            app.check(&name);
-            tx.instant();
-        })
-        .build(&kit(p))
-        .key("check-again")
-}
-
-fn again_button(p: &Pal, key: &'static str) -> El {
-    button("Look again", ButtonVariant::Neutral)
-        .on_press(|app: &mut App, tx: &mut Tx| {
-            app.look();
-            tx.instant();
-        })
-        .build(&kit(p))
-        .key(key)
-}
-
-fn trouble(p: &Pal, title: &str, why: &str, key: &'static str) -> El {
-    notice(p, p.danger, title, &skel_events::printable(why))
-        .child(row().child(again_button(p, key)))
 }
 
 pub fn opening(app: &App, p: &Pal) -> El {

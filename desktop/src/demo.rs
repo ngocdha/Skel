@@ -74,6 +74,7 @@ pub fn home(now_ms: i64) -> Home {
         ..Profile::default()
     };
     Home {
+        offers: vec![],
         profiles: vec![
             profile("device", "qwen"),
             profile("hosted", "deepseek-flash"),

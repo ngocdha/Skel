@@ -86,7 +86,7 @@ pub fn quiet_button(p: &Pal, key: &'static str, words: String) -> El {
         .radius(6.0)
         .center_y()
         .shrink()
-        .min_w(0.0)
+        .min_w(24.0)
         .focusable(true)
         .focus_default(p)
         .hover(p.hover)
@@ -94,12 +94,29 @@ pub fn quiet_button(p: &Pal, key: &'static str, words: String) -> El {
         .child(text(words).font(style::UI_SMALL).color(p.muted).truncate())
 }
 
-/// A button that says what is chosen, and opens what there is to choose from.
+/// A button that says what is chosen, and opens what there is to choose from. Where there is little
+/// room its words are cut.
 pub fn choice_button(p: &Pal, key: &'static str, what: &str, chosen: String) -> El {
-    quiet_button(p, key, chosen.clone())
+    short_choice(p, key, what, chosen).shrink().min_w(48.0)
+}
+
+/// The same for a word or two, which are always shown whole.
+pub fn short_choice(p: &Pal, key: &'static str, what: &str, chosen: String) -> El {
+    let words = text(chosen.clone()).font(style::UI_SMALL).color(p.muted);
+    row()
+        .key(key)
+        .role("button")
         .label(format!("{what}: {chosen}"))
         .h(28.0)
+        .px(6.0)
         .gap(4.0)
+        .radius(6.0)
+        .center_y()
+        .focusable(true)
+        .focus_default(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .child(words.truncate().shrink().min_w(0.0))
         .child(
             icon(&icons::CHEVRON_DOWN, 12.0)
                 .color(p.icon_faint)

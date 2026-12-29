@@ -28,7 +28,7 @@ use crate::notes::NOTE;
 mod panels;
 
 /// A window without a screen, and the far ends of its session's pipe.
-pub(super) struct Window {
+pub struct Window {
     pub rt: Runtime<App>,
     asked: mpsc::Receiver<Up>,
     pub says: mpsc::Sender<Word>,
@@ -42,7 +42,7 @@ fn profile(name: &str, confirms: Confirms) -> Profile {
     }
 }
 
-pub(super) fn session() -> Session {
+pub fn session() -> Session {
     Session {
         profile: "p".into(),
         model: "m".into(),
@@ -73,7 +73,7 @@ fn runtime(size: (f32, f32)) -> Runtime<App> {
 }
 
 /// A window with the form of a new session.
-pub(super) fn form() -> Runtime<App> {
+pub fn form() -> Runtime<App> {
     runtime((1100.0, 760.0))
 }
 
@@ -194,7 +194,7 @@ impl Window {
     }
 }
 
-pub(super) fn ask(id: u64, command: &str, facts: &[(&str, &str)]) -> Event {
+pub fn ask(id: u64, command: &str, facts: &[(&str, &str)]) -> Event {
     let own = |(name, value): &(&str, &str)| ((*name).into(), (*value).into());
     Event::Ask(Ask {
         id,
@@ -205,7 +205,7 @@ pub(super) fn ask(id: u64, command: &str, facts: &[(&str, &str)]) -> Event {
     })
 }
 
-pub(super) fn answers(id: u64, allow: bool) -> Vec<Request> {
+pub fn answers(id: u64, allow: bool) -> Vec<Request> {
     vec![Request::Answer {
         id,
         allow,
@@ -1543,7 +1543,7 @@ const SAVED: [(&str, &str, Option<&str>); 10] = [
 ];
 
 /// Lists the first `count` of them, as if the engine had.
-pub(super) fn lists(rt: &mut Runtime<App>, count: usize, more: bool) {
+pub fn lists(rt: &mut Runtime<App>, count: usize, more: bool) {
     let saved = |(at, (asked, folder, profile)): (usize, &(&str, &str, Option<&str>))| Listed {
         id: at.to_string(),
         asked: (*asked).into(),
@@ -1560,6 +1560,7 @@ pub(super) fn lists(rt: &mut Runtime<App>, count: usize, more: bool) {
             profiles,
             sessions,
             more,
+            ..Home::default()
         });
         tx.instant();
     });
@@ -1670,7 +1671,7 @@ fn the_filter_is_between_the_new_session_and_the_list() {
         ("input", &list.map(String::from)[..])
     );
     w.key(Key::Tab);
-    assert_eq!(w.focused(), "look-button");
+    assert_eq!(w.focused(), "settings-button");
     assert!(!w.rt.state.filter.focused);
     // The keys of the window work from it, and write nothing into it.
     w.click("filter");
@@ -2487,7 +2488,7 @@ fn changes_a_file(id: &str) -> [Event; 2] {
     ]
 }
 
-pub(super) fn done() -> Event {
+pub fn done() -> Event {
     Event::TurnEnded {
         end: End::Done,
         unread: vec![],
@@ -2588,7 +2589,11 @@ fn first_run() -> (Runtime<App>, mpsc::Receiver<Up>, mpsc::Sender<Word>) {
         app.desk = Some(engine);
         app.look();
     });
-    says.send(Word::Says(Down::Home(Home::default()))).unwrap();
+    let home = Home {
+        offers: vec![skel_events::window::Service::Deepseek],
+        ..Home::default()
+    };
+    says.send(Word::Says(Down::Home(home))).unwrap();
     frames(&mut rt, 10);
     (rt, asked, says)
 }

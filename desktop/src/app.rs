@@ -1,6 +1,7 @@
 //! The window's state and what changes it. How it is drawn is in `view`.
 
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -53,6 +54,7 @@ use skel_events::window::Down;
 use skel_events::window::Home;
 use skel_events::window::Listed;
 use skel_events::window::MOST_UP;
+use skel_events::window::Model;
 use skel_events::window::Open;
 use skel_events::window::Profile;
 use skel_events::window::Run;
@@ -69,6 +71,10 @@ use crate::drafts::Drafts;
 use crate::engine;
 use crate::engine::Engine;
 use crate::engine::Word;
+use crate::errand;
+use crate::errand::Errand;
+use crate::errand::Writes;
+use crate::keys;
 use crate::notes::Notes;
 use crate::panel;
 use crate::panel::Panel;
@@ -85,12 +91,16 @@ use crate::zoom;
 mod aside;
 #[path = "folders.rs"]
 mod folders;
+#[path = "models.rs"]
+mod models;
 #[path = "offers.rs"]
 mod offers;
 
 pub use aside::Opened;
 pub use folders::FOLDERS;
 pub use folders::Place;
+pub use models::MODELS;
+pub use models::Pick;
 pub use offers::Found;
 pub use offers::Offer;
 pub use offers::PALETTE;
@@ -133,6 +143,31 @@ pub enum Dialog {
     Palette,
     /// The folder of a new session.
     Folders,
+    /// The model of a new session.
+    Models,
+    /// The settings, at the page that `App::tab` says.
+    Settings,
+}
+
+/// A page of the settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    General,
+    Providers,
+    About,
+}
+
+impl Tab {
+    pub const ALL: [Self; 3] = [Self::General, Self::Providers, Self::About];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Providers => "Providers",
+            Self::About => "About",
+        }
+    }
 }
 
 /// What comes after the session that is left.
@@ -163,6 +198,11 @@ pub struct Form {
     pub confirmed: Option<(String, Option<String>)>,
     /// The saved session to go on with.
     pub resume: Option<Listed>,
+    /// A new session works in a Git worktree of its own.
+    pub apart: bool,
+    /// Its model, where that is not the profile's own, and how hard it thinks.
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 /// Takes an alert and the name of the folder it is about, or `None` to take the last one back.
@@ -197,8 +237,22 @@ pub struct App {
     pub filter: TextEdit,
     /// The model servers that run on this device, once somebody wants to know.
     pub servers: Option<Known<Vec<Server>>>,
-    /// The page that adds a model was asked for. Without any profile it is there by itself.
-    pub adds: bool,
+    /// What the engine does for a profile now, and why the last such thing failed, with its profile.
+    pub errand: Option<Errand>,
+    pub refused: Option<(String, String)>,
+    /// The key that the person writes, and for which profile they asked to.
+    pub key: TextEdit,
+    pub key_for: Option<String>,
+    /// What they write of a service to add, and where it goes once that form is gone.
+    pub writes: Option<Writes>,
+    pub lost: TextEdit,
+    pub tab: Tab,
+    /// The models of the profiles that were asked about.
+    pub models: BTreeMap<String, Known<Vec<Model>>>,
+    /// The effort that the session which opens begins with.
+    first_effort: Option<String>,
+    /// What the projects in folders that were drawn are called. To find out reads the disk.
+    projects: RefCell<BTreeMap<PathBuf, String>>,
     /// The model that a profile is being written for.
     pub adding: Option<Add>,
     /// Why the last one was not written.
@@ -309,6 +363,7 @@ impl App {
         let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
         let prefs_file = crate::prefs::file(config, home_folder.as_deref());
         let prefs = Prefs::load(prefs_file.as_deref());
+        let steps = prefs.steps;
         let folder = folder.or_else(|| last_folder(&prefs, home_folder.as_deref()));
         let folder = folder.map(|own| words::folder(&own, home_folder.as_deref()));
         Self {
@@ -332,6 +387,9 @@ impl App {
                 profile: prefs.profile.clone(),
                 confirmed: None,
                 resume: None,
+                apart: prefs.apart,
+                model: None,
+                effort: None,
             },
             prefs,
             prefs_file,
@@ -343,7 +401,16 @@ impl App {
             known: Known::Asked,
             filter: TextEdit::new(""),
             servers: None,
-            adds: false,
+            errand: None,
+            refused: None,
+            key: errand::no_key(),
+            key_for: None,
+            writes: None,
+            lost: TextEdit::new(""),
+            tab: Tab::default(),
+            models: BTreeMap::new(),
+            first_effort: None,
+            projects: RefCell::default(),
             adding: None,
             not_added: None,
             added: None,
@@ -379,7 +446,7 @@ impl App {
             last_line: None,
             keys_closed: false,
             arrives: true,
-            unfolded: false,
+            unfolded: steps,
             find: Find::default(),
             finds: false,
             why: TextEdit::new(""),
@@ -610,7 +677,7 @@ impl App {
 
     // ---- questions -------------------------------------------------------------------------
 
-    fn start(&self) -> Result<Engine, String> {
+    pub fn start(&self) -> Result<Engine, String> {
         let program = self.program.as_ref().map_err(Clone::clone)?;
         let wake = self.wake.clone().ok_or("The window is not there yet")?;
         Engine::start(program, wake)
@@ -662,18 +729,92 @@ impl App {
         });
     }
 
-    /// The page that adds a model comes, or goes.
-    pub fn show_adds(&mut self, on: bool, tx: &mut Tx) {
-        self.adds = on;
-        self.not_added = None;
-        self.arrives = !on;
-        if on {
-            self.edit.focused = false;
-            self.form.folder.focused = false;
-            tx.blur();
-            self.search();
+    /// Asks how the accounts of all profiles stand: those that nobody asked about, or every one
+    /// `again`.
+    pub fn check_all(&mut self, again: bool) {
+        let fits = |own: &&Profile| {
+            own.fault.is_none() && (again || !self.standings.contains_key(&own.name))
+        };
+        let all: Vec<String> = self
+            .profiles()
+            .iter()
+            .filter(fits)
+            .map(|own| own.name.clone())
+            .collect();
+        for name in all {
+            self.check(&name);
+        }
+    }
+
+    // ---- the settings ----------------------------------------------------------------------
+
+    pub fn open_settings(&mut self, tab: Tab, tx: &mut Tx) {
+        let opens = self.dialog != Some(Dialog::Settings);
+        self.dialog = Some(Dialog::Settings);
+        self.tab = tab;
+        self.edit.focused = false;
+        self.filter.focused = false;
+        if tab == Tab::Providers {
+            self.check_all(false);
+            if self.servers.is_none() {
+                self.search();
+            }
+        }
+        if opens {
+            tx.focus_when_shown(format!("settings-{}", tab.name()), tx.by_keys());
         }
         tx.instant();
+    }
+
+    /// Nothing that was written there stays, a key least of all. A sign-in that waits for the browser
+    /// goes on.
+    pub fn close_settings(&mut self, tx: &mut Tx) {
+        self.dialog = None;
+        self.key = errand::no_key();
+        self.key_for = None;
+        self.writes = None;
+        self.not_added = None;
+        match self.stage {
+            Stage::Live => self.give_back_keys(tx),
+            _ => self.arrives = true,
+        }
+        tx.instant();
+    }
+
+    pub fn set_steps(&mut self, shown: bool, tx: &mut Tx) {
+        self.prefs.steps = shown;
+        self.unfolded = shown;
+        self.save_prefs();
+        tx.instant();
+    }
+
+    pub fn set_apart(&mut self, apart: bool, tx: &mut Tx) {
+        self.prefs.apart = apart;
+        self.form.apart = apart;
+        self.save_prefs();
+        tx.instant();
+    }
+
+    /// Whether the new session gets a worktree. Without a repository there is none to have.
+    pub fn is_apart(&self) -> bool {
+        self.form.apart && self.form.resume.is_none() && self.has_repository()
+    }
+
+    /// What the project in `folder` is called.
+    pub fn project(&self, folder: &Path) -> String {
+        let mut all = self.projects.borrow_mut();
+        if let Some(own) = all.get(folder) {
+            return own.clone();
+        }
+        let own = words::project(folder);
+        all.insert(folder.into(), own.clone());
+        own
+    }
+
+    /// Whether the folder of the form is in a Git repository.
+    pub fn has_repository(&self) -> bool {
+        self.form_folder()
+            .is_some_and(|own| words::repository(&own).is_some())
     }
 
     /// The person wants a profile for this model.
@@ -690,15 +831,20 @@ impl App {
         tx.instant();
     }
 
-    fn hear_added(&mut self, added: Added) {
+    pub fn hear_added(&mut self, added: Added) {
         self.adding = None;
         match added {
             Added::Profile { name, notes } => {
-                self.adds = false;
-                self.arrives = true;
+                self.arrives = self.dialog.is_none();
+                self.writes = None;
+                self.key = errand::no_key();
+                // One that wants a key is asked for it next.
+                self.key_for = Some(name.clone());
                 self.form.confirmed = None;
                 self.form.profile = Some(name.clone());
+                self.recall_pick();
                 self.standings.remove(&name);
+                self.models.remove(&name);
                 self.added = Some((name, notes));
                 // The list that is there does not have it.
                 self.known = Known::Asked;
@@ -719,6 +865,9 @@ impl App {
                     let none = home.profiles.is_empty();
                     self.known = Known::Is(home);
                     self.check_chosen();
+                    if self.dialog == Some(Dialog::Settings) {
+                        self.check_all(false);
+                    }
                     if none && self.servers.is_none() {
                         self.search();
                     }
@@ -726,6 +875,10 @@ impl App {
                 Word::Says(Down::Found(servers)) => {
                     self.questions = self.questions.saturating_sub(1);
                     self.servers = Some(Known::Is(servers));
+                }
+                Word::Says(Down::Models { profile, models }) => {
+                    self.questions = self.questions.saturating_sub(1);
+                    self.models.insert(profile, Known::Is(models));
                 }
                 Word::Says(Down::Added(added)) => {
                     self.questions = self.questions.saturating_sub(1);
@@ -772,6 +925,11 @@ impl App {
         if self.adding.take().is_some() {
             self.not_added = Some(why.clone());
         }
+        for own in self.models.values_mut() {
+            if matches!(own, Known::Asked) {
+                *own = Known::Failed(why.clone());
+            }
+        }
         for own in self.standings.values_mut() {
             if matches!(own, Known::Asked) {
                 *own = Known::Failed(why.clone());
@@ -804,6 +962,7 @@ impl App {
             let first = home.profiles.iter().find(|own| own.fault.is_none());
             self.form.profile = first.map(|own| own.name.clone());
         }
+        self.recall_pick();
     }
 
     pub fn choose(&mut self, profile: &str) {
@@ -811,16 +970,20 @@ impl App {
             self.form.profile = Some(profile.into());
             // It was said of another account.
             self.form.confirmed = None;
+            self.recall_pick();
         }
         self.check_chosen();
     }
 
     fn check_chosen(&mut self) {
         let chosen = self.chosen().filter(|own| own.fault.is_none());
-        if let Some(name) = chosen.map(|own| own.name.clone())
-            && !self.standings.contains_key(&name)
-        {
-            self.check(&name);
+        if let Some(name) = chosen.map(|own| own.name.clone()) {
+            if !self.standings.contains_key(&name) {
+                self.check(&name);
+            }
+            if self.form.resume.is_none() {
+                self.ask_models(&name);
+            }
         }
     }
 
@@ -846,6 +1009,15 @@ impl App {
             profile: profile.name.clone(),
             folder,
             resume: self.form.resume.as_ref().map(|own| own.id.clone()),
+            model: self
+                .form
+                .model
+                .clone()
+                .filter(|_| self.form.resume.is_none()),
+            worktree: self.is_apart().then(|| {
+                let words = self.edit.text.trim().lines().next();
+                words.unwrap_or_default().to_owned()
+            }),
             ..Open::default()
         };
         match (profile.confirms, standing) {
@@ -897,6 +1069,8 @@ impl App {
             self.form.confirmed = None;
             // What is in the message box is what the session begins with.
             self.begins = self.form.resume.is_none() && !self.edit.text.trim().is_empty();
+            let effort = self.form.effort.as_ref().and_then(|_| self.chosen_effort());
+            self.first_effort = effort.filter(|_| self.form.resume.is_none());
             self.turn_to(Next::Open(open), tx);
         } else if let Err(why) = self.wanted() {
             // The page says it too, but not to whoever only hears it.
@@ -914,7 +1088,6 @@ impl App {
             return;
         };
         self.form.confirmed = None;
-        self.adds = false;
         self.keep_first();
         self.form.resume = Some(saved);
         self.choose(&profile);
@@ -945,7 +1118,11 @@ impl App {
                 .or(self.talk.as_ref().map(title))
                 .unwrap_or_default(),
             profile: Some(open.profile),
-            folder: open.folder,
+            // One with a worktree of its own goes on there.
+            folder: match &self.talk {
+                Some(talk) => talk.session.cwd.clone(),
+                None => open.folder,
+            },
             used: 0,
             busy: false,
         };
@@ -955,7 +1132,6 @@ impl App {
     pub fn fresh(&mut self, tx: &mut Tx) {
         self.form.resume = None;
         self.form.confirmed = None;
-        self.adds = false;
         self.filter.focused = false;
         self.turn_to(Next::Home, tx);
     }
@@ -1091,7 +1267,7 @@ impl App {
             return;
         }
         // Whoever began to write elsewhere goes on there.
-        if self.filter.focused || self.adds {
+        if self.filter.focused {
             self.arrives = false;
             return;
         }
@@ -1377,6 +1553,14 @@ impl App {
                         self.edit = TextEdit::new(&draft);
                     }
                     self.write(tx);
+                    // It counts from the next turn on, so it comes before the first message.
+                    let effort = self.first_effort.take();
+                    if let (Some(effort), Some(talk)) = (effort, &self.talk)
+                        && talk.session.effort.as_ref() != Some(&effort)
+                        && talk.session.efforts.iter().any(|(own, _)| *own == effort)
+                    {
+                        self.send(Request::Effort(effort));
+                    }
                     if std::mem::take(&mut self.begins) {
                         self.say(tx);
                     }
@@ -1426,7 +1610,14 @@ impl App {
                     self.standings.insert(profile, Known::Is(standing));
                 }
                 Word::Says(Down::Over { code, error }) => self.over = Some((code, error)),
-                Word::Says(Down::Hello(_) | Down::Home(_) | Down::Found(_) | Down::Added(_)) => {}
+                Word::Says(
+                    Down::Hello(_)
+                    | Down::Home(_)
+                    | Down::Found(_)
+                    | Down::Added(_)
+                    | Down::Refused { .. }
+                    | Down::Models { .. },
+                ) => {}
                 Word::Gone(why) => self.gone(why, tx),
             }
         }
@@ -1882,6 +2073,7 @@ impl App {
     pub fn quit(&mut self) {
         self.keep_draft();
         self.quit_asides();
+        self.give_up();
         self.tell(None);
         self.panels.clear();
         self.leaving = true;
@@ -1977,7 +2169,11 @@ pub fn setup(app: &mut App, waker: Waker) {
 pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     let before = std::mem::replace(&mut app.clock, now);
     app.now_ms = now_ms();
-    let mut changed = app.hear_desk() | app.hear_engine(tx) | app.hear_asides(tx) | app.come(tx);
+    let mut changed = app.hear_desk()
+        | app.hear_errand()
+        | app.hear_engine(tx)
+        | app.hear_asides(tx)
+        | app.come(tx);
     changed |= app.poll_offers();
     changed |= app.run_panels(tx);
     app.settle_filter(tx);
@@ -2014,6 +2210,10 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
 
 pub fn on_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if opencode_ui::popup::key(app, ev, tx) {
+        return true;
+    }
+    if app.dialog == Some(Dialog::Settings) && keys::ALL[keys::SETTINGS].matches(ev, tx) {
+        app.close_settings(tx);
         return true;
     }
     if app.dialog.is_some() {
@@ -2351,4 +2551,4 @@ impl ComposerHost for App {
 
 #[cfg(test)]
 #[path = "app_tests.rs"]
-mod tests;
+pub mod tests;

@@ -345,3 +345,31 @@ fn a_home_in_the_repository_is_no_place_for_worktrees() {
     let error = open("x", &own.work(), &home, true).unwrap_err();
     assert!(error.to_string().contains("move SKEL_HOME"), "{error}");
 }
+
+#[test]
+fn a_session_gets_a_branch_that_nobody_has() {
+    let own = Repository::new();
+    let name = |words: &str| fresh(words, &own.work()).unwrap();
+    assert_eq!(
+        name("Fix the *failing* test,\nplease"),
+        "skel/fix-the-failing-test-please"
+    );
+    assert_eq!(name("../../.. -f @{-1}"), "skel/f-1");
+    assert_eq!(name("ự 🦀"), "skel/session");
+    assert!(name(&"word ".repeat(50)).len() <= NAMED + 5);
+    // The name of another one, of one below it and of a remote's is not taken.
+    own.git(&["branch", "skel/Fix-it"]);
+    own.git(&["branch", "skel/below/x"]);
+    own.git(&["update-ref", "refs/remotes/origin/skel/far", "HEAD"]);
+    assert_eq!(name("fix it"), "skel/fix-it-2");
+    assert_eq!(name("below"), "skel/below-2");
+    assert_eq!(name("far"), "skel/far-2");
+    let folder = own.open(&name("fix it")).unwrap();
+    assert_ne!(folder, own.work());
+    assert_eq!(name("fix it"), "skel/fix-it-3");
+    // Where one is called skel, none can be in it.
+    let other = Repository::new();
+    other.git(&["branch", "skel"]);
+    assert_eq!(fresh("a", &other.work()).unwrap(), "skel-a");
+    assert_eq!(fresh("a", &other.home()).unwrap(), "skel/a");
+}

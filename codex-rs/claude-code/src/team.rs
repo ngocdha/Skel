@@ -208,6 +208,33 @@ fn installed(home: &Path) -> Result<PathBuf> {
     Ok(binary)
 }
 
+/// How long the person has for a sign-in in their browser.
+#[cfg(unix)]
+const SIGN_IN: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Waits for a sign-in to end, and ends it once `stop` is set or its time is over.
+#[cfg(unix)]
+fn signed_in(mut cmd: Command, stop: &AtomicBool, most: std::time::Duration) -> Result<()> {
+    let end = std::time::Instant::now() + most;
+    let mut child = cmd.spawn()?;
+    let why = loop {
+        if let Some(status) = child.try_wait()? {
+            ensure!(status.success(), "Claude Code did not sign you in");
+            return Ok(());
+        }
+        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+            break "The sign-in was given up";
+        }
+        if std::time::Instant::now() > end {
+            break "The sign-in took too long";
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    anyhow::bail!("{why}")
+}
+
 enum Source {
     Fixture(String),
     Installed(PathBuf),
@@ -294,6 +321,32 @@ impl Team {
             }
         }
         cmd
+    }
+
+    /// Runs Claude Code's own sign-in, which opens the person's browser and waits for it, until
+    /// `stop`. Nothing that it prints is kept, since an address in it is a part of the login.
+    #[cfg(unix)]
+    pub fn sign_in(&self, stop: &AtomicBool) -> Result<()> {
+        let mut cmd = self.cli(&env::temp_dir(), 0);
+        // To find the browser on Linux.
+        for key in [
+            "BROWSER",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XAUTHORITY",
+            "XDG_CURRENT_DESKTOP",
+            "XDG_RUNTIME_DIR",
+        ] {
+            if let Some(own) = env::var_os(key) {
+                cmd.env(key, own);
+            }
+        }
+        cmd.args(["auth", "login", "--claudeai"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        signed_in(cmd, stop, SIGN_IN)
     }
 
     /// A checked command that serves a whole conversation from `project`. Its own
@@ -453,6 +506,26 @@ pub fn configure(cmd: &mut Command, prompt: &str, effort: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sign_in_ends_with_its_program_or_when_it_is_given_up() {
+        use std::time::Duration;
+        let run = |script: &str, stop: bool, most: u64| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", script]);
+            let most = Duration::from_millis(most);
+            let done = signed_in(cmd, &AtomicBool::new(stop), most);
+            done.map_err(|err| err.to_string())
+        };
+        assert_eq!(run("exit 0", false, 9000), Ok(()));
+        let failed = run("exit 1", false, 9000);
+        assert_eq!(failed, Err("Claude Code did not sign you in".into()));
+        let given_up = run("exec sleep 60", true, 9000);
+        assert_eq!(given_up, Err("The sign-in was given up".into()));
+        let late = run("exec sleep 60", false, 200);
+        assert_eq!(late, Err("The sign-in took too long".into()));
+    }
 
     #[test]
     fn only_the_pinned_version_is_run_and_a_missing_one_is_named() {

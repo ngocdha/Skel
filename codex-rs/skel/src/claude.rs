@@ -148,9 +148,26 @@ pub fn standing(stop: &AtomicBool) -> Standing {
     }
 }
 
+/// Has Claude Code sign the person in with their browser, until `stop`. The login is Claude Code's
+/// own, and Skel reads nothing of it.
+#[cfg(unix)]
+pub fn sign_in(stop: &AtomicBool) -> anyhow::Result<()> {
+    team()?.sign_in(stop)
+}
+
 #[cfg(unix)]
 fn unfit(err: &anyhow::Error) -> Standing {
     let login = LOGIN.to_string();
+    if err.is::<Missing>() {
+        return Standing::NotInstalled {
+            why: format!(
+                "Skel works with Claude Code {} and never runs another version. A later one may \
+                 stay beside it",
+                protocol::VERSION
+            ),
+            command: format!("claude install {}", protocol::VERSION),
+        };
+    }
     match err.downcast_ref::<Unfit>() {
         Some(Unfit::SignedOut) => Standing::SignedOut { login },
         Some(Unfit::WrongAccount) => Standing::WrongAccount {

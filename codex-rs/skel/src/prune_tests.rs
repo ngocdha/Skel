@@ -34,6 +34,7 @@ fn leave(home: &Path, thread: ThreadId) -> Vec<PathBuf> {
     let files = [
         format!("detached/{thread}.log"),
         format!("efforts/{thread}"),
+        format!("models/{thread}"),
         format!("shell_snapshots/{thread}.17.sh"),
         format!("skel-output/{thread}/call.txt"),
         format!("skel-output/{thread}.lock"),
@@ -125,7 +126,7 @@ async fn an_old_session_goes_with_all_that_is_beside_it() {
     assert_eq!(applied.failed, [""; 0]);
     assert_eq!(applied.gone, report.gone, "it did not do what it said");
     assert!(
-        applied.text(true).contains("\nRemoved 6"),
+        applied.text(true).contains("\nRemoved 7"),
         "{}",
         applied.text(true)
     );
@@ -145,7 +146,7 @@ async fn an_old_session_goes_with_all_that_is_beside_it() {
     assert!(of_running.iter().all(|file| file.exists()));
     // The next start would remove this session's output too.
     let kept: Vec<bool> = of_recent.iter().map(|file| file.exists()).collect();
-    assert_eq!(kept, [true, true, true, false, false]);
+    assert_eq!(kept, [true, true, true, true, false, false]);
     for thread in [recent, running, elsewhere] {
         assert!(there(thread).any(|path| path.extension().is_some_and(|end| end == "jsonl")));
     }
@@ -232,6 +233,7 @@ async fn no_link_leads_out_of_the_home() {
         "sessions",
         "detached",
         "efforts",
+        "models",
         "shell_snapshots",
         "skel-output",
     ] {

@@ -450,7 +450,7 @@ fn what_a_panel_returns_stays_in_its_place_and_is_only_shown() {
         }
         assert!(told > 15, "{told} texts");
         // The rest of the column is where it was.
-        for key in ["new-session", "look-button", "keys-button"] {
+        for key in ["new-session", "settings-button", "keys-button"] {
             assert!(w.has(key), "{key} at {size:?}");
         }
     }

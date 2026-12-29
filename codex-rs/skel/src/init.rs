@@ -171,7 +171,7 @@ fn offers(found: Vec<(String, Said)>) -> Vec<Server> {
 pub async fn add(home: &AbsolutePathBuf, wanted: &Add) -> Added {
     let added = match wanted {
         Add::Local { base, model } => add_local(home, base, model).await,
-        Add::Deepseek => add_deepseek(home).await,
+        Add::Service(wanted) => crate::services::add(home, wanted).await,
     };
     added.unwrap_or_else(|err| Added::Refused {
         why: format!("{err:#}"),
@@ -203,18 +203,8 @@ async fn add_local(home: &AbsolutePathBuf, base: &str, model: &str) -> anyhow::R
     })
 }
 
-async fn add_deepseek(home: &AbsolutePathBuf) -> anyhow::Result<Added> {
-    let (profile, path) = free(home, "deepseek")?;
-    let text = include_str!("../../../docs/skel/deepseek.config.toml");
-    write(home, &profile, &path, text, /*own*/ false).await?;
-    Ok(Added::Profile {
-        name: profile.to_string(),
-        notes: vec![],
-    })
-}
-
 /// A profile that is not there yet: `name`, or the same with a number.
-fn free(home: &AbsolutePathBuf, name: &str) -> anyhow::Result<(ProfileV2Name, PathBuf)> {
+pub fn free(home: &AbsolutePathBuf, name: &str) -> anyhow::Result<(ProfileV2Name, PathBuf)> {
     let numbered = (2..100).map(|nth| format!("{name}-{nth}"));
     for name in std::iter::once(name.to_owned()).chain(numbered) {
         let profile: ProfileV2Name = name.parse()?;
@@ -270,6 +260,35 @@ async fn named(client: &HttpClient, url: &str) -> anyhow::Result<(String, Said)>
         }
         said => Ok((base, said)),
     }
+}
+
+/// The models that the person's own server at `base` has.
+pub async fn models(base: &str) -> anyhow::Result<Vec<skel_events::window::Model>> {
+    let found = [named(&servers::client()?, base).await?];
+    if found[0].1 == Said::WantsKey {
+        return Ok(vec![]);
+    }
+    let all = choices(&found, None)?.into_iter().take(OFFERED);
+    Ok(all
+        .map(|own| skel_events::window::Model {
+            name: own.model.id.clone(),
+            id: own.model.id,
+            context: own.model.context,
+            efforts: vec![],
+            effort: None,
+        })
+        .collect())
+}
+
+/// The context that the person's own server at `base` runs `model` with, where it says so.
+pub async fn context(base: &str, model: &str) -> Option<i64> {
+    let client = servers::client().ok()?;
+    let (_, said) = named(&client, base).await.ok()?;
+    let Said::Models(models) = said else {
+        return None;
+    };
+    let own = models.into_iter().find(|own| own.is(model))?;
+    own.context
 }
 
 /// What a profile could name of what was `found`: the models called `model`, or without that the
@@ -407,7 +426,7 @@ fn port(base: &str) -> Option<u16> {
 }
 
 /// The variable for the key of the server at `base`: Studio's own, or one that no other profile has.
-fn variable(profile: &ProfileV2Name, base: &str) -> String {
+pub fn variable(profile: &ProfileV2Name, base: &str) -> String {
     if port(base) == Some(STUDIO) {
         return config::STUDIO_TOKEN.to_string();
     }
@@ -455,7 +474,7 @@ fn profile_text(choice: &Choice, wire: Wire, env_key: Option<&str>) -> String {
 /// Writes the profile for its owner alone, and loads it as a session would. The one that was there
 /// is kept, and comes back if the new one is refused. If its server is the person's `own`, it has to
 /// be on this device or their network. Returns where the old one is now.
-async fn write(
+pub async fn write(
     home: &AbsolutePathBuf,
     profile: &ProfileV2Name,
     path: &Path,

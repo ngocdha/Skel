@@ -316,13 +316,22 @@ fn an_earlier_conversation_goes_in_as_data() {
 #[test]
 fn thoughts_are_shown_apart_from_the_answer() {
     let mut run = Harness::new("ok");
-    let first = script(json!([read_step(), {"text": "Done.", "thoughts": ["One.", null, "", "Two."]}]));
+    let first =
+        script(json!([read_step(), {"text": "Done.", "thoughts": ["One.", null, "", "Two."]}]));
     let step = run.ask(&json!([first])).unwrap();
     // The fixture's own two blocks. No step holds a thought.
-    assert_eq!((run.thought.as_str(), step.text.as_str()), ("SHOWN-\n\nTHOUGHT", "Looking."));
-    let step = run.ask(&json!([first, read_reply(), tool("a", "A")])).unwrap();
+    assert_eq!(
+        (run.thought.as_str(), step.text.as_str()),
+        ("SHOWN-\n\nTHOUGHT", "Looking.")
+    );
+    let step = run
+        .ask(&json!([first, read_reply(), tool("a", "A")]))
+        .unwrap();
     // A hidden block and an empty one show nothing, and add no paragraph.
-    assert_eq!((run.thought.as_str(), step.text.as_str()), ("One.\n\nTwo.", "Done."));
+    assert_eq!(
+        (run.thought.as_str(), step.text.as_str()),
+        ("One.\n\nTwo.", "Done.")
+    );
     assert!(!format!("{:?}", run.log("fixture-requests")).contains("THOUGHT"));
 }
 
@@ -407,7 +416,11 @@ fn a_missing_page_does_not_hold_a_prompt_back() {
         let mut run = Harness::new(case);
         let first = script(json!([{"text": "One."}]));
         assert_eq!(run.ask(&json!([first])).unwrap().text, "One.", "{case}");
-        let second = json!([first, assistant(Some("One."), &[]), script(json!([{"text": "Two."}]))]);
+        let second = json!([
+            first,
+            assistant(Some("One."), &[]),
+            script(json!([{"text": "Two."}]))
+        ]);
         let step = run.ask(&second).unwrap();
         assert_eq!((step.text.as_str(), run.step), ("Two.", 1), "{case}");
     }
@@ -534,7 +547,10 @@ fn told<'a>(request: &'a Value, id: &str) -> &'a str {
 #[test]
 fn a_wrong_call_goes_back_to_claude_and_never_runs() {
     for (fault, reason) in [
-        ("schema", "`extra` is not an argument. The tool takes `path`"),
+        (
+            "schema",
+            "`extra` is not an argument. The tool takes `path`",
+        ),
         ("duplicate_key", "an argument is given twice"),
         ("wrong_type", "`path` must be a string"),
     ] {
@@ -583,7 +599,11 @@ fn one_wrong_call_keeps_the_others_of_its_answer_from_running() {
         ("second_wrong", false, "`path` is missing"),
         ("second_wrong", true, "`path` is missing"),
         // Claude Code answers this one itself, once Skel has answered the first.
-        ("second_unknown", false, "No such tool available: not_a_tool"),
+        (
+            "second_unknown",
+            false,
+            "No such tool available: not_a_tool",
+        ),
     ] {
         let mut run = Harness::new("ok");
         let calls = json!([["a", "read", {"path": "x"}], ["b", "read", {"path": "y"}]]);

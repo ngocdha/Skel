@@ -49,6 +49,7 @@ codex-uds = { workspace = true }
 codex-utils-path-uri = { workspace = true }
 codex-utils-pty = { workspace = true }
 dirs = { workspace = true }
+dotenvy = { workspace = true }
 futures = { workspace = true }
 image = { workspace = true, features = ["jpeg", "png", "gif", "webp"] }
 jsonwebtoken = { workspace = true }

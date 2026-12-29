@@ -8,6 +8,7 @@ mod deeds;
 mod demo;
 mod drafts;
 mod engine;
+mod errand;
 mod feed;
 mod find;
 mod keys;

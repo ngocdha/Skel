@@ -1,6 +1,7 @@
 //! What the window remembers for the next time: how it looks, and what was opened last. Nothing of
 //! a session, and nothing of an account.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -40,6 +41,21 @@ pub struct Prefs {
     pub profile: Option<String>,
     /// The names of the panels that the person switched off.
     pub panels_off: Vec<String>,
+    /// Every step of a session stands open.
+    pub steps: bool,
+    /// New sessions get a Git worktree of their own.
+    pub apart: bool,
+    /// What was picked last for each profile.
+    pub picks: BTreeMap<String, Picked>,
+    /// The models that the person starred, each with its profile.
+    pub starred: Vec<(String, String)>,
+}
+
+/// What new sessions of a profile have, where it is not what the profile says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Picked {
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 impl Default for Prefs {
@@ -50,6 +66,10 @@ impl Default for Prefs {
             folder: None,
             profile: None,
             panels_off: vec![],
+            steps: false,
+            apart: false,
+            picks: BTreeMap::new(),
+            starred: vec![],
         }
     }
 }
@@ -59,6 +79,25 @@ pub fn file(config: Option<PathBuf>, home: Option<&Path>) -> Option<PathBuf> {
     let config = config.filter(|own| own.is_absolute());
     let config = config.or_else(|| Some(home?.join(".config")))?;
     Some(config.join("skel-desktop.json"))
+}
+
+fn picks(own: &Value) -> BTreeMap<String, Picked> {
+    let all = own.as_object().into_iter().flatten();
+    let text = |own: &Value| own.as_str().map(str::to_owned);
+    all.map(|(name, own)| {
+        let own = Picked {
+            model: text(&own["model"]),
+            effort: text(&own["effort"]),
+        };
+        (name.clone(), own)
+    })
+    .collect()
+}
+
+fn starred(own: &Value) -> Vec<(String, String)> {
+    let all = own.as_array().into_iter().flatten();
+    all.filter_map(|own| Some((own[0].as_str()?.into(), own[1].as_str()?.into())))
+        .collect()
 }
 
 impl Prefs {
@@ -75,6 +114,10 @@ impl Prefs {
             folder: folder.filter(|own| own.is_absolute()),
             profile: own["profile"].as_str().map(str::to_owned),
             panels_off: off.filter_map(|own| Some(own.as_str()?.into())).collect(),
+            steps: own["steps"] == true,
+            apart: own["worktrees"] == true,
+            picks: picks(&own["models"]),
+            starred: starred(&own["starred"]),
         }
     }
 
@@ -92,6 +135,12 @@ impl Prefs {
             "folder": self.folder,
             "profile": self.profile,
             "panels_off": self.panels_off,
+            "steps": self.steps,
+            "worktrees": self.apart,
+            "models": self.picks.iter().map(|(name, own)| {
+                (name.clone(), json!({"model": own.model, "effort": own.effort}))
+            }).collect::<serde_json::Map<_, _>>(),
+            "starred": self.starred,
         });
         if let Some(folder) = file.parent() {
             let _ = std::fs::create_dir_all(folder);
@@ -121,6 +170,16 @@ mod tests {
                 folder: Some("/w x".into()),
                 profile: Some("p".into()),
                 panels_off: vec!["usage".into()],
+                steps: zoom == 80,
+                apart: zoom == 100,
+                picks: BTreeMap::from([(
+                    "p".into(),
+                    Picked {
+                        model: Some("m".into()),
+                        effort: None,
+                    },
+                )]),
+                starred: vec![("p".into(), "a/b".into())],
             };
             own.save(Some(&path));
             assert_eq!(Prefs::load(Some(&path)), own);
