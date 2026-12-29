@@ -45,6 +45,13 @@ fn patch(files: std::ops::Range<usize>) -> [Event; 2] {
 }
 
 impl Window {
+    /// One with a turn that runs, and every step shown.
+    fn unfolded() -> Self {
+        let mut own = Self::live();
+        own.rt.update(|app, _| app.unfolded = true);
+        own
+    }
+
     /// All of these within one frame.
     fn says(&mut self, events: impl IntoIterator<Item = Event>) {
         for event in events {
@@ -98,11 +105,11 @@ fn on_the_processor() -> f64 {
 
 #[test]
 fn the_cards_of_a_large_change_come_folded_and_open() {
-    let mut few = Window::live();
+    let mut few = Window::unfolded();
     few.says(patch(0..2));
     few.waits(1.0);
     assert!(few.has_lines());
-    let mut many = Window::live();
+    let mut many = Window::unfolded();
     many.says(patch(0..30));
     many.waits(1.0);
     assert!(!many.has_lines());
@@ -115,24 +122,27 @@ fn the_cards_of_a_large_change_come_folded_and_open() {
 #[test]
 #[ignore = "it measures time, which takes a machine that does little else"]
 fn frame_times() {
-    let mut short = Window::live();
+    let mut short = Window::unfolded();
     short.says(patch(0..1));
     let base = short.writes();
 
-    let mut one_patch = Window::live();
+    let mut one_patch = Window::unfolded();
     one_patch.says(patch(0..300));
 
-    let mut many_patches = Window::live();
+    let mut many_patches = Window::unfolded();
     many_patches.says((0..300).flat_map(|at| patch(at..at + 1)));
 
-    let mut long = Window::live();
+    let mut folded = Window::live();
+    folded.says(patch(0..300));
+
+    let mut long = Window::unfolded();
     for at in 0..300 {
         long.says(patch(at..at + 1));
         long.says([Event::Text(format!("That was file {at}."))]);
         long.waits(0.02);
     }
 
-    let mut panel = Window::live();
+    let mut panel = Window::unfolded();
     panel.says(patch(0..100));
     panel.waits(0.1);
     panel.rt.update(|app, tx| app.toggle_changes(tx));
@@ -144,6 +154,7 @@ fn frame_times() {
     let mut slow = vec![];
     for (what, time, most) in [
         ("one patch of 300 files", one_patch.writes(), 20.0),
+        ("the same with the steps folded", folded.writes(), 20.0),
         ("300 patches in a row", many_patches.writes(), 20.0),
         ("300 patches with words between", long.writes(), 10.0),
         ("one more change beside 100", panel, 20.0),

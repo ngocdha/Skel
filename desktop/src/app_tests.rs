@@ -10,11 +10,15 @@ use rune::Runtime;
 use rune_kit::diff::Side;
 use skel_events::Ask;
 use skel_events::Cause;
+use skel_events::Change;
+use skel_events::Edit;
 use skel_events::End;
 use skel_events::Event;
+use skel_events::Finish;
 use skel_events::Retry;
 use skel_events::Session;
 use skel_events::Subject;
+use skel_events::Tool;
 
 use super::*;
 use crate::notes::Beside;
@@ -2000,7 +2004,7 @@ fn enter_starts_a_session_in_the_window_that_just_opened() {
     for step in 0..10 {
         rt.frame(f64::from(step) / 60.0);
     }
-    assert!(rt.state.form.folder.focused);
+    assert!(rt.state.edit.focused);
     rt.key(KeyEvent::from(Key::Enter));
     rt.frame(1.0);
     // There is no engine here, so it ends at once.
@@ -2029,7 +2033,7 @@ fn a_new_session_has_the_keys_in_its_form() {
     });
     w.waits(0.2);
     assert_eq!(w.rt.state.stage, Stage::Home);
-    assert!(w.rt.state.form.folder.focused && !w.rt.state.filter.focused);
+    assert!(w.rt.state.edit.focused && !w.rt.state.filter.focused);
 }
 
 #[test]
@@ -2419,4 +2423,295 @@ fn whoever_goes_through_the_window_by_key_answers_no_question() {
     w.happens(Event::TurnStarted);
     w.is_asked(1, &[]);
     assert!(w.rt.state.card_has_keys);
+}
+
+impl Window {
+    /// Whether some text on the screen has `words` in it.
+    fn reads(&self, words: &str) -> bool {
+        reads(&self.rt, words)
+    }
+}
+
+fn reads(rt: &Runtime<App>, words: &str) -> bool {
+    let all = rt.elements();
+    let mut texts = all.iter().filter_map(|own| own.text.as_deref());
+    texts.any(|own| own.contains(words))
+}
+
+fn frames(rt: &mut Runtime<App>, count: usize) {
+    for _ in 0..count {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn runs(id: &str, command: &str, code: i32) -> [Event; 2] {
+    let tool = Tool::Run {
+        command: command.into(),
+    };
+    let finish = Finish::Ran {
+        code,
+        output: format!("printed by {id}"),
+        millis: 1,
+    };
+    let id = id.to_owned();
+    [
+        Event::Started {
+            id: id.clone(),
+            tool,
+        },
+        Event::Finished { id, finish },
+    ]
+}
+
+fn changes_a_file(id: &str) -> [Event; 2] {
+    let changes = vec![Change {
+        path: "/w/limit.rs".into(),
+        moved_to: None,
+        edit: Edit::Added("a\nb\n".into()),
+    }];
+    let tool = Tool::Patch { changes };
+    let id = id.to_owned();
+    let finish = Finish::Patched;
+    [
+        Event::Started {
+            id: id.clone(),
+            tool,
+        },
+        Event::Finished { id, finish },
+    ]
+}
+
+fn done() -> Event {
+    Event::TurnEnded {
+        end: End::Done,
+        unread: vec![],
+    }
+}
+
+#[test]
+fn steps_are_folded_and_one_that_failed_is_not() {
+    let mut w = Window::live();
+    w.happens(Event::Heard("do it".into()));
+    for (id, command, code) in [("a", "ls", 0), ("b", "make check", 2), ("c", "pwd", 0)] {
+        for event in runs(id, command, code) {
+            w.happens(event);
+        }
+    }
+    w.happens(Event::Answer("That is it.".into()));
+    w.happens(done());
+    w.waits(0.5);
+    assert!(!w.reads("printed by a") && !w.reads("printed by b"));
+    assert!(w.reads("make check · exit 2"));
+    w.chord('o', false);
+    w.waits(0.5);
+    assert!(w.reads("printed by a") && w.reads("printed by b"));
+}
+
+#[test]
+fn a_turn_that_is_over_lists_the_files_it_changed() {
+    let mut w = Window::live();
+    w.happens(Event::Heard("do it".into()));
+    for event in changes_a_file("a") {
+        w.happens(event);
+    }
+    w.happens(Event::Answer("That is it.".into()));
+    w.waits(0.3);
+    assert!(!w.reads("Changed file"));
+    w.happens(done());
+    w.waits(0.5);
+    assert!(w.reads("Changed file") && w.reads("limit.rs"));
+}
+
+#[test]
+fn words_are_found_in_the_session_and_answer_no_question() {
+    let mut w = Window::live();
+    w.happens(Event::Heard("needle one".into()));
+    w.happens(Event::Answer("The needle is in the hay.".into()));
+    w.happens(done());
+    w.chord('f', false);
+    w.waits(0.2);
+    assert!(w.has("find-bar") && !w.rt.state.edit.focused);
+    w.types("needle");
+    // It is looked for beside the window.
+    for _ in 0..100 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        w.waits(0.02);
+        if w.rt.state.find.count() == 2 {
+            break;
+        }
+    }
+    assert_eq!(w.rt.state.find.count(), 2);
+    let app = &w.rt.state;
+    let rows = opencode_feature_find::FindHost::visible_timeline_rows(
+        app,
+        app.talk.as_ref().unwrap().feed.name(),
+    );
+    let marked = rows
+        .iter()
+        .filter(|row| session_view::TimelineHost::find_row_version(app, row) != 0);
+    assert_eq!(marked.count(), 2, "{rows:?}");
+    w.is_asked(1, &[]);
+    w.types("1");
+    w.key(Key::Enter);
+    assert_eq!(w.told(), []);
+    assert_eq!(w.rt.state.find.input.text, "needle1");
+    // Escape closes the bar, and is no answer either.
+    w.key(Key::Escape);
+    w.waits(0.2);
+    assert!(!w.has("find-bar"));
+    assert_eq!(w.told(), []);
+    assert_eq!(w.rt.state.talk.as_ref().unwrap().front(), Some(1));
+}
+
+#[test]
+fn nothing_is_looked_for_in_the_next_session() {
+    let mut w = Window::opened((1100.0, 760.0), session());
+    w.chord('f', false);
+    w.types("a");
+    w.goes_to(session());
+    w.waits(0.2);
+    assert!(!w.has("find-bar") && w.rt.state.edit.focused);
+}
+
+/// A window that knows no profile, and the far ends of the pipe that answers its questions.
+fn first_run() -> (Runtime<App>, mpsc::Receiver<Up>, mpsc::Sender<Word>) {
+    let mut rt = runtime((1100.0, 760.0));
+    let (engine, asked, says) = Engine::pretend();
+    rt.update(move |app, _| {
+        app.known = Known::Asked;
+        app.desk = Some(engine);
+        app.look();
+    });
+    says.send(Word::Says(Down::Home(Home::default()))).unwrap();
+    frames(&mut rt, 10);
+    (rt, asked, says)
+}
+
+fn llama() -> Server {
+    Server {
+        name: "llama.cpp".into(),
+        base: "http://127.0.0.1:8080/v1".into(),
+        models: vec![skel_events::window::Offer {
+            id: "qwen".into(),
+            loaded: Some(true),
+            context: Some(32768),
+        }],
+        wants_key: false,
+    }
+}
+
+#[test]
+fn a_window_without_a_profile_finds_a_model_and_adds_it_once() {
+    let (mut rt, asked, says) = first_run();
+    assert!(reads(&rt, "Choose a model to start"));
+    let ups: Vec<_> = asked.try_iter().collect();
+    assert!(matches!(ups[..], [Up::Look { .. }, Up::Search]), "{ups:?}");
+    let locked = Server {
+        name: "Unsloth Studio".into(),
+        base: "http://127.0.0.1:8888/v1".into(),
+        wants_key: true,
+        ..Server::default()
+    };
+    // Another question keeps the engine that answers them.
+    rt.update(|app, _| app.check("x"));
+    says.send(Word::Says(Down::Found(vec![llama(), locked])))
+        .unwrap();
+    frames(&mut rt, 10);
+    assert!(reads(&rt, "llama.cpp · loaded") && reads(&rt, "Unsloth Studio wants a key"));
+    asked.try_iter().for_each(drop);
+    let key = "add-http://127.0.0.1:8080/v1-qwen";
+    rt.click(key);
+    rt.click(key);
+    frames(&mut rt, 3);
+    let wanted = Add::Local {
+        base: llama().base,
+        model: "qwen".into(),
+    };
+    assert_eq!(asked.try_iter().collect::<Vec<_>>(), [Up::Add(wanted)]);
+    let added = Added::Profile {
+        name: "local".into(),
+        notes: vec!["Its context is 32768 tokens.".into()],
+    };
+    says.send(Word::Says(Down::Added(added))).unwrap();
+    let home = Home {
+        profiles: vec![
+            profile("claude", Confirms::TeamCredits),
+            profile("local", Confirms::Nothing),
+        ],
+        ..Home::default()
+    };
+    says.send(Word::Says(Down::Home(home))).unwrap();
+    frames(&mut rt, 10);
+    // It is the chosen one, and the person can write.
+    assert_eq!(rt.state.wanted().unwrap().profile, "local");
+    assert!(reads(&rt, "Its context is 32768 tokens.") && rt.state.edit.focused);
+}
+
+#[test]
+fn a_model_that_is_not_added_says_why() {
+    let (mut rt, _asked, says) = first_run();
+    rt.click("add-deepseek");
+    frames(&mut rt, 3);
+    let why = "it is full".to_owned();
+    says.send(Word::Says(Down::Added(Added::Refused { why })))
+        .unwrap();
+    frames(&mut rt, 3);
+    assert!(reads(&rt, "it is full") && rt.state.adding.is_none());
+    rt.click("add-deepseek");
+    frames(&mut rt, 3);
+    // So does one whose engine dies in the middle.
+    says.send(Word::Gone(Some("gone".into()))).unwrap();
+    frames(&mut rt, 3);
+    assert!(reads(&rt, "gone") && rt.state.adding.is_none());
+}
+
+/// A window with a form, and a session that opens from it.
+fn begins(text: &str, resumed: bool) -> Window {
+    let mut rt = runtime((1100.0, 760.0));
+    rt.update(|app, _| app.form.profile = Some("p".into()));
+    frames(&mut rt, 10);
+    let (engine, asked, says) = Engine::pretend();
+    let mut w = Window { rt, asked, says };
+    w.types(text);
+    let saved = Listed {
+        id: "t".into(),
+        profile: Some("p".into()),
+        folder: "/".into(),
+        ..Listed::default()
+    };
+    match resumed {
+        true => w.rt.update(move |app, tx| app.resume(saved, tx)),
+        false => w.key(Key::Enter),
+    }
+    // No engine starts here, so one is put in its place.
+    w.rt.update(move |app, _| {
+        app.engine = Some(engine);
+        app.stage = Stage::Opening;
+    });
+    w.hears(Down::Opened {
+        run: Run("r".into()),
+        session: Box::new(Session {
+            resumed,
+            ..session()
+        }),
+    });
+    w
+}
+
+#[test]
+fn a_new_session_begins_with_what_was_written_for_it() {
+    let w = begins("fix it", false);
+    assert_eq!(w.told(), [Request::Say("fix it".into())]);
+    assert_eq!(w.written(), "");
+}
+
+#[test]
+fn what_was_written_for_a_new_session_goes_to_no_other() {
+    let mut w = begins("fix it", true);
+    assert_eq!(w.told(), []);
+    assert_eq!(w.written(), "");
+    // The next new one in that folder has it, and does not send it by itself.
+    w.goes_to(session());
+    assert_eq!(w.written(), "fix it");
+    assert_eq!(w.told(), []);
 }

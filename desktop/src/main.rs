@@ -8,6 +8,7 @@ mod demo;
 mod drafts;
 mod engine;
 mod feed;
+mod find;
 mod keys;
 mod notes;
 mod panel;

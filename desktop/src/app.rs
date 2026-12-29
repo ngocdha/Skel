@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -11,7 +12,9 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use opencode_code_view::diff::DiffDocState;
+use opencode_feature_find::Find;
 use opencode_kit::model::Transcript;
+use opencode_ui::palette::Pal;
 use opencode_ui::popup::Popup;
 use opencode_ui::popup::PopupHost;
 use opencode_ui::prompt_history::Entry;
@@ -23,8 +26,10 @@ use rune::Key;
 use rune::KeyEvent;
 use rune::LiveRegion;
 use rune::TextEdit;
+use rune::TextHighlight;
 use rune::Tx;
 use rune::Waker;
+use rune_kit::Highlight;
 use rune_kit::diff::DiffAction;
 use rune_kit::diff::DiffLine;
 use rune_knobs::Knobs;
@@ -33,11 +38,14 @@ use session_view::composer::ComposerHost;
 use session_view::detail::Activity;
 use session_view::detail::Detail;
 use session_view::detail::Placement;
+use session_view::turn_diff;
 use session_view::working::Waiting;
 use skel_events::Alert;
 use skel_events::Request;
 use skel_events::attention::Attention;
 use skel_events::attention::Watch;
+use skel_events::window::Add;
+use skel_events::window::Added;
 use skel_events::window::Confirms;
 use skel_events::window::Down;
 use skel_events::window::Home;
@@ -46,6 +54,7 @@ use skel_events::window::MOST_UP;
 use skel_events::window::Open;
 use skel_events::window::Profile;
 use skel_events::window::Run;
+use skel_events::window::Server;
 use skel_events::window::Standing;
 use skel_events::window::Up;
 
@@ -153,7 +162,7 @@ pub struct App {
     pub home_folder: Option<PathBuf>,
     /// Where the engine's program is, or why there is none.
     pub program: Result<Program, String>,
-    wake: Option<Waker>,
+    pub wake: Option<Waker>,
 
     /// Answers questions, while there are any.
     desk: Option<Engine>,
@@ -161,6 +170,18 @@ pub struct App {
     pub known: Known<Home>,
     /// The words that the listed sessions are narrowed to.
     pub filter: TextEdit,
+    /// The model servers that run on this device, once somebody wants to know.
+    pub servers: Option<Known<Vec<Server>>>,
+    /// The page that adds a model was asked for. Without any profile it is there by itself.
+    pub adds: bool,
+    /// The model that a profile is being written for.
+    pub adding: Option<Add>,
+    /// Why the last one was not written.
+    pub not_added: Option<String>,
+    /// What to know of the profile that was added last, under its name.
+    pub added: Option<(String, Vec<String>)>,
+    /// The message box had this session's first message when the person started it.
+    begins: bool,
     /// How the accounts stand that were asked about.
     pub standings: BTreeMap<String, Known<Standing>>,
     pub form: Form,
@@ -195,8 +216,12 @@ pub struct App {
     keys_closed: bool,
     /// The form of a new session has not got the keys yet.
     arrives: bool,
-    /// Thoughts are shown whole.
+    /// Every step is shown, and thoughts whole.
     pub unfolded: bool,
+    /// What is looked for in the session.
+    pub find: Find,
+    /// Its bar was open when it was looked at last.
+    pub finds: bool,
     /// What to do instead, where the person says no to a question.
     pub why: TextEdit,
     pub branch: Option<String>,
@@ -221,6 +246,8 @@ pub struct App {
     /// The events of a made-up session that are yet to come, and when the next one does.
     coming: VecDeque<skel_events::Event>,
     next_comes: f64,
+    /// The command that the turn waited for when it was looked at last.
+    waited: Option<(String, String)>,
     /// The seconds that were shown last of the wait for a request that is sent again.
     counted: Option<u64>,
 }
@@ -268,6 +295,12 @@ impl App {
             questions: 0,
             known: Known::Asked,
             filter: TextEdit::new(""),
+            servers: None,
+            adds: false,
+            adding: None,
+            not_added: None,
+            added: None,
+            begins: false,
             standings: BTreeMap::new(),
             engine: None,
             stage: Stage::Home,
@@ -288,6 +321,8 @@ impl App {
             keys_closed: false,
             arrives: true,
             unfolded: false,
+            find: Find::default(),
+            finds: false,
             why: TextEdit::new(""),
             branch: None,
             side: None,
@@ -303,6 +338,7 @@ impl App {
             was_wide: true,
             coming: VecDeque::new(),
             next_comes: 0.0,
+            waited: None,
             counted: None,
         }
     }
@@ -336,6 +372,25 @@ impl App {
             talk.feed.settle();
         }
         true
+    }
+
+    /// Tells of a command that takes long, as soon as it does.
+    fn wait_for_command(&mut self, tx: &mut Tx) -> bool {
+        let feed = self.talk.as_ref().map(|talk| &talk.feed);
+        if let Some(left) = feed.and_then(|feed| feed.long_in(self.now_ms)) {
+            tx.wake_at(self.clock + left as f64 / 1000.0);
+        }
+        // While every step is shown, so is what it prints.
+        let feed = feed.filter(|_| !self.unfolded);
+        let waits = feed.and_then(|feed| feed.waits_for(self.now_ms));
+        let changed = waits != self.waited;
+        self.waited = waits;
+        changed
+    }
+
+    /// The command that the turn waits for, and the last line that it printed.
+    pub fn waited(&self) -> Option<&(String, String)> {
+        self.waited.as_ref()
     }
 
     /// Keeps the seconds going until a request is sent again.
@@ -468,7 +523,7 @@ impl App {
     }
 
     /// Takes away what lies over the session in a narrow window.
-    fn uncover(&mut self) {
+    pub fn uncover(&mut self) {
         if !self.wide() {
             self.changes = false;
             self.side = self.side.filter(|open| !open);
@@ -537,6 +592,60 @@ impl App {
         self.standings.insert(profile.into(), asked);
     }
 
+    /// Looks which model servers run on this device.
+    pub fn search(&mut self) {
+        self.servers = Some(match self.question(Up::Search) {
+            Ok(()) => Known::Asked,
+            Err(why) => Known::Failed(why),
+        });
+    }
+
+    /// The page that adds a model comes, or goes.
+    pub fn show_adds(&mut self, on: bool, tx: &mut Tx) {
+        self.adds = on;
+        self.not_added = None;
+        self.arrives = !on;
+        if on {
+            self.edit.focused = false;
+            self.form.folder.focused = false;
+            tx.blur();
+            self.search();
+        }
+        tx.instant();
+    }
+
+    /// The person wants a profile for this model.
+    pub fn add(&mut self, wanted: Add, tx: &mut Tx) {
+        // A second click writes no second one.
+        if self.adding.is_some() {
+            return;
+        }
+        self.not_added = None;
+        match self.question(Up::Add(wanted.clone())) {
+            Ok(()) => self.adding = Some(wanted),
+            Err(why) => self.not_added = Some(why),
+        }
+        tx.instant();
+    }
+
+    fn hear_added(&mut self, added: Added) {
+        self.adding = None;
+        match added {
+            Added::Profile { name, notes } => {
+                self.adds = false;
+                self.arrives = true;
+                self.form.confirmed = None;
+                self.form.profile = Some(name.clone());
+                self.standings.remove(&name);
+                self.added = Some((name, notes));
+                // The list that is there does not have it.
+                self.known = Known::Asked;
+                self.look();
+            }
+            Added::Refused { why } => self.not_added = Some(why),
+        }
+    }
+
     fn hear_desk(&mut self) -> bool {
         let mut changed = false;
         while let Some(word) = self.desk.as_ref().and_then(Engine::next) {
@@ -545,8 +654,20 @@ impl App {
                 Word::Says(Down::Home(home)) => {
                     self.questions = self.questions.saturating_sub(1);
                     self.settle_form(&home);
+                    let none = home.profiles.is_empty();
                     self.known = Known::Is(home);
                     self.check_chosen();
+                    if none && self.servers.is_none() {
+                        self.search();
+                    }
+                }
+                Word::Says(Down::Found(servers)) => {
+                    self.questions = self.questions.saturating_sub(1);
+                    self.servers = Some(Known::Is(servers));
+                }
+                Word::Says(Down::Added(added)) => {
+                    self.questions = self.questions.saturating_sub(1);
+                    self.hear_added(added);
                 }
                 Word::Says(Down::Standing { profile, standing }) => {
                     self.questions = self.questions.saturating_sub(1);
@@ -582,6 +703,12 @@ impl App {
         let why = why.unwrap_or_else(|| "The engine ended without an answer".into());
         if matches!(self.known, Known::Asked) {
             self.known = Known::Failed(why.clone());
+        }
+        if matches!(self.servers, Some(Known::Asked)) {
+            self.servers = Some(Known::Failed(why.clone()));
+        }
+        if self.adding.take().is_some() {
+            self.not_added = Some(why.clone());
         }
         for own in self.standings.values_mut() {
             if matches!(own, Known::Asked) {
@@ -706,7 +833,12 @@ impl App {
         if let Ok(open) = self.wanted() {
             // It counts for this session alone.
             self.form.confirmed = None;
+            // What is in the message box is what the session begins with.
+            self.begins = self.form.resume.is_none() && !self.edit.text.trim().is_empty();
             self.go(Next::Open(open), tx);
+        } else if let Err(why) = self.wanted() {
+            // The page says it too, but not to whoever only hears it.
+            tx.announce(why.to_owned(), LiveRegion::Polite);
         }
     }
 
@@ -716,6 +848,8 @@ impl App {
             return;
         };
         self.form.confirmed = None;
+        self.adds = false;
+        self.keep_first();
         self.form.resume = Some(saved);
         self.choose(&profile);
         let plain = self.chosen().map(|own| own.confirms) == Some(Confirms::Nothing);
@@ -755,6 +889,7 @@ impl App {
     pub fn fresh(&mut self, tx: &mut Tx) {
         self.form.resume = None;
         self.form.confirmed = None;
+        self.adds = false;
         self.filter.focused = false;
         self.go(Next::Home, tx);
     }
@@ -796,6 +931,7 @@ impl App {
             {
                 engine.leave();
                 self.leaving = false;
+                self.begins = false;
                 self.stage = Stage::Home;
                 return self.next(next, tx);
             }
@@ -836,6 +972,21 @@ impl App {
         })
     }
 
+    /// Keeps what was written for a new session, where another one is opened in its place. The next
+    /// new session in the same folder has it, in this window alone: what the profile lets Skel keep
+    /// is not known yet.
+    fn keep_first(&mut self) {
+        if self.talk.is_some() || self.edit.text.trim().is_empty() {
+            return;
+        }
+        let folder = words::typed(&self.form.folder.text, self.home_folder.as_deref());
+        if let Some(folder) = folder {
+            let name = format!("new in {}", folder.display());
+            self.drafts.keep(&name, &self.edit.text, false);
+        }
+        self.edit = TextEdit::new("");
+    }
+
     /// Keeps what was written and not sent, comments on the changes too.
     fn keep_draft(&mut self) {
         let Some(name) = self.draft_name() else {
@@ -848,7 +999,7 @@ impl App {
         self.drafts.keep(&name, &self.edit.text, keeps);
     }
 
-    /// Puts the keys into the form, once it is there: in the folder, where Enter starts the session,
+    /// Puts the keys into the form, once it is there: in the message box, where Enter starts the session,
     /// or on the box that a session that goes on needs ticked.
     fn arrive(&mut self, tx: &mut Tx) {
         if !self.arrives || self.covered() {
@@ -862,19 +1013,19 @@ impl App {
             return;
         }
         // Whoever began to write elsewhere goes on there.
-        if self.filter.focused {
+        if self.filter.focused || self.adds {
             self.arrives = false;
             return;
         }
         let key = match self.form.resume {
-            None => "folder/input",
+            None => "prompt",
             // It comes once the account was asked about. A key that is pressed before that keeps the
             // keys where they are: none that is meant for something else may tick this box.
             Some(_) => "confirm",
         };
         self.arrives = false;
-        self.edit.focused = false;
-        self.form.folder.focused = key == "folder/input";
+        self.edit.focused = key == "prompt";
+        self.form.folder.focused = false;
         tx.focus_when_shown(key, true);
     }
 
@@ -891,6 +1042,7 @@ impl App {
             let name = talk.feed.name().to_owned();
             session_view::forget_sessions(std::slice::from_ref(&name));
         }
+        self.forget_find();
         self.stage = Stage::Home;
         self.opened = None;
         self.name = None;
@@ -992,14 +1144,20 @@ impl App {
                 if comments && !self.changes {
                     // The comment is kept. What they write on goes where it is no answer.
                     self.write(tx);
-                } else if !(self.edit.focused && writes || self.filter.focused || self.beside(tx)) {
+                } else if !(self.edit.focused && writes
+                    || self.filter.focused
+                    || self.find.is_focused()
+                    || self.beside(tx))
+                {
                     self.edit.focused = false;
                     tx.focus_when_shown(CARD, true);
                 }
                 self.watch(tx);
             }
             // Words for the filter are no message, and Enter after them must not send any.
-            None if self.filter.focused && self.has_filter() || self.beside(tx) => {}
+            None if self.filter.focused && self.has_filter()
+                || self.find.is_focused()
+                || self.beside(tx) => {}
             None => self.write(tx),
         }
     }
@@ -1007,7 +1165,7 @@ impl App {
     /// Whether the person writes a comment, or goes through the changes or the sessions by key,
     /// beside the session.
     fn beside(&self, tx: &Tx) -> bool {
-        let there = tx.focus_within("side") || tx.focus_within("changes");
+        let there = tx.focus_within("side") || tx.focus_within("changes-panel");
         self.comments() || self.wide() && there && tx.focus_visible()
     }
 
@@ -1150,6 +1308,9 @@ impl App {
                         self.edit = TextEdit::new(&draft);
                     }
                     self.write(tx);
+                    if std::mem::take(&mut self.begins) {
+                        self.say(tx);
+                    }
                     // The one before it is free by now.
                     self.look();
                 }
@@ -1189,7 +1350,7 @@ impl App {
                     self.standings.insert(profile, Known::Is(standing));
                 }
                 Word::Says(Down::Over { code, error }) => self.over = Some((code, error)),
-                Word::Says(Down::Hello(_) | Down::Home(_)) => {}
+                Word::Says(Down::Hello(_) | Down::Home(_) | Down::Found(_) | Down::Added(_)) => {}
                 Word::Gone(why) => self.gone(why, tx),
             }
         }
@@ -1232,6 +1393,8 @@ impl App {
         if let Some(next) = self.after.take() {
             return self.next(next, tx);
         }
+        // What was to be said first is still in the message box, and is the person's to send.
+        self.begins = false;
         self.stage = Stage::Over {
             why: why.filter(|_| !left),
         };
@@ -1428,13 +1591,13 @@ impl App {
         tx.instant();
     }
 
-    /// Shows thoughts whole, or folds them.
+    /// Shows every step and thought, or folds them.
     pub fn unfold(&mut self, tx: &mut Tx) {
         self.unfolded = !self.unfolded;
         let said = if self.unfolded {
-            "Thoughts shown"
+            "Steps shown"
         } else {
-            "Thoughts folded"
+            "Steps folded"
         };
         tx.announce(said.to_owned(), LiveRegion::Polite);
         tx.instant();
@@ -1648,12 +1811,13 @@ impl App {
     }
 
     /// One key of the whole window, wherever the keys go now.
-    fn shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    pub fn shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if self.dialog.is_some() || self.popup.is_open() || tx.key_repeat() {
             return false;
         }
         let Some(own) = crate::keys::ALL.iter().find(|own| own.matches(ev, tx)) else {
-            return false;
+            // The next match, or the one before.
+            return self.find.is_open() && opencode_feature_find::shortcut(self, ev, tx);
         };
         (own.does)(self, tx);
         true
@@ -1699,6 +1863,7 @@ fn first(talk: &Talk) -> Option<String> {
 pub fn setup(app: &mut App, waker: Waker) {
     app.view.setup(waker.clone(), false);
     opencode_code_view::register_syntax_waker(waker.clone());
+    app.find.set_waker(waker.clone());
     app.wake = Some(waker);
 }
 
@@ -1709,6 +1874,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= app.run_panels(tx);
     app.settle_filter(tx);
     changed |= app.count_down(tx);
+    changed |= app.wait_for_command(tx);
     // A question that something lay over is read once more when that is gone.
     let covered = app.covered();
     if std::mem::replace(&mut app.covered, covered) != covered {
@@ -1734,6 +1900,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= opencode_ui::popup::poll(app, tx);
     app.keys_closed &= app.edit.text == "?";
     app.arrive(tx);
+    changed |= app.poll_find(tx);
     session_view::poll(app, now, tx) | changed
 }
 
@@ -1752,6 +1919,9 @@ pub fn on_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if !tx.text_focused() && app.card_key(ev, tx) {
+        return true;
+    }
+    if !tx.text_focused() && opencode_feature_find::dismiss_key(app, ev, tx) {
         return true;
     }
     if ev.key == Key::Escape && app.stage == Stage::Live && !tx.text_focused() {
@@ -1895,23 +2065,43 @@ impl session_view::TimelineHost for App {
         let talk = self.talk.as_ref()?;
         talk.held_up().then_some(Waiting::Approval)
     }
-    /// Commands and changes stand open on their own, thoughts are folded, as in the terminal, until
-    /// the person wants to see them.
+    /// Steps are folded into rows that say what was done. The feed tells one that failed on a row of
+    /// its own. The person can have every step stand open instead.
     fn timeline_detail(&self) -> Detail {
         let of = |placement, expanded| Activity {
             placement,
             expanded,
         };
-        Detail([
-            of(Placement::Separate, true),
-            of(Placement::Separate, true),
-            of(Placement::Separate, self.unfolded),
-            of(Placement::Separate, false),
-            of(Placement::Separate, false),
-            // Folded together, one that failed would look like the others.
-            of(Placement::Separate, false),
-            of(Placement::Separate, false),
-        ])
+        let step = match self.unfolded {
+            true => of(Placement::Separate, true),
+            false => of(Placement::Grouped, false),
+        };
+        let own = of(Placement::Separate, false);
+        // Commands, changes, thoughts, subagents, notices, other tools, and words between them.
+        Detail([step, step, step, own, own, step, own])
+    }
+    // What was found stands out where it is.
+    fn find_row_version(&self, row: &str) -> u64 {
+        self.find.row_version(row)
+    }
+    fn find_text_highlights(&self, p: &Pal, row: &str) -> Vec<TextHighlight> {
+        self.find.text_highlights(p, row)
+    }
+    fn find_markdown_highlights(&self, p: &Pal, row: &str) -> Vec<(&[Range<usize>], Highlight)> {
+        self.find.markdown_highlights(p, row)
+    }
+    fn find_row_hits(&self, row: &str) -> Option<(&[Vec<Range<usize>>], Option<usize>)> {
+        self.find.row_hits(row)
+    }
+    fn turn_diffs(&self) -> bool {
+        true
+    }
+    fn turn_diff(&self, _: &str, from: &str) -> turn_diff::State<'_> {
+        let talk = self.talk.as_ref();
+        match talk.and_then(|talk| talk.feed.turn_changes(from)) {
+            Some(files) => turn_diff::State::Ready(files),
+            None => turn_diff::State::Failed,
+        }
     }
     fn content_width(&self) -> f32 {
         let sides = if self.wide() { 48.0 } else { 32.0 };
@@ -1970,7 +2160,10 @@ impl ComposerHost for App {
         self.talk.as_ref().is_some_and(Talk::running)
     }
     fn composer_send(&mut self, tx: &mut Tx) {
-        self.say(tx);
+        match self.stage {
+            Stage::Home => self.open_form(tx),
+            _ => self.say(tx),
+        }
     }
     fn composer_stop(&mut self, tx: &mut Tx) {
         self.interrupt(tx);
@@ -1984,7 +2177,7 @@ impl ComposerHost for App {
     fn composer_accepts_images(&self) -> bool {
         false
     }
-    fn composer_toolbar_items(&self, p: &opencode_ui::palette::Pal, _: &str, _: bool) -> Vec<El> {
+    fn composer_toolbar_items(&self, p: &Pal, _: &str, _: bool) -> Vec<El> {
         crate::view::footer::toolbar(self, p)
     }
     fn composer_on_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -1992,6 +2185,14 @@ impl ComposerHost for App {
             return false;
         }
         if self.shortcut(ev, tx) || self.page_keys(ev, tx) {
+            return true;
+        }
+        // Without a message the session begins all the same. The box sends nothing that is empty.
+        let bare = !(ev.mods.shift || ev.mods.ctrl || ev.mods.alt || ev.mods.cmd);
+        if ev.key == Key::Enter && bare && self.stage == Stage::Home {
+            if !tx.key_repeat() {
+                self.open_form(tx);
+            }
             return true;
         }
         if ev.key == Key::Escape {

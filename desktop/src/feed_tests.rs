@@ -103,6 +103,7 @@ fn a_turn_is_told_in_its_order() {
             "person: fix it",
             "thought: one two",
             "shell: Completed",
+            "note: ls · exit 1",
             "thought: three",
             "text: done",
         ]
@@ -269,7 +270,8 @@ fn calls_that_run_side_by_side_each_get_their_own_end() {
     });
     events.extend([ran("a", 0), ran("b", 3), ran("c", 0)]);
     let feed = fed(events);
-    assert_eq!(told_by(&feed), ["shell: Completed"; 3]);
+    let shell = "shell: Completed";
+    assert_eq!(told_by(&feed), [shell, shell, shell, "note: ls · exit 3"]);
     let Message::Assistant(step) = &feed.transcript.messages[0] else {
         panic!("no step");
     };
@@ -643,4 +645,106 @@ fn a_run_of_many_changed_files_comes_folded() {
     assert_eq!(many, is("d", 61..61 + OPEN));
     feed.take(&thinks("On to the next."), 1);
     assert_eq!(takes(&mut feed, patch("f", 90..91), Finish::Patched), []);
+}
+
+fn patch(id: &str, path: &str) -> [Event; 2] {
+    let changes = vec![Change {
+        path: path.into(),
+        moved_to: None,
+        edit: Edit::Added("a\nb\n".into()),
+    }];
+    let tool = Tool::Patch { changes };
+    let id = id.to_owned();
+    let finish = Finish::Patched;
+    [
+        Event::Started {
+            id: id.clone(),
+            tool,
+        },
+        Event::Finished { id, finish },
+    ]
+}
+
+/// The messages of the person, by the numbers that the view knows them by.
+fn said_by(feed: &Feed) -> Vec<String> {
+    let messages = feed.transcript.messages.iter();
+    let own = messages.filter(|own| matches!(own, Message::User { .. }));
+    own.map(|own| own.id().to_owned()).collect()
+}
+
+#[test]
+fn each_turn_keeps_the_files_that_it_changed() {
+    let mut events = vec![Event::TurnStarted, Event::Heard("one".into())];
+    events.extend(patch("a", "/w/a.rs"));
+    // This is still the first turn.
+    events.push(Event::Heard("and this".into()));
+    events.extend(patch("b", "/w/b.rs"));
+    let mut feed = fed(events);
+    assert!(
+        said_by(&feed)
+            .iter()
+            .all(|own| feed.turn_changes(own).is_none())
+    );
+    let mut then = vec![ends(End::Done), Event::Heard("two".into())];
+    then.extend(patch("c", "/w/c.rs"));
+    then.extend([
+        ends(End::Stopped),
+        Event::Heard("three".into()),
+        ends(End::Done),
+    ]);
+    for event in &then {
+        feed.take(event, 0);
+    }
+    let files = said_by(&feed).into_iter().map(|own| {
+        let files = feed.turn_changes(&own)?.iter();
+        Some(files.map(|own| own.file.clone().unwrap().into()).collect())
+    });
+    let files: Vec<Option<Vec<String>>> = files.collect();
+    let of = |names: &[&str]| Some(names.iter().map(ToString::to_string).collect());
+    let first = of(&["/w/a.rs", "/w/b.rs"]);
+    assert_eq!(files, [first, None, of(&["/w/c.rs"]), None]);
+}
+
+#[test]
+fn a_step_that_failed_is_told_on_a_row_of_its_own() {
+    let command = "cargo test --workspace --all-features --no-fail-fast".to_owned();
+    let long = Tool::Run { command };
+    let ran = |code| Finish::Ran {
+        code,
+        output: String::new(),
+        millis: 1,
+    };
+    let said = failure(&long, &ran(101)).unwrap();
+    assert!(said.starts_with("cargo test") && said.ends_with("… · exit 101"));
+    // A longer one would be told as a quote.
+    assert_eq!(said.chars().count(), SHORT);
+    let failed = Finish::Failed("why".into());
+    assert!(failure(&long, &failed).unwrap().ends_with("· failed"));
+    for fine in [ran(0), Finish::Stopped("".into()), Finish::Declined(None)] {
+        assert_eq!(failure(&long, &fine), None);
+    }
+}
+
+#[test]
+fn a_command_that_takes_long_is_told_with_its_last_line() {
+    let mut feed = Feed::new("s");
+    feed.take(&run("a"), 1000);
+    let text = "one\n\u{1b}[31mtwo\u{1b}[0m\n\n".into();
+    feed.take(
+        &Event::Output {
+            id: "a".into(),
+            text,
+        },
+        1100,
+    );
+    assert_eq!(feed.waits_for(1799), None);
+    assert_eq!(feed.long_in(1799), Some(1));
+    assert_eq!(feed.waits_for(1800), Some(("ls".into(), "two".into())));
+    assert_eq!(feed.long_in(1800), None);
+    // One that goes on behind the turn is told in another place.
+    feed.take(&Event::Background { id: "a".into() }, 1900);
+    assert_eq!(feed.waits_for(9000), None);
+    feed.take(&run("b"), 9000);
+    feed.take(&ran("b", 0), 9900);
+    assert_eq!((feed.waits_for(9900), feed.long_in(9900)), (None, None));
 }

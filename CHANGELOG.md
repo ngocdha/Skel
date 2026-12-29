@@ -2,11 +2,19 @@
 
 ## Unreleased
 
-- **The desktop window keeps up with large changes.** With hundreds of files changed in a row it took
-  longer than a frame for every word that came in, since all of them stood open. A patch that would make
-  them more than 20 now has its files [folded](docs/skel/desktop.md#use), and a click opens each. The list
-  of changes reads each change once, not all of them again for every new one. CI checks on Linux
-  what a frame costs.
+- **The desktop window keeps up with large changes.** With every step shown and hundreds of files changed
+  in a row, it took longer than a frame for each word that came in, since all of the files stood open. A
+  patch that would make them more than 20 now has its files [folded](docs/skel/desktop.md#use), and a
+  click opens each. The list of changes reads each change once, not all of them again for every new
+  one. CI checks on Linux what a frame costs.
+- **The desktop window finds a model by itself.** Without a profile it lists the models that run on this
+  device, and one click [writes the profile](docs/skel/desktop.md#use) that `skel init` would. It offers
+  DeepSeek too, and says where the key goes. A new session begins with its first message, which you write
+  before you choose the folder and the model.
+- **The desktop window folds finished steps**, tells each one that failed on a row of its own and lists the
+  files that a turn changed under it. A command that takes long shows its last line. Ctrl+O, ⌘O on a Mac,
+  shows every step as before.
+- **Find in a session**, with Ctrl+F or ⌘F in the desktop window.
 - **The desktop window runs on macOS.** `just package --desktop` builds
   [`Skel.app`](docs/skel/desktop.md#on-macos) there, with the engine in it. Its keys are on Command, Quit
   in the menu and the Dock asks before it stops a turn, as closing does, and notifications come from

@@ -57,6 +57,8 @@ fn a_window_asks_only_for_what_is_its_own() {
         Up::Check {
             profile: "p".into(),
         },
+        Up::Search,
+        Up::Add(window::Add::Deepseek),
         Up::Open(Open::default()),
     ] {
         assert_eq!(wanted(up, &own), Wanted::Nonsense);

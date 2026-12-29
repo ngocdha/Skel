@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import verify_skel_tui as tui
 from verify_skel_tui import ESCALATED, alive, call, require, run
 
-HELLO = {"hello": {"window": 5, "version": "test"}}
+HELLO = {"hello": {"window": 6, "version": "test"}}
 # The window takes these on a thread of its own, and what it starts inherits that they are blocked.
 BLOCKED = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
 WAIT = "echo $$ > {0}.pid; echo ticking; exec sleep 60"
@@ -272,6 +272,41 @@ def looks(start):
     require(third.until("home")["sessions"] == [], "a session of another folder")
     third.say({"look": {"folder": None, "most": 5}})
     require(not third.until("home")["sessions"][0]["busy"], "it is over")
+
+
+def adds(start):
+    e = start(["Done."])
+    home = Path(e.env["SKEL_HOME"])
+    (home / "freehand.config.toml").unlink()
+    e.say({"look": {"folder": None, "most": 5}})
+    require(e.until("home")["profiles"] == [], "a profile is left")
+    # What runs on this machine is not known here, but it is told in this shape and quickly.
+    e.say("search")
+    for own in e.until("found"):
+        require(own["base"].startswith("http://127.0.0.1:") and own["name"], own)
+    gone = {"local": {"base": "http://127.0.0.1:1/v1", "model": "m"}}
+    far = {"local": {"base": "https://example.com/v1", "model": "m"}}
+    for wanted, why in ((gone, "does not answer"), (far, "on this device")):
+        e.say({"add": wanted})
+        added = e.until("added")
+        require(why in added["refused"]["why"], added)
+    require(not list(home.glob("*.config.toml")), "it wrote one all the same")
+    e.say({"add": "deepseek"})
+    e.say({"add": "deepseek"})
+    names = [e.until("added")["profile"]["name"] for _ in range(2)]
+    require(names == ["deepseek", "deepseek-2"], names)
+    own = home / "deepseek.config.toml"
+    require(own.stat().st_mode & 0o777 == 0o600, "others can read it")
+    e.say({"look": {"folder": None, "most": 5}})
+    profiles = e.until("home")["profiles"]
+    require([own["name"] for own in profiles] == names, profiles)
+    require(profiles[0]["model"] == "deepseek-flash" and not profiles[0]["fault"], profiles)
+    e.say({"check": {"profile": "deepseek"}})
+    told = e.until("standing")["standing"]
+    require(told == {"none": {"missing": "DEEPSEEK_API_KEY"}}, told)
+    require(not e.server.requests, "it asked a model")
+    e.leave()
+    e.ends(0)
 
 
 def project(start):
@@ -761,6 +796,7 @@ def crashed_behind(start):
 CASES = {
     "hello": said_hello,
     "looks": looks,
+    "adds": adds,
     "project": project,
     "turn": turn,
     "approvals": approvals,
