@@ -365,6 +365,7 @@ mod tests {
     use crate::ThreadPersistenceMetadata;
     use crate::ThreadStore;
     use crate::local::LocalThreadStore;
+    use crate::local::test_support::assert_writer_released;
     use crate::local::test_support::test_config;
     use crate::local::test_support::write_archived_session_file;
     use crate::local::test_support::write_session_file;
@@ -852,7 +853,7 @@ SELECT
             .delete_thread(DeleteThreadParams { thread_id })
             .await
             .expect("delete thread");
-        assert!(!lock_path.exists());
+        assert_writer_released(home.path(), thread_id).await;
 
         let stale_projection = super::super::thread_history::apply_projection(
             &store,

@@ -2,9 +2,14 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use std::time::Instant;
 
+use codex_protocol::ThreadId;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_rollout::ARCHIVED_SESSIONS_SUBDIR;
+use codex_rollout::WriterLockCoordinator;
 use codex_utils_absolute_path::test_support::PathExt;
 use uuid::Uuid;
 
@@ -15,6 +20,21 @@ pub(super) fn test_config(codex_home: &Path) -> LocalThreadStoreConfig {
         codex_home: codex_home.to_path_buf(),
         sqlite: codex_state::SqliteConfig::new_for_testing(codex_home.abs()),
         default_model_provider_id: "test-provider".to_string(),
+    }
+}
+
+/// Checks that nothing owns the thread any more. The lock file itself may stay: while a
+/// program starts, it briefly shares every lock this process holds, and a writer that
+/// closes at that moment leaves the file for the next one.
+pub(super) async fn assert_writer_released(codex_home: &Path, thread_id: ThreadId) {
+    let coordinator = Arc::new(WriterLockCoordinator::new(codex_home));
+    let deadline = Instant::now() + Duration::from_secs(/*secs*/ 10);
+    while let Err(err) = coordinator.acquire(thread_id) {
+        assert!(
+            err.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline,
+            "thread {thread_id} still has a writer: {err}"
+        );
+        tokio::time::sleep(Duration::from_millis(/*millis*/ 20)).await;
     }
 }
 

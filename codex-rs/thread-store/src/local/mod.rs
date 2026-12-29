@@ -1040,6 +1040,7 @@ mod tests {
     use super::*;
     use crate::LiveThread;
     use crate::ThreadPersistenceMetadata;
+    use crate::local::test_support::assert_writer_released;
     use crate::local::test_support::test_config;
     use crate::local::test_support::write_archived_session_file;
     use crate::local::test_support::write_session_file;
@@ -1779,7 +1780,7 @@ mod tests {
                 .expect("discard live thread");
 
             assert!(!rollout_path.exists());
-            assert!(!lock_path.exists());
+            assert_writer_released(home.path(), thread_id).await;
             let err = store
                 .append_items(AppendThreadItemsParams {
                     thread_id,
