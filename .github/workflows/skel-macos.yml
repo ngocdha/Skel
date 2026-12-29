@@ -67,7 +67,8 @@ jobs:
             part: --fixtures
           - name: Changed crates on macOS
             part: --crates
-          - name: Core library on macOS
+          # Core is most of what each of its two halves builds, so one machine runs both.
+          - name: Core on macOS
             part: --core
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,8 +76,7 @@ jobs:
           persist-credentials: false
           # The suite compares with the base to find crates it does not test.
           fetch-depth: 2
-      - &crates
-        name: Restore downloaded crates
+      - name: Restore downloaded crates
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -87,7 +87,7 @@ jobs:
           restore-keys: |
             skel-crates-${{ runner.os }}-${{ runner.arch }}-
       # The runner has the rest: Xcode's tools, rustup, Python and the OpenSSL command.
-      - &setup
+      - id: setup
         name: Install the pinned Rust toolchain and download the locked crates
         working-directory: codex-rs
         run: |
@@ -98,24 +98,7 @@ jobs:
           cargo fetch --locked --target aarch64-apple-darwin
       - name: Run the tests
         run: python3 scripts/test_skel.py ${{ matrix.part }} --offline
-
-  integration:
-    name: Core integration tests on macOS
-    needs: changes
-    # Skip only on a clear no. GitHub takes a skipped job for one that passed.
-    if: ${{ !cancelled() && needs.changes.outputs.core != 'false' }}
-    runs-on: macos-26
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        part: ["1/2", "2/2"]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - *crates
-      - *setup
+      # Also when the library's tests failed. Skip only on a clear no, as above.
       - name: Run Core's integration tests
-        run: python3 scripts/test_skel.py --integration --offline --part ${{ matrix.part }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.part == '--core' && needs.changes.outputs.core != 'false' }}
+        run: python3 scripts/test_skel.py --integration --offline
