@@ -115,17 +115,22 @@ Nobody has measured it with Skel yet. It takes your key and money, so nothing he
 
 ## macOS CI
 
-**Off for now.** No pull request or push runs tests on a Mac, those of the desktop window included. The
-workflow below can still be started from the Actions tab. To turn it all on again, uncomment its
-triggers and the Mac in [skel-desktop.yml](../../.github/workflows/skel-desktop.yml).
-
 The [macOS workflow](../../.github/workflows/skel-macos.yml) runs the fixtures, the changed crates,
-the Core library and Core's integration tests on GitHub's Apple silicon runners, by the same rule as
-the [Linux one](#linux-ci). It leaves out what no system changes: links, licenses, schemas and the
-build graph. **Require none of its checks before a merge.** GitHub has few Macs for a personal account,
-whatever the image, and cancels a job for which it finds none in 15 minutes. A cancelled job says
-nothing; run it again from the Actions tab. For the same reason one job runs all of Core's tests, where
-Linux has three.
+the Core library and Core's integration tests for every push that changes more than prose, on `main`
+and on any other branch of this repository. The desktop window has
+[one of its own](../../.github/workflows/skel-desktop-macos.yml). They leave out what no system
+changes: links, licenses, schemas and the build graph.
+
+**They run on a Mac of our own**, a runner with the labels `self-hosted`, `macOS` and `ARM64`, as
+GitHub has few Macs for a personal account and cancelled most jobs. It takes one job at a time and
+keeps what it built. **Require none of its checks before a merge**: while that Mac is off, they wait.
+
+**That Mac must never run a stranger's code**, and this repository is public. Both workflows start for a
+push alone, which needs the right to write here, and leave out Dependabot's branches. Never give them
+`pull_request`, and use these labels in no workflow that has it. A pull request from a fork can still
+bring a workflow of its own that asks for the runner, so in the repository's settings, under Actions,
+General, require approval for **all external contributors**, and read what a fork changes before you
+approve its run.
 
 These are for one system by nature, and have no counterpart on the other: the tests of the Linux
 sandbox itself, a missing bubblewrap, [with_slow_shell.py](../../scripts/with_slow_shell.py), which
