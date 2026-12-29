@@ -485,7 +485,7 @@ def temporary(start):
     servers = {
         "fake": Server(start),
         "bare": Server(start, "bare", may=("unsandboxed",)),
-        "stays": Server(start, "stays", words=("stay",)),
+        "stays": Server(start, "stays", words=("stay", "fills")),
     }
     for server in servers.values():
         server.approve()

@@ -24,6 +24,9 @@
 - **An MCP server ends with Skel on macOS too.** What waits beside a server did not notice there that
   Skel was gone. A server that ignores a closed input went on for good, and its folder for temporary
   files stayed.
+- **The temporary files of an MCP server that will not end are removed.** Skel killed what removes them
+  at the moment it began, so on a busy device the folder stayed until the next session with a server.
+  Such a server now has 1 second after it is told to end, and no longer 2.
 - **Another program in the place of `skel` no longer runs outside the sandbox on macOS**, as already on
   Linux. A command that could write the folder of `skel` could put another program there, and the next
   command ran that one with your own rights. macOS starts files by their path alone, so Skel now keeps
