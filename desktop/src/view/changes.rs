@@ -600,20 +600,13 @@ pub fn bring_back(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     )
 }
 
-/// What becomes of the comments on the changes, while there are any.
+/// What becomes of the comments on the changes, while there are any. Those on answers go along.
 fn comments(app: &App, p: &Pal) -> Option<El> {
-    let count = app.notes.len() + usize::from(app.notes.writes.is_some());
-    if count == 0 || app.stage != Stage::Live {
+    let any = app.notes.len() > 0 || app.notes.writes.is_some();
+    if !any || app.stage != Stage::Live {
         return None;
     }
-    let words = match count {
-        1 => "Send the comment".to_owned(),
-        count => format!("Send {count} comments"),
-    };
-    let send = button(words, ButtonVariant::Contrast)
-        .on_press(App::send_notes)
-        .build(&kit(p))
-        .key("notes-send");
+    let send = super::answers::send(app, p, "notes-send");
     let bar = row().key("notes-bar").w_full().px(12.0).py(8.0).center_y();
     let bar = bar.border_sides([1.0, 0.0, 0.0, 0.0], p.border_muted);
     Some(bar.child(spacer()).child(send))

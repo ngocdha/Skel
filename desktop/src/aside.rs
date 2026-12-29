@@ -248,6 +248,7 @@ impl App {
                 let mut own = Aside::blank();
                 self.swap(&mut own);
                 own.edit.focused = false;
+                own.notes.rest();
                 self.asides.push(own);
                 self.close();
                 self.end_idle();

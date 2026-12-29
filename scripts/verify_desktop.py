@@ -1355,6 +1355,59 @@ def comments(p):
         require(part in said, f"{part!r} is not in {said!r}")
 
 
+def answers(p):
+    """Comments on answers go to the model as one message, and two keys go through what was said."""
+    lines = "\n\n".join(f"Line {at}." for at in range(60))
+    p.server.script = ["The loop never ran.", lines, "I will."]
+    p.open()
+    p.start()
+    p.say("why")
+    p.sees("The loop never ran.")
+    p.gone(text="Working")
+    # A passage by pointer, from its end to its beginning, and all of the answer by key.
+    [words] = [own for own in p.shown(text="The loop never ran.") if "/timeline/" in own["path"]]
+    x, y, _, down = words["rect"]
+    drag = {"t": 0, "type": "drag", "x": x + 200, "y": y + down / 2, "dx": -200, "dy": 0}
+    p.w("input", paced=True, events=[drag])
+    p.tap("comment-selection")
+    p.there("remark")
+    p.keys("text:Say why.", "Enter")
+    p.gone(key="remark-box")
+    p.keys("cmd+/")
+    p.there("remark")
+    p.keys("text:Shorter.", "Enter")
+    p.sees("Send 2 comments")
+    p.pictures("answers")
+    p.tap("comments-send")
+    p.sees("Line 59.")
+    p.gone(text="Working")
+    p.gone(key="comments")
+    quote = "> The loop never ran.\n\n"
+    said = p.sent("message")[-1]["content"][0]["text"]
+    want = f"My comments on your answers:\n\nIn your answer:\n{quote}Say why."
+    want += f"\n\nOn your whole answer:\n{quote}Shorter."
+    require(said == want, f"the message was {said!r}")
+
+    # The message before, the first one, and the end again. What is being written stays.
+    p.keys("text:next")
+    _, y, _, down = p.shown(key="title")[0]["rect"]
+
+    def on_top(words):
+        own = [own for own in p.shown(text=words) if "/timeline/u-" in own["path"]]
+        return own and y + down <= own[0]["rect"][1] < y + down + 40
+
+    comments = "My comments on your answers"
+    for key, words in (("[", comments), ("[", "why"), ("]", comments)):
+        p.keys(f"cmd+{key}")
+        p.until(lambda: on_top(words), f"{words!r} at the top")
+        p.picture(f"answers-{'before' if key == '[' else 'after'}-{words[0]}")
+    p.keys("cmd+]")
+    p.until(lambda: not on_top(comments), "the end")
+    require(p.written() == "next", f"in the message box is {p.written()!r}")
+    p.keys("Enter")
+    p.sees("I will.")
+
+
 def keyboard(p):
     """One whole task by keys alone: a session, an approval, its change with a comment, and out."""
     patch = PATCH.replace("+new", "+new\n+newer")
@@ -1400,7 +1453,7 @@ def keyboard(p):
     p.keys("Enter")
     p.sees("I will.")
     said = p.sent("message")[-1]["content"][0]["text"]
-    require("b.txt, lines 1-2:\n> new\n> newer\n[c] Why two?" in said, f"the comment is {said!r}")
+    require("b.txt, lines 1-2:\n> new\n> newer\n\n[c] Why two?" in said, f"the comment is {said!r}")
     p.has_keys("prompt")
     p.gone(text="Working")
     # Drawn larger, the changes lie over the message box, which can be reached all the same.
@@ -1473,6 +1526,7 @@ CASES = {
     "filter": filter_,
     "drafts": drafts,
     "comments": comments,
+    "answers": answers,
     "keyboard": keyboard,
     "alerted": alerted,
     "approvals": approvals,

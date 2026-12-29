@@ -601,7 +601,7 @@ fn what_the_keys_are_at_stays_marked() {
     w.key(Key::Enter);
     w.waits(0.2);
     w.rt.update(|app, tx| app.send_notes(tx));
-    let said = "My comments on your changes:\n\nd, lines 4-5:\n> d line 1\n> d line 2\nWhy?";
+    let said = "My comments on your changes:\n\nd, lines 4-5:\n> d line 1\n> d line 2\n\nWhy?";
     assert_eq!(w.told(), [Request::Say(said.into())]);
     // Without the keys nothing is marked, and they come back to the same line all the same.
     w.rt.update(|app, tx| app.enter_changes(tx));
@@ -702,7 +702,7 @@ fn a_comment_that_is_being_written_survives_every_answer() {
     w.waits(0.2);
     assert!(w.has("note-0"));
     w.click("notes-send");
-    let said = "My comments on your changes:\n\nd, line 4:\n> d line 2\nNot like this.";
+    let said = "My comments on your changes:\n\nd, line 4:\n> d line 2\n\nNot like this.";
     assert_eq!(w.told(), [Request::Say(said.into())]);
     // Nothing holds the old lines any more.
     w.waits(0.2);

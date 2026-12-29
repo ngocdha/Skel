@@ -1,6 +1,7 @@
 //! How the window is drawn: the sessions at the left, one session in the middle, and its changes
 //! at the right when they are asked for. In a narrow window the sides lie over the middle.
 
+pub mod answers;
 pub mod card;
 mod changes;
 mod dialog;
@@ -107,7 +108,8 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     if over && app.side_open() {
         all = all.child(side::over(app, p));
     }
-    all.children(session_view::overlays(app, p, cx))
+    all.children(answers::beside_selection(app, p, cx))
+        .children(session_view::overlays(app, p, cx))
         .children(dialog::view(app, p, cx))
         .children(opencode_ui::popup::view(app, p))
 }
@@ -136,6 +138,7 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
     foot = foot.children(footer::retrying(app, p, talk));
     foot = foot.children(footer::runs(app, p));
     foot = foot.children(footer::waiting(app, p, talk));
+    foot = foot.children(answers::over_the_box(app, p, cx));
     if app.shows_keys() && app.stage == Stage::Live {
         foot = foot.child(keys::over_the_box(p, width, cx));
     }

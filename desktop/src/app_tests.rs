@@ -31,6 +31,10 @@ mod frames;
 mod panels;
 #[path = "review_tests.rs"]
 mod review;
+#[path = "answers_tests.rs"]
+mod remarks;
+#[path = "turns_tests.rs"]
+mod turns;
 
 /// A window without a screen, and the far ends of its session's pipe.
 pub struct Window {
@@ -1284,15 +1288,18 @@ fn comments_on_changed_lines_go_out_as_one_message() {
 
 a.rs, line 2 before the change:
 > two
+
 Why did this go?
 
 a.rs, line 3:
 > three
+
 Fine.
 
 b.rs, lines 2-3:
 > beta
 > gamma
+
 Sort these.";
     assert_eq!(w.told(), [Request::Say(said.into())]);
     assert!(!w.has("notes-send"));
@@ -1325,7 +1332,7 @@ fn comments_that_were_not_sent_are_a_draft() {
     w.goes_to(saved("b"));
     assert_eq!((w.written(), w.rt.state.notes.len()), ("", 0));
     w.goes_to(saved("a"));
-    let draft = "My comments on your changes:\n\na.rs, line 2:\n> TWO\nSmaller.\n\nAnd this.";
+    let draft = "My comments on your changes:\n\na.rs, line 2:\n> TWO\n\nSmaller.\n\nAnd this.";
     assert_eq!(w.written(), draft);
 }
 
@@ -1921,7 +1928,7 @@ fn the_lines_of_the_changes_are_read_and_commented_by_key() {
     let marked = line(&w);
     w.key(Key::Enter);
     w.waits(0.2);
-    let said = "My comments on your changes:\n\nb.rs, lines 2-3:\n> beta\n> gamma\n[c]";
+    let said = "My comments on your changes:\n\nb.rs, lines 2-3:\n> beta\n> gamma\n\n[c]";
     assert_eq!(w.told(), [Request::Say(said.into())]);
     assert_eq!((marked, line(&w)), (None, None));
     assert!(w.rt.state.edit.focused);
@@ -2422,7 +2429,7 @@ fn a_change_that_comes_takes_no_mark_away() {
     w.types("Both.");
     w.key(Key::Enter);
     w.rt.update(|app, tx| app.send_notes(tx));
-    let said = "My comments on your changes:\n\nb.rs, lines 2-3:\n> beta\n> gamma\nBoth.";
+    let said = "My comments on your changes:\n\nb.rs, lines 2-3:\n> beta\n> gamma\n\nBoth.";
     assert_eq!(w.told(), [Request::Say(said.into())]);
 }
 
