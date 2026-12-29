@@ -57,9 +57,10 @@ pub const QUIT: usize = 7;
 pub const PALETTE: usize = 11;
 pub const NEEDED: usize = 12;
 pub const SETTINGS: usize = 13;
+pub const COMMENT: usize = 14;
 
 /// What the keys do, for whoever asks. The words are those of the terminal where it has the key too.
-pub const TOLD: [(&str, &str); 20] = [
+pub const TOLD: [(&str, &str); 21] = [
     ("enter", "send, or tell Skel now"),
     ("shift+enter", "new line"),
     ("/ @", "commands, files"),
@@ -77,6 +78,10 @@ pub const TOLD: [(&str, &str); 20] = [
         "changes: ↑ ↓ line, [ ] file, enter comments",
     ),
     (shortcut!("f"), "find in the session"),
+    (
+        shortcut!("/"),
+        "comment on the last answer, or on what is selected",
+    ),
     (shortcut!("b"), "list of sessions"),
     (shortcut!("n"), "new session"),
     (
@@ -88,7 +93,7 @@ pub const TOLD: [(&str, &str); 20] = [
     (shortcut!("q"), "quit"),
 ];
 
-pub static ALL: [Shortcut; 14] = [
+pub static ALL: [Shortcut; 15] = [
     Shortcut {
         name: "New session",
         keys: LazyLock::new(|| Keybind::new("mod+n")),
@@ -160,6 +165,11 @@ pub static ALL: [Shortcut; 14] = [
         keys: LazyLock::new(|| Keybind::new("mod+,")),
         does: |app, tx| app.open_settings(Tab::General, tx),
     },
+    Shortcut {
+        name: "Comment",
+        keys: LazyLock::new(|| Keybind::new("mod+/")),
+        does: App::comment_here,
+    },
 ];
 
 #[cfg(test)]
@@ -197,6 +207,7 @@ mod tests {
             (PALETTE, "Palette"),
             (NEEDED, "Needs you"),
             (SETTINGS, "Settings"),
+            (COMMENT, "Comment"),
         ] {
             assert_eq!(ALL[at].name, name);
         }

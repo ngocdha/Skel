@@ -20,6 +20,7 @@ use skel_events::one_row;
 use skel_events::printable;
 use skel_events::window::Run;
 
+use super::answers;
 use crate::app::App;
 use crate::app::CARD;
 use crate::app::WHY;
@@ -57,10 +58,12 @@ pub fn view(app: &App, p: &Pal, run: &Run, card: &Card, more: usize, cx: &Cx<App
     let rows = card.lines.iter().enumerate();
     let rows = rows.map(|(at, own)| line(p, at + 1, own).key(format!("ask-{id}-{at}")));
     let down = cx.window_size().1;
+    // A comment that is being written over the message box takes its room from the request.
+    let most = (down * TALL).min(down - REST) - answers::beside_a_question(app);
     let of = run.clone();
     let port = col()
         .w_full()
-        .max_h((down * TALL).min(down - REST).max(96.0))
+        .max_h(most.max(96.0))
         .min_h(0.0)
         .radius(6.0)
         .fill(p.bg_base)

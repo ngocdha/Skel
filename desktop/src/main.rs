@@ -1,6 +1,7 @@
 //! Skel's desktop window. It draws a session and leaves everything else to the engine,
 //! `skel --window`, which it starts and talks to.
 
+mod answers;
 mod app;
 mod card;
 mod changes;

@@ -27,6 +27,7 @@ use rune::El;
 use rune::Key;
 use rune::KeyEvent;
 use rune::LiveRegion;
+use rune::SelectionChange;
 use rune::TextEdit;
 use rune::TextHighlight;
 use rune::Tx;
@@ -40,6 +41,7 @@ use session_view::composer::ComposerHost;
 use session_view::detail::Activity;
 use session_view::detail::Detail;
 use session_view::detail::Placement;
+use session_view::timeline::MessageFooterInfo;
 use session_view::turn_diff;
 use session_view::working::Waiting;
 use skel_events::Alert;
@@ -331,7 +333,7 @@ pub struct App {
     /// The changes of the session are shown.
     pub changes: bool,
     pub changes_shown: DiffDocState,
-    /// The comments on them that are not sent.
+    /// The comments on them, and on answers, that are not sent.
     pub notes: Notes,
     /// Shows an alert in a folder on the desktop, or takes the last one back.
     pub alert: Option<Alerting>,
@@ -1242,7 +1244,7 @@ impl App {
         self.edit = TextEdit::new("");
     }
 
-    /// Keeps what was written and not sent, comments on the changes too.
+    /// Keeps what was written and not sent, comments too.
     fn keep_draft(&mut self) {
         let Some(name) = self.draft_name() else {
             return;
@@ -1304,6 +1306,7 @@ impl App {
         self.changes = false;
         self.changes_shown = DiffDocState::new(vec![]);
         self.last_line = None;
+        self.notes = Notes::default();
         self.branch = None;
     }
 
@@ -1388,7 +1391,8 @@ impl App {
             Some(card) => {
                 let said = format!("Skel needs you. {}", card.ask.title);
                 tx.announce(said, LiveRegion::Assertive);
-                let comments = self.comments();
+                // A low window has no room for the box of a comment any more.
+                let comments = self.comments() || self.notes.words.focused;
                 // Nothing may lie over it: what is not seen cannot be answered.
                 self.uncover();
                 self.filter.focused &= self.has_filter();
@@ -1397,7 +1401,7 @@ impl App {
                 // written into the filter or a comment is no answer either, and neither is Enter on
                 // a changed line or a session.
                 let writes = !self.edit.text.is_empty() || self.edit.is_composing();
-                if comments && !self.changes {
+                if comments && !self.comments() {
                     // The comment is kept. What they write on goes where it is no answer.
                     self.write(tx);
                 } else if !(self.edit.focused && writes
@@ -1414,6 +1418,7 @@ impl App {
             None if self.filter.focused && self.has_filter()
                 || self.find.is_focused()
                 || self.beside(tx) => {}
+            None if self.goes_on_with_remark() => self.write_remark(tx),
             None => self.write(tx),
         }
     }
@@ -1472,6 +1477,7 @@ impl App {
     fn focus(&mut self, tx: &mut Tx) {
         match self.talk.as_ref().and_then(Talk::front) {
             _ if !self.wide() && self.changes => self.enter_changes(tx),
+            _ if self.goes_on_with_remark() => self.write_remark(tx),
             Some(_) if self.edit.text.is_empty() => {
                 self.edit.focused = false;
                 tx.focus_when_shown(CARD, true);
@@ -1542,6 +1548,7 @@ impl App {
 
     /// Puts the person's keys in the message box.
     pub fn write(&mut self, tx: &mut Tx) {
+        self.notes.words.focused = false;
         self.edit.focused = true;
         tx.focus_when_shown("prompt", false);
     }
@@ -1842,7 +1849,7 @@ impl App {
         self.said(text, tx);
     }
 
-    /// Sends the comments on the changes, as one message.
+    /// Sends the comments on the changes and on answers, as one message.
     pub fn send_notes(&mut self, tx: &mut Tx) {
         if self.stage != Stage::Live || self.leaving {
             return;
@@ -2214,6 +2221,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= app.poll_offers();
     changed |= app.run_panels(tx);
     app.settle_filter(tx);
+    changed |= app.poll_remarks();
     changed |= app.count_down(tx);
     changed |= app.wait_for_command(tx);
     // A question that something lay over is read once more when that is gone.
@@ -2447,6 +2455,19 @@ impl session_view::TimelineHost for App {
             Some(files) => turn_diff::State::Ready(files),
             None => turn_diff::State::Failed,
         }
+    }
+    fn timeline_highlighted_row(&self, session: &str) -> Option<&str> {
+        self.remarked_row(session)
+    }
+    fn on_timeline_selection_change(app: &mut Self, change: &SelectionChange, _: &mut Tx) {
+        app.selects(change);
+    }
+    fn message_footer(&self, p: &Pal, info: &MessageFooterInfo<'_>) -> Vec<El> {
+        crate::view::answers::under(self, p, info)
+    }
+    /// The view asks for footers once this is not zero. What is in one goes by its own turn.
+    fn message_footer_version(&self) -> u64 {
+        1
     }
     fn content_width(&self) -> f32 {
         let sides = if self.wide() { 48.0 } else { 32.0 };

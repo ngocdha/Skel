@@ -53,7 +53,7 @@ const fn own(
 }
 
 /// Those that are used most come first.
-pub static ALL: [Deed; 22] = [
+pub static ALL: [Deed; 24] = [
     own(
         "next",
         "Go to the session that needs you",
@@ -75,6 +75,20 @@ pub static ALL: [Deed; 22] = [
         Some(keys::FIND),
         |app| app.talk.is_some(),
         App::open_find,
+    ),
+    own(
+        "",
+        "Comment on the last answer, or on what is selected",
+        Some(keys::COMMENT),
+        live,
+        App::comment_here,
+    ),
+    own(
+        "",
+        "Send your comments",
+        None,
+        |app| live(app) && app.notes.count() > 0,
+        App::send_notes,
     ),
     own(
         "model",

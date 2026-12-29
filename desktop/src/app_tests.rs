@@ -28,6 +28,8 @@ use crate::notes::NOTE;
 mod frames;
 #[path = "panel_tests.rs"]
 mod panels;
+#[path = "answers_tests.rs"]
+mod remarks;
 
 /// A window without a screen, and the far ends of its session's pipe.
 pub struct Window {

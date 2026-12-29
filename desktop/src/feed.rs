@@ -74,6 +74,8 @@ pub struct Feed {
     unnamed: Vec<String>,
     /// The files that each turn changed, by the message it began with.
     turns: BTreeMap<String, Box<[TurnDiffFile]>>,
+    /// The messages that hold an aside of Skel's own, which look like the model's.
+    asides: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -141,6 +143,7 @@ impl Feed {
             changed: vec![],
             unnamed: vec![],
             turns: BTreeMap::new(),
+            asides: HashSet::new(),
         }
     }
 
@@ -163,6 +166,19 @@ impl Feed {
     /// The files that the turn which began with the message `from` changed, once it is over.
     pub fn turn_changes(&self, from: &str) -> Option<&[TurnDiffFile]> {
         self.turns.get(from).map(AsRef::as_ref)
+    }
+
+    /// Whether this message is an aside of Skel's own, which looks like the model's words.
+    pub fn is_aside(&self, message: &str) -> bool {
+        self.asides.contains(message)
+    }
+
+    /// Whether the text at the place `nth` of this message is still being written. It can become
+    /// another one until it is whole, or go.
+    pub fn is_written(&self, message: &str, nth: usize) -> bool {
+        let is = |own: &Open| !own.thought && own.ordinal == nth;
+        let step = self.step.as_ref().filter(|step| step.id == message);
+        step.is_some_and(|step| step.open.as_ref().is_some_and(is) || step.previewed.iter().any(is))
     }
 
     /// What was said in the session before it was resumed.
@@ -389,6 +405,8 @@ impl Feed {
             }
             self.words(false, &quote, true);
             self.close();
+            self.asides
+                .extend(self.step.as_ref().map(|own| own.id.clone()));
             self.end_step(None);
             return;
         }

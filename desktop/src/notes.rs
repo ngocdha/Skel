@@ -1,6 +1,6 @@
 //! What the person has to say on lines of the changes. The comments are collected beside the lines
-//! and go to the model as one message. The view of the changes is OpenCode's, and so is what it
-//! asks of whoever keeps the comments ([`LineNotes`]).
+//! and go to the model as one message, with those on its answers ([`crate::answers`]). The view of
+//! the changes is OpenCode's, and so is what it asks of whoever keeps the comments ([`LineNotes`]).
 
 use std::hash::DefaultHasher;
 use std::hash::Hash as _;
@@ -17,6 +17,7 @@ use opencode_ui::style;
 use opencode_ui::widgets::button;
 use rune::El;
 use rune::TextEdit;
+use rune::TextSelection;
 use rune::Tx;
 use rune::col;
 use rune::row;
@@ -25,7 +26,11 @@ use rune::text;
 use rune_kit::ButtonVariant;
 use rune_kit::diff::FileDiff;
 use rune_kit::diff::Side;
+use skel_events::one_row;
 
+use crate::answers::Marks;
+use crate::answers::Passage;
+use crate::answers::Remark;
 use crate::app::App;
 use crate::changes;
 
@@ -66,11 +71,49 @@ pub struct Notes {
     marked: Option<Place>,
     /// The pointer has not moved since a box opened or closed.
     still: bool,
+    /// Those on answers.
+    remarks: Vec<Remark>,
+    /// What the one that is being written there is about, and its words.
+    pub on: Option<Passage>,
+    pub words: TextEdit,
+    /// The person wrote there last, and not in the message box.
+    pub goes_on: bool,
+    /// What is selected in the session.
+    pub selected: Option<TextSelection>,
+    /// Why there was nothing to comment on, and until when that is said.
+    pub refused: Option<(&'static str, f64)>,
 }
 
 impl Notes {
+    /// How many are kept on the changes.
     pub fn len(&self) -> usize {
         self.all.len()
+    }
+
+    /// How many are kept, wherever they were made.
+    pub fn kept(&self) -> usize {
+        self.all.len() + self.remarks.len()
+    }
+
+    /// How many the message has if it is sent now. Those that are being written go along.
+    pub fn count(&self) -> usize {
+        let has = |edit: &TextEdit| usize::from(!edit.text.trim().is_empty());
+        self.kept() + has(&self.edit) + has(&self.words)
+    }
+
+    /// Those on answers, and those on the changes: what each is about, and what it says.
+    pub fn remarks(&self) -> impl Iterator<Item = (String, &str)> {
+        self.remarks.iter().map(|own| {
+            let about = format!("{}{}", own.on.whole(), one_line(&own.on.quoted));
+            (about, own.said.as_str())
+        })
+    }
+
+    pub fn on_lines(&self) -> impl Iterator<Item = (String, &str)> {
+        self.all.iter().map(|own| {
+            let about = format!("{} {}", heading(&own.at), one_line(&own.quoted));
+            (about, own.said.as_str())
+        })
     }
 
     /// Begins a comment on `line`, or on the marked lines if it is one of them.
@@ -113,23 +156,73 @@ impl Notes {
         }
     }
 
+    /// Begins a comment on this passage. What is written on another one is a comment of its own.
+    pub fn begin_remark(&mut self, on: Passage) {
+        self.add_remark();
+        self.on = Some(on);
+        self.refused = None;
+    }
+
+    /// Keeps the comment on an answer that is being written. One without words is none.
+    pub fn add_remark(&mut self) {
+        let said = std::mem::take(&mut self.words).text.trim().to_owned();
+        let on = self.on.take().filter(|_| !said.is_empty());
+        self.remarks.extend(on.map(|on| Remark { on, said }));
+    }
+
+    pub fn drop_remark(&mut self) {
+        self.on = None;
+        self.words = TextEdit::default();
+    }
+
+    /// Takes one away by its place among those on answers, or among those on the changes.
+    pub fn forget(&mut self, on_answer: bool, at: usize) {
+        match on_answer {
+            true if at < self.remarks.len() => drop(self.remarks.remove(at)),
+            true => {}
+            false => self.remove(at),
+        }
+    }
+
+    /// The session goes aside, where nothing is written or selected.
+    pub fn rest(&mut self) {
+        self.selected = None;
+        self.refused = None;
+        self.words.focused = false;
+    }
+
     /// All of them as one message, and none is left. One that is still being written goes along.
     pub fn take(&mut self, files: &[FileDiff]) -> Option<String> {
         self.add(files);
+        self.add_remark();
         let mut all = std::mem::take(&mut self.all);
-        if all.is_empty() {
-            return None;
+        let mut remarks = std::mem::take(&mut self.remarks);
+        let about = match (remarks.is_empty(), all.is_empty()) {
+            (true, true) => return None,
+            (true, false) => "changes",
+            (false, true) => "answers",
+            (false, false) => "answers and your changes",
+        };
+        let mut message = format!("My comments on your {about}:");
+        // In the order of the session. Those on one answer stay as they were made.
+        remarks.sort_by_key(|own| own.on.at);
+        for own in &remarks {
+            let place = match own.on.marks {
+                Marks::Whole(_) => "On your whole answer:",
+                Marks::Words(_) => "In your answer:",
+            };
+            message.push_str(&format!("\n\n{place}\n"));
+            quote(&mut message, &own.on.quoted);
+            // Without the empty line the comment is shown as a part of the quote.
+            message.push_str(&format!("\n{}", own.said));
         }
         all.sort_by_key(|own| {
             let file = files.iter().position(|file| file.path() == own.at.file);
             (file, own.at.range.ordered())
         });
-        let mut message = String::from("My comments on your changes:");
         for own in &all {
             message.push_str(&format!("\n\n{}\n", heading(&own.at)));
-            for line in &own.quoted {
-                message.push_str(&format!("> {line}\n"));
-            }
+            quote(&mut message, &own.quoted);
             message.push_str(&own.said);
         }
         Some(message)
@@ -149,6 +242,21 @@ impl Notes {
         self.still.hash(&mut hash);
         hash.finish()
     }
+}
+
+/// Puts these lines into `message` so that none of them passes for the person's own.
+fn quote(message: &mut String, lines: &[String]) {
+    for line in lines {
+        message.push_str(&format!("> {line}\n"));
+    }
+}
+
+/// The first of these lines, and that there are more.
+fn one_line(lines: &[String]) -> String {
+    let more = if lines.len() > 1 { " …" } else { "" };
+    let first = lines.iter().find(|line| !line.trim().is_empty());
+    let first = first.map_or("", |line| line.trim());
+    one_row(&format!("{first}{more}"))
 }
 
 /// `src/a.rs, lines 3-5`, and that they are gone where the change removed them.
@@ -342,6 +450,7 @@ impl App {
     /// Whether someone is writing a comment.
     pub fn comments(&self) -> bool {
         self.changes && self.notes.writes.is_some() && self.notes.edit.focused
+            || self.has_remark() && self.notes.words.focused
     }
 
     /// The box or button that a key was pressed in goes away.
