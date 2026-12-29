@@ -165,6 +165,23 @@ fn frame_times() {
         long.waits(0.02);
     }
 
+    let mut listed = Window::unfolded();
+    listed.says(patch(0..1));
+    let saved = |at: usize| Listed {
+        id: at.to_string(),
+        asked: format!("What was asked first in session {at}"),
+        profile: Some("p".into()),
+        folder: format!("/work/project-{}", at % 20).into(),
+        ..Listed::default()
+    };
+    let sessions = (0..LISTED).map(saved).collect();
+    listed.rt.update(move |app, _| {
+        app.known = Known::Is(Home {
+            sessions,
+            ..Home::default()
+        });
+    });
+
     let mut panel = Window::unfolded();
     panel.says(patch(0..100));
     panel.waits(0.1);
@@ -180,6 +197,7 @@ fn frame_times() {
         ("the same with the steps folded", folded.writes(), 20.0),
         ("300 patches in a row", many_patches.writes(), 20.0),
         ("300 patches with words between", long.writes(), 10.0),
+        ("100 sessions of 20 projects", listed.writes(), 5.0),
         ("one more change beside 100", panel, 20.0),
     ] {
         let times = time / base;

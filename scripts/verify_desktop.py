@@ -976,6 +976,12 @@ def apart(p):
     p.open()
     p.until(lambda: [own for own in p.shown(role="button") if "Fix the parser" in own["label"]], "the list")
     [saved] = [own["key"] for own in p.shown(role="button") if own["key"].startswith("saved-")]
+    # It stands under the project that it was made from, whose button begins one in the checkout.
+    named = {own["label"]: own["key"] for own in p.shown(role="button")}
+    require("work, 1 session" in named, f"the headings: {list(named)}")
+    p.tap(named["New session in work"])
+    p.has_keys("prompt")
+    require(p.shown(key="folder-button")[0]["label"] == "Folder: ~/work", "a new one begins in the worktree")
     p.tap(saved)
     p.opens()
     p.say("and then")

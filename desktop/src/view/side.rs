@@ -1,4 +1,4 @@
-//! The saved sessions, and how the window looks.
+//! The sessions, at the left of the window. What the list has and does is in `projects.rs`.
 
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
@@ -9,18 +9,22 @@ use opencode_ui::widgets::BODY;
 use opencode_ui::widgets::button;
 use opencode_ui::widgets::status_row;
 use rune::Color;
+use rune::Current;
 use rune::El;
 use rune::Key;
 use rune::KeyEvent;
 use rune::Tx;
 use rune::col;
 use rune::el;
+use rune::icon;
 use rune::row;
 use rune::spacer;
 use rune::text;
 use rune_kit::ButtonVariant;
 use rune_kit::TextInput;
+use rune_theme_opencode::icons;
 use skel_events::attention::Attention;
+use skel_events::attention::short;
 use skel_events::one_row;
 use skel_events::window::Listed;
 
@@ -30,12 +34,24 @@ use super::parts;
 use crate::app::App;
 use crate::app::Known;
 use crate::app::LISTED;
+use crate::app::Listing;
 use crate::app::Opened;
+use crate::app::Row;
 use crate::app::SIDE;
+use crate::app::Shelf;
 use crate::app::Tab;
+use crate::app::asked;
+use crate::app::fold_key;
+use crate::app::new_key;
 use crate::app::saved_key;
+use crate::app::whole_key;
 use crate::keys;
 use crate::words;
+
+/// Where the names in the list begin: the arrow of a heading is before that.
+const INDENT: f32 = 22.0;
+/// The most of what was asked first that a tooltip has, in bytes.
+const HELPED: usize = 240;
 
 /// The list over the session, in a window that has no room beside it.
 pub fn over(app: &App, p: &Pal) -> El {
@@ -90,8 +106,7 @@ pub fn list(app: &App, p: &Pal) -> El {
         .child(head)
         .child(row().key("side-new").w_full().px(12.0).pb(8.0).child(new))
         .children(filter(app, p))
-        .children(open(app, p))
-        .child(body(app, p))
+        .children(sessions(app, p))
         .children(panel::all(app, p))
         .child(foot)
 }
@@ -122,38 +137,42 @@ fn filter(app: &App, p: &Pal) -> Option<El> {
     Some(own.px(12.0).pb(8.0).child(field))
 }
 
-/// What a saved session is called in the list.
-pub fn asked(saved: &Listed) -> String {
-    let asked = one_row(saved.asked.trim());
-    match asked.is_empty() {
-        true => "Untitled".to_owned(),
-        false => asked,
-    }
-}
-
-/// Whether the filter asks for `saved`: by what was asked first, its folder as it is shown, or its
-/// profile.
-fn wanted(app: &App, saved: &Listed) -> bool {
-    let profile = saved.profile.as_deref().map(one_row).unwrap_or_default();
-    let texts = [asked(saved), folder(app, &saved.folder), profile];
-    words::found(&app.filter.text, &texts.each_ref().map(String::as_str))
-}
-
-fn body(app: &App, p: &Pal) -> El {
-    let k = &kit(p);
-    let said = |words: String| {
-        col()
-            .px(16.0)
-            .py(8.0)
-            .gap(8.0)
-            .w_full()
-            .child(text(words).font(BODY).color(p.muted).wrap().w_full())
+/// The open sessions, and under them the saved ones by their projects. All of it is one stop for Tab,
+/// and the arrows go through it.
+fn sessions(app: &App, p: &Pal) -> Vec<El> {
+    let list = app.listing();
+    // Whoever goes from a heading to its button comes back to that heading.
+    let headed = app.headed().map(fold_key);
+    let first = headed.or_else(|| app.first_listed(&list));
+    let own = col()
+        .key("sessions-list")
+        .role("list")
+        .w_full()
+        .min_h(0.0)
+        .focus_group()
+        .focus_group_active(first.unwrap_or_default())
+        .children(open(app, p, &list.open));
+    let Some(said) = unlisted(app, p) else {
+        return vec![own.grow(1.0).child(saved(app, p, &list))];
     };
-    let fill = |own: El| own.key("side-body").grow(1.0).min_h(0.0);
-    let home = match &app.known {
+    let said = col().key("side-body").w_full().px(8.0).child(said);
+    let own = (!list.open.is_empty()).then_some(own);
+    own.into_iter().chain([said.grow(1.0).min_h(0.0)]).collect()
+}
+
+/// Words in the place of sessions, or under them.
+fn said(p: &Pal, words: String) -> El {
+    let words = text(words).font(BODY).color(p.muted).wrap().w_full();
+    let own = col().px(8.0).py(8.0).gap(8.0).w_full();
+    own.child(words)
+}
+
+/// What there is to say where the engine has listed no session.
+fn unlisted(app: &App, p: &Pal) -> Option<El> {
+    match &app.known {
         Known::Asked => {
             let own = status_row(p, "sessions-loading", "Looking for sessions");
-            return fill(col().px(16.0).py(8.0).w_full().child(own));
+            Some(col().px(8.0).py(8.0).w_full().child(own))
         }
         Known::Failed(why) => {
             let again = button("Try again", ButtonVariant::Neutral)
@@ -161,64 +180,153 @@ fn body(app: &App, p: &Pal) -> El {
                     app.look();
                     tx.instant();
                 })
-                .build(k)
+                .build(&kit(p))
                 .key("sessions-again");
-            let own = said(format!(
-                "The sessions could not be listed. {}",
-                one_row(why)
-            ));
-            return fill(own.child(row().child(again)));
+            let why = format!("The sessions could not be listed. {}", one_row(why));
+            Some(said(p, why).child(row().child(again)))
         }
-        Known::Is(home) => home,
-    };
-    if home.sessions.is_empty() {
-        return fill(said(
-            "No saved sessions yet. What you start here is listed here.".into(),
-        ));
+        Known::Is(home) => home.sessions.is_empty().then(|| {
+            let none = "No saved sessions yet. What you start here is listed here.";
+            said(p, none.into())
+        }),
     }
-    let open = app
-        .talk
-        .as_ref()
-        .map(|talk| talk.session.thread_id.as_str());
+}
+
+/// The saved sessions under their projects.
+fn saved(app: &App, p: &Pal, list: &Listing) -> El {
     let now = u64::try_from(app.now_ms / 1000).unwrap_or_default();
-    // One stop for Tab, and the arrows go through them.
-    let mut rows = col().w_full().px(8.0).gap(2.0).role("list").focus_group();
-    let mut none = true;
-    // Those that are open have a list of their own above this one.
-    let grouped = grouped(app);
-    let front = app.open_sessions().into_iter().find(|own| own.front);
-    let own = |saved: &&Listed| {
-        let above = grouped && (open == Some(saved.id.as_str()) || app.is_aside(&saved.id));
-        !above && wanted(app, saved)
-    };
-    for saved in home.sessions.iter().filter(own) {
-        // The one in front says what it is at.
-        let front = front.as_ref().filter(|own| own.id == saved.id);
-        rows = rows.child(match front {
-            Some(own) => opened(app, p, own),
-            None => entry(app, p, saved, now),
-        });
-        none = false;
+    let mut rows = col().w_full().px(8.0).pb(8.0).gap(10.0);
+    for own in &list.shelves {
+        rows = rows.child(shelf(app, p, own, list.searched, now));
     }
-    if none && app.filter.text.trim().is_empty() {
-        rows = rows.child(said("No others yet.".into()).key("saved-none"));
-    } else if none {
+    if list.shelves.is_empty() && !list.searched {
+        rows = rows.child(said(p, "No others yet.".into()).key("saved-none"));
+    } else if list.shelves.is_empty() {
+        // One that has the words can be open, and stands above.
+        let other = if list.open_has { "other " } else { "" };
         let words = format!(
-            "No session matches. The filter looks at what was asked first, the folder and the \
-             profile, in the {LISTED} newest sessions."
+            "No {other}session matches. The filter looks at what was asked first, the project, the \
+             folder and the profile, in the {LISTED} newest sessions."
         );
-        rows = rows.child(said(words).key("filter-none").role("status"));
+        rows = rows.child(said(p, words).key("filter-none").role("status"));
     }
-    if home.more {
-        rows = rows.child(said("Older ones are listed by skel sessions --all.".into()));
+    if matches!(&app.known, Known::Is(home) if home.more) {
+        let older = "Older ones are listed by skel sessions --all.";
+        rows = rows.child(said(p, older.into()));
     }
     let port = col().w_full().grow(1.0).min_h(0.0);
     scroller("sessions").build::<App>(p, port, rows)
 }
 
-/// Whether the open sessions have a list of their own: once there is more than the one in front.
-fn grouped(app: &App) -> bool {
-    app.open_sessions().iter().any(|own| !own.front)
+/// A project: its heading, and the sessions of it that are shown.
+fn shelf(app: &App, p: &Pal, own: &Shelf, searched: bool, now: u64) -> El {
+    let number = own.project.number;
+    let rows = own.shown.iter().map(|saved| entry(app, p, own, saved, now));
+    let whole = own.long.then(|| {
+        let words = match own.shown.len() == own.count {
+            true => "Show fewer".to_owned(),
+            false => format!("Show all {}", own.count),
+        };
+        let label = format!("{words} sessions of {}", own.name);
+        small_button(p, label)
+            .key(whole_key(number))
+            .on_press(move |app: &mut App, tx: &mut Tx| app.show_whole(number, tx))
+            .pl(INDENT)
+            .child(small(words, p.muted))
+    });
+    col()
+        .key(format!("project-{number}"))
+        .role("group")
+        .label(own.name.clone())
+        .w_full()
+        .gap(2.0)
+        .on_key(move |app: &mut App, ev: &KeyEvent, tx: &mut Tx| app.project_key(number, ev, tx))
+        .child(heading(app, p, own, searched))
+        .children(rows)
+        .children(whole)
+}
+
+/// A button for the list itself. A click on it takes the keys from nobody who writes.
+fn small_button(p: &Pal, label: String) -> El {
+    row()
+        .role("button")
+        .label(label)
+        .h(28.0)
+        .center_y()
+        .radius(6.0)
+        .focusable(true)
+        .keyboard_focus_only()
+        .preserve_focus_on_press(true)
+        .focus_inset(p)
+        .hover(p.hover)
+        .press(p.pressed)
+}
+
+/// The name of a project, which folds it, and the button that begins a session there.
+fn heading(app: &App, p: &Pal, own: &Shelf, searched: bool) -> El {
+    let number = own.project.number;
+    let name = text(own.name.clone()).font(style::UI_MED).color(p.muted);
+    let name = name.truncate_middle().shrink().min_w(0.0);
+    let fold = match searched {
+        true => row()
+            .h(28.0)
+            .center_y()
+            .pl(INDENT)
+            .role("heading")
+            .child(name),
+        false => {
+            let count = match own.count {
+                1 => "1 session".to_owned(),
+                count => format!("{count} sessions"),
+            };
+            let folded = own
+                .folded
+                .then(|| small(own.count.to_string(), p.muted).pl(4.0));
+            small_button(p, format!("{}, {count}", own.name))
+                .expanded(!own.folded)
+                .on_press(move |app: &mut App, tx: &mut Tx| app.fold_project(number, tx))
+                .px(4.0)
+                .gap(2.0)
+                .child(
+                    style::arrow(p, !own.folded)
+                        .color(p.icon_muted)
+                        .a11y_hidden(),
+                )
+                .child(name)
+                .children(folded)
+        }
+    };
+    let fold = fold
+        .key(fold_key(number))
+        .help(folder(app, &own.project.path));
+    let new = format!("New session in {}", own.name);
+    let place = own.project.folder.clone();
+    let new = el()
+        .key(new_key(number))
+        .role("button")
+        .label(new.clone())
+        .help(new)
+        .size(24.0, 24.0)
+        .radius(6.0)
+        .center()
+        .focusable(true)
+        .focus_group_item(searched)
+        .tab_index(if app.headed() == Some(number) { 0 } else { -1 })
+        .focus_inset(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .on_press(move |app: &mut App, tx: &mut Tx| app.fresh_in(&place, tx))
+        .child(icon(&icons::PLUS, 14.0).color(p.icon_muted));
+    row()
+        .key("heading")
+        .w_full()
+        .pr(4.0)
+        .center_y()
+        .on_focus_within_change(move |app: &mut App, has: bool, tx: &mut Tx| {
+            app.heading_has(number, has, tx);
+        })
+        .child(fold.grow(1.0).shrink().min_w(0.0))
+        .child(new)
 }
 
 /// What a session is at, in the signs and words of the window's title.
@@ -235,109 +343,122 @@ pub fn sign(p: &Pal, own: &Opened) -> (&'static str, &'static str, Color) {
 }
 
 /// The sessions that are open here, those that wait for an answer first.
-fn open(app: &App, p: &Pal) -> Option<El> {
-    if !grouped(app) {
+fn open(app: &App, p: &Pal, all: &[Row]) -> Option<El> {
+    if all.is_empty() {
         return None;
     }
-    let mut rows = col().w_full().px(8.0).gap(2.0).role("list").focus_group();
-    for own in app.open_sessions() {
-        rows = rows.child(opened(app, p, &own));
-    }
-    let head = |words: &'static str| {
-        let own = text(words).font(style::UI_SMALL).color(p.faint);
-        own.px(16.0).pt(4.0).pb(4.0)
-    };
+    let rows = all.iter().map(|own| opened(app, p, own));
+    let rows = col().w_full().px(8.0).gap(2.0).children(rows);
+    let head = text("Open").font(style::UI_MED).color(p.muted);
+    let head = row().h(28.0).center_y().pl(16.0).child(head);
     // The saved ones keep room for a few.
     let port = col().w_full().max_h(app.height.get() * 0.4).min_h(0.0);
     let list = scroller("open-sessions").build::<App>(p, port, rows);
-    let own = col().key("open").w_full().child(head("Open")).child(list);
-    Some(own.child(head("Saved").pt(12.0)))
+    let own = col().key("open").role("group").label("Open").w_full();
+    Some(own.pb(10.0).child(head).child(list))
 }
 
-fn opened(app: &App, p: &Pal, own: &Opened) -> El {
+fn opened(app: &App, p: &Pal, row: &Row) -> El {
+    let own = &row.own;
     let (mark, word, ink) = sign(p, own);
-    let name = one_row(&own.name);
-    let place = app.project(&own.folder);
     let can = !own.front && !own.leaving;
-    let id = own.id.clone();
+    let branch = own
+        .branch
+        .as_ref()
+        .map(|own| format!("on {}", one_row(own)));
     let profile = one_row(&own.profile);
-    let under = match &own.branch {
-        Some(branch) => format!("on {} · {profile}", one_row(branch)),
-        None => profile,
+    let mut under = vec![row.project.clone()];
+    under.extend(row.other.then(|| profile.clone()));
+    under.extend(branch.clone());
+    let mut more = vec![format!("profile {profile}")];
+    more.extend(branch);
+    let facts = Facts {
+        name: one_row(&own.name),
+        at: word.to_owned(),
+        project: row.project.clone(),
+        folder: folder(app, &own.folder),
+        more,
     };
-    let state = format!("{mark} {word}");
-    let label = format!("{name}, {word}, {place}, {under}");
-    let words = lines(p, [place, name, under], (state, ink), true);
-    session_row(app, p, &own.id, &own.folder, (own.front, can), label)
+    let id = own.id.clone();
+    // The quiet ink is too quiet on the ground of one that waits for the person.
+    let (ground, quiet) = match () {
+        () if own.front => (p.pressed, p.muted),
+        () if own.needs_you() => (p.v2.warning.bg, p.text),
+        () => (Color::TRANSPARENT, p.muted),
+    };
+    let name = text(facts.name.clone()).font(style::UI).color(p.text);
+    let at = small(format!("{mark} {word}"), ink);
+    let under = small(under.join(" · "), quiet);
+    let line = session_row(p, &own.id, can, &facts)
+        .pl(8.0)
+        .fill(ground)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             if can {
-                if !app.wide() {
-                    app.side = Some(false);
-                }
+                app.close_list();
                 app.bring(&id, tx);
             }
         })
-        .child(words)
+        .child(lines(name, at, Some(under)));
+    // For whoever does not see its ground.
+    match own.front {
+        true => line.current(Current::True),
+        false => line,
+    }
 }
 
-/// What is told of a session: its folder and what it is at, its name, and what else there is.
-fn lines(
-    p: &Pal,
-    [place, name, under]: [String; 3],
-    (state, ink): (String, Color),
-    on: bool,
-) -> El {
-    let small = |words: String| {
-        let own = text(words).font(style::UI_SMALL).color(p.muted);
-        own.truncate().shrink().min_w(0.0)
-    };
-    let top = row()
+/// All that is known of a session, for whoever hears the list or points at a row.
+struct Facts {
+    name: String,
+    /// What it is at, or when it was used.
+    at: String,
+    project: String,
+    folder: String,
+    more: Vec<String>,
+}
+
+fn small(words: String, ink: Color) -> El {
+    text(words).font(style::UI_SMALL).color(ink)
+}
+
+/// What a session is called and what it is at, in one line. What else is worth a look is under it.
+fn lines(name: El, at: El, under: Option<El>) -> El {
+    let first = row()
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(small(place))
-        .child(spacer())
-        .child(text(state).font(style::UI_SMALL).color(ink));
-    let name = text(name)
-        .font(style::UI)
-        .color(if on { p.text } else { p.muted })
-        .truncate();
-    col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(2.0)
-        .child(top)
-        .child(name)
-        .children((!under.is_empty()).then(|| small(under)))
+        .child(name.truncate().grow(1.0).shrink().min_w(0.0))
+        .child(at);
+    let own = col().grow(1.0).shrink().min_w(0.0).gap(2.0);
+    own.child(first)
+        .children(under.map(|own| own.truncate().w_full()))
 }
 
-fn session_row(
-    app: &App,
-    p: &Pal,
-    id: &str,
-    place: &std::path::Path,
-    (active, can): (bool, bool),
-    label: String,
-) -> El {
+fn session_row(p: &Pal, id: &str, can: bool, facts: &Facts) -> El {
+    let Facts {
+        name,
+        at,
+        project,
+        folder,
+        more,
+    } = facts;
+    let more = more.join(", ");
     row()
         .key(saved_key(id))
         .role("button")
-        .label(label)
-        .help(folder(app, place))
+        .label(format!("{name}, {at}, {project}, {more}, {folder}"))
+        .help(short(name.clone(), HELPED))
+        .help_row(folder.clone())
+        .help_row(format!("{at}, {more}"))
+        // The label says it all.
+        .description("")
         .w_full()
-        .px(8.0)
+        .pr(8.0)
         .py(6.0)
         .center_y()
         .radius(6.0)
         .focusable(can)
         .disabled(!can)
         .focus_inset(p)
-        .fill(if active {
-            p.pressed
-        } else {
-            Color::TRANSPARENT
-        })
         .hover(if can { p.hover } else { Color::TRANSPARENT })
 }
 
@@ -358,30 +479,41 @@ pub fn needed(app: &App, p: &Pal) -> Option<El> {
     Some(own.fill(p.pressed))
 }
 
-fn entry(app: &App, p: &Pal, saved: &Listed, now: u64) -> El {
-    let asked = asked(saved);
+/// A saved session, under the heading of its project.
+fn entry(app: &App, p: &Pal, shelf: &Shelf, saved: &Listed, now: u64) -> El {
     let can = app.opens(saved);
-    let under = match (&saved.profile, saved.busy) {
-        (_, true) => "open elsewhere".to_owned(),
-        (None, _) => "opens with skel resume".to_owned(),
-        (Some(profile), _) => one_row(profile),
+    let profile = saved.profile.as_deref().map(one_row);
+    let elsewhere = "open elsewhere".to_owned();
+    let resumes = "opens with skel resume".to_owned();
+    // One that cannot be opened here says why. The profile is told where it is not the usual one.
+    let under = match (saved.busy, &profile) {
+        (true, _) => Some(elsewhere.clone()),
+        (false, None) => Some(resumes.clone()),
+        (false, Some(_)) => shelf.other(saved).map(one_row),
     };
-    let place = app.project(&saved.folder);
-    let ago = words::ago(saved.used, now);
-    let label = format!("{asked}, {place}, {ago}, {under}");
+    let mut more = vec![profile.map_or(resumes, |own| format!("profile {own}"))];
+    more.extend(saved.busy.then_some(elsewhere));
+    let facts = Facts {
+        name: asked(saved),
+        at: words::ago(saved.used, now),
+        project: shelf.name.clone(),
+        folder: folder(app, &saved.folder),
+        more,
+    };
+    let ink = if can { p.text } else { p.muted };
+    let name = text(facts.name.clone()).font(style::UI).color(ink);
+    let at = small(facts.at.clone(), p.muted);
+    let under = under.map(|own| small(own, p.muted));
     let own = saved.clone();
-    let words = lines(p, [place, asked, under], (ago, p.muted), can);
-    session_row(app, p, &saved.id, &saved.folder, (false, can), label)
+    session_row(p, &saved.id, can, &facts)
+        .pl(INDENT)
         .on_press(move |app: &mut App, tx: &mut Tx| {
-            if !can {
-                return;
+            if can {
+                app.close_list();
+                app.resume(own.clone(), tx);
             }
-            if !app.wide() {
-                app.side = Some(false);
-            }
-            app.resume(own.clone(), tx);
         })
-        .child(words)
+        .child(lines(name, at, under))
 }
 
 fn settings_button(p: &Pal) -> El {

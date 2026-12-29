@@ -96,6 +96,8 @@ mod folders;
 mod models;
 #[path = "offers.rs"]
 mod offers;
+#[path = "projects.rs"]
+mod projects;
 
 pub use aside::Opened;
 pub use folders::FOLDERS;
@@ -107,6 +109,13 @@ pub use offers::Offer;
 pub use offers::PALETTE;
 pub use offers::found_key;
 pub use offers::offer_key;
+pub use projects::Listing;
+pub use projects::Row;
+pub use projects::Shelf;
+pub use projects::asked;
+pub use projects::fold_key;
+pub use projects::new_key;
+pub use projects::whole_key;
 
 /// The most saved sessions that are listed.
 pub const LISTED: usize = 100;
@@ -252,8 +261,7 @@ pub struct App {
     pub models: BTreeMap<String, Known<Vec<Model>>>,
     /// The effort that the session which opens begins with.
     first_effort: Option<String>,
-    /// What the projects in folders that were drawn are called. To find out reads the disk.
-    projects: RefCell<BTreeMap<PathBuf, String>>,
+    projects: projects::Projects,
     /// The model that a profile is being written for.
     pub adding: Option<Add>,
     /// Why the last one was not written.
@@ -411,7 +419,7 @@ impl App {
             tab: Tab::default(),
             models: BTreeMap::new(),
             first_effort: None,
-            projects: RefCell::default(),
+            projects: projects::Projects::default(),
             adding: None,
             not_added: None,
             added: None,
@@ -564,19 +572,16 @@ impl App {
         tx.instant();
     }
 
-    /// Puts the keys in the list of sessions: where it is narrowed, or on the first of them.
+    /// Puts the keys in the list of sessions: where it is narrowed, or on the first of them that is
+    /// shown.
     fn enter_side(&mut self, ring: bool, tx: &mut Tx) {
         self.edit.focused = false;
         if self.has_filter() {
             self.filter.focused = true;
             return tx.focus_when_shown(FILTER, ring);
         }
-        let first = match &self.known {
-            Known::Is(home) => home.sessions.iter().find(|own| self.opens(own)),
-            _ => None,
-        };
-        let first = first.map_or("new-session".into(), |own| saved_key(&own.id));
-        tx.focus_when_shown(first, ring);
+        let first = self.first_listed(&self.listing());
+        tx.focus_when_shown(first.unwrap_or("new-session".into()), ring);
     }
 
     fn leave_side(&mut self, tx: &mut Tx) {
@@ -799,17 +804,6 @@ impl App {
     /// Whether the new session gets a worktree. Without a repository there is none to have.
     pub fn is_apart(&self) -> bool {
         self.form.apart && self.form.resume.is_none() && self.has_repository()
-    }
-
-    /// What the project in `folder` is called.
-    pub fn project(&self, folder: &Path) -> String {
-        let mut all = self.projects.borrow_mut();
-        if let Some(own) = all.get(folder) {
-            return own.clone();
-        }
-        let own = words::project(folder);
-        all.insert(folder.into(), own.clone());
-        own
     }
 
     /// Whether the folder of the form is in a Git repository.
@@ -1134,6 +1128,8 @@ impl App {
         self.form.resume = None;
         self.form.confirmed = None;
         self.filter.focused = false;
+        // The list would lie over the form.
+        self.close_list();
         self.turn_to(Next::Home, tx);
     }
 
@@ -1572,9 +1568,14 @@ impl App {
                     self.talk = Some(Talk::new(run, *session, self.now_ms));
                     self.stage = Stage::Live;
                     if self.edit.text.is_empty()
-                        && let Some(draft) = self.draft_name().and_then(|own| self.drafts.of(&own))
+                        && let Some(name) = self.draft_name()
+                        && let Some(draft) = self.drafts.of(&name)
                     {
                         self.edit = TextEdit::new(&draft);
+                        // It was for one new session, and the next one in this folder has it no more.
+                        if self.talk.as_ref().is_some_and(is_unsaved) {
+                            self.drafts.keep(&name, "", false);
+                        }
                     }
                     self.write(tx);
                     // It counts from the next turn on, so it comes before the first message.

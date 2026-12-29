@@ -30,6 +30,7 @@ use crate::app::Offer;
 use crate::app::PALETTE;
 use crate::app::Pick;
 use crate::app::Tab;
+use crate::app::asked;
 use crate::app::found_key;
 use crate::app::offer_key;
 use crate::words;
@@ -419,7 +420,7 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                 ("Commands", own.words.to_owned(), none(), none(), end)
             }
             Found::Saved(own) => {
-                let name = super::side::asked(own);
+                let name = asked(own);
                 let ago = words::ago(own.used, now);
                 let end = text(ago.clone()).font(style::UI_SMALL).color(p.muted);
                 let place = folder(app, &own.folder);
