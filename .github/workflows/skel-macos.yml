@@ -4,94 +4,73 @@ name: Skel macOS arm64
 # namespaces, and no signal for the child of a process that was killed. The checks that are the same
 # on every system, such as links, licenses and schemas, are in the Linux workflow alone.
 #
-# No check here may be required. GitHub has few Macs for a personal account, whatever the image, and
-# cancels a job for which it finds none in 15 minutes. Such a job says nothing about the change, so no other one makes a failure of that.
+# It runs on a Mac of our own, as GitHub has few for a personal account. That Mac is also somebody's
+# desk, and this repository is public. So it must never run what a stranger wrote: no `pull_request`
+# here, which would start for a fork, and no branch of Dependabot, whose new crates run code when
+# they are built. A push needs the right to write to this repository. Its checks show in the pull
+# request of the branch all the same.
 #
-# It is off for now, and runs only when it is started from the Actions tab. To turn it on again, take
-# the marks from the lines below, and from the Mac in skel-desktop.yml.
+# No check here may be required. While that Mac is off, its jobs wait, and after a day GitHub drops
+# them.
 on:
-  # push:
-  #   branches: [main]
-  #   paths-ignore:
-  #     - "*.md"
-  #     - "docs/**/*.md"
-  #     - "desktop/**"
-  #     - "scripts/desktop_display.py"
-  #     - "scripts/measure_desktop.py"
-  #     - "scripts/verify_desktop.py"
-  #     - ".github/workflows/skel-desktop.yml"
-  # pull_request:
+  push:
+    branches-ignore: ["dependabot/**"]
+    paths-ignore:
+      - "*.md"
+      - "docs/**/*.md"
+      - "desktop/**"
+      - "scripts/desktop_display.py"
+      - "scripts/measure_desktop.py"
+      - "scripts/verify_desktop.py"
+      - ".github/workflows/skel-desktop.yml"
+      - ".github/workflows/skel-desktop-macos.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  # Leaves room for the person at that Mac, and stays within its 16 GB.
+  CARGO_BUILD_JOBS: "6"
 
 jobs:
-  changes:
-    name: What changed
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      suite: ${{ steps.changes.outputs.suite }}
-      core: ${{ steps.changes.outputs.core }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - id: changes
-        run: python3 scripts/ci_changes.py
-
-  # The suite in parts, each on a machine of its own.
+  # The suite in parts, one after another, as there is one Mac. What a part built is there for the
+  # next one.
   suite:
     name: ${{ matrix.name }}
-    needs: changes
-    # Skip only on a clear no. GitHub takes a skipped job for one that passed.
-    if: ${{ !cancelled() && needs.changes.outputs.suite != 'false' }}
-    runs-on: macos-26
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 150
     strategy:
       fail-fast: false
-      # GitHub has few Macs, and cancels a job that found none in 15 minutes. One that waits for
-      # another of these is not asked for yet.
-      max-parallel: 2
+      max-parallel: 1
       matrix:
         include:
           - name: Fixtures on macOS
             part: --fixtures
           - name: Changed crates on macOS
             part: --crates
-          # Core is most of what each of its two halves builds, so one machine runs both.
           - name: Core on macOS
             part: --core
+          - name: Core integration on macOS
+            part: --integration
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The suite compares with the base to find crates it does not test.
-          fetch-depth: 2
-      - name: Restore downloaded crates
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: skel-crates-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('codex-rs/Cargo.lock') }}
-          restore-keys: |
-            skel-crates-${{ runner.os }}-${{ runner.arch }}-
-      # The runner has the rest: Xcode's tools, rustup, Python and the OpenSSL command.
-      - id: setup
-        name: Install the pinned Rust toolchain and download the locked crates
+          # The suite compares with main to find crates it does not test.
+          fetch-depth: 0
+          # Keep what the last run built.
+          clean: false
+      # The Mac has the rest: Xcode's tools, rustup, Python and the OpenSSL command. Cargo keeps
+      # the crates that it downloaded, so there is nothing to restore.
+      - name: Install the pinned Rust toolchain and download the locked crates
         working-directory: codex-rs
         run: |
           sw_vers
@@ -99,9 +78,6 @@ jobs:
           rustup toolchain install
           rustc --version --verbose
           cargo fetch --locked --target aarch64-apple-darwin
+      # It must not fall asleep meanwhile.
       - name: Run the tests
-        run: python3 scripts/test_skel.py ${{ matrix.part }} --offline
-      # Also when the library's tests failed. Skip only on a clear no, as above.
-      - name: Run Core's integration tests
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.part == '--core' && needs.changes.outputs.core != 'false' }}
-        run: python3 scripts/test_skel.py --integration --offline
+        run: caffeinate -i python3 scripts/test_skel.py ${{ matrix.part }} --offline

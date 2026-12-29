@@ -1,0 +1,56 @@
+name: Skel desktop on macOS
+
+# The tests of the desktop window in skel-desktop.yml, on a Mac of our own. Why it starts for a push
+# alone, and never for a pull request or Dependabot, is in skel-macos.yml.
+on:
+  push:
+    branches-ignore: ["dependabot/**"]
+    paths:
+      - "desktop/**"
+      - "skel/events/**"
+      - "scripts/desktop_display.py"
+      - "scripts/measure_desktop.py"
+      - "scripts/verify_desktop.py"
+      - ".github/workflows/skel-desktop-macos.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  CARGO_BUILD_JOBS: "6"
+
+jobs:
+  window:
+    name: Window on macOS
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          clean: false
+      - name: Install the pinned Rust toolchain and download the locked crates
+        run: |
+          rustup toolchain install
+          rustc --version --verbose
+          cargo fetch --locked --target aarch64-apple-darwin
+      - name: Check the formatting
+        run: rustfmt --check --config-path ../codex-rs/rustfmt.toml --edition 2024 src/main.rs src/bin/skel-panel.rs tests/panel_process.rs
+      - name: Run Clippy
+        run: caffeinate -i cargo clippy --locked --offline --all-targets -- -D warnings
+      - name: Run the tests
+        run: caffeinate -i cargo test --locked --offline
+      # By itself, so that no other test takes the processor's caches from it.
+      - name: Check what a frame costs
+        run: caffeinate -i cargo test --locked --offline --bin skel-desktop frame_times -- --ignored --nocapture

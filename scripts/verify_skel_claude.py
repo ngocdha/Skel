@@ -207,9 +207,15 @@ def terminal(binary, root):
     )
     try:
         s.until(READY)
-        command = {"cmd": "sleep 2; echo ran-$((30 + 5))"}
+        command = {"cmd": "echo > runs; sleep 2; echo ran-$((30 + 5))"}
         slow = {"text": "Started-35.", "calls": [["s", "exec_command", command]]}
         say("Started-35.", slow, {"text": "UNSTEERED-35"}, until="sleep 2")
+        # The prompt itself shows those words. A message that comes before the command starts keeps
+        # it from running, as it should.
+        end = time.monotonic() + 20
+        while not (cwd / "runs").exists() and time.monotonic() < end:
+            s.pump(0.05)
+        require((cwd / "runs").exists(), "steering", "the command did not start")
         expect(1, 1, "while a command runs")
         say("STEERED-35", {"text": "STEERED-35"})
         expect(1, 2, "steering joins the running turn")
