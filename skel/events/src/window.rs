@@ -4,7 +4,8 @@
 //! Both say [`Hello`] first. The engine then answers [`Up::Look`], [`Up::Check`], [`Up::Search`],
 //! [`Up::Add`], [`Up::SignIn`] and [`Up::Key`] until
 //! [`Up::Open`] makes it the engine of one session, which it stays until it ends. From then on it
-//! takes only [`Up::Do`], with the [`Run`] that [`Down::Opened`] named.
+//! takes only [`Up::Do`], [`Up::Compare`] and [`Up::Bring`], with the [`Run`] that [`Down::Opened`]
+//! named.
 //!
 //! Whatever is not a whole and known line ends the engine, as does the end of its stdin: it then
 //! stops what runs and saves the session, as when a terminal is closed. Nothing is guessed at,
@@ -21,6 +22,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::Change;
 use crate::Event;
 use crate::Request;
 use crate::Session;
@@ -28,7 +30,7 @@ use crate::lossy;
 
 /// The number of this protocol. The two programs are installed together, so with another number
 /// they do not talk at all.
-pub const WINDOW: u32 = 7;
+pub const WINDOW: u32 = 8;
 
 /// The longest line the engine takes. A prompt can hold a pasted file.
 pub const MOST_UP: usize = 16 << 20;
@@ -101,6 +103,10 @@ pub enum Down {
         session: Box<Session>,
     },
     Event(Event),
+    /// The answer to [`Up::Compare`].
+    Compared(Compared),
+    /// The answer to [`Up::Bring`].
+    Brought(Brought),
     /// A panel to run beside the session.
     Panel(Panel),
     /// All that this panel sees now, in the place of what it saw before.
@@ -158,6 +164,72 @@ pub enum Up {
         run: Run,
         request: Request,
     },
+    /// What differs in the session's folder since the session began.
+    Compare {
+        run: Run,
+    },
+    /// The person wants the work of a session's worktree in the checkout that it came from. `digest`
+    /// is that of the [`Apart`] they were shown, so it is a yes to that work and to no other.
+    Bring {
+        run: Run,
+        digest: String,
+    },
+}
+
+/// What differs in the session's folder between the commit it began at and now, whoever changed it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Compared {
+    /// One for each file, by its whole path.
+    pub changes: Vec<Change>,
+    /// Files that differ and whose lines are not told: they are no text, or too large.
+    #[serde(serialize_with = "lossy::paths")]
+    pub untold: Vec<PathBuf>,
+    /// Why nothing could be compared, for the person. The rest is empty then.
+    pub fault: Option<String>,
+    pub git: Option<GitState>,
+    /// The session works in a worktree that Skel can bring its work back from.
+    pub apart: Option<Apart>,
+}
+
+/// How a checkout stands, as `git status` counts it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitState {
+    /// The branch, or the short commit of a detached head.
+    pub head: String,
+    pub detached: bool,
+    pub ahead: usize,
+    pub behind: usize,
+    pub staged: usize,
+    pub changed: usize,
+    pub untracked: usize,
+    pub conflicted: usize,
+}
+
+/// The work of a session that has a worktree of its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Apart {
+    /// The checkout that it would go into, and the branch there.
+    #[serde(serialize_with = "lossy::path")]
+    pub into: PathBuf,
+    pub branch: Option<String>,
+    /// Names exactly the work that was compared.
+    pub digest: String,
+    /// Why it cannot be brought there now, for the person.
+    pub blocked: Option<String>,
+}
+
+/// What became of an [`Up::Bring`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Brought {
+    /// The files are changed in that checkout, and nothing is committed there.
+    Done {
+        #[serde(serialize_with = "lossy::path")]
+        into: PathBuf,
+        files: usize,
+    },
+    /// Nothing there was changed.
+    Refused { why: String },
 }
 
 /// A model that a new profile is for.
@@ -504,7 +576,7 @@ mod tests {
         );
         assert_eq!(
             said(&Up::Hello(Hello::new("0.1"))),
-            r#"{"hello":{"window":7,"version":"0.1"}}"#
+            r#"{"hello":{"window":8,"version":"0.1"}}"#
         );
         let said = |down: &Down| serde_json::to_string(down).unwrap();
         let down = Down::Event(Event::Withdrawn { id: 7 });

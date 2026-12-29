@@ -17,6 +17,8 @@ use skel_events::Session;
 use skel_events::Tool;
 use skel_events::Usage;
 use skel_events::attention::Attention;
+use skel_events::window::Brought;
+use skel_events::window::Compared;
 use skel_events::window::Run;
 
 use crate::card::Card;
@@ -54,6 +56,10 @@ pub struct Talk {
     pub changes: Vec<Change>,
     /// Those of them that were shown already, as files.
     pub files: Files,
+    /// What differs in the folder since the session began, as the engine told it last.
+    pub compared: Option<Compared>,
+    /// What became of bringing it back from a worktree.
+    pub brought: Option<Brought>,
     /// A turn runs, since then in milliseconds.
     turn: Option<Turn>,
     /// The request is sent again, and at that time in milliseconds where the engine says when.
@@ -96,6 +102,8 @@ impl Talk {
             held: vec![],
             changes: vec![],
             files: Files::default(),
+            compared: None,
+            brought: None,
             turn: None,
             retry: None,
             unseen: None,

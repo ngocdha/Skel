@@ -289,7 +289,11 @@ async fn desk(ups: &mut Ups, downs: &Downs) -> anyhow::Result<Option<Open>> {
                     told(profile, done)
                 }
                 Up::Key { profile, key } => told(profile, save_key(&home, profile, &key.0).await),
-                Up::Open(_) | Up::Hello(_) | Up::Do { .. } => {
+                Up::Open(_)
+                | Up::Hello(_)
+                | Up::Do { .. }
+                | Up::Compare { .. }
+                | Up::Bring { .. } => {
                     anyhow::bail!("the window said something out of turn")
                 }
             })
@@ -546,6 +550,10 @@ impl Front {
                                 send(request);
                             }
                         }
+                        Wanted::Compare => downs.say(Down::Compared(window::Compared::default())),
+                        Wanted::Bring(_) => downs.say(Down::Brought(window::Brought::Refused {
+                            why: "Skel cannot do this yet".into(),
+                        })),
                         Wanted::Stale => {}
                         Wanted::Nonsense => {
                             fault("the window said something out of turn".into());
@@ -604,6 +612,9 @@ fn about_a_panel(panels: &Arc<Mutex<Panels>>, downs: &Downs, request: &Request) 
 #[derive(Debug, PartialEq, Eq)]
 enum Wanted {
     Request(Request),
+    Compare,
+    /// The work with this digest.
+    Bring(String),
     /// It was meant for another engine.
     Stale,
     /// No window says this to a session.
@@ -613,7 +624,11 @@ enum Wanted {
 /// What a session does with a word of the window.
 fn wanted(up: Up, own: &Run) -> Wanted {
     match up {
-        Up::Do { run, .. } if run != *own => Wanted::Stale,
+        Up::Do { run, .. } | Up::Compare { run } | Up::Bring { run, .. } if run != *own => {
+            Wanted::Stale
+        }
+        Up::Compare { .. } => Wanted::Compare,
+        Up::Bring { digest, .. } => Wanted::Bring(digest),
         Up::Do { request, .. } => match request {
             Request::Say(_)
             | Request::Interrupt

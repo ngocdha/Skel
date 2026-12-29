@@ -1913,6 +1913,17 @@ fn the_lines_of_the_changes_are_read_and_commented_by_key() {
 }
 
 #[test]
+fn the_keys_of_the_window_work_on_the_lines_of_the_changes() {
+    let mut w = changed();
+    w.rt.update(|app, tx| app.enter_changes(tx));
+    w.waits(0.1);
+    assert!(w.shows(LINES) && w.rt.state.lines_have_keys);
+    // The view of the lines has a k of its own, without Ctrl.
+    w.chord('k', false);
+    assert_eq!(w.rt.state.dialog, Some(Dialog::Palette));
+}
+
+#[test]
 fn escape_leaves_the_changes_and_stops_nothing_there() {
     let mut w = changed();
     w.happens(Event::TurnStarted);

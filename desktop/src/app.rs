@@ -1340,6 +1340,14 @@ impl App {
         }
     }
 
+    /// Asks what differs in the folder since the session began. The answer is in `Talk::compared`.
+    pub fn compare(&self) {
+        if let (Some(engine), Some(talk)) = (&self.engine, &self.talk) {
+            let run = talk.run.clone();
+            engine.say(Up::Compare { run });
+        }
+    }
+
     fn act(&mut self, acts: Vec<Act>, tx: &mut Tx) {
         for act in acts {
             match act {
@@ -1631,6 +1639,16 @@ impl App {
                     | Down::Refused { .. }
                     | Down::Models { .. },
                 ) => {}
+                Word::Says(Down::Compared(own)) => {
+                    if let Some(talk) = &mut self.talk {
+                        talk.compared = Some(own);
+                    }
+                }
+                Word::Says(Down::Brought(own)) => {
+                    if let Some(talk) = &mut self.talk {
+                        talk.brought = Some(own);
+                    }
+                }
                 Word::Gone(why) => self.gone(why, tx),
             }
         }
@@ -2001,7 +2019,9 @@ impl App {
             // It is the no of a question that waits, and closes what lies over the session.
             _ if ev.key == Key::Escape && self.wide() && !self.escape_says_no() => self.focus(tx),
             // There is no file or part of one further on. It is no letter of a message for that.
-            _ if matches!(&ev.key, Key::Text(own) if "[]jk".contains(own.as_str())) => {}
+            // With Ctrl or Command it is a key of the window.
+            _ if !(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt)
+                && matches!(&ev.key, Key::Text(own) if "[]jk".contains(own.as_str())) => {}
             _ => return false,
         }
         tx.instant();

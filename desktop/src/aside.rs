@@ -156,6 +156,16 @@ impl Aside {
                 }
                 Word::Says(Down::Revoked { panel }) => self.panels.retain(|own| own.name != panel),
                 Word::Says(Down::Over { code, error }) => self.over = Some((code, error)),
+                Word::Says(Down::Compared(own)) => {
+                    if let Some(talk) = &mut self.talk {
+                        talk.compared = Some(own);
+                    }
+                }
+                Word::Says(Down::Brought(own)) => {
+                    if let Some(talk) = &mut self.talk {
+                        talk.brought = Some(own);
+                    }
+                }
                 // The rest answers questions, or comes before a session is there.
                 Word::Says(_) => {}
                 Word::Gone(why) => {
