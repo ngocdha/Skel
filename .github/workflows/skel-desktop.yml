@@ -38,9 +38,10 @@ jobs:
           - name: Window
             target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
-          - name: Window on macOS
-            target: aarch64-apple-darwin
-            runner: macos-26
+          # Off for now, as the tests in skel-macos.yml are.
+          # - name: Window on macOS
+          #   target: aarch64-apple-darwin
+          #   runner: macos-26
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     defaults:
@@ -71,6 +72,9 @@ jobs:
       # They draw into memory, and need neither a screen nor a graphics card.
       - name: Run the tests
         run: cargo test --locked --offline
+      # By itself, so that no other test takes the processor's caches from it.
+      - name: Check what a frame costs
+        run: cargo test --locked --offline --bin skel-desktop frame_times -- --ignored --nocapture
       - name: Check the desktop entry
         if: ${{ runner.os == 'Linux' }}
         run: |

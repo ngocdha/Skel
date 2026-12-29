@@ -4,11 +4,14 @@
 //! that the view knows what changed. Nothing here is sent anywhere.
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::path::Path;
 
 use opencode_kit::model::Message;
 use opencode_kit::model::Part;
+use opencode_kit::model::ToolStatus;
 use opencode_kit::model::Transcript;
 use serde_json::Value;
 use serde_json::json;
@@ -35,6 +38,18 @@ const LONG: i64 = 800;
 /// The longest aside that fits a row of a narrow window.
 const SHORT: usize = 48;
 
+/// The most cards of files that stand open in one run of changes. `session-view` draws such a run as
+/// a single row, so all of its open cards cost time in every frame, also those out of sight.
+const OPEN: usize = 20;
+
+/// The card of a changed file in the transcript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileCard {
+    /// The call that begins the run of changes it is in.
+    pub first: String,
+    pub file: String,
+}
+
 /// One session's transcript.
 pub struct Feed {
     transcript: Transcript,
@@ -45,6 +60,10 @@ pub struct Feed {
     /// The message that takes what the model writes, while it can.
     step: Option<Step>,
     calls: BTreeMap<String, Call>,
+    /// The files that each patch of this turn changed, by its call.
+    patched: HashMap<String, Vec<String>>,
+    /// Cards that are to be folded.
+    folds: Vec<FileCard>,
     /// Older context is being replaced.
     compacting: bool,
     /// The message that the turn began with, by which the view asks what the turn changed.
@@ -115,6 +134,8 @@ impl Feed {
             ids: 0,
             step: None,
             calls: BTreeMap::new(),
+            patched: HashMap::new(),
+            folds: vec![],
             compacting: false,
             from: None,
             changed: vec![],
@@ -681,7 +702,12 @@ impl Feed {
                 let Tool::Patch { changes } = &call.tool else {
                     return self.result(&step, id, json!({}), "");
                 };
-                self.result(&step, id, json!({"files": files(changes)}), "");
+                let files = files(changes);
+                let drawn = files.as_array().into_iter().flatten();
+                let drawn = drawn.filter_map(|own| own["file"].as_str().map(str::to_owned));
+                self.patched.insert(id.into(), drawn.collect());
+                self.result(&step, id, json!({"files": files}), "");
+                self.fold(id);
                 self.changed.extend(changes.iter().cloned());
                 let names = changes.iter().map(|own| {
                     let path = own.moved_to.as_ref().unwrap_or(&own.path);
@@ -708,6 +734,52 @@ impl Feed {
         if let Some(failed) = failed {
             self.note(&failed);
         }
+    }
+
+    /// The cards that are to be folded since the last time.
+    pub fn folds(&mut self) -> Vec<FileCard> {
+        std::mem::take(&mut self.folds)
+    }
+
+    /// Has the cards of the patch `id` folded, if its run of changes has too many with them. A file
+    /// that the run changed before has its card already, which stays as it is.
+    fn fold(&mut self, id: &str) {
+        let run = self.run(id);
+        let (Some(first), Some(own)) = (run.last(), self.patched.get(id)) else {
+            return;
+        };
+        let before = run.iter().skip(1).filter_map(|id| self.patched.get(*id));
+        let mut cards: HashSet<_> = before.flatten().collect();
+        let had = cards.len();
+        let new: Vec<_> = own.iter().filter(|file| cards.insert(file)).collect();
+        if had + new.len() > OPEN {
+            let new = new.into_iter().map(|file| FileCard {
+                first: (*first).to_owned(),
+                file: file.clone(),
+            });
+            let new: Vec<_> = new.collect();
+            self.folds.extend(new);
+        }
+    }
+
+    /// The patch `id` and those right before it, the newest first. The view draws them together:
+    /// only something else between them, or one that failed, parts them.
+    fn run(&self, id: &str) -> Vec<&str> {
+        let messages = self.transcript.messages.iter().rev();
+        let parts = messages.flat_map(|message| match message {
+            Message::Assistant(own) => own.parts.iter().rev().map(Some).collect(),
+            _ => vec![None],
+        });
+        let patches = parts.map(|part| match part {
+            Some(Part::Tool(tool))
+                if &*tool.name == "apply_patch" && tool.status != ToolStatus::Error =>
+            {
+                Some(&*tool.id)
+            }
+            _ => None,
+        });
+        let from = patches.skip_while(|own| *own != Some(id));
+        from.map_while(|own| own).collect()
     }
 
     fn result(&mut self, step: &str, id: &str, metadata: Value, output: &str) {
@@ -766,6 +838,7 @@ impl Feed {
             let metadata = json!({"interrupted": true, "status": "killed"});
             self.result(&call.step, &id, metadata, &output);
         }
+        self.patched.clear();
         // A change that was told after its step was over.
         if !self.unnamed.is_empty() {
             self.step();

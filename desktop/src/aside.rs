@@ -31,6 +31,8 @@ pub struct Aside {
     changes_shown: DiffDocState,
     notes: Notes,
     last_line: Option<DiffLine>,
+    /// The cards that are folded once it is in front, where the view knows its files.
+    folds: Vec<FileCard>,
 }
 
 /// A session that is open here, as it is listed.
@@ -87,6 +89,7 @@ impl Aside {
             changes_shown: DiffDocState::new(vec![]),
             notes: Notes::default(),
             last_line: None,
+            folds: vec![],
         }
     }
 
@@ -124,6 +127,7 @@ impl Aside {
                 Act::GiveBack(texts) => give_back(&mut self.edit, &texts.join("\n\n")),
                 // It is put to the person when they come back.
                 Act::Asked => {}
+                Act::Fold(cards) => self.folds.extend(cards),
             }
         }
     }
@@ -290,6 +294,7 @@ impl App {
         self.put_aside();
         self.close();
         self.swap(&mut own);
+        self.fold(&own.folds);
         self.dialog = None;
         self.adds = false;
         self.arrives = false;

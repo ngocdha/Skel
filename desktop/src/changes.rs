@@ -16,24 +16,35 @@ use skel_events::printable;
 /// What stands between a file's name and which of its changes this is.
 const AGAIN: &str = " · change ";
 
-/// Every change, in the order they were made, each named from the session's folder. A file that was
-/// changed again has a name of its own for that change, so that a comment is about one of them.
-pub fn files(changes: &[Change], cwd: &Path) -> Vec<FileDiff> {
-    let mut times = HashMap::new();
-    let files = changes.iter().map(|change| {
-        let mut own = file(change, cwd);
-        let time = times.entry(own.path().to_owned()).or_insert(0);
-        *time += 1;
-        if *time > 1 {
-            let name = format!("{}{AGAIN}{time}", own.path());
-            match &mut own.new_path {
-                Some(path) => *path = name,
-                None => own.old_path = Some(name),
+/// The changes of one session as files. Changes are only ever added to a session, so each is read
+/// once: with hundreds of them, to read all again for one more takes longer than a frame.
+#[derive(Default)]
+pub struct Files {
+    files: Vec<FileDiff>,
+    /// How often each file was changed.
+    times: HashMap<String, usize>,
+}
+
+impl Files {
+    /// Every one of `changes`, in the order they were made, each named from the session's folder. A
+    /// file that was changed again has a name of its own for that change, so that a comment is about
+    /// one of them.
+    pub fn of(&mut self, changes: &[Change], cwd: &Path) -> Vec<FileDiff> {
+        for change in changes.iter().skip(self.files.len()) {
+            let mut own = file(change, cwd);
+            let time = self.times.entry(own.path().to_owned()).or_insert(0);
+            *time += 1;
+            if *time > 1 {
+                let name = format!("{}{AGAIN}{time}", own.path());
+                match &mut own.new_path {
+                    Some(path) => *path = name,
+                    None => own.old_path = Some(name),
+                }
             }
+            self.files.push(own);
         }
-        own
-    });
-    files.collect()
+        self.files.clone()
+    }
 }
 
 /// The path in the name of a change.
@@ -123,7 +134,7 @@ mod tests {
                 Edit::Changed(format!("--- a/x\n+++ b/x\n{diff}")),
             ),
         ];
-        let files = files(&changes, Path::new("/w"));
+        let files = Files::default().of(&changes, Path::new("/w"));
         let counts: Vec<_> = files.iter().map(counts).collect();
         assert_eq!(counts, [(2, 0), (0, 1), (1, 1), (1, 1)]);
         assert_eq!(files[0].new_path.as_deref(), Some("new.rs"));
@@ -137,12 +148,25 @@ mod tests {
         let added = change("/w/a.rs", Edit::Added("1\n".into()));
         let again = change("/w/a.rs", Edit::Changed("@@ -1 +1 @@\n-1\n+2\n".into()));
         let removed = change("/w/a.rs", Edit::Removed("2\n".into()));
-        let files = files(&[added, again, removed], Path::new("/w"));
+        let files = Files::default().of(&[added, again, removed], Path::new("/w"));
         let names: Vec<_> = files.iter().map(FileDiff::path).collect();
         assert_eq!(names, ["a.rs", "a.rs · change 2", "a.rs · change 3"]);
         assert!(names.iter().all(|own| path(own) == "a.rs"));
         assert_eq!(files[1].status, FileStatus::Modified);
         assert_eq!(path("a · change x"), "a · change x");
+    }
+
+    #[test]
+    fn a_change_is_read_once() {
+        let first = change("/w/a.rs", Edit::Added("1\n".into()));
+        let again = change("/w/a.rs", Edit::Changed("@@ -1 +1 @@\n-1\n+2\n".into()));
+        let mut files = Files::default();
+        files.of(std::slice::from_ref(&first), Path::new("/w"));
+        // Were the first one read again, it would have another name now.
+        let other = change("/w/other.rs", Edit::Added("1\n".into()));
+        let own = files.of(&[other, again], Path::new("/w"));
+        let names: Vec<_> = own.iter().map(FileDiff::path).collect();
+        assert_eq!(names, ["a.rs", "a.rs · change 2"]);
     }
 
     #[test]

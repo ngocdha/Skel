@@ -120,6 +120,9 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R.
   leaves a window fewer than 320 by 380 points, so that a question stays in view.
 - **Sessions.** A list of more than eight has a filter. It keeps those of the 100 newest that have
   every word in what was asked first, the folder or the profile. Esc empties it.
+- **Large changes come folded**, also when every step is shown. Of the files that are changed in a row, 20
+  stand open then. A patch that would make them more has its new files folded, and a click opens each.
+  The list of changes shows all of them.
 - **Comments on changes.** Point at a line in the changes and click its `+`, or press Enter on it.
   To comment on several lines, mark their numbers first. The comments wait until you send them, and
   go out as one message with the lines they are about.
@@ -213,6 +216,7 @@ recorded. Use the terminal interface for those.
 
 ```sh
 (cd desktop && cargo test --locked)
+(cd desktop && cargo test --locked --bin skel-desktop frame_times -- --ignored --nocapture)
 (cd desktop && cargo build --locked)
 python3 scripts/verify_skel_window.py --binary codex-rs/target/debug/skel
 python3 scripts/verify_desktop.py --window desktop/target/debug/skel-desktop \
@@ -220,6 +224,12 @@ python3 scripts/verify_desktop.py --window desktop/target/debug/skel-desktop \
 python3 scripts/measure_desktop.py desktop/target/release/skel-desktop \
     desktop/target/release/skel-panel codex-rs/target/release/skel
 ```
+
+`frame_times` measures what a frame costs on the processor while something comes in, without a screen
+or a graphics card: beside a patch of 300 files with every step
+shown and with the steps folded, 300 patches in a row, 300 with words between, and one
+more change with 100 in the list of changes. Each may take only so many times what a short session does
+on the same machine. CI checks it on Linux.
 
 `verify_desktop.py` clicks and types in the real window against a loopback model, and does one whole
 task without a pointer. On Linux it opens on a display of its own, which takes `kwin_wayland` and
