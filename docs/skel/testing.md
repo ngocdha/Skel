@@ -120,7 +120,8 @@ the Core library and Core's integration tests on GitHub's Apple silicon runners,
 the [Linux one](#linux-ci). It leaves out what no system changes: links, licenses, schemas and the
 build graph. **Require none of its checks before a merge.** GitHub has few Macs for a personal account,
 whatever the image, and cancels a job for which it finds none in 15 minutes. A cancelled job says
-nothing; run it again from the Actions tab.
+nothing; run it again from the Actions tab. For the same reason one job runs all of Core's tests, where
+Linux has three.
 
 These are for one system by nature, and have no counterpart on the other: the tests of the Linux
 sandbox itself, a missing bubblewrap, [with_slow_shell.py](../../scripts/with_slow_shell.py), which
