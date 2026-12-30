@@ -1004,7 +1004,8 @@ def alerts(start):
     # The window says nothing of its focus after the editor, so it counts as looked at.
     s.key(AWAY)
     s.key("\x07")
-    s.pump(0.5)
+    # What is typed before Skel has the terminal back goes to the editor.
+    s.until(re.compile(r"\x1b\[\?1004l.*\x1b\[\?1004h", re.DOTALL))
     s.say("more")
     s.until("Unknown.")
     s.pump(1.5)
