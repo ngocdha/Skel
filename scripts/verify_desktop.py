@@ -851,6 +851,33 @@ def tidy(p):
     p.quits(lambda: p.keys("cmd+q"))
 
 
+def news(p):
+    """What came in a session while another one was in front is marked there."""
+    long = "\n\n".join(f"Line {at} of a long answer." for at in range(60))
+    wait = "while [ ! -e go ]; do sleep 0.05; done"
+    p.server.script = ["To the first.", run(wait, "call_1"), long]
+    p.open()
+    p.start()
+    p.say("first one")
+    p.sees("To the first.")
+    p.gone(text="Working")
+    p.say("go on")
+    p.sees("Working")
+    p.tap("new-session")
+    p.there("start")
+    (p.cwd / "go").write_text("")
+    row = next(own["key"] for own in p.shown(role="button") if (own["key"] or "").startswith("saved-"))
+    p.until(lambda: "done" in p.shown(key=row)[0]["label"], "the first one to be done")
+    p.w.tap(row)
+    p.there("news-button")
+    p.pictures("news-above")
+    p.w("window.resize", width=1100, height=760)
+    p.tap("news-button")
+    p.there("news")
+    p.picture("news", rest=False)
+    p.gone(key="news")
+
+
 def size(p):
     """The next window is as large as the last one was."""
     p.open()
@@ -1814,6 +1841,7 @@ CASES = {
     "live": live,
     "tidy": tidy,
     "size": size,
+    "news": news,
     "menus": menus,
     "folders": folders,
     "providers": providers,

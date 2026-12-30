@@ -15,6 +15,7 @@ mod find;
 mod kept;
 mod keys;
 mod names;
+mod news;
 mod notes;
 mod output;
 mod panel;

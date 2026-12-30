@@ -9,6 +9,7 @@ pub mod footer;
 mod home;
 mod keys;
 mod light;
+mod news;
 mod offers;
 mod overview;
 mod panel;
@@ -132,7 +133,8 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     if narrow && list {
         all = all.child(side::over(app, p));
     }
-    all.children(answers::beside_selection(app, p, cx))
+    all.children(news::view(app, p, cx))
+        .children(answers::beside_selection(app, p, cx))
         .children(session_view::overlays(app, p, cx))
         .children(dialog::view(app, p, cx))
         .children(crate::toast::view(app, p))

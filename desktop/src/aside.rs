@@ -266,6 +266,7 @@ impl App {
     fn put_aside(&mut self) {
         match self.stage {
             Stage::Live if self.talk.as_ref().is_some_and(is_kept) => {
+                self.looks_away();
                 let mut own = Aside::blank();
                 self.swap(&mut own);
                 own.edit.focused = false;
@@ -329,6 +330,9 @@ impl App {
         self.close();
         self.swap(&mut own);
         self.fold(&own.folds);
+        if self.focused {
+            self.looks_back(tx);
+        }
         self.dialog = None;
         self.arrives = false;
         self.card_has_keys = false;

@@ -84,6 +84,7 @@ use crate::feed::FileCard;
 use crate::kept;
 use crate::keys;
 use crate::names::Names;
+use crate::news::News;
 use crate::notes::Notes;
 use crate::panel;
 use crate::panel::Panel;
@@ -2073,7 +2074,10 @@ impl App {
     }
 
     fn said(&mut self, text: String, tx: &mut Tx) {
-        let acts = self.talk.as_mut().map(|talk| talk.say(text));
+        let acts = self.talk.as_mut().map(|talk| {
+            talk.news = News::default();
+            talk.say(text)
+        });
         self.act(acts.unwrap_or_default(), tx);
         let name = self.talk.as_ref().map(|talk| talk.feed.name().to_owned());
         self.turns = Turns::default();
@@ -2427,6 +2431,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= app.run_panels(tx);
     app.settle_filter(tx);
     changed |= app.poll_turns(before, tx);
+    changed |= app.poll_news(app.focused, tx);
     changed |= app.poll_remarks();
     changed |= app.count_down(tx);
     changed |= app.wait_for_command(tx);
@@ -2496,7 +2501,10 @@ pub fn on_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 pub fn on_focus(app: &mut App, focused: bool, tx: &mut Tx) {
     app.focused = focused;
-    if focused {
+    if !focused {
+        app.looks_away();
+    } else {
+        app.looks_back(tx);
         app.tell(None);
         app.back(tx);
         // They may have changed something elsewhere, or what kept the work from being brought back.

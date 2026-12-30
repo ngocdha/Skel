@@ -29,6 +29,7 @@ use crate::card::Card;
 use crate::feed::Feed;
 use crate::feed::FileCard;
 use crate::keys::shortcut;
+use crate::news::News;
 use crate::words;
 
 /// What the window has to do.
@@ -83,6 +84,8 @@ pub struct Talk {
     pub notes: Vec<String>,
     /// The last answer that is whole.
     pub answer: Option<String>,
+    /// What came in it while the person looked elsewhere.
+    pub news: News,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -127,6 +130,7 @@ impl Talk {
             stopping: vec![],
             notes: vec![],
             answer: None,
+            news: News::default(),
         };
         talk.answer = talk
             .session
@@ -153,6 +157,11 @@ impl Talk {
 
     pub fn running(&self) -> bool {
         self.turn.is_some()
+    }
+
+    /// Whether an answer is being written, which is not whole yet.
+    pub fn writes(&self) -> bool {
+        self.turn.is_some_and(|turn| turn.writes)
     }
 
     /// Why the request is sent again, and how long until then where that is known.
