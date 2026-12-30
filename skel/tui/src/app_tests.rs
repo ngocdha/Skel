@@ -3248,11 +3248,11 @@ fn only_text_is_drawn_in(session: Session) {
         printed: vec![],
     };
     person.app.files = Files::with(vec![HOSTILE.into()]);
-    person.app.git = Some(Git {
+    person.app.git = Some(GitState {
         head: HOSTILE.into(),
         ahead: 1,
         changed: 1,
-        ..Git::default()
+        ..GitState::default()
     });
     only_text_is_drawn(&mut person, "the start");
     for event in hostile_turn() {

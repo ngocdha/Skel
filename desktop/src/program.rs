@@ -10,6 +10,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 
+use crate::temp;
+
 #[derive(Clone, Debug)]
 pub struct Program {
     path: PathBuf,
@@ -59,7 +61,9 @@ impl Program {
             let why = "it changed since this window began. Restart the window if you updated Skel";
             return Err(io::Error::other(why));
         }
-        Ok(Command::new(&self.path))
+        let mut command = Command::new(&self.path);
+        temp::share(&mut command);
+        Ok(command)
     }
 }
 

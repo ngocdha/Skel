@@ -17,7 +17,7 @@ import subprocess
 import sys
 from functools import cache
 
-from test_skel import CRATES, PROFILE, ROOT, WORKSPACE, cargo_env
+from test_skel import CRATES, PROFILE, ROOT, WORKSPACE
 
 # The stock Codex commit Skel forked from.
 FORK = "e783d554bf5d22ceae0503ac223119072b65203e"
@@ -67,7 +67,6 @@ def main():
     proc = subprocess.run(
         [*command, "--", "--cap-lints", "warn"],
         cwd=WORKSPACE,
-        env=cargo_env(),
         stdout=subprocess.PIPE,
         text=True,
         check=False,

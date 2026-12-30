@@ -142,6 +142,8 @@ name of it:
   `prompts.jsonl`, `history.jsonl`, `detached`, `log`, `memories` and the
   `*.sqlite*` databases
 - `extension-approvals`, the [extensions you approved](extensions.md)
+- `brought`, what was [brought back from worktrees](desktop.md#changes), so that a second time only the
+  rest comes
 
 Claude Code's login in `~/.claude/.credentials.json` and `~/.claude.json` is
 kept the same way. Skel itself reads all of them as before, and commands still

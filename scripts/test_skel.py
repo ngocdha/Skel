@@ -215,12 +215,6 @@ class Suite:
         return int(failed > 0)
 
 
-def cargo_env():
-    # Some Core tests overflow the default 2 MiB thread stack. Keep in step
-    # with rust_min_stack in the justfile.
-    return {"RUST_MIN_STACK": str(8 * 1024 * 1024), **os.environ}
-
-
 def crate_for_path(path):
     """Return the Cargo package name for a path under codex-rs/ or skel/, if any."""
     candidate = (ROOT / path).resolve().parent
@@ -292,14 +286,13 @@ def crate_tests(suite, cargo):
     skip = []
     if sys.platform == "linux":
         skip = ["--", *(f"--skip={name}" for name in EXEC_SERVER_LINUX_SKIP)]
-    suite.run("changed crates", [*test, *skip], cwd=WORKSPACE, env=cargo_env())
+    suite.run("changed crates", [*test, *skip], cwd=WORKSPACE)
     serial = ["cargo", "test", *cargo, "--no-fail-fast"]
     serial += [flag for name in SERIAL_CRATES for flag in ("-p", name)]
     suite.run(
         "crates tested serially",
         [*serial, "--", "--test-threads=1"],
         cwd=WORKSPACE,
-        env=cargo_env(),
     )
     models(suite, test)
 
@@ -310,7 +303,6 @@ def test_names(test, *options):
     listed = subprocess.run(
         [*test, "--tests", "--", "--list", "--format", "terse", *options],
         cwd=WORKSPACE,
-        env=cargo_env(),
         stdout=subprocess.PIPE,
         text=True,
         check=True,
@@ -343,7 +335,6 @@ def core_tests(suite, cargo):
         "core library",
         [*test, "--", "--skip", CORE_SKIP],
         cwd=WORKSPACE,
-        env=cargo_env(),
     )
 
 
@@ -376,7 +367,7 @@ def integration_tests(suite, cargo, part, parts):
     suite.results.append((name, proc.returncode, time.monotonic() - start))
     if proc.returncode:
         return
-    env = cargo_env()
+    env = dict(os.environ)
     for message in map(json.loads, proc.stdout.splitlines()):
         if message.get("executable"):
             env[f"CARGO_BIN_EXE_{message['target']['name']}"] = message["executable"]

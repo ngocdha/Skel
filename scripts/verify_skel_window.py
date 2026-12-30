@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import verify_skel_tui as tui
 from verify_skel_tui import ESCALATED, alive, call, require, run
 
-HELLO = {"hello": {"window": 7, "version": "test"}}
+HELLO = {"hello": {"window": 8, "version": "test"}}
 DEEPSEEK = {"service": "deepseek", "name": None, "url": None, "model": None, "chat": True, "key": False}
 # The window takes these on a thread of its own, and what it starts inherits that they are blocked.
 BLOCKED = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
@@ -310,12 +310,25 @@ def adds(start):
     e.ends(0)
 
 
+def git(e, *words, cwd=None):
+    """What the person does with Git in a terminal of their own."""
+    own = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *words]
+    done = subprocess.run(own, cwd=cwd or e.cwd, env=e.env, check=True, stdout=subprocess.PIPE)
+    return done.stdout.decode()
+
+
+def repository(e):
+    git(e, "init", "-q")
+    git(e, "symbolic-ref", "HEAD", "refs/heads/main")
+    git(e, "config", "maintenance.auto", "false")
+    git(e, "add", "-A")
+    git(e, "commit", "-qm", "first", "--allow-empty")
+
+
 def picks(start):
     """A new session in a worktree of its own, with another model of its provider. It keeps both."""
     e = start(["Done.", "Again."])
-    git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost"]
-    for own in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "first", "--allow-empty"]):
-        subprocess.run([*git, *own], cwd=e.cwd, env=e.env, check=True)
+    repository(e)
     e.say({"models": {"profile": "freehand"}})
     models = e.until("models")["models"]
     require(models and models[0]["id"] == "fixture-model", models)
@@ -344,6 +357,139 @@ def picks(start):
 def _head(folder):
     own = (folder / ".git").read_text().removeprefix("gitdir:").strip()
     return (folder / own / "HEAD").read_text()
+
+
+def compares(start):
+    """What differs in the folder is told while a turn runs, and since the same commit after a resume."""
+    write = "printf uno > a.txt; mkdir new; echo x > 'new/odd  name'; printf 'a\\0b' > bin; rm gone; "
+    e = start([run(write + WAIT.format("cmd"), "call_1"), "Never."])
+    for name in ("a.txt", "gone"):
+        (e.cwd / name).write_text("one\n")
+    repository(e)
+
+    def compared(own):
+        own.say({"compare": {"run": own.run}})
+        told = own.until("compared")
+        shown = {str(Path(one["path"]).relative_to(own.cwd)): one["edit"] for one in told["changes"]}
+        return told, shown
+
+    def more(seconds=0.5):
+        """How many answers come after this."""
+        e.pump(seconds)
+        return sum("compared" in json.loads(line) for line in list(e.lines.queue))
+
+    session = e.open()
+    told, shown = compared(e)
+    require(shown == {} and told["fault"] is None and told["apart"] is None, told)
+    require(told["git"]["head"] == "main" and told["git"]["changed"] == 0, told["git"])
+    e.say({"compare": {"run": "another"}})
+    require(more() == 0, "it answers a question for another engine")
+    e.do({"say": "go"})
+    e.pid_in("cmd")
+    # The command still runs, and the answers of the session go on.
+    told, shown = compared(e)
+    pid = shown.pop("cmd.pid")
+    require(set(pid) == {"added"}, pid)
+    end = "\\ No newline at end of file\n"
+    require(shown == {
+        "a.txt": {"changed": f"@@ -1 +1 @@\n-one\n+uno\n{end}"},
+        "gone": {"removed": "one\n"},
+        "new/odd  name": {"added": "x\n"},
+    }, shown)
+    require(told["untold"] == [str(e.cwd / "bin")], told["untold"])
+    require(told["git"]["changed"] == 2 and told["git"]["untracked"] == 3, told["git"])
+    # Those that wait get one answer. How many wait depends on how quick the machine is.
+    question = json.dumps({"compare": {"run": e.run}}).encode() + b"\n"
+    e.write(question * 20)
+    e.until("compared")
+    count = more(1.5)
+    require(count <= 5, f"{count} more answers to 20 questions at once")
+    e.do("interrupt")
+    e.until("turn_ended")
+    e.do("quit")
+    e.rest()
+    e.ends(0)
+    # The person commits it. Since the session began it differs all the same.
+    git(e, "add", "-A")
+    git(e, "commit", "-qm", "theirs")
+    again = start([])
+    again.open(resume=session["thread_id"])
+    told, after = compared(again)
+    after.pop("cmd.pid")
+    require(after == shown and told["git"]["changed"] == 0, told)
+    # Whoever leaves in the middle of a question waits for no answer.
+    for _ in range(3):
+        again.say({"compare": {"run": again.run}})
+    again.do("quit")
+    require(again.rest()[-1][0] == "over", again.seen[-3:])
+    again.ends(0)
+
+
+def brings(start):
+    """The work of a worktree goes back into the main checkout, on a yes to that very work."""
+    hides = "ls {0}/brought && echo SEEN; echo 'gitdir: /nowhere' > .git || echo KEPT; "
+    write = "echo uno > a.txt; mkdir -p new; echo x > new/x; ln -s /etc new/etc; "
+    e = start([
+        lambda _request: run(write + hides.format(e.env["SKEL_HOME"]), "call_1"),
+        "One.",
+        run("echo due > a.txt; echo y > new/y; " + WAIT.format("cmd"), "call_2"),
+        "Never.",
+    ])
+    work = e.cwd
+    for name in ("a.txt", "mine.txt"):
+        (work / name).write_text("one\n")
+    repository(e)
+    (work / "mine.txt").write_text("not committed\n")
+
+    def kept():
+        """All that Git has of the repository, but for the objects."""
+        files = [own for own in (work / ".git").rglob("*") if own.is_file()]
+        return {own: own.read_bytes() for own in files if "objects" not in own.parts}
+
+    def compared():
+        e.say({"compare": {"run": e.run}})
+        return e.until("compared")
+
+    def bring(digest):
+        e.say({"bring": {"run": e.run, "digest": digest}})
+        return e.until("brought")
+
+    e.cwd = Path(e.open(worktree="Fix it")["cwd"])
+    apart = compared()["apart"]
+    require(apart["into"] == str(work) and apart["branch"] == "main", apart)
+    require("nothing new" in apart["blocked"] and apart["files"] == 0, apart)
+    e.do({"say": "go"})
+    finish = e.until("finished")["finish"]["ran"]["output"]
+    require("SEEN" not in finish and "KEPT" in finish, finish)
+    e.until("turn_ended")
+    before = kept()
+    told = compared()
+    names = [str(Path(own["path"]).relative_to(e.cwd)) for own in told["changes"]]
+    require(names == ["a.txt", "new/etc", "new/x"], names)
+    apart = told["apart"]
+    require(apart["blocked"] is None and apart["files"] == 3 and len(apart["digest"]) == 64, apart)
+    e.say({"bring": {"run": "another", "digest": apart["digest"]}})
+    refused = bring("0" * 64)["refused"]["why"]
+    require("changed since you looked at it" in refused, refused)
+    require((work / "a.txt").read_text() == "one\n", "it was brought without a yes")
+    done = bring(apart["digest"])
+    require(done == {"done": {"into": str(work), "files": 3}}, done)
+    require((work / "a.txt").read_text() == "uno\n" and (work / "new/etc").is_symlink(), done)
+    require("nothing new" in bring(apart["digest"])["refused"]["why"], e.seen[-1])
+    # In the middle of a turn, and only what is new.
+    e.do({"say": "go on"})
+    e.pid_in("cmd")
+    apart = compared()["apart"]
+    done = bring(apart["digest"])
+    require(done["done"]["files"] == apart["files"] == 3, (done, apart))
+    require((work / "a.txt").read_text() == "due\n" and (work / "new/y").exists(), done)
+    require(kept() == before, "the repository was written")
+    require((work / "mine.txt").read_text() == "not committed\n", "their own work is gone")
+    status = git(e, "status", "--porcelain", "--untracked-files=all", cwd=work).splitlines()
+    new = ["?? cmd.pid", "?? new/etc", "?? new/x", "?? new/y"]
+    require(status == [" M a.txt", " M mine.txt", *new], status)
+    e.do("quit")
+    e.ends(0)
 
 
 def keys(start):
@@ -855,6 +1001,8 @@ CASES = {
     "looks": looks,
     "adds": adds,
     "picks": picks,
+    "compares": compares,
+    "brings": brings,
     "keys": keys,
     "project": project,
     "turn": turn,

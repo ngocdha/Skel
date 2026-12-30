@@ -18,6 +18,7 @@ use rune_theme_opencode::icons;
 use skel_events::Session;
 use skel_events::one_row;
 use skel_events::terms;
+use skel_events::window::GitState;
 
 use super::folder;
 use super::parts;
@@ -160,40 +161,98 @@ pub fn toolbar(app: &App, p: &Pal) -> Vec<El> {
     vec![row, room()]
 }
 
-/// The row under the box: the folder, what runs in the background, the model and the context.
+/// The points between the parts of the row, between the folder and its branch, and beside the words of a
+/// button.
+const GAP: f32 = 10.0;
+const NEAR: f32 = 4.0;
+const BESIDE: f32 = 6.0;
+
+/// The row under the box: the folder, what runs in the background, the model and the context. Where there
+/// is little room, what matters least is said shorter first.
 pub fn place(app: &App, p: &Pal, talk: &Talk) -> El {
     let small = |words: String, ink: Color| text(words).font(style::UI_SMALL).color(ink).truncate();
+    let cwd = &talk.session.cwd;
+    let project = app.project(cwd);
+    let places = match app.wide() {
+        // The path of a worktree is long, and says less than whose it is.
+        _ if project != words::name(cwd) => vec![format!("worktree of {project}")],
+        true => vec![folder(app, cwd), project],
+        false => vec![project],
+    };
+    let git = talk.compared.as_ref().and_then(|own| own.git.as_ref());
+    let bare = app.branch.as_ref().map(|head| GitState {
+        head: head.clone(),
+        ..GitState::default()
+    });
+    let git = git.or(bare.as_ref());
+    let branches = git.map(standing).unwrap_or_default();
+    let behind = match app.stage {
+        Stage::Live => talk.feed.background().len(),
+        _ => 0,
+    };
+    let runs = format!("○ {behind} running");
+    let name = one_row(&talk.session.model);
+    let models = match &talk.effort {
+        Some(effort) => vec![format!("{name} · {}", one_row(effort)), name],
+        None => vec![name],
+    };
+    let share = talk.context();
+    let shares = share.map(|share| [format!("context {share}%"), format!("{share}%")]);
+    let shares = shares.into_iter().flatten().collect::<Vec<_>>();
+
+    let said = |all: &[String], weights: [u8; 2], more: f32| -> Vec<(u8, f32)> {
+        let all = all.iter().map(|own| wide(own) + more);
+        weights.into_iter().zip(all).collect()
+    };
+    let branch = branches.iter().map(|own| {
+        let around = if own.head.is_empty() { 0.0 } else { NEAR };
+        let counts = wide(&own.loud) + wide(&own.quiet);
+        let near = if counts > 0.0 { NEAR } else { 0.0 };
+        (own.weight, wide(&own.head) + counts + around + near)
+    });
+    let running = (behind > 0).then(|| (15, wide(&runs) + GAP + 2.0 * BESIDE));
+    // What the terminal says first shorter goes first here too.
+    let parts = [
+        said(&places, [4, 30], 0.0),
+        branch.collect(),
+        running.into_iter().collect(),
+        said(&models, [6, 12], GAP + 2.0 * BESIDE),
+        said(&shares, [7, 20], GAP),
+    ];
+    // Between both sides there is one more gap, and the row keeps clear of the ends of the box.
+    let row_wide = super::middle(app).min(session_view::style::dock_w()) - 24.0;
+    let ways = fit(&parts, row_wide - 2.0 * NEAR - GAP);
+    let way = |all: &[String], part: usize| all.get(ways[part]).cloned().unwrap_or_default();
+
+    let mut at = row().gap(NEAR).center_y().shrink().min_w(0.0);
+    let whole = folder(app, cwd);
+    at = at.child(small(way(&places, 0), p.info).key("cwd").help(whole));
+    if let Some(own) = branches.get(ways[1]).filter(|own| !own.head.is_empty()) {
+        let ink = match git {
+            Some(git) if git.detached => p.warning,
+            _ => p.muted,
+        };
+        // The arrows alone say little to someone who never saw them, and a name can be cut.
+        let whole = &branches[0];
+        let whole = format!("{} {}{}", whole.head, whole.loud, whole.quiet);
+        let whole = whole.trim_end().to_owned();
+        let head = small(own.head.clone(), ink).key("branch");
+        at = at.child(head.help(whole.clone()));
+        at = at.children(counts(p, own, whole));
+    }
     let mut bar = row()
         .key("place")
         .w_full()
-        .px(4.0)
-        .gap(10.0)
+        .px(NEAR)
+        .gap(GAP)
         .center_y()
-        .h(24.0);
-    let cwd = &talk.session.cwd;
-    let project = app.project(cwd);
-    let place = match app.wide() {
-        // The path of a worktree is long, and says less than whose it is.
-        _ if project != words::name(cwd) => format!("worktree of {project}"),
-        true => folder(app, cwd),
-        false => project,
-    };
-    let mut at = row()
-        .gap(4.0)
-        .center_y()
-        .shrink()
-        .min_w(0.0)
-        .child(small(place, p.info).key("cwd").help(folder(app, cwd)));
-    if let Some(branch) = &app.branch {
-        at = at.child(small(format!("on {branch}"), p.muted));
+        .h(24.0)
+        .child(at);
+    if behind > 0 {
+        bar = bar.child(running_button(app, p, runs));
     }
-    bar = bar.child(at);
-    let behind = talk.feed.background();
-    if !behind.is_empty() && app.stage == Stage::Live {
-        bar = bar.child(running(app, p, behind.len()));
-    }
-    bar = bar.child(spacer()).child(model(app, p, talk));
-    if let Some(share) = talk.context() {
+    bar = bar.child(spacer()).child(model(app, p, way(&models, 3)));
+    if let Some(share) = share {
         let cue = u64::from(talk.session.cue.unwrap_or(85));
         let ink = match share {
             95.. => p.danger,
@@ -203,17 +262,122 @@ pub fn place(app: &App, p: &Pal, talk: &Talk) -> El {
         let limit = words::tokens(talk.session.limit.unwrap_or_default());
         let used = words::tokens(talk.usage.context);
         let help = format!("{used} of {limit} tokens. Older context is replaced at the limit.");
-        bar = bar.child(
-            small(format!("context {share}%"), ink)
-                .key("context")
-                .help(help),
-        );
+        let own = small(way(&shares, 4), ink).key("context");
+        bar = bar.child(own.label(format!("context {share}%")).help(help));
     }
     bar
 }
 
-fn running(app: &App, p: &Pal, count: usize) -> El {
-    parts::quiet_button(p, "running-button", format!("○ {count} running"))
+/// The width of these words as they are drawn.
+fn wide(words: &str) -> f32 {
+    rune::text::measure(words, &[], style::UI_SMALL, None)
+        .0
+        .ceil()
+}
+
+/// Which way each part of a row is said, so that all of them have room. A part has the width of each way,
+/// the longest first, and how much it matters that it is not said shorter.
+fn fit(parts: &[Vec<(u8, f32)>], room: f32) -> Vec<usize> {
+    let mut ways = vec![0; parts.len()];
+    loop {
+        let each = parts.iter().zip(&ways);
+        let all: f32 = each
+            .clone()
+            .filter_map(|(own, way)| Some(own.get(*way)?.1))
+            .sum();
+        if all <= room {
+            return ways;
+        }
+        let shorter = each
+            .enumerate()
+            .filter(|(_, (own, way))| **way + 1 < own.len());
+        let least = shorter.min_by_key(|(_, (own, way))| own[**way].0);
+        let Some((part, _)) = least else {
+            return ways;
+        };
+        ways[part] += 1;
+    }
+}
+
+/// One way to say how a branch stands.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Standing {
+    /// How much it matters that it is not said shorter.
+    weight: u8,
+    head: String,
+    /// What is in conflict, which stands out.
+    loud: String,
+    quiet: String,
+}
+
+/// The branch, what is not committed, and the commits that it is ahead and behind: as the terminal says it
+/// and the longest way first. The last one says nothing.
+fn standing(git: &GitState) -> Vec<Standing> {
+    let said = |lead: &str, all: &[(usize, &str)]| {
+        let all = all.iter().filter(|(count, _)| *count > 0);
+        let all: Vec<String> = all.map(|(count, what)| format!("{count} {what}")).collect();
+        match all.is_empty() {
+            true => String::new(),
+            false => format!("{lead}{}", all.join(", ")),
+        }
+    };
+    let loud = said("· ", &[(git.conflicted, "in conflict")]);
+    let counts = said(
+        if loud.is_empty() { "· " } else { ", " },
+        &[
+            (git.staged, "staged"),
+            (git.changed, "changed"),
+            (git.untracked, "new"),
+        ],
+    );
+    let all = git.conflicted + git.staged + git.changed + git.untracked;
+    let total = said("· ", &[(all, "changed")]);
+    let words = said(" · ", &[(git.ahead, "ahead"), (git.behind, "behind")]);
+    let mut arrows = String::new();
+    for (count, mark) in [(git.ahead, "↑"), (git.behind, "↓")] {
+        if count > 0 {
+            arrows.push_str(&format!(" {mark}{count}"));
+        }
+    }
+    let head = one_row(&git.head);
+    let short = match head.char_indices().nth(16) {
+        Some(_) => format!("{}…", head.chars().take(15).collect::<String>()),
+        None => head.clone(),
+    };
+    let way = |weight, head: &str, loud: &str, quiet: String| Standing {
+        weight,
+        head: format!("on {head}"),
+        loud: loud.into(),
+        // Without a count before them there is no gap to keep.
+        quiet: match loud.is_empty() {
+            true => quiet.trim_start().into(),
+            false => quiet,
+        },
+    };
+    vec![
+        way(0, &head, &loud, format!("{counts}{words}")),
+        way(1, &head, &loud, format!("{counts}{arrows}")),
+        way(2, &head, "", format!("{total}{arrows}")),
+        way(6, &short, "", total),
+        way(8, &short, "", String::new()),
+        Standing::default(),
+    ]
+}
+
+/// The counts of a branch, if it has any. `whole` is all of them in words.
+fn counts(p: &Pal, own: &Standing, whole: String) -> Option<El> {
+    let small = |words: &str, ink: Color| {
+        let own = text(words.to_owned()).font(style::UI_SMALL).color(ink);
+        (!words.is_empty()).then_some(own)
+    };
+    let said = [small(&own.loud, p.danger), small(&own.quiet, p.muted)];
+    let said: Vec<El> = said.into_iter().flatten().collect();
+    let git = row().key("git").label(whole.clone()).help(whole);
+    (!said.is_empty()).then(|| git.children(said))
+}
+
+fn running_button(app: &App, p: &Pal, words: String) -> El {
+    parts::quiet_button(p, "running-button", words)
         .expanded(app.popup.open_at("running-button"))
         .menu_button("running-button", running_menu)
 }
@@ -243,12 +407,7 @@ pub fn running_menu(app: &mut App, tx: &mut Tx) {
 const ANOTHER: &str = "another model";
 
 /// The model, and how hard it thinks, which can be changed.
-fn model(app: &App, p: &Pal, talk: &Talk) -> El {
-    let name = one_row(&talk.session.model);
-    let said = match &talk.effort {
-        Some(effort) => format!("{name} · {}", one_row(effort)),
-        None => name,
-    };
+fn model(app: &App, p: &Pal, said: String) -> El {
     if app.stage != Stage::Live {
         return text(said)
             .key("model")
@@ -303,8 +462,11 @@ pub fn more(p: &Pal) -> El {
         let live = app.stage == Stage::Live;
         let idle = live && app.talk.as_ref().is_some_and(|talk| !talk.running());
         let answered = app.talk.as_ref().is_some_and(|talk| talk.answer.is_some());
+        let said = app.has_own_messages();
         let menu = Menu::new("Session")
             .item(Item::new("changes", "Changes"))
+            .item(Item::new("before", "Your previous message").enabled(said))
+            .item(Item::new("after", "Your next message").enabled(said))
             .item(Item::new("compact", "Make room in the context").enabled(idle))
             .separator()
             .item(Item::new("answer", "Copy the last answer").enabled(answered))
@@ -314,6 +476,8 @@ pub fn more(p: &Pal) -> El {
         popup::open(app, menu, "more-button", tx, |app: &mut App, id, tx| {
             match id {
                 Some("changes") => app.toggle_changes(tx),
+                Some("before") => app.go_before(tx),
+                Some("after") => app.go_after(tx),
                 Some("compact") => app.compact(tx),
                 Some("answer") => app.copy_answer(tx),
                 Some("keys") => app.ask_keys(tx),
@@ -333,6 +497,85 @@ pub fn more(p: &Pal) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_branch_has_is_said_as_in_the_terminal() {
+        let of = |git: &GitState| {
+            let all = standing(git).into_iter();
+            all.map(|own| {
+                format!("{} {}{}", own.head, own.loud, own.quiet)
+                    .trim()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+        };
+        let git = GitState {
+            head: "skel/fix-the-parser".into(),
+            ahead: 1,
+            behind: 2,
+            staged: 3,
+            changed: 4,
+            untracked: 5,
+            conflicted: 6,
+            ..GitState::default()
+        };
+        assert_eq!(
+            of(&git),
+            [
+                "on skel/fix-the-parser · 6 in conflict, 3 staged, 4 changed, 5 new · 1 ahead, 2 behind",
+                "on skel/fix-the-parser · 6 in conflict, 3 staged, 4 changed, 5 new ↑1 ↓2",
+                "on skel/fix-the-parser · 18 changed ↑1 ↓2",
+                "on skel/fix-the-pa… · 18 changed",
+                "on skel/fix-the-pa…",
+                "",
+            ]
+        );
+        assert_eq!(standing(&git)[0].loud, "· 6 in conflict");
+        let git = GitState {
+            head: "main".into(),
+            conflicted: 1,
+            behind: 1,
+            ..GitState::default()
+        };
+        assert_eq!(
+            of(&git)[..2],
+            [
+                "on main · 1 in conflict · 1 behind",
+                "on main · 1 in conflict ↓1"
+            ]
+        );
+        let git = GitState {
+            conflicted: 0,
+            ..git
+        };
+        assert_eq!(
+            of(&git)[..3],
+            ["on main · 1 behind", "on main ↓1", "on main ↓1"]
+        );
+        // Of a clean branch there is nothing more to say.
+        let git = GitState { behind: 0, ..git };
+        assert!(of(&git)[..5].iter().all(|own| own == "on main"));
+    }
+
+    #[test]
+    fn what_matters_least_is_said_shorter_first() {
+        let parts = [
+            vec![(4, 100.0), (30, 40.0)],
+            vec![(0, 90.0), (2, 50.0), (8, 0.0)],
+            vec![],
+            vec![(6, 60.0)],
+        ];
+        for (room, ways) in [
+            (250.0, [0, 0, 0, 0]),
+            (249.0, [0, 1, 0, 0]),
+            (209.0, [0, 2, 0, 0]),
+            (159.0, [1, 2, 0, 0]),
+            // Nothing is left to be said shorter.
+            (10.0, [1, 2, 0, 0]),
+        ] {
+            assert_eq!(fit(&parts, room), ways, "{room}");
+        }
+    }
 
     #[test]
     fn what_takes_a_guard_away_stands_out() {

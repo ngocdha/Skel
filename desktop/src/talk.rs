@@ -17,10 +17,12 @@ use skel_events::Session;
 use skel_events::Tool;
 use skel_events::Usage;
 use skel_events::attention::Attention;
+use skel_events::window::Brought;
+use skel_events::window::Compared;
 use skel_events::window::Run;
 
+use crate::app::Review;
 use crate::card::Card;
-use crate::changes::Files;
 use crate::feed::Feed;
 use crate::feed::FileCard;
 use crate::keys::shortcut;
@@ -52,8 +54,12 @@ pub struct Talk {
     pub held: Vec<String>,
     /// The changes that were made since the session was opened here.
     pub changes: Vec<Change>,
-    /// Those of them that were shown already, as files.
-    pub files: Files,
+    /// What differs in the folder since the session began, as the engine told it last.
+    pub compared: Option<Compared>,
+    /// What became of bringing it back from a worktree.
+    pub brought: Option<Brought>,
+    /// What the window keeps of all that.
+    pub review: Review,
     /// A turn runs, since then in milliseconds.
     turn: Option<Turn>,
     /// The request is sent again, and at that time in milliseconds where the engine says when.
@@ -95,7 +101,9 @@ impl Talk {
             told: vec![],
             held: vec![],
             changes: vec![],
-            files: Files::default(),
+            compared: None,
+            brought: None,
+            review: Review::default(),
             turn: None,
             retry: None,
             unseen: None,
@@ -236,6 +244,7 @@ impl Talk {
                 turn.compacts = event == Event::CompactStarted;
                 turn.started = true;
                 self.unseen = None;
+                self.brought = None;
             }
             Event::Preview(Piece::Text(text)) => {
                 if let Some(turn) = &mut self.turn {

@@ -13,7 +13,6 @@ use crate::Event;
 use crate::Session;
 use crate::Way;
 use crate::app::App;
-use crate::git;
 use crate::live;
 use crate::screen::Block;
 use crate::screen::Screen;
@@ -131,7 +130,7 @@ impl Window {
 
     /// The project's state, as `git status --porcelain=v2 --branch` says it.
     pub fn git(&mut self, status: &str) {
-        self.app.git = Some(git::parse(status));
+        self.app.git = Some(skel_events::git::parse(status));
     }
 
     /// Everything printed so far and the live rows under it, as one frame on an empty screen.

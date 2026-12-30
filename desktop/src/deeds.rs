@@ -33,7 +33,12 @@ fn live(app: &App) -> bool {
 }
 
 fn talks(app: &App, own: fn(&Talk) -> bool) -> bool {
-    live(app) && app.talk.as_ref().is_some_and(own)
+    live(app) && talked(app, own)
+}
+
+/// The same for what can be done with a session that is over too.
+fn talked(app: &App, own: fn(&Talk) -> bool) -> bool {
+    app.talk.as_ref().is_some_and(own)
 }
 
 const fn own(
@@ -53,7 +58,7 @@ const fn own(
 }
 
 /// Those that are used most come first.
-pub static ALL: [Deed; 22] = [
+pub static ALL: [Deed; 28] = [
     own(
         "next",
         "Go to the session that needs you",
@@ -70,11 +75,53 @@ pub static ALL: [Deed; 22] = [
         App::toggle_changes,
     ),
     own(
+        "wide",
+        "Give the right side the whole width",
+        Some(keys::WHOLE),
+        |app| app.talk.is_some() && app.wide() && !app.over(),
+        App::grow,
+    ),
+    own(
+        "output",
+        "Show what the last command printed",
+        None,
+        |app| talked(app, |talk| talk.feed.commands().next().is_some()),
+        App::open_last_output,
+    ),
+    own(
         "find",
         "Find in the session",
         Some(keys::FIND),
         |app| app.talk.is_some(),
         App::open_find,
+    ),
+    own(
+        "",
+        "Go to your previous message",
+        Some(keys::BEFORE),
+        App::has_own_messages,
+        App::go_before,
+    ),
+    own(
+        "",
+        "Go to your next message",
+        Some(keys::AFTER),
+        App::has_own_messages,
+        App::go_after,
+    ),
+    own(
+        "",
+        "Comment on the last answer",
+        Some(keys::COMMENT),
+        live,
+        App::comment_here,
+    ),
+    own(
+        "",
+        "Send your comments",
+        None,
+        |app| live(app) && app.notes.count() > 0,
+        App::send_notes,
     ),
     own(
         "model",

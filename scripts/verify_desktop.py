@@ -158,7 +158,7 @@ class Person:
             if rest:
                 self.w("wait", idle=True, timeout=10)
             # The window writes only into its own folder for such things.
-            own = Path(self.env["TMPDIR"]) / f"{name}.png"
+            own = self.w.pictures / f"{name}.png"
             self.w.snap(own)
             shutil.move(own, Path(self.options.pictures) / own.name)
 
@@ -265,6 +265,19 @@ class Person:
             window.close()
 
 
+def temporary(p):
+    """The window's own temporary files are where no command can write, and the engine's where they were."""
+    p.open()
+    p.start()
+    require(p.w.pictures.stat().st_mode & 0o777 == 0o700, "others can use the window's temporary folder")
+    if sys.platform == "linux":
+        own = Path(f"/proc/{p.w.process.pid}/task").glob("*/children")
+        engines = [Path("/proc") / child for each in own for child in each.read_text().split()]
+        require(engines, "the window has no engine")
+        said = f"TMPDIR={p.env['TMPDIR']}".encode()
+        require(all(said in one.joinpath("environ").read_bytes().split(b"\0") for one in engines), "the engine has another folder")
+
+
 def chat(p):
     """Start, prompt, tool call, quit and resume."""
     p.server.script = [
@@ -282,7 +295,7 @@ def chat(p):
     p.pictures("empty")
     p.say("do all of it")
     p.until(lambda: (p.cwd / "b.txt").exists(), "the patch")
-    p.sees("2 changes")
+    p.sees("2 files")
     # Its steps are folded, and its files are listed once it is over.
     p.sees("2 Changed files")
     require(not p.shown(text="from-the-command"), "a step that is over stands open")
@@ -971,11 +984,40 @@ def apart(p):
     p.sees("worktree of work")
     p.pictures("apart-session")
     p.gone(text="Working")
+    # What a command made is among the changes, and goes into the checkout on a yes that was meant.
+    p.keys("cmd+d")
+    p.sees("0 of 1 seen")
+    p.keys("v")
+    p.sees("1 of 1 seen")
+    p.pictures("apart-changes")
+    p.tap("bring")
+    p.sees("1 file will change in ~/work")
+    p.keys("Enter")
+    p.gone(key="bring-yes")
+    require(not (p.cwd / "here.txt").exists(), "Enter alone brought it")
+    p.tap("bring")
+    p.there("bring-yes")
+    p.picture("apart-question")
+    time.sleep(0.8)
+    p.tap("bring-yes")
+    p.until(lambda: (p.cwd / "here.txt").exists(), "the file in the checkout")
+    p.sees("nothing new to bring back")
+    p.picture("apart-brought")
+    status = subprocess.check_output(["git", "status", "--porcelain"], cwd=p.cwd, env=p.env, text=True)
+    require(status == "?? here.txt\n", f"the checkout has {status!r}")
+    p.keys("cmd+d")
+    p.gone(key="changes-panel")
     # It goes on there, with that model, in another window.
     p.quits(lambda: p.keys("cmd+q"))
     p.open()
     p.until(lambda: [own for own in p.shown(role="button") if "Fix the parser" in own["label"]], "the list")
     [saved] = [own["key"] for own in p.shown(role="button") if own["key"].startswith("saved-")]
+    # It stands under the project that it was made from, whose button begins one in the checkout.
+    named = {own["label"]: own["key"] for own in p.shown(role="button")}
+    require("work, 1 session" in named, f"the headings: {list(named)}")
+    p.tap(named["New session in work"])
+    p.has_keys("prompt")
+    require(p.shown(key="folder-button")[0]["label"] == "Folder: ~/work", "a new one begins in the worktree")
     p.tap(saved)
     p.opens()
     p.say("and then")
@@ -1349,6 +1391,119 @@ def comments(p):
         require(part in said, f"{part!r} is not in {said!r}")
 
 
+def answers(p):
+    """Comments on answers go to the model as one message, and two keys go through what was said."""
+    lines = "\n\n".join(f"Line {at}." for at in range(60))
+    p.server.script = ["The loop never ran.", lines, "I will."]
+    p.open()
+    p.start()
+    p.say("why")
+    p.sees("The loop never ran.")
+    p.gone(text="Working")
+    # A passage by pointer, from its end to its beginning, and all of the answer by key.
+    [words] = [own for own in p.shown(text="The loop never ran.") if "/timeline/" in own["path"]]
+    x, y, _, down = words["rect"]
+    drag = {"t": 0, "type": "drag", "x": x + 200, "y": y + down / 2, "dx": -200, "dy": 0}
+    p.w("input", paced=True, events=[drag])
+    p.tap("comment-selection")
+    p.there("remark")
+    p.keys("text:Say why.", "Enter")
+    p.gone(key="remark-box")
+    p.keys("cmd+/")
+    p.there("remark")
+    p.keys("text:Shorter.", "Enter")
+    p.sees("Send 2 comments")
+    p.pictures("answers")
+    p.tap("comments-send")
+    p.sees("Line 59.")
+    p.gone(text="Working")
+    p.gone(key="comments")
+    quote = "> The loop never ran.\n\n"
+    said = p.sent("message")[-1]["content"][0]["text"]
+    want = f"My comments on your answers:\n\nIn your answer:\n{quote}Say why."
+    want += f"\n\nOn your whole answer:\n{quote}Shorter."
+    require(said == want, f"the message was {said!r}")
+
+    # The message before, the first one, and the end again. What is being written stays.
+    p.keys("text:next")
+    _, y, _, down = p.shown(key="title")[0]["rect"]
+
+    def on_top(words):
+        own = [own for own in p.shown(text=words) if "/timeline/u-" in own["path"]]
+        return own and y + down <= own[0]["rect"][1] < y + down + 40
+
+    comments = "My comments on your answers"
+    for key, words in (("[", comments), ("[", "why"), ("]", comments)):
+        p.keys(f"cmd+{key}")
+        p.until(lambda: on_top(words), f"{words!r} at the top")
+        p.picture(f"answers-{'before' if key == '[' else 'after'}-{words[0]}")
+    p.keys("cmd+]")
+    p.until(lambda: not on_top(comments), "the end")
+    require(p.written() == "next", f"in the message box is {p.written()!r}")
+    p.keys("Enter")
+    p.sees("I will.")
+
+
+def beside(p):
+    """What a command prints and a file that an answer names, beside the session and over all of it."""
+    (p.cwd / "long.txt").write_text("".join(f"line {n}\n" for n in range(1, 301)))
+    patch = "*** Begin Patch\n*** Update File: long.txt\n@@\n-line 200\n+line two hundred\n*** End Patch"
+    p.server.script = [
+        run("for n in $(seq 40); do echo step $n; sleep 0.1; done", "call_1"),
+        "See `long.txt:200`.",
+        run("sleep 3", "call_2"),
+        {"patch": patch, "call_id": "call_3"},
+        run("echo x > one.txt", "call_4", **ESCALATED),
+        "Done.",
+    ]
+    p.open()
+    p.start()
+    p.say("go")
+    p.sees("step 3")
+
+    def body():
+        every = p.w("tree")["tree"]["elements"]
+        return [own.get("text") for own in every if "/beside-body/" in own["path"]]
+
+    def wide():
+        return p.shown(key="changes-panel")[0]["rect"][2]
+
+    p.say("/output")
+    p.until(lambda: "step 12" in body(), "the output to be followed")
+    p.sees("exit 0")
+    p.until(lambda: "step 40" in body(), "all of the output")
+    # The link is there once the files of the folder were read.
+    p.until(lambda: p.shown(role="link"), "the name of the file to be a link")
+    x, y, *_ = p.shown(role="link")[0]["rect"]
+    link = {"x": x + 9, "y": y + 9}
+    p.w("input", paced=True, events=[{"t": 0, "type": "move", **link}, {"t": 0.1, "type": "click", **link}])
+    p.until(lambda: "line 200" in body(), "the file at its line")
+    x, y, across, down = p.shown(key="divider")[0]["rect"]
+    x, y, before = x + across / 2, y + down / 2, wide()
+    moves = [{"t": at / 20, "type": "move", "x": x - 6 * at, "y": y} for at in range(1, 11)]
+    down = [{"t": 0, "type": kind, "x": x, "y": y} for kind in ("move", "down")]
+    p.w("input", paced=True, events=[*down, *moves, {"t": 0.6, "type": "up", "x": x - 60, "y": y}])
+    p.until(lambda: p.kept("right_side"), "the width to be kept")
+    require(abs(wide() - before - 60) < 2, f"{before} became {wide()}")
+    p.pictures("beside")
+    # A question finds the session covered, and no key that was for what covered it answers it.
+    p.say("more")
+    p.keys("cmd+shift+d")
+    p.until(lambda: wide() > 800, "the whole width")
+    p.picture("beside-whole", rest=False)
+    p.until(lambda: "line two hundred" in body(), "the file to be read again")
+    p.there("ask-card")
+    p.keys("1", "Enter")
+    require(wide() < 800, "it lies over the question")
+    time.sleep(0.8)
+    require(not p.made("one.txt"), "a key for the file answered")
+    p.tap("answer-1")
+    p.until(lambda: p.made("one.txt"), "the yes")
+    p.sees("Done.")
+    p.keys("cmd+d", "cmd+d")
+    p.gone(key="changes-panel")
+
+
 def keyboard(p):
     """One whole task by keys alone: a session, an approval, its change with a comment, and out."""
     patch = PATCH.replace("+new", "+new\n+newer")
@@ -1394,7 +1549,7 @@ def keyboard(p):
     p.keys("Enter")
     p.sees("I will.")
     said = p.sent("message")[-1]["content"][0]["text"]
-    require("b.txt, lines 1-2:\n> new\n> newer\n[c] Why two?" in said, f"the comment is {said!r}")
+    require("b.txt, lines 1-2:\n> new\n> newer\n\n[c] Why two?" in said, f"the comment is {said!r}")
     p.has_keys("prompt")
     p.gone(text="Working")
     # Drawn larger, the changes lie over the message box, which can be reached all the same.
@@ -1463,10 +1618,13 @@ def alerted(p):
 
 CASES = {
     "chat": chat,
+    "temporary": temporary,
     "zoom": zoom,
     "filter": filter_,
     "drafts": drafts,
     "comments": comments,
+    "answers": answers,
+    "beside": beside,
     "keyboard": keyboard,
     "alerted": alerted,
     "approvals": approvals,

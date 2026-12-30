@@ -1,6 +1,7 @@
 //! Skel's desktop window. It draws a session and leaves everything else to the engine,
 //! `skel --window`, which it starts and talks to.
 
+mod answers;
 mod app;
 mod card;
 mod changes;
@@ -12,12 +13,18 @@ mod errand;
 mod feed;
 mod find;
 mod keys;
+mod names;
 mod notes;
+mod output;
 mod panel;
+mod peek;
 mod prefs;
 mod program;
+mod seen;
 mod talk;
+mod temp;
 mod theme;
+mod turns;
 mod view;
 mod words;
 mod zoom;
@@ -108,6 +115,8 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
+    // SAFETY: nothing before this starts a thread.
+    unsafe { temp::keep_apart() };
     theme::register();
     opencode_i18n_en();
     let folder = args

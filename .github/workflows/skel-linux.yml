@@ -14,6 +14,7 @@ on:
       - "scripts/measure_desktop.py"
       - "scripts/verify_desktop.py"
       - ".github/workflows/skel-desktop.yml"
+      - ".github/workflows/skel-desktop-macos.yml"
   pull_request:
   workflow_dispatch:
 

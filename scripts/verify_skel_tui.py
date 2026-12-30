@@ -1454,8 +1454,10 @@ def still(start):
         s.leave()
         (s.cwd / "child.pid").unlink()
     moving, resting = drawn.values()
-    # The turn and the command have a clock each, and each can move three times in two seconds.
-    require(moving > 10 and resting <= 6, f"frames in two seconds: {drawn}")
+    # The turn and the command have a clock each, and each can move three times in two seconds. More
+    # than that is an animation, of which a slow Mac may draw only a few frames.
+    clocks = 6
+    require(resting <= clocks < moving, f"frames in two seconds: {drawn}")
 
 
 def new_line(start):

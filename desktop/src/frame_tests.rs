@@ -11,6 +11,7 @@ use skel_events::Change;
 use skel_events::Edit;
 use skel_events::Finish;
 use skel_events::Tool;
+use skel_events::window::Compared;
 
 use super::*;
 
@@ -68,15 +69,28 @@ impl Window {
 
     /// The middle one of the frames in which something comes.
     fn frames(&mut self, coming: impl Iterator<Item = Vec<Event>>) -> f64 {
+        let coming = coming.map(|own| own.into_iter().map(Down::Event).collect());
+        self.frames_of(coming)
+    }
+
+    fn frames_of(&mut self, coming: impl Iterator<Item = Vec<Down>>) -> f64 {
         let mut times = vec![];
-        for events in coming {
-            self.says(events);
+        for downs in coming {
+            for own in downs {
+                self.says.send(Word::Says(own)).unwrap();
+            }
             times.push(self.frame());
             // It draws on for a while, which is not what is measured.
             self.waits(0.05);
         }
         times.sort_by(f64::total_cmp);
         times[times.len() / 2]
+    }
+
+    /// The same with what differs, each time all of it.
+    fn compares_often(&mut self, coming: impl Iterator<Item = Vec<Change>>) -> f64 {
+        self.waits(0.5);
+        self.frames_of(coming.map(|changes| vec![compared(changes)]))
     }
 
     /// The same while the model writes.
@@ -89,6 +103,13 @@ impl Window {
     fn has_lines(&self) -> bool {
         self.rt.accessibility_json().to_string().contains("value_")
     }
+}
+
+fn compared(changes: Vec<Change>) -> Down {
+    Down::Compared(Compared {
+        changes,
+        ..Compared::default()
+    })
 }
 
 /// The time that this thread had a processor, in milliseconds. What else runs there does not count.
@@ -165,6 +186,23 @@ fn frame_times() {
         long.waits(0.02);
     }
 
+    let mut listed = Window::unfolded();
+    listed.says(patch(0..1));
+    let saved = |at: usize| Listed {
+        id: at.to_string(),
+        asked: format!("What was asked first in session {at}"),
+        profile: Some("p".into()),
+        folder: format!("/work/project-{}", at % 20).into(),
+        ..Listed::default()
+    };
+    let sessions = (0..LISTED).map(saved).collect();
+    listed.rt.update(move |app, _| {
+        app.known = Known::Is(Home {
+            sessions,
+            ..Home::default()
+        });
+    });
+
     let mut panel = Window::unfolded();
     panel.says(patch(0..100));
     panel.waits(0.1);
@@ -173,6 +211,39 @@ fn frame_times() {
     let coming = (100..130).map(|at| patch(at..at + 1).into());
     let panel = panel.frames(coming);
 
+    // What differs in 300 files, for the first time and then with one file more, which comes first.
+    let all: Vec<Change> = (0..300).map(change).collect();
+    let mut files = Window::unfolded();
+    files.rt.update(|app, tx| app.toggle_changes(tx));
+    files.waits(0.5);
+    files.says.send(Word::Says(compared(all.clone()))).unwrap();
+    let first = files.frame();
+    files.waits(0.5);
+    files.rt.update(|_, tx| {
+        tx.scroll_to_instant("changes-view/scroll-scroll-area/scroll", 0.0, 90_000.0);
+    });
+    let more = (0..20).scan(all.clone(), |all, at| {
+        all.insert(0, change(1000 - at));
+        Some(all.clone())
+    });
+    let more = files.compares_often(more);
+    let beside = files.writes();
+    // The person has seen all of them, and one is another one each time.
+    let mut seen = Window::unfolded();
+    seen.rt.update(|app, tx| app.toggle_changes(tx));
+    seen.says.send(Word::Says(compared(all.clone()))).unwrap();
+    seen.waits(0.5);
+    seen.rt.update(|app, tx| {
+        for at in 0..300 {
+            app.see(&format!("src/file_{at}.rs"), tx);
+        }
+    });
+    let other = (0..20).scan(all, |all, at| {
+        all[at * 9].edit = change(1000 + at).edit;
+        Some(all.clone())
+    });
+    let other = seen.compares_often(other);
+
     println!("a short session: {base:.2} ms");
     let mut slow = vec![];
     for (what, time, most) in [
@@ -180,7 +251,12 @@ fn frame_times() {
         ("the same with the steps folded", folded.writes(), 20.0),
         ("300 patches in a row", many_patches.writes(), 20.0),
         ("300 patches with words between", long.writes(), 10.0),
+        ("100 sessions of 20 projects", listed.writes(), 5.0),
         ("one more change beside 100", panel, 20.0),
+        ("what differs in 300 files, at first", first, 40.0),
+        ("one more file before 300 others", more, 20.0),
+        ("the model writes beside them", beside, 10.0),
+        ("another one of 300 seen files", other, 20.0),
     ] {
         let times = time / base;
         println!("{what}: {time:.2} ms, {times:.1} times that, of {most} at most");

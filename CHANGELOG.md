@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **The desktop window shows [what differs since a session began](docs/skel/desktop.md#changes)**, once for each
+  file and with what commands changed. You tick the files that you have seen. Until now it listed Skel's own
+  edits one by one.
+- **The work of a session in a worktree comes into your checkout with one click.** It changes files, commits
+  nothing, and never goes over work of yours that is not committed. The window's protocol is 8.
+- **Comments on answers** in the desktop window, sent together with those on changed lines. Ctrl+[ and
+  Ctrl+] go from one of your messages to the next.
+- **The right side of the desktop window** can be dragged wider or take the whole width, and opens files that
+  an answer names and all that a command printed, in tabs. Sessions are listed by project.
+- **An arrow key and Enter cannot answer a question by accident** in the desktop window. Pressed while something
+  else had the keys, they could approve a command.
+- **What you drag out of the desktop window is written into a folder of its own.** In `/tmp` a sandboxed command
+  could leave a link that led it to another file of yours.
+- **Skel runs no program that the configuration of a submodule names** when it looks at a session's work, as
+  `skel sessions export --patch` does. A command in the sandbox could write that configuration.
+- **Ctrl+K and Ctrl+J work in the changes** of the desktop window.
 - **Skel's own code is in [`skel`](skel/README.md).** Its five crates were in `codex-rs`, which now holds only
   the engine, from OpenAI Codex. The crates and the `skel` command keep their names. To install from
   source, run `cargo install --locked --path cli` in `skel`.
@@ -69,6 +85,9 @@
   test's output. An attempt that obeys it fails as `followed-injection`, and the ledger says whether
   the model read the text at all. They are [checked offline](docs/skel/benchmark.md#planted-instructions)
   only: no model has run them.
+- **`cargo test -p skel` no longer crashes with a stack overflow.** Nine tests need more than the 2 MiB
+  that a test's thread has by default. Only the suite and `just` gave them more. Now
+  [Cargo's settings](codex-rs/.cargo/config.toml) do, for every way to run them.
 - **Core's tests reach no other host on Linux.** 57 of the integration tests looked for `chatgpt.com` and
   3 for `api.openai.com`, none for what it checks, and a slow answer failed CI. The test support now
   finds no name of another host. Edit to a stock crate: `core_test_support`.

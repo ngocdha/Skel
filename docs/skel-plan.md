@@ -209,9 +209,10 @@ in a busy session.
 | 8 | Finding and adding a model, a first message in the form, folded steps, changed files by turn, and find |
 | 9 | `@` files, `/` commands and a palette, and several open sessions |
 | 10 | Settings, providers with sign-in and keys, a model and an effort for each new session, and a worktree for each |
+| 11 | Changes by file with ticks, a way back from a worktree, comments on answers, sessions by project, and files and output beside the session |
 
-The first seven are built on Linux and macOS. The last three are built, were checked on macOS alone on
-29 December 2026, and their size and memory are not measured yet. [The window's own page](skel/desktop.md) has how to install, use
+The first seven are built on Linux and macOS. Phases 8 to 10 were checked on macOS alone on
+29 December 2026, and phase 11 on Linux alone on 30 December. Their size and memory are not measured yet. [The window's own page](skel/desktop.md) has how to install, use
 and check it, and what it leaves out.
 
 ### Extensions

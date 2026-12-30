@@ -4,7 +4,8 @@
 //! Both say [`Hello`] first. The engine then answers [`Up::Look`], [`Up::Check`], [`Up::Search`],
 //! [`Up::Add`], [`Up::SignIn`] and [`Up::Key`] until
 //! [`Up::Open`] makes it the engine of one session, which it stays until it ends. From then on it
-//! takes only [`Up::Do`], with the [`Run`] that [`Down::Opened`] named.
+//! takes only [`Up::Do`], [`Up::Compare`] and [`Up::Bring`], with the [`Run`] that [`Down::Opened`]
+//! named.
 //!
 //! Whatever is not a whole and known line ends the engine, as does the end of its stdin: it then
 //! stops what runs and saves the session, as when a terminal is closed. Nothing is guessed at,
@@ -21,6 +22,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::Change;
 use crate::Event;
 use crate::Request;
 use crate::Session;
@@ -28,7 +30,7 @@ use crate::lossy;
 
 /// The number of this protocol. The two programs are installed together, so with another number
 /// they do not talk at all.
-pub const WINDOW: u32 = 7;
+pub const WINDOW: u32 = 8;
 
 /// The longest line the engine takes. A prompt can hold a pasted file.
 pub const MOST_UP: usize = 16 << 20;
@@ -101,6 +103,10 @@ pub enum Down {
         session: Box<Session>,
     },
     Event(Event),
+    /// The answer to [`Up::Compare`].
+    Compared(Compared),
+    /// The answer to [`Up::Bring`].
+    Brought(Brought),
     /// A panel to run beside the session.
     Panel(Panel),
     /// All that this panel sees now, in the place of what it saw before.
@@ -158,6 +164,77 @@ pub enum Up {
         run: Run,
         request: Request,
     },
+    /// What differs in the session's folder since the session began.
+    Compare {
+        run: Run,
+    },
+    /// The person wants the work of a session's worktree in the checkout that it came from. `digest`
+    /// is that of the [`Apart`] they were shown, so it is a yes to that work and to no other.
+    Bring {
+        run: Run,
+        digest: String,
+    },
+}
+
+/// What differs in the session's folder between the commit it began at and now, whoever changed it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Compared {
+    /// One for each file, by its whole path.
+    pub changes: Vec<Change>,
+    /// Files that differ and whose lines are not told: they are no text or too large, a repository of
+    /// their own, or not to be read.
+    #[serde(serialize_with = "lossy::paths")]
+    pub untold: Vec<PathBuf>,
+    /// Why nothing could be compared, for the person. The rest is empty then.
+    pub fault: Option<String>,
+    pub git: Option<GitState>,
+    /// The session works in a worktree that Skel can bring its work back from.
+    pub apart: Option<Apart>,
+}
+
+/// How a checkout stands, as `git status` counts it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitState {
+    /// The branch, or the short commit of a detached head.
+    pub head: String,
+    pub detached: bool,
+    pub ahead: usize,
+    pub behind: usize,
+    pub staged: usize,
+    pub changed: usize,
+    pub untracked: usize,
+    pub conflicted: usize,
+}
+
+/// The work of a session that has a worktree of its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Apart {
+    /// The checkout that it would go into, and the branch there.
+    #[serde(serialize_with = "lossy::path")]
+    pub into: PathBuf,
+    pub branch: Option<String>,
+    /// Names exactly the work that was compared.
+    pub digest: String,
+    /// How many files a yes to it changes there. They can be others than [`Compared::changes`]: it is
+    /// the work of the whole worktree, without what is there already. 0 if nothing is new. If it is
+    /// `blocked`, so many would change.
+    pub files: usize,
+    /// Why it cannot be brought there now, for the person.
+    pub blocked: Option<String>,
+}
+
+/// What became of an [`Up::Bring`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Brought {
+    /// The files are changed in that checkout, and nothing is committed there.
+    Done {
+        #[serde(serialize_with = "lossy::path")]
+        into: PathBuf,
+        files: usize,
+    },
+    /// Nothing there was changed.
+    Refused { why: String },
 }
 
 /// A model that a new profile is for.
@@ -504,7 +581,7 @@ mod tests {
         );
         assert_eq!(
             said(&Up::Hello(Hello::new("0.1"))),
-            r#"{"hello":{"window":7,"version":"0.1"}}"#
+            r#"{"hello":{"window":8,"version":"0.1"}}"#
         );
         let said = |down: &Down| serde_json::to_string(down).unwrap();
         let down = Down::Event(Event::Withdrawn { id: 7 });
@@ -527,6 +604,63 @@ mod tests {
         assert_eq!(
             said(&Down::Revoked { panel }),
             r#"{"revoked":{"panel":"p"}}"#
+        );
+    }
+
+    #[test]
+    fn what_is_said_of_the_work_stays_as_it_is() {
+        let said = |up: &Up| serde_json::to_string(up).unwrap();
+        let run = || Run("r".into());
+        assert_eq!(
+            said(&Up::Compare { run: run() }),
+            r#"{"compare":{"run":"r"}}"#
+        );
+        let digest = "d".to_string();
+        assert_eq!(
+            said(&Up::Bring { run: run(), digest }),
+            r#"{"bring":{"run":"r","digest":"d"}}"#
+        );
+        let said = |down: Down| {
+            let text = serde_json::to_string(&down).unwrap();
+            assert_eq!(serde_json::from_str::<Down>(&text).unwrap(), down);
+            text
+        };
+        let change = Change {
+            path: "/w/a".into(),
+            moved_to: None,
+            edit: Edit::Changed("@@ -1 +1 @@\n-a\n+b\n".into()),
+        };
+        let compared = Compared {
+            changes: vec![change],
+            untold: vec!["/w/b".into()],
+            git: Some(GitState::default()),
+            apart: Some(Apart {
+                into: "/m".into(),
+                branch: Some("main".into()),
+                digest: "d".into(),
+                files: 2,
+                blocked: None,
+            }),
+            ..Compared::default()
+        };
+        let text = said(Down::Compared(compared));
+        let apart =
+            r#""apart":{"into":"/m","branch":"main","digest":"d","files":2,"blocked":null}"#;
+        assert!(
+            text.starts_with(r#"{"compared":{"changes":[{"path":"/w/a","#) && text.contains(apart),
+            "{text}"
+        );
+        assert_eq!(
+            said(Down::Brought(Brought::Done {
+                into: "/m".into(),
+                files: 2
+            })),
+            r#"{"brought":{"done":{"into":"/m","files":2}}}"#
+        );
+        let why = "w".to_string();
+        assert_eq!(
+            said(Down::Brought(Brought::Refused { why })),
+            r#"{"brought":{"refused":{"why":"w"}}}"#
         );
     }
 
@@ -557,8 +691,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_path_that_is_not_unicode_does_not_lose_the_question() {
+        use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
-        let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/w/\xff.rs"));
+        let odd = PathBuf::from(OsStr::from_bytes(b"/w/\xff.rs"));
         let down = Down::Event(Event::Ask(Ask {
             id: 1,
             title: "Change this file?".into(),
@@ -588,5 +723,16 @@ mod tests {
         let session = serde_json::to_value(&session).unwrap();
         assert_eq!(session["writable"][0], "/w/\u{fffd}.rs");
         assert_eq!(session["instructions"][0], session["file"]);
+        // Nor what differs, for the name of one file.
+        let compared = Compared {
+            untold: vec![OsStr::from_bytes(b"/w/\xff.rs").into()],
+            apart: Some(Apart {
+                into: OsStr::from_bytes(b"/w/\xff.rs").into(),
+                ..Apart::default()
+            }),
+            ..Compared::default()
+        };
+        let compared = serde_json::to_value(&compared).unwrap();
+        assert_eq!(compared["untold"][0], compared["apart"]["into"]);
     }
 }
