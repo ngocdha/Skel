@@ -45,6 +45,10 @@ pub struct Prefs {
     pub steps: bool,
     /// New sessions get a Git worktree of their own.
     pub apart: bool,
+    /// Long lines of code in an answer go on in the next row.
+    pub wrap: bool,
+    /// Words that the system's dictionary lacks are marked in the message box.
+    pub spelling: bool,
     /// What was picked last for each profile.
     pub picks: BTreeMap<String, Picked>,
     /// The models that the person starred, each with its profile.
@@ -74,6 +78,8 @@ impl Default for Prefs {
             panels_off: vec![],
             steps: false,
             apart: false,
+            wrap: false,
+            spelling: false,
             picks: BTreeMap::new(),
             starred: vec![],
             share: SHARE,
@@ -123,6 +129,8 @@ impl Prefs {
             panels_off: off.filter_map(|own| Some(own.as_str()?.into())).collect(),
             steps: own["steps"] == true,
             apart: own["worktrees"] == true,
+            wrap: own["wrap_code"] == true,
+            spelling: own["spelling"] == true,
             picks: picks(&own["models"]),
             starred: starred(&own["starred"]),
             share: match own["right_side"].as_u64() {
@@ -148,6 +156,8 @@ impl Prefs {
             "panels_off": self.panels_off,
             "steps": self.steps,
             "worktrees": self.apart,
+            "wrap_code": self.wrap,
+            "spelling": self.spelling,
             "models": self.picks.iter().map(|(name, own)| {
                 (name.clone(), json!({"model": own.model, "effort": own.effort}))
             }).collect::<serde_json::Map<_, _>>(),
@@ -184,6 +194,8 @@ mod tests {
                 panels_off: vec!["usage".into()],
                 steps: zoom == 80,
                 apart: zoom == 100,
+                wrap: zoom == 80,
+                spelling: zoom == 175,
                 picks: BTreeMap::from([(
                     "p".into(),
                     Picked {

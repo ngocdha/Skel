@@ -116,6 +116,7 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     all.children(answers::beside_selection(app, p, cx))
         .children(session_view::overlays(app, p, cx))
         .children(dialog::view(app, p, cx))
+        .children(crate::toast::view(app, p))
         .children(opencode_ui::popup::view(app, p))
 }
 
@@ -188,14 +189,17 @@ fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
         .truncate()
         .max_w(160.0);
     bar = bar.child(place).child(
-        text(app.called())
+        // A new name comes in over the old one.
+        row()
             .key("title")
             .role("heading")
-            .font(style::UI_MED)
-            .color(p.text)
-            .truncate()
             .shrink()
-            .min_w(0.0),
+            .min_w(0.0)
+            .child(
+                session_view::title::title(&app.knobs, "name", app.called(), style::UI_MED, p.text)
+                    .shrink()
+                    .min_w(0.0),
+            ),
     );
     bar = bar.child(spacer());
     bar = bar.children(side::needed(app, p));

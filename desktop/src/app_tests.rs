@@ -2876,3 +2876,73 @@ fn the_name_is_at_the_left_under_the_top_row() {
         }
     }
 }
+
+#[test]
+fn the_button_on_a_block_of_code_wraps_its_long_lines() {
+    let mut w = Window::live();
+    let line = "long ".repeat(80);
+    w.happens(Event::Answer(format!("```text\n{line}\n```\n")));
+    w.happens(Event::TurnEnded {
+        end: skel_events::End::Done,
+        unread: vec![],
+    });
+    w.waits(0.5);
+    let high = |w: &Window| {
+        let all = w.rt.elements();
+        let own = all.iter().filter(|own| {
+            own.text
+                .as_ref()
+                .is_some_and(|text| text.contains("long long"))
+        });
+        own.map(|own| own.rect[3]).fold(0.0, f32::max)
+    };
+    let before = high(&w);
+    assert!(before > 0.0 && w.has("wrap"));
+    w.click("wrap");
+    w.waits(0.5);
+    assert!(high(&w) > before, "{} after {before}", high(&w));
+    w.click("wrap");
+    w.waits(0.5);
+    assert_eq!(high(&w), before);
+}
+
+/// What shows nothing else says so for a moment, and never over a question.
+#[test]
+fn short_words_come_and_go_and_leave_a_question_alone() {
+    let mut w = Window::live();
+    let said = |w: &Window| {
+        let all = w.rt.elements();
+        all.iter()
+            .any(|own| own.text.as_deref() == Some("Steps shown"))
+    };
+    w.chord('o', false);
+    w.waits(0.5);
+    assert!(said(&w));
+    // It lies above the message box, and what is around it can be clicked.
+    let place = |w: &Window, key: &str| {
+        let all = w.rt.elements();
+        let own = all.iter().find(|own| own.key.as_deref() == Some(key));
+        own.unwrap_or_else(|| panic!("no {key}")).rect
+    };
+    let [_, y, _, high] = place(&w, "toast-stack");
+    assert!(y + high <= place(&w, "composer")[1], "it covers the box");
+    w.click("more-button");
+    w.waits(0.3);
+    assert!(w.has("popup-menu"));
+    w.key(Key::Escape);
+    w.waits(0.3);
+    // How the notice itself takes the keys and how large its button is are OpenCode's.
+    let mut found = w.rt.a11y_audit();
+    found.retain(|own| {
+        let key = own.key.as_deref().unwrap_or_default();
+        !["toast-stack", "toast-dismiss"].contains(&key)
+    });
+    assert!(found.is_empty(), "{found:#?}");
+    w.is_asked(1, &[]);
+    w.waits(0.5);
+    assert!(!said(&w), "it lies over a question");
+    let mut w = Window::live();
+    w.chord('o', false);
+    w.waits(8.0);
+    assert!(!said(&w), "it stays");
+}

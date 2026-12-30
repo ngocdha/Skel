@@ -245,7 +245,7 @@ fn a_link_gives_a_project_no_other_name() {
     let mut w = with(SIZE, vec![saved("a", &own, "p")]);
     let _says = opens(&mut w, "b", link.to_str().unwrap(), "p");
     assert_eq!(drawn(&w), ["b", "harbor, 1 session", "a"]);
-    assert_eq!(row(&w, "b").0[2], "harbor");
+    assert_eq!(row(&w, "b").0[1], "harbor");
 }
 
 #[test]
@@ -344,9 +344,9 @@ fn open_sessions_say_their_project_and_what_they_are_at() {
         first.into_iter().chain(rest).collect::<Vec<_>>()
     };
     assert_eq!(drawn(&w), all(["one", "two"]));
-    assert_eq!(row(&w, "one").0, ["one", "○ working", "~/parser"]);
+    assert_eq!(row(&w, "one").0, ["one", "~/parser"]);
     // The profile of this one is not the usual one there.
-    assert_eq!(row(&w, "two").0, ["two", "○ working", "old/parser · p"]);
+    assert_eq!(row(&w, "two").0, ["two", "old/parser · p"]);
     let said = "two, working, old/parser, profile p, ~/old/parser";
     assert_eq!(row(&w, "two").1, said);
     // One that waits for an answer comes first.
@@ -354,7 +354,7 @@ fn open_sessions_say_their_project_and_what_they_are_at() {
     says(&two, ask(1, "ls", &[]));
     w.waits(0.1);
     assert_eq!(drawn(&w), all(["two", "one"]));
-    assert_eq!(row(&w, "two").0[1], "▲ needs you");
+    assert_eq!(row(&w, "two").0[1], "needs you");
     // It stands out while another one is in front, and can be read in both appearances.
     w.click("saved-one");
     let ground = |w: &Window, id: &str| {

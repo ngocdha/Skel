@@ -24,6 +24,7 @@ mod seen;
 mod talk;
 mod temp;
 mod theme;
+mod toast;
 mod turns;
 mod view;
 mod words;

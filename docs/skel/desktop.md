@@ -156,6 +156,12 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R. Those with Tab stay o
 - **Drafts.** What you wrote and did not send, comments too, comes back with its session. What you wrote
   for a new session, before you opened another one, is kept until the window closes.
 - **Links** in an answer show their whole address and ask before they open.
+- **Long lines of code** in an answer scroll sideways, or go on in the next row. The settings say which, and a
+  button on each block that is too wide does the other one.
+- **Spelling.** The settings can have the message box mark the words that your system's own dictionary lacks.
+  It is off at first.
+- **Marks in the list.** A moving grid is a session at work, a yellow dot one that needs you, a blue one that
+  is done and that you have not seen, and a red one that failed. The label of the row says it in words.
 - **Closing the window** stops every turn and its commands, and saves each session. It asks first if
   something runs, and waits for your answer even if that ends meanwhile. So does Quit in the menu or
   the Dock of a Mac. When you log out nothing waits for an answer.

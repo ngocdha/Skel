@@ -378,6 +378,25 @@ pub fn sign(p: &Pal, own: &Opened) -> (&'static str, &'static str, Color) {
     }
 }
 
+/// The same as it is drawn beside a name: a mark says it, and words only where something is wanted or
+/// went wrong. The label of the row has the word in any case.
+pub fn mark(p: &Pal, own: &Opened) -> Option<El> {
+    let (_, word, ink) = sign(p, own);
+    let dot = |dot| style::status_dot(p, dot, style::DOT);
+    let said = |own: Option<El>| {
+        let word = small(word.to_owned(), ink);
+        row().gap(6.0).center_y().children(own).child(word)
+    };
+    Some(match own.at {
+        _ if own.leaving => said(None),
+        Some(Attention::Asked) => said(Some(dot(style::Dot::Attention))),
+        Some(Attention::Working) => style::tab_busy_glyph(&kit(p), 14.0).a11y_hidden(),
+        Some(Attention::Done) => dot(style::Dot::Unread),
+        Some(Attention::Failed) | None => said(Some(dot(style::Dot::Failed))),
+        Some(Attention::Idle) => return None,
+    })
+}
+
 /// The sessions that are open here, those that wait for an answer first.
 fn open(app: &App, p: &Pal, all: &[Row]) -> Option<El> {
     if all.is_empty() {
@@ -396,7 +415,7 @@ fn open(app: &App, p: &Pal, all: &[Row]) -> Option<El> {
 
 fn opened(app: &App, p: &Pal, row: &Row) -> El {
     let own = &row.own;
-    let (mark, word, ink) = sign(p, own);
+    let (_, word, _) = sign(p, own);
     let can = !own.front && !own.leaving;
     let branch = own
         .branch
@@ -423,7 +442,7 @@ fn opened(app: &App, p: &Pal, row: &Row) -> El {
         () => (Color::TRANSPARENT, p.muted),
     };
     let name = text(facts.name.clone()).font(style::UI).color(p.text);
-    let at = small(format!("{mark} {word}"), ink);
+    let at = mark(p, own);
     let under = small(under.join(" · "), quiet);
     let line = session_row(p, &own.id, can, &facts)
         .pl(EDGE)
@@ -456,14 +475,19 @@ fn small(words: String, ink: Color) -> El {
     text(words).font(style::UI_SMALL).color(ink)
 }
 
+/// A name that is too long fades out at its end.
+fn faded(name: El) -> El {
+    name.truncate_fade_width(16.0 / style::UI.size)
+}
+
 /// What a session is called and what it is at, in one line. What else is worth a look is under it.
-fn lines(name: El, at: El, under: Option<El>) -> El {
+fn lines(name: El, at: Option<El>, under: Option<El>) -> El {
     let first = row()
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(name.truncate().grow(1.0).shrink().min_w(0.0))
-        .child(at);
+        .child(faded(name).grow(1.0).shrink().min_w(0.0))
+        .children(at);
     let own = col().grow(1.0).shrink().min_w(0.0).gap(2.0);
     own.child(first)
         .children(under.map(|own| own.truncate().w_full()))
@@ -538,7 +562,7 @@ fn entry(app: &App, p: &Pal, shelf: &Shelf, saved: &Listed, now: u64) -> El {
     };
     let ink = if can { p.text } else { p.muted };
     let name = text(facts.name.clone()).font(style::UI).color(ink);
-    let at = small(facts.at.clone(), p.muted);
+    let at = Some(small(facts.at.clone(), p.muted));
     let under = under.map(|own| small(own, p.muted));
     let own = saved.clone();
     session_row(p, &saved.id, can, &facts)

@@ -203,6 +203,20 @@ fn general(app: &App, p: &Pal) -> El {
         usize::from(app.prefs.apart),
         |app, at, tx| app.set_apart(at == 1, tx),
     );
+    let wrap = pick(
+        p,
+        "set-wrap",
+        &["Scroll", "Wrap"],
+        usize::from(app.prefs.wrap),
+        |app, at, tx| app.set_wrap(at == 1, tx),
+    );
+    let spelling = pick(
+        p,
+        "set-spelling",
+        &["Off", "On"],
+        usize::from(app.prefs.spelling),
+        |app, at, tx| app.set_spelling(at == 1, tx),
+    );
     let keys = button("Show", ButtonVariant::Neutral)
         .on_press(|app: &mut App, tx: &mut Tx| {
             app.close_settings(tx);
@@ -231,6 +245,20 @@ fn general(app: &App, p: &Pal) -> El {
             "Steps",
             "Whether what Skel did stands open, or is folded into a row.",
             steps,
+        ),
+        choice(
+            app,
+            p,
+            "Long lines of code",
+            "In an answer. A button on each block does the other one.",
+            wrap,
+        ),
+        choice(
+            app,
+            p,
+            "Check spelling",
+            "Marks words in the message box that your system's dictionary lacks.",
+            spelling,
         ),
         choice(
             app,
