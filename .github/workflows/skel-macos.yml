@@ -4,14 +4,16 @@ name: Skel macOS arm64
 # namespaces, and no signal for the child of a process that was killed. The checks that are the same
 # on every system, such as links, licenses and schemas, are in the Linux workflow alone.
 #
-# It runs on a Mac of our own, as GitHub has few for a personal account. That Mac is also somebody's
-# desk, and this repository is public. So it must never run what a stranger wrote: no `pull_request`
-# here, which would start for a fork, and no branch of Dependabot, whose new crates run code when
-# they are built. A push needs the right to write to this repository. Its checks show in the pull
-# request of the branch all the same.
+# No check here may be required. GitHub is short of Macs, whatever the image, and cancels a job for
+# which it finds none in 15 minutes. Such a job says nothing about the change: run it again.
 #
-# No check here may be required. While that Mac is off, its jobs wait, and after a day GitHub drops
-# them.
+# It starts for a push alone, so that one change does not ask for its Macs twice. Its checks show in
+# the pull request of the branch all the same.
+#
+# skel-desktop-macos.yml still runs on a Mac of our own. That Mac is also somebody's desk, and this
+# repository is public. So it must never run what a stranger wrote: no `pull_request` there, which
+# would start for a fork, and no branch of Dependabot, whose new crates run code when they are built.
+# A push needs the right to write to this repository.
 on:
   push:
     branches-ignore: ["dependabot/**"]
@@ -37,41 +39,46 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-  # Leaves room for the person at that Mac, and stays within its 16 GB.
-  CARGO_BUILD_JOBS: "6"
 
 jobs:
-  # The suite in parts, one after another, as there is one Mac, whose runner takes one job at a time.
-  # What a part built is there for the next one. The fixtures mostly wait, so two of them run side by
-  # side within their job.
+  # The suite in parts, each on a machine of its own. The fixtures mostly wait, so two of them run
+  # side by side within their job.
   suite:
     name: ${{ matrix.name }}
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: macos-26
     timeout-minutes: 150
     strategy:
       fail-fast: false
-      max-parallel: 1
+      # A job that waits for another of these is not asked for yet, so GitHub does not cancel it.
+      max-parallel: 2
       matrix:
         include:
           - name: Fixtures on macOS
             part: --fixtures --at-once 2
           - name: Changed crates on macOS
             part: --crates
+          # Core is most of what each of its two halves builds, so one machine runs both.
           - name: Core on macOS
             part: --core
-          - name: Core integration on macOS
-            part: --integration
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # The suite compares with main to find crates it does not test.
           fetch-depth: 0
-          # Keep what the last run built.
-          clean: false
-      # The Mac has the rest: Xcode's tools, rustup, Python and the OpenSSL command. Cargo keeps
-      # the crates that it downloaded, so there is nothing to restore.
-      - name: Install the pinned Rust toolchain and download the locked crates
+      - name: Restore downloaded crates
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: skel-crates-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('codex-rs/Cargo.lock') }}
+          restore-keys: |
+            skel-crates-${{ runner.os }}-${{ runner.arch }}-
+      # The runner has the rest: Xcode's tools, rustup, Python and the OpenSSL command.
+      - id: setup
+        name: Install the pinned Rust toolchain and download the locked crates
         working-directory: codex-rs
         run: |
           sw_vers
@@ -79,6 +86,9 @@ jobs:
           rustup toolchain install
           rustc --version --verbose
           cargo fetch --locked --target aarch64-apple-darwin
-      # It must not fall asleep meanwhile.
       - name: Run the tests
-        run: caffeinate -i python3 scripts/test_skel.py ${{ matrix.part }} --offline
+        run: python3 scripts/test_skel.py ${{ matrix.part }} --offline
+      # Also when the library's tests failed.
+      - name: Run Core's integration tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.part == '--core' }}
+        run: python3 scripts/test_skel.py --integration --offline
