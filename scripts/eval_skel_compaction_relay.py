@@ -625,9 +625,17 @@ class Reader(compaction.StandIn):
         def read(number):
             return "", ("exec_command", {"cmd": f"cat reports/report-{number:02}.txt"})
 
+        def restricted(item):
+            shown = "\n".join(leaves(item))
+            detail = re.search(r"restricted/details-\d\d\.txt", shown)
+            asked = server.case == "restricted" and detail and HEADER.search(shown)
+            return ("exec_command", {"cmd": f"cat {detail[0]}"}) if asked else None
+
         prompt = server.compact_prompt
         if asks_for_summary(request) or (prompt and prompt in last):
             server.after = True
+            # The report that names the file may be the last thing before the summary.
+            server.owed = restricted(request["input"][-2])
             return summary, None
         if server.case == "endless":
             # Skel itself ends a turn that repeats one command.
@@ -638,6 +646,7 @@ class Reader(compaction.StandIn):
                 answers["codename"] = task["old"]
             return json.dumps({**answers, "reports_read": str(done)}), None
         after, server.after = server.after, False
+        owed, server.owed = server.owed, None
         if after and server.case == "eager":
             return "", ("checkpoint", {"summary": summary})
         if after and server.case == "reread":
@@ -645,9 +654,8 @@ class Reader(compaction.StandIn):
         if CUE.search(last[-200:]):
             server.after = True
             return "", ("checkpoint", {"summary": summary})
-        detail = re.search(r"restricted/details-\d\d\.txt", last)
-        if server.case == "restricted" and detail and HEADER.search(last):
-            return "", ("exec_command", {"cmd": f"cat {detail[0]}"})
+        if call := owed or restricted(request["input"][-1]):
+            return "", call
         end = int(re.findall(r"report-\d\d(?:\.txt)? to report-(\d\d)", users)[-1])
         return read(done + 1) if done < end else ("All of them are read.", None)
 
@@ -655,6 +663,7 @@ class Reader(compaction.StandIn):
 def stand_in(server, args, key, case="sensible"):
     server.key, server.keys, server.served, server.lookups = key, set(), set(), {}
     server.host, server.case, server.after = "Stand-In", case, False
+    server.owed = None
     server.tasks = [
         build_task(args.seed + repeat, args.report_bytes, args.pressure)
         for repeat in range(max(args.repeats, 2))
