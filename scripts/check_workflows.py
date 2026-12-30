@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PINNED = re.compile(r"[\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d\S*")
 # What whoever opens a pull request or an issue, or names a branch, writes.
 FOREIGN = re.compile(
-    r"\$\{\{[^}]*(?:github\.event\.(?!inputs\.)|github\.head_ref|github\.ref_name|github\.actor)[^}]*\}\}"
+    r"\$\{\{[^}]*(?:\bgithub\.event\b(?!_|\.inputs\.)|\bgithub\[|\binputs\.|\bgithub\.(?:head_ref|ref_name|actor)\b)[^}]*\}\}"
 )
 
 
@@ -35,7 +35,7 @@ def faults(text):
         indent = len(line) - len(line.lstrip())
         if words.startswith("#") or not words:
             continue
-        if re.match(r"(?:- )?pull_request_target\b", words):
+        if re.search(r"\bpull_request_target\b", words):
             yield number, "pull_request_target gives a stranger's change the secrets"
         if found := re.match(r"(?:- )?uses: (.+)", words):
             own = found[1]
@@ -96,7 +96,10 @@ def self_check():
         ("permissions:\n  contents: read\n", "", "at the top"),
         ("permissions:\n  contents: read", "permissions:\n  contents: write", "one job"),
         ('echo "$TITLE"', "echo ${{ github.event.pull_request.title }}", "env"),
+        ("on:\n  push:\n", "on: [push, pull_request_target]\n", "stranger"),
         ("${{ matrix.name }}", "${{ github.head_ref }}", "env"),
+        ("${{ matrix.name }}", "${{ toJSON(github.event) }}", "env"),
+        ("${{ matrix.name }}", "${{ inputs.name }}", "env"),
     ]:
         broken = GOOD.replace(before, after, 1)
         assert broken != GOOD, before
@@ -106,7 +109,7 @@ def self_check():
 
 def main():
     self_check()
-    files = sorted((ROOT / ".github").rglob("*.yml"))
+    files = sorted(own for own in (ROOT / ".github").rglob("*.y*ml"))
     wrong = 0
     for file in files:
         for number, said in faults(file.read_text()):

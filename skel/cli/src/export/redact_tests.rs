@@ -58,6 +58,9 @@ fn keys_of_every_kind_are_taken_out() {
         ("{\"password\": \"", "x1".to_string(), "\"}"),
         ("curl -s -u me:", "x1".to_string(), " https://example.com"),
         ("curl --user 'me:", "x1".to_string(), "' https://example.com"),
+        ("curl -X POST \\\n  -u me:", "x1".to_string(), " x"),
+        ("curl -H 'A: a; q=1' -u me:", "x1".to_string(), " x"),
+        ("\"password\": \"", "correct horse battery".to_string(), "\""),
         ("mysql -u me -p", "x1".to_string(), " db"),
         ("sshpass -p ", "x1".to_string(), " ssh me@example.com"),
         (

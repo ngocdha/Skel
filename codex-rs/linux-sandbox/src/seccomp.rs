@@ -279,11 +279,11 @@ fn install_network_seccomp_filter_on_current_thread(
         // request_key can invoke host helpers that perform network requests
         // outside the sandbox's network namespace and proxy policy.
         deny_syscall(&mut rules, libc::SYS_request_key);
-        // The session's keyring can hold tickets and disk keys of the user, and what is put there
-        // is still there for the next command.
-        deny_syscall(&mut rules, libc::SYS_keyctl);
-        deny_syscall(&mut rules, libc::SYS_add_key);
     }
+    // The session's keyring can hold tickets and disk keys of the user, and what is put there is
+    // still there for the next command. With the network a command could also send them away.
+    deny_syscall(&mut rules, libc::SYS_keyctl);
+    deny_syscall(&mut rules, libc::SYS_add_key);
     // io_uring can create AF_VSOCK sockets without a socket() syscall, so
     // keep it unavailable in every mode with socket-family restrictions.
     deny_syscall(&mut rules, libc::SYS_io_uring_setup);

@@ -204,23 +204,30 @@ const LOGINS: [&str; 14] = [
 
 /// Variables that usually hold a secret, by what they are called. One with `KEY` alone in its name is
 /// often none, and `DATABASE_URL` is what tests run with.
-const SECRET_NAMES: [&str; 18] = [
+const SECRET_NAMES: [&str; 25] = [
     "TOKEN",
     "*_TOKEN",
     "*_PAT",
     "SECRET",
     "*_SECRET",
     "*_SECRETS",
+    "SECRET_KEY",
     "*_SECRET_KEY",
     "*_ACCESS_KEY_ID",
+    "ACCESS_KEY",
     "*_ACCESS_KEY",
+    "API_KEY",
     "*_API_KEY",
     "*_APIKEY",
+    "PRIVATE_KEY",
     "*_PRIVATE_KEY",
     "PASSWORD",
     "*PASSWORD",
     "*_PASSWD",
+    "*_PASS",
+    "PASSPHRASE",
     "*_PASSPHRASE",
+    "CREDENTIALS",
     "*_CREDENTIALS",
     "MYSQL_PWD",
 ];
@@ -251,7 +258,11 @@ fn keep_secrets(config: &mut Config, user: Option<&Path>) -> anyhow::Result<Vec<
     let cwd = config.cwd.as_path();
     let mut paths: Vec<PathBuf> = user.map_or(vec![], |user| {
         let real = user.canonicalize().unwrap_or_else(|_| user.to_path_buf());
-        let works_in = |name: &&&str| [user, &real].iter().any(|own| cwd.starts_with(own.join(name)));
+        let works_in = |name: &&&str| {
+            let leads = user.join(name).canonicalize().ok();
+            let own = [user.join(name), real.join(name)].into_iter().chain(leads);
+            own.into_iter().any(|own| cwd.starts_with(own))
+        };
         let own = LOGINS.iter().filter(works_in);
         own.map(|name| user.join(name)).collect()
     });
@@ -287,6 +298,12 @@ fn keep_secrets(config: &mut Config, user: Option<&Path>) -> anyhow::Result<Vec<
                 ensure!(
                     !own.is_empty() && own.chars().all(is_name),
                     "[skel] commands_may_see: {own:?} is no variable's name and no path that begins with ~/ or /"
+                );
+                let kept = CREDENTIALS.iter().map(ToString::to_string);
+                let mut kept = kept.chain(named_keys(&config.codex_home));
+                ensure!(
+                    !kept.any(|kept| kept.eq_ignore_ascii_case(own)),
+                    "[skel] commands_may_see: {own} is the key of a model, which no command gets"
                 );
                 names.push(own.to_owned());
             }
@@ -3135,6 +3152,11 @@ stream_max_retries = 4
             ("KEYMAP", false),
             // Only on another machine, or set by the shell alone.
             ("NPM_TOKEN", true),
+            ("API_KEY", true),
+            ("SECRET_KEY", true),
+            ("DB_PASS", true),
+            ("CREDENTIALS", true),
+            ("BYPASS", false),
         ] {
             assert_eq!(hides(&[], name), hidden, "{name}");
         }
@@ -3190,6 +3212,7 @@ stream_max_retries = 4
             "'a b'",
             "'.aws'",
             "'*_TOKEN'",
+            "'OPENAI_API_KEY'",
         ] {
             let said = kept(".", &format!("commands_may_see = [{wrong}]")).await;
             assert!(said.is_err(), "{wrong}");

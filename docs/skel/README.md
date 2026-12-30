@@ -335,7 +335,7 @@ A command in the sandbox does not see what usually holds a secret, since its out
 into the saved session:
 
 - **Variables** named like one, such as `GH_TOKEN`, `AWS_SECRET_ACCESS_KEY` or `*_PASSWORD`. A shell that sets
-  one again in its startup files forgets it. A variable that holds an address, as `DATABASE_URL`, stays.
+  one in its startup files forgets it, unless `commands_may_see` names another one like it. A variable that holds an address, as `DATABASE_URL`, stays.
 - **Logins of other programs** in your home: `.ssh`, `.aws`, `.netrc`, `.kube`, `.azure`, `.pypirc`,
   `.git-credentials`, `.password-store`, `.docker/config.json`, `.gnupg/private-keys-v1.d`,
   `.local/share/keyrings`, and in `.config` those of `git`, `gh` and `gcloud`.
@@ -350,7 +350,7 @@ command see one, name it in your own `config.toml` or a profile:
 commands_may_see = ["GH_TOKEN", "~/.aws"]
 ```
 
-A login is let go as a whole. A session that works in one of these folders reads it. `skel doctor` tells which of
+A login is let go as a whole. A session that works in one of these folders reads it. The key of a model is never let go. `skel doctor` tells which of
 your variables are kept. MCP servers in the sandbox are held to the same files. This is a list of what is known, and
 other secrets can be anywhere: a profile with the whole disk, and a command that you let out, read all that you can.
 

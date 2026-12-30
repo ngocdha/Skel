@@ -1,6 +1,7 @@
 //! `skel doctor`: whether what a session needs is in order, looked at without starting one. Nothing
 //! is sent to a model, no key is sent anywhere, and a hosted service is not contacted at all.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
@@ -70,7 +71,7 @@ pub async fn run(home: &AbsolutePathBuf, only: Option<ProfileV2Name>) -> anyhow:
         lines.push(ok("keys: none in a settings file"));
     }
     lines.extend(keys.into_iter().map(warning));
-    lines.extend(variables(std::env::vars_os()));
+    lines.extend(variables(std::env::vars_os(), &config::named_keys(home)));
 
     match std::io::stdout().write_all(shown(&lines, &Secrets::of(home)).as_bytes()) {
         // `skel doctor | head`
@@ -102,8 +103,13 @@ fn shown(lines: &[Line], secrets: &Secrets) -> String {
 }
 
 /// The variables that commands do not get, for someone whose command misses one.
-fn variables(there: impl Iterator<Item = (OsString, OsString)>) -> Option<Line> {
+fn variables(
+    there: impl Iterator<Item = (OsString, OsString)>,
+    keys: &BTreeSet<String>,
+) -> Option<Line> {
     let names = there.filter_map(|(name, _)| name.into_string().ok());
+    // The keys of models are kept whatever the settings say.
+    let names = names.filter(|name| !config::CREDENTIALS.contains(&name.as_str()) && !keys.contains(name));
     let mut names: Vec<String> = names.filter(|name| config::is_secret_name(name)).collect();
     names.sort();
     (!names.is_empty()).then(|| {

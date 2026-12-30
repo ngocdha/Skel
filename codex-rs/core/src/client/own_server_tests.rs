@@ -278,3 +278,37 @@ fn a_refusal_is_learned_once_and_only_from_the_servers_own_words() {
     assert!(!refused.learns(&http(503, strict)));
     assert!(!refused.learns(&ApiError::ContextWindowExceeded));
 }
+
+#[tokio::test]
+async fn a_thought_is_told_once_though_a_call_begins_before_its_message_ends() {
+    for (text, ends) in [
+        ("<think>Hm.</think>", vec!["Hm."]),
+        ("<think>Hm.", vec!["Hm."]),
+        ("Hm.", vec![]),
+    ] {
+        let events = futures::stream::iter([
+            Ok(ResponseEvent::OutputItemAdded(message("assistant", ""))),
+            Ok(ResponseEvent::OutputTextDelta(text.into())),
+            Ok(ResponseEvent::OutputItemAdded(function(""))),
+            Ok(ResponseEvent::OutputItemDone(message("assistant", text))),
+            Ok(ResponseEvent::OutputItemDone(function(r#"{"patch":"p"}"#))),
+        ]);
+        let told: Vec<_> = answer(events, /*patches*/ true).collect().await;
+        let mut thoughts = vec![];
+        let mut calls = 0;
+        for event in told {
+            match event.unwrap() {
+                ResponseEvent::OutputItemDone(ResponseItem::Reasoning { content, .. }) => {
+                    let Some([ReasoningItemContent::ReasoningText { text }]) = content.as_deref()
+                    else {
+                        panic!("{content:?}");
+                    };
+                    thoughts.push(text.clone());
+                }
+                ResponseEvent::OutputItemDone(ResponseItem::CustomToolCall { .. }) => calls += 1,
+                _ => {}
+            }
+        }
+        assert_eq!((thoughts, calls), (ends.iter().map(ToString::to_string).collect(), 1));
+    }
+}

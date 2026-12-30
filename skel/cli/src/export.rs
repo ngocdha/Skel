@@ -47,6 +47,11 @@ pub struct Options {
     out: Option<PathBuf>,
 }
 
+/// Whether `text` has something in it that a record is given out without.
+pub(crate) fn holds_key(text: &str) -> bool {
+    redact::holds_key(text)
+}
+
 pub async fn run(home: &AbsolutePathBuf, options: &Options) -> anyhow::Result<()> {
     if let Some(out) = &options.out
         && out.symlink_metadata().is_ok()

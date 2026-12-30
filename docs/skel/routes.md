@@ -345,7 +345,7 @@ smaller window, for the answer.
 What a small model gets wrong:
 
 - **A reply that goes round in a circle is stopped**: after 32 KB of thought or 256 KB of answer in one exact
-  cycle, or 1,024 times the same character. This holds on every route.
+  cycle, or the same character 1,024 times in a thought and 32,768 times in an answer. This holds on every route.
 - **A tool call written as text is never run.** The first time in a turn the model is told so and asked again, and
   you see a warning. The server may not know how that model calls tools.
 - **Thoughts between `<think>` tags** at the start of an answer are shown as thoughts, where the server left

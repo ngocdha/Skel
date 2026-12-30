@@ -5,15 +5,18 @@
 /// answer and the arguments of a call may go on for longer than a thought.
 const THOUGHT: usize = 32 * 1024;
 const ANSWER: usize = 256 * 1024;
-/// The same character so many times in a row, other than a space or a line's end. A ruler or a row
-/// of zeros is shorter.
-const ONE_CHARACTER: usize = 1024;
+/// The same character so many times in a row, other than a space or a line's end. A file can have a
+/// long row of zeros, which an answer or a call may have to hold.
+const ONE_IN_THOUGHT: usize = 1024;
+const ONE_IN_ANSWER: usize = 32 * 1024;
 /// A cycle has to come round so often within the limit.
 const ROUNDS: usize = 4;
 
 /// One kind of text in a reply.
 struct Watch {
     limit: usize,
+    /// Of one character.
+    most: usize,
     /// The end of the text, a little more than the limit.
     tail: Vec<u8>,
     /// Bytes since the last look.
@@ -23,9 +26,10 @@ struct Watch {
 }
 
 impl Watch {
-    fn new(limit: usize) -> Self {
+    fn new(limit: usize, most: usize) -> Self {
         Self {
             limit,
+            most,
             tail: Vec::new(),
             new: 0,
             last: None,
@@ -41,7 +45,7 @@ impl Watch {
                 false => 1,
             };
             self.last = Some(c);
-            if self.run >= ONE_CHARACTER && !c.is_whitespace() {
+            if self.run >= self.most && !c.is_whitespace() {
                 return true;
             }
         }
@@ -86,9 +90,9 @@ pub(crate) struct ReplyLoop {
 impl Default for ReplyLoop {
     fn default() -> Self {
         Self {
-            thought: Watch::new(THOUGHT),
-            answer: Watch::new(ANSWER),
-            arguments: Watch::new(ANSWER),
+            thought: Watch::new(THOUGHT, ONE_IN_THOUGHT),
+            answer: Watch::new(ANSWER, ONE_IN_ANSWER),
+            arguments: Watch::new(ANSWER, ONE_IN_ANSWER),
         }
     }
 }
@@ -114,9 +118,14 @@ impl ReplyLoop {
 mod tests {
     use super::*;
 
+    fn watch(limit: usize) -> Watch {
+        let thinks = limit == THOUGHT;
+        Watch::new(limit, if thinks { ONE_IN_THOUGHT } else { ONE_IN_ANSWER })
+    }
+
     /// How many bytes of `piece`, over and over, are taken before it counts as a loop.
     fn until(limit: usize, piece: &str) -> Option<usize> {
-        let mut watch = Watch::new(limit);
+        let mut watch = watch(limit);
         let mut taken = 0;
         while taken < 4 * limit {
             taken += piece.len();
@@ -134,7 +143,7 @@ mod tests {
             assert!((THOUGHT..THOUGHT * 11 / 10).contains(&taken), "{taken}");
         }
         // The cycle starts late in the text and at no round place.
-        let mut watch = Watch::new(THOUGHT);
+        let mut watch = watch(THOUGHT);
         let before: String = (0..9_000).map(|n| format!("{n} ")).collect();
         assert!(!watch.loops(&before));
         assert!(!watch.loops(&"so on ".repeat(1_000)));
@@ -143,7 +152,7 @@ mod tests {
 
     #[test]
     fn text_that_only_resembles_itself_goes_on() {
-        let mut watch = Watch::new(THOUGHT);
+        let mut watch = watch(THOUGHT);
         for n in 0..20_000 {
             assert!(!watch.loops(&format!("| row {n} | the same words |\n")));
         }
@@ -157,13 +166,14 @@ mod tests {
 
     #[test]
     fn one_character_counts_sooner_unless_it_is_blank() {
-        assert_eq!(until(ANSWER, "!"), Some(ONE_CHARACTER));
-        assert_eq!(until(ANSWER, "ự"), Some(ONE_CHARACTER * "ự".len()));
-        let mut watch = Watch::new(ANSWER);
-        assert!(!watch.loops(&" ".repeat(ONE_CHARACTER * 4)));
-        assert!(!watch.loops(&"=".repeat(ONE_CHARACTER - 1)));
+        assert_eq!(until(THOUGHT, "!"), Some(ONE_IN_THOUGHT));
+        assert_eq!(until(ANSWER, "!"), Some(ONE_IN_ANSWER));
+        assert_eq!(until(ANSWER, "ự"), Some(ONE_IN_ANSWER * "ự".len()));
+        let mut watch = watch(ANSWER);
+        assert!(!watch.loops(&" ".repeat(ONE_IN_ANSWER * 4)));
+        assert!(!watch.loops(&"=".repeat(ONE_IN_ANSWER - 1)));
         assert!(!watch.loops("\n"));
-        assert!(!watch.loops(&"=".repeat(ONE_CHARACTER - 1)));
+        assert!(!watch.loops(&"=".repeat(ONE_IN_ANSWER - 1)));
     }
 
     #[test]

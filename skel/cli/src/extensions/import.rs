@@ -47,8 +47,9 @@ pub fn run(home: &Path, file: Option<&Path>, user: Option<&Path>) -> anyhow::Res
         let all = all(file, &text)
             .with_context(|| format!("{} is not as its program writes it", file.display()))?;
         for (name, server) in all {
-            let line = match server.and_then(|own| write(home, &own, &search)) {
-                Ok(more) => {
+            let written = server.and_then(|own| Ok((write(home, &own, &search)?, own.name)));
+            let line = match written {
+                Ok((more, name)) => {
                     wrote = true;
                     format!("mcp/{name} waits for you.{more}\n")
                 }
@@ -144,6 +145,11 @@ fn write(home: &Path, own: &Server, search: &OsString) -> anyhow::Result<String>
         "its command has a space in a word, which a run line cannot have. Put the command into a \
          script of the extension"
     );
+    ensure!(
+        !crate::export::holds_key(&own.arguments.join(" ")),
+        "its arguments seem to have a key in them, which would be written where commands read it. Give \
+         the server that value in a variable, if it takes one"
+    );
     let mut may = vec![format!("run {}", words.join(" "))];
     may.extend(own.variables.iter().map(|name| format!("variable {name}")));
     let text = |own: &str| TomlValue::String(own.to_owned()).to_string();
@@ -162,11 +168,22 @@ fn write(home: &Path, own: &Server, search: &OsString) -> anyhow::Result<String>
     std::fs::write(folder.join("extension.toml"), about).context("write its extension.toml")?;
     Ok(match own.variables.as_slice() {
         [] => String::new(),
-        names => format!(
-            " Set {} in {}, which keeps it from commands: the value was not copied.",
-            names.join(", "),
-            home.join(".env").display()
-        ),
+        names => {
+            let seen: Vec<&str> = names
+                .iter()
+                .map(String::as_str)
+                .filter(|name| !crate::config::is_secret_name(name))
+                .collect();
+            let seen = match seen.is_empty() {
+                true => String::new(),
+                false => format!(" Commands see {} too, as its name tells of no secret.", seen.join(", ")),
+            };
+            format!(
+                " Set {} in {}: the value was not copied.{seen}",
+                names.join(", "),
+                home.join(".env").display()
+            )
+        }
     })
 }
 
@@ -201,6 +218,7 @@ mod tests {
                 "My Tracker": {"command": "/bin/cat", "args": ["--serve", "a=b"],
                     "env": {"TRACKER_TOKEN": "planted-value"}},
                 "far": {"type": "http", "url": "https://x.example/mcp"},
+                "keyed": {"command": "/bin/cat", "args": ["--api-key=planted-argument"]},
                 "gone": {"command": "no-such-program-here"},
                 "spaced": {"command": "/bin/cat", "args": ["a b"]}
             }}"#,
@@ -214,11 +232,13 @@ mod tests {
         .unwrap();
         let said = run(home.path(), None, Some(user.path())).unwrap();
         for words in [
-            "mcp/My Tracker waits for you. Set TRACKER_TOKEN in ",
+            "mcp/my-tracker waits for you. Set TRACKER_TOKEN in ",
             "far is left out: it is reached over HTTP",
             "gone is left out: there is no program",
             "spaced is left out: its command has a space",
             "mcp/docs waits for you.",
+            "Commands see DOCS_KEY too",
+            "keyed is left out: its arguments seem to have a key",
         ] {
             assert!(said.contains(words), "{words}: {said}");
         }

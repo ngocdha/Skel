@@ -66,7 +66,9 @@ fn the_keyring_respects_network_policy(mode: NetworkSeccompMode, expected_errno:
             mode, /*managed_network*/ None, /*allow_unix_sockets*/ false,
         )
         .expect("install network filter");
-        assert_eq!(results(), [(-1, Some(expected_errno)); 3]);
+        let denied = (-1, Some(libc::EPERM));
+        // Only the first of them is left to a command with the network.
+        assert_eq!(results(), [(-1, Some(expected_errno)), denied, denied]);
     })
     .join()
     .expect("seccomp probe thread");

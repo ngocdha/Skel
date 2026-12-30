@@ -383,9 +383,11 @@ fn excluded_variables_stay_unset_after_startup_files() {
 
     let mut changed = command("bash");
     unset_excluded_env(&mut changed, ShellType::Bash, &policy);
-    assert_eq!(
-        changed[2],
-        format!("unset FIXTURE_KEY 2>/dev/null; {script}")
+    assert!(
+        changed[2].starts_with("unset FIXTURE_KEY $(awk ")
+            && changed[2].ends_with(&format!("2>/dev/null) 2>/dev/null; {script}")),
+        "{}",
+        changed[2]
     );
     let mut other = command("pwsh");
     unset_excluded_env(&mut other, ShellType::PowerShell, &policy);
@@ -393,6 +395,22 @@ fn excluded_variables_stay_unset_after_startup_files() {
     let mut unchanged = command("bash");
     unset_excluded_env(&mut unchanged, ShellType::Bash, &Default::default());
     assert_eq!(unchanged, command("bash"));
+
+    // One that only a pattern names, in any case, and not what the policy sets or others.
+    #[cfg(unix)]
+    for shell in ["bash", "zsh", "sh"] {
+        let shown = "echo ${MY_WILD_ONE:-hidden} ${my_wild:-hidden} ${KEPT_KEY:-gone} ${OTHER:-gone}";
+        let mut own = vec![shell.to_string(), "-c".to_string(), shown.to_string()];
+        unset_excluded_env(&mut own, ShellType::Bash, &policy);
+        let ran = Command::new(shell)
+            .args(&own[1..])
+            .envs([("MY_WILD_ONE", "x"), ("my_wild", "x"), ("KEPT_KEY", "k"), ("OTHER", "o")])
+            .output();
+        // Not every system has zsh.
+        let Ok(ran) = ran else { continue };
+        let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+        assert_eq!((said.as_str(), ran.stderr.len()), ("hidden hidden k o\n", 0), "{shell}");
+    }
 
     // `BASH_ENV` stands in for a startup file: `bash -c` reads it first.
     let dir = tempdir().expect("create temp dir");

@@ -54,7 +54,7 @@ static KEYS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
             "${1}[REDACTED_SECRET]",
         ),
         (
-            r#"(?i)((?:password|passwd|passphrase)\\*["']?\s*[:=]\s*\\*["'])[^\s"'\\]+"#,
+            r#"(?i)((?:password|passwd|passphrase)\\*["']?\s*[:=]\s*\\*["'])[^"'\\\r\n]+"#,
             "${1}[REDACTED_SECRET]",
         ),
         (
@@ -63,11 +63,11 @@ static KEYS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
         ),
         // What only the program says is a password: `curl -u me:x`, `mysql -px`, `sshpass -p x`.
         (
-            r#"(?i)(\bcurl\b[^\n|;]*?\s(?:-u|--user|-U|--proxy-user)[=\s]*["']?[^\s:/"']*:)[^\s/"'\\][^\s"'\\]*"#,
+            r#"(?i)(\bcurl\b(?:"[^"]*"|'[^']*'|\\\n|[^\n|;"'])*?\s(?:-u|--user|-U|--proxy-user)[=\s]*["']?[^\s:/"']*:)[^\s/"'\\][^\s"'\\]*"#,
             "${1}[REDACTED_SECRET]",
         ),
         (
-            r#"(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^\n|;]*?\s-p["']?)[^\s"'\\]+"#,
+            r#"(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b(?:"[^"]*"|'[^']*'|\\\n|[^\n|;"'])*?\s-p["']?)[^\s"'\\]+"#,
             "${1}[REDACTED_SECRET]",
         ),
         (
@@ -223,10 +223,7 @@ impl Redactor {
         for secret in &self.secrets {
             text = text.replace(secret, SECRET);
         }
-        text = redact_secrets(text);
-        for (key, with) in KEYS.iter() {
-            text = key.replace_all(&text, *with).into_owned();
-        }
+        text = without_keys(text);
         for (place, with) in &self.places {
             text = swap(&text, place, with, |_, after| !goes_on(after));
         }
@@ -237,6 +234,21 @@ impl Redactor {
         }
         text
     }
+}
+
+/// `text` without what looks like a key by itself.
+fn without_keys(text: String) -> String {
+    let mut text = redact_secrets(text);
+    for (key, with) in KEYS.iter() {
+        text = key.replace_all(&text, *with).into_owned();
+    }
+    text
+}
+
+pub(super) fn holds_key(text: &str) -> bool {
+    // An option is known by the space before it.
+    let text = format!(" {text}");
+    without_keys(text.clone()) != text
 }
 
 /// Whether a name goes on with this character.

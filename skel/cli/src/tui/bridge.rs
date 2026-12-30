@@ -875,8 +875,7 @@ impl Bridge {
                 && e.kind != ExecApprovalKind::WriteStdin
                 && let Some(place) = self.stood.place(&command_text(&e.command))
             {
-                let said = format!("{place}, word for word. Do you want it, or only that text?");
-                facts.insert("stands_in".into(), said.into());
+                facts.insert("stands_in".into(), place.into());
             }
             if e.kind == ExecApprovalKind::WriteStdin {
                 facts.remove("kind");

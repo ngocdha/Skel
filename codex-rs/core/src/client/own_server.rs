@@ -310,6 +310,11 @@ enum At {
 
 impl Thoughts {
     fn added(&mut self, item: ResponseItem, out: &mut Vec<ResponseEvent>) {
+        if !matches!(&item, ResponseItem::Message { role, .. } if role == "assistant") {
+            // llama.cpp announces a call before it ends the message.
+            out.push(ResponseEvent::OutputItemAdded(item));
+            return;
+        }
         self.told = false;
         // A message that begins with words already is told as it is.
         self.at = match only_text(&item) {
