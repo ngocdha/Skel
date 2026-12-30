@@ -126,6 +126,13 @@ class Far:
         lines = [json.loads(line) for line in log.read_text().splitlines()]
         return [line[-1] for line in lines if "-t" in line]
 
+    def connects(self, s, count):
+        """Waits for that connection, the refused ones counted too. The pauses before it are over."""
+        end = time.monotonic() + 20
+        while (calls := len(self.calls())) < count:
+            require(time.monotonic() < end, f"{calls} connections, not {count}")
+            s.pump(0.05)
+
     def files(self):
         return list((Path(self.env["SKEL_HOME"]) / "sessions").rglob("*.jsonl"))
 
@@ -664,6 +671,7 @@ def looks_once(far):
     s.until(LOST)
     gone(far.session)
     slow.goes_on()
+    far.connects(s, 5)
     s.until("╱ first", "One.", READY, timeout=8)
     s.leave()
     same_session(far)
