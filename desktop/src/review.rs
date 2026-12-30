@@ -2,6 +2,7 @@
 //! what the person has seen, and how the work of a worktree gets into their checkout. All of it is drawn
 //! in `view/changes.rs`.
 
+use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -192,9 +193,9 @@ impl Talk {
         self.review.brings = false;
     }
 
-    /// How many files are changed: those that differ, and what Skel edited where the engine did not look or
-    /// since it did.
-    pub fn changed(&self) -> usize {
+    /// What differs, the files of which no lines are told, and what Skel edited where the engine did not
+    /// look or since it did.
+    fn since_it_began(&self) -> (&[Change], &[PathBuf], &[Change]) {
         let compared = self.compared.as_ref().filter(|own| own.fault.is_none());
         let since = if compared.is_some() {
             self.review.told_at
@@ -202,16 +203,31 @@ impl Talk {
             0
         };
         let since = self.changes.get(since..).unwrap_or_default();
-        let (differ, untold) = compared.map_or((&[][..], 0), |own| {
-            (own.changes.as_slice(), own.untold.len())
+        let (differ, untold) = compared.map_or((&[][..], &[][..]), |own| {
+            (own.changes.as_slice(), own.untold.as_slice())
         });
+        (differ, untold, since)
+    }
+
+    /// How many files are changed: those that differ, and what Skel edited since.
+    pub fn changed(&self) -> usize {
+        let (differ, untold, since) = self.since_it_began();
         let outside = &self.review.outside;
         if since.is_empty() {
-            return differ.len() + untold + outside.len();
+            return differ.len() + untold.len() + outside.len();
         }
         let files = differ.iter().chain(since).map(last);
         let files: HashSet<&Path> = files.chain(outside.iter().map(PathBuf::as_path)).collect();
-        files.len() + untold
+        files.len() + untold.len()
+    }
+
+    /// The same files by their paths, in the order of those.
+    pub fn changed_files(&self) -> Vec<&Path> {
+        let (differ, untold, since) = self.since_it_began();
+        let files = differ.iter().chain(since).map(last);
+        let others = self.review.outside.iter().chain(untold);
+        let files: BTreeSet<&Path> = files.chain(others.map(PathBuf::as_path)).collect();
+        files.into_iter().collect()
     }
 
     /// The changes that the view was made of.

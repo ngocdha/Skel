@@ -37,6 +37,9 @@ const LIVE: usize = 64 << 10;
 /// row that comes and goes with each of them would only move the others.
 const LONG: i64 = 800;
 
+/// The most commands that ended in the background and are still told of.
+const PAST: usize = 5;
+
 /// The longest aside that fits a row of a narrow window.
 const SHORT: usize = 48;
 
@@ -79,6 +82,8 @@ pub struct Feed {
     /// What each turn changed as the engine told it, by the message that ended it, with the message
     /// that it began with.
     made: BTreeMap<String, (String, Vec<Change>)>,
+    /// The commands that ended in the background, the last one last.
+    past: VecDeque<Running>,
     /// The seconds that a call took, where it was one or more.
     took: HashMap<String, u64>,
     /// The messages that hold an aside of Skel's own, which look like the model's.
@@ -125,11 +130,19 @@ struct Call {
     left: Option<Tool>,
 }
 
-/// A command that runs in the background.
+/// A command that runs in the background, or did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Running {
     pub id: String,
     pub what: String,
+    /// When it began, in milliseconds since 1970.
+    pub began: i64,
+    /// Its command is over, and this is something that it started.
+    pub behind: bool,
+    /// The last line that it printed.
+    pub last: String,
+    /// How it ended and when, if it did.
+    pub ended: Option<(String, i64)>,
 }
 
 /// What is kept of what a command printed.
@@ -160,6 +173,7 @@ impl Feed {
             unnamed: vec![],
             made: BTreeMap::new(),
             took: HashMap::new(),
+            past: VecDeque::new(),
             turns: BTreeMap::new(),
             asides: HashSet::new(),
         }
@@ -355,22 +369,46 @@ impl Feed {
         let mut running: Vec<_> = self.calls.iter().filter(|(_, call)| runs(call)).collect();
         running.sort_by_key(|(_, call)| call.at);
         let running = running.into_iter();
-        running
-            .map(|(id, call)| Running {
-                id: id.clone(),
-                what: told(&call.tool),
-            })
-            .collect()
+        running.map(|(id, call)| call.told_as(id)).collect()
+    }
+
+    /// Those that ended there not long ago, the last one first.
+    pub fn past(&self) -> impl Iterator<Item = &Running> {
+        self.past.iter().rev()
+    }
+
+    /// The commands that the turn waits for, in the order they began.
+    pub fn awaited(&self) -> Vec<Running> {
+        let runs = |call: &Call| {
+            !call.background && call.left.is_none() && matches!(call.tool, Tool::Run { .. })
+        };
+        let mut all: Vec<_> = self.calls.iter().filter(|(_, call)| runs(call)).collect();
+        all.sort_by_key(|(_, call)| call.at);
+        all.into_iter().map(|(id, call)| call.told_as(id)).collect()
+    }
+
+    /// Keeps how a command in the background ended.
+    fn passed(&mut self, id: &str, call: &Call, finish: &Finish) {
+        let how = match finish {
+            Finish::Ran { code: 0, .. } | Finish::Ended => "ended".to_owned(),
+            Finish::Ran { code, .. } => format!("ended with exit {code}"),
+            Finish::Stopped(_) => "stopped".to_owned(),
+            _ => return,
+        };
+        let ended = Some((how, self.now));
+        let own = call.told_as(id);
+        self.past.retain(|own| own.id != id);
+        self.past.push_back(Running { ended, ..own });
+        if self.past.len() > PAST {
+            self.past.pop_front();
+        }
     }
 
     /// The command that the turn waits for, if it takes long: what it is, and the last line that it
     /// printed. Its step is folded, and this is all that is seen of it until it ends.
     pub fn waits_for(&self, now: i64) -> Option<(String, String)> {
         let call = self.newest()?;
-        let last = call.output.rsplit(['\n', '\r']);
-        let mut last = last.map(|line| skel_events::one_row(uncoloured(line).trim()));
-        let last = last.find(|line| !line.is_empty()).unwrap_or_default();
-        (now - call.began >= LONG).then(|| (told(&call.tool), last))
+        (now - call.began >= LONG).then(|| (told(&call.tool), call.last_line()))
     }
 
     /// In how many milliseconds [`Self::waits_for`] has something new to say by itself.
@@ -772,7 +810,7 @@ impl Feed {
             return;
         }
         self.ids += 1;
-        let behind = Call::behind(self.ids, tool.clone());
+        let behind = Call::behind(self.now, self.ids, tool.clone());
         self.calls.insert(id.into(), behind);
     }
 
@@ -781,8 +819,12 @@ impl Feed {
             return;
         };
         let step = call.step.clone();
+        if call.background && call.left.is_none() {
+            self.passed(id, &call, finish);
+        }
         if let Some(tool) = call.left.take() {
-            self.calls.insert(id.into(), Call::behind(call.at, tool));
+            let behind = Call::behind(call.began, call.at, tool);
+            self.calls.insert(id.into(), behind);
         } else if step.is_empty() {
             // The command's own end was drawn long ago.
             return;
@@ -1006,9 +1048,9 @@ impl Feed {
 
 impl Call {
     /// What a command that ended left running, which has no place of its own in the transcript.
-    fn behind(at: u64, tool: Tool) -> Self {
+    fn behind(began: i64, at: u64, tool: Tool) -> Self {
         Self {
-            began: 0,
+            began,
             at,
             step: String::new(),
             tool,
@@ -1018,6 +1060,24 @@ impl Call {
             background: true,
             left: None,
         }
+    }
+
+    fn told_as(&self, id: &str) -> Running {
+        Running {
+            id: id.to_owned(),
+            what: told(&self.tool),
+            began: self.began,
+            behind: self.step.is_empty(),
+            last: self.last_line(),
+            ended: None,
+        }
+    }
+
+    /// The last line that it printed and that says anything.
+    fn last_line(&self) -> String {
+        let last = self.output.rsplit(['\n', '\r']);
+        let mut last = last.map(|line| skel_events::one_row(uncoloured(line).trim()));
+        last.find(|line| !line.is_empty()).unwrap_or_default()
     }
 
     fn printed(&self) -> String {

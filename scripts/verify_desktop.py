@@ -643,7 +643,7 @@ def interrupt(p):
 
 def background(p):
     p.server.script = [
-        run(WAIT.format("server"), "call_1", yield_time_ms=300),
+        run("echo server is up; " + WAIT.format("server"), "call_1", yield_time_ms=300),
         "It runs.",
     ]
     p.open()
@@ -652,11 +652,21 @@ def background(p):
     p.sees("It runs.")
     pid = p.pid_in("server")
     p.tap("running-button")
-    p.sees("Stop one")
-    p.picture("background")
-    p.keys("Down", "Enter")
+    p.sees("running for")
+    p.sees("server is up")
+    p.pictures("background")
+    p.w("window.resize", width=1100, height=760)
+    # The name of a call has a space, so no key says it.
+    [stop] = [own for own in p.shown(role="button") if own.get("label", "").startswith("Stop echo")]
+    p.w.tap(stop["path"])
     p.until(lambda: not alive(pid), "the server to stop")
     p.gone(key="running-button")
+    p.sees("stopped after")
+    p.picture("background-ended")
+    p.tap("context")
+    p.sees("by an estimate")
+    p.picture("context")
+    p.keys("Escape")
 
 
 def lost(p):

@@ -59,7 +59,7 @@ const fn own(
 }
 
 /// Those that are used most come first.
-pub static ALL: [Deed; 32] = [
+pub static ALL: [Deed; 33] = [
     own(
         "next",
         "Go to the session that needs you",
@@ -147,10 +147,17 @@ pub static ALL: [Deed; 32] = [
     ),
     own(
         "ps",
-        "Commands in the background, to stop one",
+        "Commands in the background, with their output, to stop one",
         None,
         |app| talks(app, |talk| !talk.feed.background().is_empty()),
-        footer::running_menu,
+        App::open_overview,
+    ),
+    own(
+        "status",
+        "The session at a glance: what runs, what Skel may do, what it used",
+        None,
+        |app| app.talk.is_some(),
+        App::open_overview,
     ),
     own(
         "open",

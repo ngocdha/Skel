@@ -298,6 +298,14 @@ impl Talk {
     pub fn happened(&mut self, event: Event, now: i64) -> Vec<Act> {
         let mut acts = vec![];
         self.tell_notes(now);
+        // One that the person stopped did not fail.
+        let event = match event {
+            Event::Finished { id, finish } if self.stopping.contains(&id) => {
+                let finish = finish.stopped();
+                Event::Finished { id, finish }
+            }
+            event => event,
+        };
         // The turn goes on beside a question about an extension, which says nothing of it.
         let beside = matches!(&event, Event::Ask(ask) if ask.of_extension());
         if !beside {

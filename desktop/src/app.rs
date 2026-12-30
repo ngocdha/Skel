@@ -110,6 +110,8 @@ mod folders;
 mod models;
 #[path = "offers.rs"]
 mod offers;
+#[path = "overview.rs"]
+mod overview;
 #[path = "projects.rs"]
 mod projects;
 #[path = "review.rs"]
@@ -135,6 +137,9 @@ pub use offers::Offer;
 pub use offers::PALETTE;
 pub use offers::found_key;
 pub use offers::offer_key;
+pub use overview::Part;
+pub use overview::parts;
+pub use overview::stands;
 pub use projects::Listing;
 pub use projects::Row;
 pub use projects::Shelf;
@@ -2418,6 +2423,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= app.poll_offers();
     changed |= app.poll_changes(before, tx);
     changed |= app.poll_beside(tx);
+    changed |= app.poll_overview(tx);
     changed |= app.run_panels(tx);
     app.settle_filter(tx);
     changed |= app.poll_turns(before, tx);

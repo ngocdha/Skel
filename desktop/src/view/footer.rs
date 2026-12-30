@@ -293,7 +293,7 @@ pub fn place(app: &App, p: &Pal, talk: &Talk) -> El {
         .h(24.0)
         .child(at);
     if behind > 0 {
-        bar = bar.child(running_button(app, p, runs));
+        bar = bar.child(running_button(p, runs));
     }
     bar = bar.child(spacer()).child(model(app, p, way(&models, 3)));
     if let Some(share) = share {
@@ -349,11 +349,8 @@ fn used(own: &Usage) -> String {
 pub fn left(talk: &Talk) -> String {
     let limit = talk.session.limit.unwrap_or_default();
     match limit.saturating_sub(talk.usage.context) {
-        0 => "Older context is replaced with the next step".into(),
-        left => format!(
-            "{} left before older context is replaced",
-            words::tokens(left)
-        ),
+        0 => "nothing: older context is replaced with the next step".into(),
+        left => format!("{} before older context is replaced", words::tokens(left)),
     }
 }
 
@@ -364,7 +361,7 @@ pub fn context_menu(app: &mut App, tx: &mut Tx) {
     if let (Some(share), Some(limit)) = (talk.context(), talk.session.limit) {
         let [now, limit] = [talk.usage.context, limit].map(words::tokens);
         menu = menu.group(format!("{share}% used: {now} of {limit} tokens"));
-        menu = menu.group(left(talk));
+        menu = menu.group(format!("Left: {}", left(talk)));
     }
     if let Some(parts) = talk.parts {
         menu = menu.separator().group("What is in it, by an estimate");
@@ -503,31 +500,11 @@ fn counts(p: &Pal, own: &Standing, whole: String) -> Option<El> {
     (!said.is_empty()).then(|| git.children(said))
 }
 
-fn running_button(app: &App, p: &Pal, words: String) -> El {
+/// What runs in the background, which the overview has with its output and a button that stops it.
+fn running_button(p: &Pal, words: String) -> El {
     parts::quiet_button(p, "running-button", words)
-        .expanded(app.popup.open_at("running-button"))
-        .menu_button("running-button", running_menu)
-}
-
-/// What runs in the background, to stop one of it.
-pub fn running_menu(app: &mut App, tx: &mut Tx) {
-    let Some(talk) = &app.talk else { return };
-    let mut menu = Menu::new("Running in the background").above();
-    menu = menu.group("Stop one");
-    for own in talk.feed.background() {
-        let stops = talk.stopping.contains(&own.id);
-        let what = match stops {
-            true => format!("{} · stopping", own.what),
-            false => own.what,
-        };
-        menu = menu.item(Item::new(&own.id, what).enabled(!stops));
-    }
-    popup::open(app, menu, "running-button", tx, |app: &mut App, id, tx| {
-        if let Some(id) = id {
-            app.stop(id);
-            tx.instant();
-        }
-    });
+        .help("What runs in the background")
+        .on_press(App::open_overview)
 }
 
 /// What the menu of the model has beside the efforts. No effort is called so.
@@ -592,6 +569,7 @@ pub fn more(p: &Pal) -> El {
         let said = app.has_own_messages();
         let menu = Menu::new("Session")
             .item(Item::new("changes", "Changes"))
+            .item(Item::new("overview", "Overview"))
             .item(Item::new("before", "Your previous message").enabled(said))
             .item(Item::new("after", "Your next message").enabled(said))
             .item(Item::new("compact", "Make room in the context").enabled(idle))
@@ -604,6 +582,7 @@ pub fn more(p: &Pal) -> El {
         popup::open(app, menu, "more-button", tx, |app: &mut App, id, tx| {
             match id {
                 Some("changes") => app.toggle_changes(tx),
+                Some("overview") => app.open_overview(tx),
                 Some("before") => app.go_before(tx),
                 Some("after") => app.go_after(tx),
                 Some("compact") => app.compact(tx),

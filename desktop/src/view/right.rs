@@ -36,6 +36,7 @@ use skel_events::clock;
 use skel_events::one_row;
 
 use super::changes;
+use super::overview;
 use super::parts;
 use super::side;
 use crate::app::App;
@@ -181,6 +182,7 @@ fn tabs(app: &App, p: &Pal) -> El {
                 (file_icons::file(&name), title, path)
             }
             Holds::Output(own) => (&icons::CONSOLE, name.clone(), own.what.clone()),
+            Holds::Overview(_) => (&icons::BULLET_LIST, name.clone(), name.clone()),
         };
         TabItem::new(tab.number.to_string(), title)
             .icon(glyph)
@@ -246,6 +248,16 @@ fn about(p: &Pal, tab: &BesideTab) -> Vec<El> {
                 copy.shrink_by(0.0).on_press(App::copy_output),
             ]
         }
+        Holds::Overview(_) => {
+            let copy = parts::quiet_button(p, "beside-diagnostics", "Copy diagnostics".into());
+            let copy = copy
+                .help("Versions, settings and counts, to report a fault. Nothing that was said");
+            vec![
+                named("The session at a glance".into()),
+                spacer(),
+                copy.shrink_by(0.0).on_press(App::copy_diagnostics),
+            ]
+        }
     }
 }
 
@@ -306,6 +318,10 @@ fn body(app: &App, p: &Pal, tab: &BesideTab) -> El {
             own.label(format!("Output of {}", print.what))
                 .fill(p.code_bg)
                 .child(log)
+        }
+        Holds::Overview(_) => {
+            let own = own.label("Overview");
+            own.child(overview::body(app, p, tab.scrolls()))
         }
     }
 }

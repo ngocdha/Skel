@@ -1,11 +1,9 @@
 //! What `/status` says: what the session is at, what was fixed as it started and how to come back
 //! to it. Each fact that can be changed names the command that does.
 
-use std::path::Path;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::Session;
 use crate::app::App;
 use crate::cells;
 use crate::cells::tokens;
@@ -168,7 +166,11 @@ impl App {
                 "may edit",
                 terms::writes(&session.sandbox, &session.approvals).1,
             ),
-            (false, false) => fixed.with("may edit", writes(session), &session.sandbox),
+            (false, false) => fixed.with(
+                "may edit",
+                terms::may_write(session, home),
+                &session.sandbox,
+            ),
         }
         let (_, asks) = terms::asks(&session.approvals, &session.sandbox);
         match bare && session.approvals == "never" {
@@ -180,16 +182,11 @@ impl App {
             }
             false => fixed.with("asks", asks, &session.approvals),
         }
-        match (bare, session.network, session.sockets) {
-            _ if session.read_only => {}
-            (true, ..) => {}
-            (_, true, true) => fixed.warn(
-                "network",
-                "on, with local sockets such as Docker's: a command can leave the sandbox",
-            ),
-            (_, true, false) => fixed.warn("network", "on for every command"),
-            (_, false, true) => fixed.warn("network", "off, but local sockets are open"),
-            (_, false, false) => fixed.say("network", "off"),
+        if !session.read_only && !bare {
+            match terms::network(session.network, session.sockets) {
+                (words, true) => fixed.warn("network", words),
+                (words, false) => fixed.say("network", words),
+            }
         }
         if session.rules > 0 {
             let files = cells::count(session.rules, "file");
@@ -207,12 +204,7 @@ impl App {
         if let Some(unread) = &session.unread {
             fixed.say("project", unread.clone());
         }
-        let billed = match (session.device, session.nearby, &session.confirms) {
-            (true, ..) => "on this machine",
-            (false, true, _) => skel_events::terms::nearby(session.plain).1,
-            (false, false, Some(_)) => "the plan's included usage, as you confirmed",
-            (false, false, None) => "may be charged",
-        };
+        let billed = terms::billed(session);
         let route = session.route.split(" · ").next().unwrap_or_default();
         fixed.with("sends to", one_row(route), billed);
         fixed.say("account", session.account.clone().unwrap_or_default());
@@ -280,41 +272,10 @@ impl App {
     }
 }
 
-/// The folders that commands may write, by what they are to the session.
-fn writes(session: &Session) -> String {
-    let folders = match &session.writable {
-        None => return terms::writes(&session.sandbox, &session.approvals).1,
-        Some(folders) if folders.is_empty() => return "nothing, it only reads".into(),
-        Some(folders) => folders,
-    };
-    let own = std::env::var_os("TMPDIR").map(PathBuf::from);
-    let own = own.map(|own| own.canonicalize().unwrap_or(own));
-    let passing = |path: &Path| {
-        path == Path::new("/tmp")
-            || path == Path::new("/private/tmp")
-            || own.as_deref() == Some(path)
-    };
-    let mut said = vec![];
-    if folders.contains(&session.cwd) {
-        said.push("this folder".to_string());
-    }
-    let others = folders
-        .iter()
-        .filter(|path| **path != session.cwd && !passing(path));
-    said.extend(others.map(|path| home(path)));
-    if folders.iter().any(|path| passing(path)) {
-        said.push("temporary ones".into());
-    }
-    let how = match session.approvals.as_str() {
-        "untrusted" => "once you allow it",
-        _ => "without asking",
-    };
-    format!("{}, {how}", said.join(", "))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Session;
     use crate::wrap::line_width;
 
     fn shown(session: Session, width: usize) -> String {

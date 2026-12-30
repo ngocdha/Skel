@@ -10,6 +10,7 @@ mod home;
 mod keys;
 mod light;
 mod offers;
+mod overview;
 mod panel;
 pub mod parts;
 mod providers;
