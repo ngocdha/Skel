@@ -335,7 +335,10 @@ the window was behind others, where it draws less. The size of a release was not
 
 `desktop/` is a workspace of its own, and [`skel-events`](../../skel/events/src/lib.rs) is
 all it shares with Skel. The timeline, the message box, the diffs and the widgets are OpenCode's
-crates, unpatched, on the [Rune](https://github.com/anomalyco/rune) revision of the same commit.
+crates, unpatched. The [Rune](https://github.com/anomalyco/rune) under them is the revision of the same
+commit, from [Skel's fork](https://github.com/ngocdha/rune/tree/skel), whose branch `skel` has Skel's changes on
+top. There is one: a picture of a window that others cover shows what fades and slides as it is, and not as
+it first was. To change Rune, commit to that branch and set the new revision under `patch` in `desktop/Cargo.toml`.
 
 | Dependency | Why |
 | --- | --- |
