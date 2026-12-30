@@ -444,7 +444,11 @@ def late(far):
     try:
         while lost.poll() is None and time.monotonic() < end:
             if select.select([master], [], [], 0.05)[0]:
-                shown += os.read(master, 65536)
+                try:
+                    shown += os.read(master, 65536)
+                except OSError:
+                    # On Linux the terminal of a program that is gone cannot be read.
+                    time.sleep(0.05)
         require(lost.poll() not in (None, 0), f"it has the session: {shown[-300:]!r}")
     finally:
         os.close(master)
