@@ -16,7 +16,7 @@ fn token(subject: &str, expires_at: i64) -> String {
     jsonwebtoken::encode(
         &Header::new(Algorithm::HS256),
         &json!({"iss": "fixture", "aud": "resource", "sub": subject, "exp": expires_at}),
-        &EncodingKey::from_secret(&[0x27; 32]),
+        &EncodingKey::from_secret(&[0x27; 32]).expect("key"),
     )
     .expect("sign fixture JWT")
 }
@@ -249,7 +249,7 @@ async fn refresh_accepts_reordered_nested_claims_and_keeps_the_guest_alias() {
         jsonwebtoken::encode(
             &Header::new(Algorithm::HS256),
             &raw,
-            &EncodingKey::from_secret(&[0x27; 32]),
+            &EncodingKey::from_secret(&[0x27; 32]).expect("key"),
         )
         .unwrap()
     };

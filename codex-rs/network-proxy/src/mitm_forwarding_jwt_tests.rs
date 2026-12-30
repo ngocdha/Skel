@@ -57,7 +57,7 @@ fn issue_token(issuer: &str, serial: usize, expires: i64) -> String {
             "iss": issuer, "aud": "fixture-api", "sub": "private-user",
             "display": "shown", "exp": expires, "jti": serial.to_string()
         }),
-        &EncodingKey::from_secret(ISSUER_KEY),
+        &EncodingKey::from_secret(ISSUER_KEY).unwrap(),
     )
     .expect("sign fixture JWT")
 }
@@ -176,7 +176,7 @@ async fn refreshes_jwt_only_for_its_attached_https_resource() {
         serde_json::from_slice::<serde_json::Value>(&payload).unwrap(),
         json!({"display": "shown"})
     );
-    let key = DecodingKey::from_secret(ISSUER_KEY);
+    let key = DecodingKey::from_secret(ISSUER_KEY).unwrap();
     let mut validation = Validation::new(Algorithm::HS256);
     validation.set_required_spec_claims(&["exp", "iss", "aud"]);
     validation.leeway = 0;

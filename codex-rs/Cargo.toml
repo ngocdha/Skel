@@ -346,7 +346,8 @@ indexmap = "2.12.0"
 insta = "1.46.3"
 inventory = "0.3.19"
 jsonptr = { version = "0.7.1", default-features = false }
-jsonwebtoken = "9.3.1"
+# Without one of its two crypto features it builds, then panics at the first token.
+jsonwebtoken = { version = "12.0.0", features = ["aws_lc_rs"] }
 keyring = { version = "3.6", default-features = false }
 landlock = "0.4.4"
 lazy_static = "1"
