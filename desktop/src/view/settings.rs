@@ -35,6 +35,8 @@ use crate::prefs::Look;
 
 /// The width from which the names of the pages stand beside them.
 const BESIDE: f32 = 640.0;
+/// How round the corners of a `dialog_card` are.
+const ROUND: f32 = 12.0;
 
 pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let window = dialog_window(cx, 1.0);
@@ -47,6 +49,8 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
             .padding(8.0)
             .gap(2.0)
             .fill(p.bg_deep)
+            // The card clips to a rectangle, so this has to have its corners.
+            .corners([ROUND, 0.0, 0.0, ROUND])
             .children(names),
         false => row().w_full().px(8.0).pt(8.0).gap(2.0).children(names),
     };

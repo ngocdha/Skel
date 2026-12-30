@@ -49,7 +49,11 @@ use crate::keys;
 use crate::words;
 
 /// Where the names in the list begin: the arrow of a heading is before that.
-const INDENT: f32 = 22.0;
+const INDENT: f32 = 26.0;
+/// How far from the edge the rest stands. The rows themselves reach from edge to edge.
+const EDGE: f32 = 12.0;
+/// How high a row of one line is.
+const ROW: f32 = 28.0;
 /// The most of what was asked first that a tooltip has, in bytes.
 const HELPED: usize = 240;
 
@@ -74,25 +78,64 @@ pub fn over(app: &App, p: &Pal) -> El {
 }
 
 pub fn list(app: &App, p: &Pal) -> El {
-    let k = &kit(p);
-    let head = parts::top_row(app, true)
+    let line = [0.0, 0.0, 1.0, 0.0];
+    let head = parts::top_row(app, p, true)
         .key("side-head")
-        .child(parts::logo(p, 20.0))
-        .child(text("skel").font(style::H3).color(p.text))
+        .gap(2.0)
         .child(spacer())
-        .child(parts::side_button(p));
-    let new = button("New session", ButtonVariant::Neutral)
-        .on_press(App::fresh)
-        .build(k)
-        .key("new-session")
+        .child(parts::side_button(p))
+        .child(parts::search_button(p));
+    let brand = row()
+        .key("side-brand")
         .w_full()
+        .h(ROW)
+        .px(EDGE)
+        .gap(8.0)
+        .center_y()
+        .window_drag()
+        .child(parts::logo(p, 16.0))
+        .child(
+            text("skel")
+                .key("side-name")
+                .font(style::UI_MED)
+                .color(p.text),
+        );
+    let new = row()
+        .key("new-session")
+        .role("button")
+        .label("New session")
         .help("New session")
-        .help_keys(keys::ALL[keys::NEW].caps());
+        .help_keys(keys::ALL[keys::NEW].caps())
+        .w_full()
+        .h(ROW)
+        .px(EDGE)
+        .gap(8.0)
+        .center_y()
+        .focusable(true)
+        .focus_inset(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .on_press(App::fresh)
+        .child(
+            icon(&icons::NEW_SESSION, 16.0)
+                .color(p.icon_muted)
+                .a11y_hidden(),
+        )
+        .child(text("New session").font(style::UI).color(p.text));
+    let above = col()
+        .key("side-new")
+        .w_full()
+        .py(4.0)
+        .border_sides(line, p.border_muted)
+        .child(brand)
+        .child(new);
     let foot = row()
         .key("side-foot")
         .w_full()
-        .px(12.0)
-        .py(8.0)
+        .px(4.0)
+        .py(4.0)
+        .center_y()
+        .border_sides([1.0, 0.0, 0.0, 0.0], p.border_muted)
         .child(settings_button(p))
         .child(spacer())
         .child(parts::quiet_button(p, "keys-button", "? keys".into()).on_press(App::ask_keys));
@@ -104,7 +147,7 @@ pub fn list(app: &App, p: &Pal) -> El {
         .fill(p.bg_deep)
         .border_sides([0.0, 1.0, 0.0, 0.0], p.border_muted)
         .child(head)
-        .child(row().key("side-new").w_full().px(12.0).pb(8.0).child(new))
+        .child(above)
         .children(filter(app, p))
         .children(sessions(app, p))
         .children(panel::all(app, p))
@@ -134,7 +177,7 @@ fn filter(app: &App, p: &Pal) -> Option<El> {
     }
     let field = field.build(&kit(p)).key("filter").w_full();
     let own = row().key("side-filter").w_full();
-    Some(own.px(12.0).pb(8.0).child(field))
+    Some(own.px(8.0).pt(8.0).child(field))
 }
 
 /// The open sessions, and under them the saved ones by their projects. All of it is one stop for Tab,
@@ -155,7 +198,7 @@ fn sessions(app: &App, p: &Pal) -> Vec<El> {
     let Some(said) = unlisted(app, p) else {
         return vec![own.grow(1.0).child(saved(app, p, &list))];
     };
-    let said = col().key("side-body").w_full().px(8.0).child(said);
+    let said = col().key("side-body").w_full().child(said);
     let own = (!list.open.is_empty()).then_some(own);
     own.into_iter().chain([said.grow(1.0).min_h(0.0)]).collect()
 }
@@ -163,7 +206,7 @@ fn sessions(app: &App, p: &Pal) -> Vec<El> {
 /// Words in the place of sessions, or under them.
 fn said(p: &Pal, words: String) -> El {
     let words = text(words).font(BODY).color(p.muted).wrap().w_full();
-    let own = col().px(8.0).py(8.0).gap(8.0).w_full();
+    let own = col().px(EDGE).py(8.0).gap(8.0).w_full();
     own.child(words)
 }
 
@@ -172,7 +215,7 @@ fn unlisted(app: &App, p: &Pal) -> Option<El> {
     match &app.known {
         Known::Asked => {
             let own = status_row(p, "sessions-loading", "Looking for sessions");
-            Some(col().px(8.0).py(8.0).w_full().child(own))
+            Some(col().px(EDGE).py(8.0).w_full().child(own))
         }
         Known::Failed(why) => {
             let again = button("Try again", ButtonVariant::Neutral)
@@ -195,7 +238,7 @@ fn unlisted(app: &App, p: &Pal) -> Option<El> {
 /// The saved sessions under their projects.
 fn saved(app: &App, p: &Pal, list: &Listing) -> El {
     let now = u64::try_from(app.now_ms / 1000).unwrap_or_default();
-    let mut rows = col().w_full().px(8.0).pb(8.0).gap(10.0);
+    let mut rows = col().w_full().py(8.0).gap(10.0);
     for own in &list.shelves {
         rows = rows.child(shelf(app, p, own, list.searched, now));
     }
@@ -239,7 +282,6 @@ fn shelf(app: &App, p: &Pal, own: &Shelf, searched: bool, now: u64) -> El {
         .role("group")
         .label(own.name.clone())
         .w_full()
-        .gap(2.0)
         .on_key(move |app: &mut App, ev: &KeyEvent, tx: &mut Tx| app.project_key(number, ev, tx))
         .child(heading(app, p, own, searched))
         .children(rows)
@@ -251,9 +293,8 @@ fn small_button(p: &Pal, label: String) -> El {
     row()
         .role("button")
         .label(label)
-        .h(28.0)
+        .h(ROW)
         .center_y()
-        .radius(6.0)
         .focusable(true)
         .keyboard_focus_only()
         .preserve_focus_on_press(true)
@@ -268,12 +309,7 @@ fn heading(app: &App, p: &Pal, own: &Shelf, searched: bool) -> El {
     let name = text(own.name.clone()).font(style::UI_MED).color(p.muted);
     let name = name.truncate_middle().shrink().min_w(0.0);
     let fold = match searched {
-        true => row()
-            .h(28.0)
-            .center_y()
-            .pl(INDENT)
-            .role("heading")
-            .child(name),
+        true => row().h(ROW).center_y().pl(EDGE).role("heading").child(name),
         false => {
             let count = match own.count {
                 1 => "1 session".to_owned(),
@@ -285,7 +321,7 @@ fn heading(app: &App, p: &Pal, own: &Shelf, searched: bool) -> El {
             small_button(p, format!("{}, {count}", own.name))
                 .expanded(!own.folded)
                 .on_press(move |app: &mut App, tx: &mut Tx| app.fold_project(number, tx))
-                .px(4.0)
+                .px(8.0)
                 .gap(2.0)
                 .child(
                     style::arrow(p, !own.folded)
@@ -320,7 +356,7 @@ fn heading(app: &App, p: &Pal, own: &Shelf, searched: bool) -> El {
     row()
         .key("heading")
         .w_full()
-        .pr(4.0)
+        .pr(8.0)
         .center_y()
         .on_focus_within_change(move |app: &mut App, has: bool, tx: &mut Tx| {
             app.heading_has(number, has, tx);
@@ -348,14 +384,14 @@ fn open(app: &App, p: &Pal, all: &[Row]) -> Option<El> {
         return None;
     }
     let rows = all.iter().map(|own| opened(app, p, own));
-    let rows = col().w_full().px(8.0).gap(2.0).children(rows);
+    let rows = col().w_full().children(rows);
     let head = text("Open").font(style::UI_MED).color(p.muted);
-    let head = row().h(28.0).center_y().pl(16.0).child(head);
+    let head = row().h(ROW).center_y().pl(EDGE).child(head);
     // The saved ones keep room for a few.
     let port = col().w_full().max_h(app.height.get() * 0.4).min_h(0.0);
     let list = scroller("open-sessions").build::<App>(p, port, rows);
     let own = col().key("open").role("group").label("Open").w_full();
-    Some(own.pb(10.0).child(head).child(list))
+    Some(own.pt(8.0).child(head).child(list))
 }
 
 fn opened(app: &App, p: &Pal, row: &Row) -> El {
@@ -390,7 +426,7 @@ fn opened(app: &App, p: &Pal, row: &Row) -> El {
     let at = small(format!("{mark} {word}"), ink);
     let under = small(under.join(" · "), quiet);
     let line = session_row(p, &own.id, can, &facts)
-        .pl(8.0)
+        .pl(EDGE)
         .fill(ground)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             if can {
@@ -452,10 +488,10 @@ fn session_row(p: &Pal, id: &str, can: bool, facts: &Facts) -> El {
         // The label says it all.
         .description("")
         .w_full()
-        .pr(8.0)
-        .py(6.0)
+        .pr(EDGE)
+        .py(5.0)
+        .min_h(ROW)
         .center_y()
-        .radius(6.0)
         .focusable(can)
         .disabled(!can)
         .focus_inset(p)

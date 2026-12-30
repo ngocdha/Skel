@@ -15,16 +15,20 @@ use rune_theme_opencode::icons;
 use crate::app::App;
 use crate::keys;
 
-/// A row at the top of the window, which moves it. One that is the `first` from the left keeps clear
-/// of the buttons that a Mac draws there.
-pub fn top_row(app: &App, first: bool) -> El {
+/// How high the row at the top of the window is.
+pub const TOP: f32 = 36.0;
+
+/// A row at the top of the window, which moves it. Those beside each other make one bar with a line
+/// under it. One that is the `first` from the left keeps clear of the buttons that a Mac draws there.
+pub fn top_row(app: &App, p: &Pal, first: bool) -> El {
     let clear = match app.inset.get() {
         inset if first && inset > 0.0 => inset + 12.0,
         _ => 12.0,
     };
     row()
         .w_full()
-        .h(style::HEADER_H)
+        .h(TOP)
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.border_muted)
         .pl(clear)
         .pr(12.0)
         .gap(8.0)
@@ -133,6 +137,18 @@ pub fn side_button(p: &Pal) -> El {
         App::toggle_side,
     )
     .help_keys(keys::ALL[keys::SIDE].caps())
+}
+
+/// What opens the palette, which finds a command or a session.
+pub fn search_button(p: &Pal) -> El {
+    icon_button(
+        p,
+        "search-button",
+        "Find a command or a session",
+        &icons::MAGNIFYING_GLASS,
+        App::open_palette,
+    )
+    .help_keys(keys::ALL[keys::PALETTE].caps())
 }
 
 pub fn close_button(

@@ -46,7 +46,7 @@ const COLUMN: f32 = 480.0;
 /// A page with one column in its middle, which scrolls where the window is low.
 fn page(app: &App, p: &Pal, key: &'static str, column: El) -> El {
     let first = !app.side_open() || !app.wide();
-    let mut bar = parts::top_row(app, first);
+    let mut bar = parts::top_row(app, p, first);
     if first {
         bar = bar.child(parts::side_button(p));
     }
@@ -354,7 +354,7 @@ pub fn opening(app: &App, p: &Pal) -> El {
         .child(status_row(p, "opening-status", "Starting the session"))
         .child(cancel);
     // The window is moved by its top row here too.
-    let bar = parts::top_row(app, false);
+    let bar = parts::top_row(app, p, false);
     col().key("opening").child(bar).child(middle)
 }
 

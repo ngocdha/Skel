@@ -59,7 +59,7 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     let zoom = app.fit.at(app.prefs.zoom, system, cx.window_size(), scale);
     cx.zoom(zoom);
     // The system's buttons stay in the middle of the top row at every size.
-    cx.titlebar_height(style::HEADER_H * zoom);
+    cx.titlebar_height(parts::TOP * zoom);
     app.inset.set(cx.chrome_insets().leading);
     // Enter presses the button that has the focus, and nothing else.
     cx.press_on_return();
@@ -176,7 +176,7 @@ fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
     let k = &kit(p);
     let count = talk.changed();
     let first = !app.side_open() || !app.wide();
-    let mut bar = parts::top_row(app, first).key("header");
+    let mut bar = parts::top_row(app, p, first).key("header");
     if first {
         bar = bar.child(parts::side_button(p));
     }

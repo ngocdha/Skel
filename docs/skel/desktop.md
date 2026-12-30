@@ -65,7 +65,7 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R. Those with Tab stay o
 | --- | --- |
 | Enter, Shift+Enter | send, or begin a new line |
 | `@`, `/` | name a file of the folder, or do one of the window's commands |
-| Ctrl+K | find a command or a session |
+| Ctrl+K | find a command or a session; the magnifying glass above the list does too |
 | Ctrl+, | settings |
 | Ctrl+J | go to the next session that needs you |
 | Esc | stop the turn, or say no to a question |

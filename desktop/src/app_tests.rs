@@ -2817,14 +2817,14 @@ fn what_was_written_for_a_new_session_goes_to_no_other() {
 fn nothing_lies_under_the_buttons_of_the_system() {
     const TAKEN: f32 = 76.0;
     let clear = |w: &mut Window, what: &str| {
-        w.rt.set_chrome_insets(rune::ChromeInsets::new(TAKEN, 0.0, 48.0));
+        w.rt.set_chrome_insets(rune::ChromeInsets::new(TAKEN, 0.0, crate::view::parts::TOP));
         w.waits(0.3);
         assert_eq!(w.rt.state.inset.get(), TAKEN, "{what}");
         let mut seen = 0;
         for own in w.rt.elements() {
             let words = own.text.is_some() || own.role == "button";
             let [x, y, _, height] = own.rect;
-            if words && y + height <= 48.0 {
+            if words && y + height <= crate::view::parts::TOP {
                 seen += 1;
                 assert!(x >= TAKEN, "{what}: {:?} at {x}", own.key);
             }
@@ -2843,5 +2843,36 @@ fn nothing_lies_under_the_buttons_of_the_system() {
         w.rt.update(App::toggle_changes);
         w.rt.update(App::fresh);
         clear(&mut w, "the form");
+    }
+}
+
+/// Skel's name is at the left edge under the top row, whatever is in that. The buttons are at the right
+/// end of the list.
+#[test]
+fn the_name_is_at_the_left_under_the_top_row() {
+    use crate::view::parts::TOP;
+    for size in [(1100.0, 760.0), (420.0, 400.0)] {
+        for taken in [0.0, 76.0] {
+            let mut w = changed();
+            w.rt.set_viewport(size, 1.0);
+            w.rt.set_chrome_insets(rune::ChromeInsets::new(taken, 0.0, TOP));
+            // Whether the list is open depends on the size, once that is drawn.
+            w.waits(0.3);
+            if !w.rt.state.side_open() {
+                w.rt.update(App::toggle_side);
+            }
+            w.waits(0.3);
+            let (x, _) =
+                w.rt.find("side/side-head/search-button")
+                    .expect("the button");
+            assert_eq!(x, SIDE - 26.0, "{size:?} {taken}");
+            let elements = w.rt.elements();
+            let name = elements
+                .iter()
+                .find(|own| own.key.as_deref() == Some("side-name"));
+            let [x, y, _, _] = name.expect("the name").rect;
+            assert_eq!(x, 36.0, "{size:?} {taken}");
+            assert!(y >= TOP, "{size:?} {taken}: at {y}");
+        }
     }
 }
