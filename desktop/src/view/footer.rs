@@ -2,6 +2,7 @@
 //! session is at. Each fact has one place, as in the terminal.
 
 use opencode_ui::palette::Pal;
+use opencode_ui::palette::kit;
 use opencode_ui::popup;
 use opencode_ui::popup::Item;
 use opencode_ui::popup::Menu;
@@ -28,6 +29,7 @@ use crate::app::Stage;
 use crate::keys::shortcut;
 use crate::talk::Talk;
 use crate::words;
+use rune_kit::ProgressCircle;
 
 /// Why a request is sent again and when, in the words of the terminal.
 pub fn retrying(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
@@ -166,6 +168,8 @@ pub fn toolbar(app: &App, p: &Pal) -> Vec<El> {
 const GAP: f32 = 10.0;
 const NEAR: f32 = 4.0;
 const BESIDE: f32 = 6.0;
+/// How large the ring is that shows how full the context is.
+const RING: f32 = 12.0;
 
 /// The row under the box: the folder, what runs in the background, the model and the context. Where there
 /// is little room, what matters least is said shorter first.
@@ -217,7 +221,7 @@ pub fn place(app: &App, p: &Pal, talk: &Talk) -> El {
         branch.collect(),
         running.into_iter().collect(),
         said(&models, [6, 12], GAP + 2.0 * BESIDE),
-        said(&shares, [7, 20], GAP),
+        said(&shares, [7, 20], GAP + RING + BESIDE),
     ];
     // Between both sides there is one more gap, and the row keeps clear of the ends of the box.
     let row_wide = super::middle(app).min(session_view::style::dock_w()) - 24.0;
@@ -262,8 +266,23 @@ pub fn place(app: &App, p: &Pal, talk: &Talk) -> El {
         let limit = words::tokens(talk.session.limit.unwrap_or_default());
         let used = words::tokens(talk.usage.context);
         let help = format!("{used} of {limit} tokens. Older context is replaced at the limit.");
-        let own = small(way(&shares, 4), ink).key("context");
-        bar = bar.child(own.label(format!("context {share}%")).help(help));
+        let ring = ProgressCircle::new(share as f32 / 100.0)
+            .size(RING)
+            .thickness(1.5)
+            .color(ink)
+            // An empty one has to be seen too.
+            .track_color(p.border)
+            .build(&kit(p))
+            .a11y_hidden();
+        let own = row()
+            .key("context")
+            .label(format!("context {share}%"))
+            .help(help)
+            .gap(BESIDE)
+            .center_y()
+            .child(ring)
+            .child(small(way(&shares, 4), ink));
+        bar = bar.child(own);
     }
     bar
 }

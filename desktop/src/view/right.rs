@@ -118,7 +118,7 @@ pub fn view(app: &App, p: &Pal) -> El {
         .border_sides([0.0, 0.0, 0.0, line], p.border_muted)
         .on_key(App::right_key)
         .child(top(app, p))
-        .child(tools.h(36.0).px(12.0).pb(8.0).gap(8.0).center_y())
+        .child(tools.h(44.0).px(12.0).py(8.0).gap(8.0).center_y())
         .children(body)
 }
 
@@ -130,7 +130,7 @@ fn is_first(app: &App) -> bool {
 /// The tabs, and what is done with the whole side.
 fn top(app: &App, p: &Pal) -> El {
     let over = app.over();
-    let mut bar = parts::top_row(app, is_first(app)).key("beside-top");
+    let mut bar = parts::top_row(app, p, is_first(app)).key("beside-top");
     bar = bar.child(tabs(app, p));
     if over {
         // The header is under it, and so is a question.

@@ -37,8 +37,17 @@ fn a_choice_counts_at_once() {
     assert_eq!(w.rt.state.prefs.zoom, 110);
     w.click("set-normal");
     assert_eq!(w.rt.state.prefs.zoom, 100);
+    w.click("set-minimal/segment1");
+    assert!(w.rt.state.prefs.minimal);
+    // The rest of the page is further down.
+    w.rt.wheel(620.0, 400.0, -900.0);
+    w.waits(0.3);
     w.click("set-apart/segment1");
     assert!(w.rt.state.prefs.apart && w.rt.state.form.apart);
+    w.click("set-wrap/segment1");
+    assert!(w.rt.state.prefs.wrap);
+    w.click("set-spelling/segment1");
+    assert!(w.rt.state.prefs.spelling);
     w.click("settings-Providers");
     assert_eq!(w.rt.state.tab, Tab::Providers);
     w.chord(',', false);

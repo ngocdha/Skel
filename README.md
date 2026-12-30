@@ -76,8 +76,8 @@ sessions are left alone.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/skel/images/desktop-dark.png">
-    <img src="docs/skel/images/desktop-light.png" alt="The same task in Skel's desktop window, with the changed line shown as a diff." width="760">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/skel/images/desktop-dark.gif">
+    <img src="docs/skel/images/desktop-light.gif" alt="The same task in Skel's desktop window, from the question to the answer: the changed line is shown as a diff, and the tests pass." width="760">
   </picture>
 </p>
 

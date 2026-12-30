@@ -8,6 +8,7 @@ mod dialog;
 pub mod footer;
 mod home;
 mod keys;
+mod light;
 mod offers;
 mod panel;
 pub mod parts;
@@ -59,13 +60,16 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     let zoom = app.fit.at(app.prefs.zoom, system, cx.window_size(), scale);
     cx.zoom(zoom);
     // The system's buttons stay in the middle of the top row at every size.
-    cx.titlebar_height(style::HEADER_H * zoom);
+    cx.titlebar_height(parts::TOP * zoom);
     app.inset.set(cx.chrome_insets().leading);
     // Enter presses the button that has the focus, and nothing else.
     cx.press_on_return();
     opencode_ui::scroller::set_device_scale(scale);
     opencode_ui::keycap::set_scale(scale);
-    opencode_ui::themes::set_active(theme::SKEL);
+    opencode_ui::themes::set_active(match app.prefs.minimal {
+        true => theme::MINIMAL,
+        false => theme::SKEL,
+    });
     // What the person wrote is shown as they wrote it.
     opencode_ui::readability::set_user_markdown(false);
     app.width.set(cx.window_size().0);
@@ -116,6 +120,7 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     all.children(answers::beside_selection(app, p, cx))
         .children(session_view::overlays(app, p, cx))
         .children(dialog::view(app, p, cx))
+        .children(crate::toast::view(app, p))
         .children(opencode_ui::popup::view(app, p))
 }
 
@@ -159,10 +164,9 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
         (_, Some(question)) => {
             let more = talk.cards.len() - 1;
             let own = card::view(app, p, &talk.run, question, more, cx);
-            foot.child(own)
-                .child(session_view::composer::composer(app, p))
+            foot.child(own).child(light::composer(app, p))
         }
-        _ => foot.child(session_view::composer::composer(app, p)),
+        _ => foot.child(light::composer(app, p)),
     };
     foot = foot.child(footer::place(app, p, talk));
     col()
@@ -176,7 +180,7 @@ fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
     let k = &kit(p);
     let count = talk.changed();
     let first = !app.side_open() || !app.wide();
-    let mut bar = parts::top_row(app, first).key("header");
+    let mut bar = parts::top_row(app, p, first).key("header");
     if first {
         bar = bar.child(parts::side_button(p));
     }
@@ -188,14 +192,17 @@ fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
         .truncate()
         .max_w(160.0);
     bar = bar.child(place).child(
-        text(app.called())
+        // A new name comes in over the old one.
+        row()
             .key("title")
             .role("heading")
-            .font(style::UI_MED)
-            .color(p.text)
-            .truncate()
             .shrink()
-            .min_w(0.0),
+            .min_w(0.0)
+            .child(
+                session_view::title::title(&app.knobs, "name", app.called(), style::UI_MED, p.text)
+                    .shrink()
+                    .min_w(0.0),
+            ),
     );
     bar = bar.child(spacer());
     bar = bar.children(side::needed(app, p));

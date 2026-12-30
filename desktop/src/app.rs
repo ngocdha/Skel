@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::Path;
@@ -22,6 +23,7 @@ use opencode_ui::popup::PopupHost;
 use opencode_ui::prompt_history::Entry;
 use opencode_ui::prompt_history::PromptHistory;
 use opencode_ui::prompt_history::arrow_up;
+use opencode_ui::toast::StatusToast;
 use rune::ColorScheme;
 use rune::El;
 use rune::Key;
@@ -261,6 +263,9 @@ pub struct App {
     /// What the person has seen of the changes, in every session.
     seen: Seen,
     pub prefs: Prefs,
+    /// The blocks of code whose lines the person wrapped, or did not, against the settings.
+    wraps: HashMap<String, bool>,
+    pub toast: StatusToast,
     prefs_file: Option<PathBuf>,
     pub home_folder: Option<PathBuf>,
     /// Where the engine's program is, or why there is none.
@@ -493,6 +498,8 @@ impl App {
             keys_closed: false,
             arrives: true,
             unfolded: steps,
+            wraps: HashMap::new(),
+            toast: StatusToast::default(),
             find: Find::default(),
             finds: false,
             why: TextEdit::new(""),
@@ -844,6 +851,25 @@ impl App {
     pub fn set_steps(&mut self, shown: bool, tx: &mut Tx) {
         self.prefs.steps = shown;
         self.unfolded = shown;
+        self.save_prefs();
+        tx.instant();
+    }
+
+    pub fn set_minimal(&mut self, minimal: bool, tx: &mut Tx) {
+        self.prefs.minimal = minimal;
+        self.save_prefs();
+        tx.instant();
+    }
+
+    pub fn set_wrap(&mut self, wrap: bool, tx: &mut Tx) {
+        self.prefs.wrap = wrap;
+        self.wraps.clear();
+        self.save_prefs();
+        tx.instant();
+    }
+
+    pub fn set_spelling(&mut self, marked: bool, tx: &mut Tx) {
+        self.prefs.spelling = marked;
         self.save_prefs();
         tx.instant();
     }
@@ -1979,15 +2005,15 @@ impl App {
         } else {
             "Steps folded"
         };
-        tx.announce(said.to_owned(), LiveRegion::Polite);
+        self.mention(said, tx);
         tx.instant();
     }
 
     /// The answer as the model wrote it.
-    pub fn copy_answer(&self, tx: &mut Tx) {
+    pub fn copy_answer(&mut self, tx: &mut Tx) {
         if let Some(answer) = self.talk.as_ref().and_then(|talk| talk.answer.clone()) {
             tx.copy(answer);
-            tx.announce("Copied the last answer".to_owned(), LiveRegion::Polite);
+            self.mention("Copied the last answer", tx);
         }
     }
 
@@ -2311,6 +2337,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= opencode_ui::popup::poll(app, tx);
+    changed |= opencode_ui::toast::poll(app, now, tx);
     app.keys_closed &= app.edit.text == "?";
     app.arrive(tx);
     changed |= app.poll_find(tx);
@@ -2366,6 +2393,7 @@ pub fn on_focus(app: &mut App, focused: bool, tx: &mut Tx) {
 }
 
 pub fn on_visibility(app: &mut App, visible: bool, tx: &mut Tx) {
+    opencode_ui::toast::visibility(app, visible, tx);
     if visible {
         app.back(tx);
     }
@@ -2549,6 +2577,18 @@ impl session_view::TimelineHost for App {
     fn code_block_lang(&self, _: &str) -> bool {
         false
     }
+    fn wrap_code_blocks(&self) -> bool {
+        self.prefs.wrap
+    }
+    fn code_wrap_overrides(&self) -> Option<&HashMap<String, bool>> {
+        Some(&self.wraps)
+    }
+    fn set_code_wrap_override(&mut self, block: String, wrap: Option<bool>) {
+        match wrap {
+            Some(wrap) => self.wraps.insert(block, wrap),
+            None => self.wraps.remove(&block),
+        };
+    }
     fn focus_composer(&mut self, tx: &mut Tx) {
         self.write(tx);
     }
@@ -2628,6 +2668,9 @@ impl ComposerHost for App {
             false if self.talk.is_none() => "Describe a task. @ names a file, / a command".into(),
             false => "What should Skel do? @ names a file, / a command".into(),
         }
+    }
+    fn composer_spellcheck(&self) -> bool {
+        self.prefs.spelling
     }
     fn composer_accepts_images(&self) -> bool {
         false

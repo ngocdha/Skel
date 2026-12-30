@@ -21,6 +21,7 @@ use skel_events::one_row;
 use skel_events::window::Model;
 
 use super::folder;
+use super::side::mark;
 use super::side::sign;
 use crate::app::App;
 use crate::app::FOLDERS;
@@ -401,16 +402,14 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     for (at, own) in all.iter().enumerate() {
         let (group, name, under, said_last, end) = match own {
             Found::Session(own) => {
-                let (mark, word, ink) = sign(p, own);
-                let end = text(format!("{mark} {word}")).font(style::UI_SMALL);
-                let end = Some(end.color(ink));
+                let (_, word, _) = sign(p, own);
                 let place = folder(app, &own.folder);
                 (
                     "Open sessions",
                     one_row(&own.name),
                     place,
-                    format!("{mark} {word}"),
-                    end,
+                    word.to_owned(),
+                    mark(p, own),
                 )
             }
             Found::Deed(own) => {
