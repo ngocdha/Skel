@@ -41,7 +41,11 @@ pub fn server_words(message: &str) -> String {
 
 /// What to do about words of llama.cpp that say it only to whoever knows its insides.
 fn explained(said: &str) -> Option<&'static str> {
-    const WORDS: [(&str, &str); 6] = [
+    const CUT: &str = "The answer was cut off where the context or the server's limit for one answer \
+         ended. Make room with /compact, or give the server more";
+    const WORDS: [(&str, &str); 8] = [
+        ("reason: chat completions: length", CUT),
+        ("reason: max_output_tokens", CUT),
         (
             "failed to find a memory slot",
             "The server has no room left for this request. Start it with a larger --ctx-size, or \
@@ -182,6 +186,8 @@ mod tests {
         assert_eq!(server_words(body), "No such luck.");
         assert_eq!(server_words("plain"), "plain");
         let slot = r#"{"error":{"message":"failed to find a memory slot for batch of size 512"}}"#;
+        let cut = "Incomplete response returned, reason: Chat Completions: length";
+        assert!(server_words(cut).contains("/compact"));
         assert!(server_words(slot).starts_with("failed to find a memory slot for batch of size 512. The server has no room"));
         assert!(server_words("{}").contains("did not say why"));
     }
