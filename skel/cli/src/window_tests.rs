@@ -1,6 +1,7 @@
 use clap::Parser;
 
 use super::*;
+use skel_events::past::Fork;
 
 fn run(name: &str) -> Run {
     Run(name.into())
@@ -88,6 +89,8 @@ fn a_session_of_the_window_is_checked_like_a_command_line() -> anyhow::Result<()
         chatgpt_account: None,
         worktree: None,
         model: None,
+        fork: None,
+        read_only: false,
     };
     let args = Args::of_window(&open)?;
     assert!(args.verified_credits_disabled && args.verified_chatgpt_account.is_none());
@@ -117,8 +120,24 @@ fn a_session_of_the_window_is_checked_like_a_command_line() -> anyhow::Result<()
     let apart = Open {
         worktree: Some("Fix it".into()),
         model: Some("claude-opus-5-6".into()),
+        ..plain.clone()
+    };
+    let fork = Fork {
+        session: id.into(),
+        before: Some("turn".into()),
+    };
+    let on = Open {
+        fork: Some(fork.clone()),
+        read_only: true,
         ..plain
     };
+    let args = Args::of_window(&on)?;
+    let own = args.fork.context("no fork")?;
+    assert_eq!(
+        (own.from.to_string(), own.before),
+        (id.into(), fork.before.clone())
+    );
+    assert!(args.read_only && args.command.is_none());
     let args = Args::of_window(&apart)?;
     assert_eq!(args.worktree.as_deref(), Some("skel/fix-it"));
     assert_eq!(args.picked.as_deref(), Some("claude-opus-5-6"));
@@ -138,6 +157,14 @@ fn a_session_of_the_window_is_checked_like_a_command_line() -> anyhow::Result<()
         Open {
             model: Some("m".into()),
             ..open.clone()
+        },
+        Open {
+            fork: Some(fork),
+            ..open.clone()
+        },
+        Open {
+            fork: Some(Fork::default()),
+            ..on
         },
         // It has its folder already.
         Open {

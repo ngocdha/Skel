@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::Context;
 use chrono::Utc;
@@ -22,7 +23,9 @@ use codex_thread_store::SortDirection;
 use codex_thread_store::StoredThread;
 use codex_thread_store::ThreadSortKey;
 use codex_thread_store::ThreadStore;
+use skel_events::past::Saying;
 use skel_events::window::Confirms;
+use skel_events::window::Listed;
 use skel_tui::Mention;
 use skel_tui::Runs;
 use skel_tui::Saved;
@@ -98,6 +101,49 @@ impl Found {
             None => open(home, thread).then_some(Runs::Open),
         }
     }
+}
+
+impl Found {
+    /// As the desktop window has them, each with where it says the words.
+    pub fn listed(&self, home: &Path) -> impl Iterator<Item = (Listed, Option<String>)> {
+        self.saved.iter().map(|(saved, profile)| {
+            let own = Listed {
+                id: saved.thread_id.to_string(),
+                asked: saved.preview.clone(),
+                profile: profile.clone(),
+                folder: saved.cwd.clone(),
+                used: u64::try_from(saved.recency_at.timestamp()).unwrap_or_default(),
+                busy: self.state(home, &saved.thread_id).is_some(),
+            };
+            (own, self.says.get(&saved.thread_id).cloned())
+        })
+    }
+}
+
+/// The sessions that say `words`, for the desktop window. It gives up after a while, as every file has
+/// to be read for this.
+pub async fn saying(home: &AbsolutePathBuf, words: &str) -> anyhow::Result<Saying> {
+    const MOST: usize = 50;
+    const WAIT: Duration = Duration::from_secs(10);
+    let mut saying = Saying {
+        words: words.into(),
+        ..Saying::default()
+    };
+    if words.trim().is_empty() {
+        return Ok(saying);
+    }
+    match tokio::time::timeout(WAIT, search(home, None, None, MOST, Some(words))).await {
+        Ok(found) => {
+            let (found, _) = found?;
+            let all = found.listed(home);
+            saying.sessions = all
+                .map(|(own, around)| (own, around.unwrap_or_default()))
+                .collect();
+            saying.cut = found.more;
+        }
+        Err(_) => saying.cut = true,
+    }
+    Ok(saying)
 }
 
 /// At most `most` of the sessions of `folder` and `profile`, where those are named.

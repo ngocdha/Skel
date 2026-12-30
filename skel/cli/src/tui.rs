@@ -55,6 +55,8 @@ use tokio::time::MissedTickBehavior;
 
 use self::bridge::Bridge;
 use self::bridge::Step;
+pub use self::bridge::changes;
+pub use self::bridge::command_text;
 use self::bridge::tokens;
 use crate::budget::Budget;
 use crate::config::Settings;

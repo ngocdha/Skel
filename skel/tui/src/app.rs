@@ -53,6 +53,7 @@ use crate::tool::Running;
 use crate::tool::Told;
 use crate::wire::Look;
 use skel_events::files::Files;
+use skel_events::past::Limits;
 use skel_events::window::GitState;
 
 /// How long a first Ctrl+C at the prompt waits for a second.
@@ -186,6 +187,8 @@ pub(crate) struct App {
     pub(crate) later: VecDeque<String>,
     pub(crate) approvals: VecDeque<Approval>,
     pub(crate) usage: Usage,
+    /// How much of the person's plan is used, once an answer said that.
+    pub(crate) limits: Option<Limits>,
     /// How the last turn ended, until a key says that the person saw it.
     unseen: Option<Attention>,
     pub(crate) watch: Watch,
@@ -257,6 +260,7 @@ impl App {
             later: VecDeque::new(),
             approvals: VecDeque::new(),
             usage: session.usage,
+            limits: None,
             unseen: None,
             watch: Watch::new(session.alerts),
             last_answer: None,
@@ -614,6 +618,7 @@ impl App {
                 event,
                 Event::Retrying(_)
                     | Event::Usage(_)
+                    | Event::Limits(_)
                     | Event::Note(_)
                     | Event::Preview(Piece::Sent | Piece::Over)
             )
@@ -735,6 +740,7 @@ impl App {
                 self.error(why, Some("Your message is in the box again.".into()));
             }
             Event::Usage(usage) => self.usage = usage,
+            Event::Limits(limits) => self.limits = Some(limits),
             Event::Compacting => {
                 self.words_over();
                 self.compacting = true;

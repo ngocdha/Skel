@@ -5,6 +5,7 @@
 //! then on. When the window goes away, however it does, the session ends as when a terminal is
 //! closed.
 
+mod past;
 mod work;
 
 use std::collections::VecDeque;
@@ -38,7 +39,6 @@ use skel_events::window::Confirms;
 use skel_events::window::Down;
 use skel_events::window::Hello;
 use skel_events::window::Home;
-use skel_events::window::Listed;
 use skel_events::window::Open;
 use skel_events::window::Profile;
 use skel_events::window::Run;
@@ -53,6 +53,7 @@ use crate::budget::Budget;
 use crate::chatgpt;
 use crate::claude;
 use crate::config;
+use crate::export;
 use crate::init;
 use crate::key_file;
 use crate::models;
@@ -60,6 +61,7 @@ use crate::panels;
 use crate::panels::Panels;
 use crate::services;
 use crate::sessions;
+use crate::spending;
 use crate::terminal::complain;
 use crate::worktree;
 use work::Job;
@@ -296,12 +298,25 @@ async fn desk(ups: &mut Ups, downs: &Downs) -> anyhow::Result<Option<Open>> {
                     told(profile, done)
                 }
                 Up::Key { profile, key } => told(profile, save_key(&home, profile, &key.0).await),
+                Up::Find { words } => Down::Saying(sessions::saying(&home, words).await?),
+                Up::Spend { days } => Down::Spending(spending::of(&home, *days).await?),
+                Up::Export { session, file } => {
+                    let done = export::conversation(&home, session, file).await;
+                    Down::Exported {
+                        why: done.err().map(|why| format!("{why:#}")),
+                    }
+                }
                 Up::Open(_)
                 | Up::Hello(_)
                 | Up::Do { .. }
                 | Up::Compare { .. }
                 | Up::Bring { .. }
-                | Up::Undo { .. } => {
+                | Up::Undo { .. }
+                | Up::Commit { .. }
+                | Up::Switch { .. }
+                | Up::Points { .. }
+                | Up::Back { .. }
+                | Up::Restore { .. } => {
                     anyhow::bail!("the window said something out of turn")
                 }
             })
@@ -350,14 +365,7 @@ async fn look(home: &AbsolutePathBuf, folder: Option<&Path>, most: usize) -> any
         profiles.push(profile);
     }
     let found = sessions::find(home, folder, None, most.clamp(1, MOST)).await?;
-    let sessions = found.saved.iter().map(|(saved, profile)| Listed {
-        id: saved.thread_id.to_string(),
-        asked: saved.preview.clone(),
-        profile: profile.clone(),
-        folder: saved.cwd.clone(),
-        used: u64::try_from(saved.recency_at.timestamp()).unwrap_or_default(),
-        busy: found.state(home, &saved.thread_id).is_some(),
-    });
+    let sessions = found.listed(home).map(|(own, _)| own);
     Ok(Home {
         offers: services::offers(&settings),
         profiles,
@@ -468,6 +476,19 @@ impl Args {
                 .context("the window named no session")
         });
         ensure!(
+            open.fork.is_none()
+                || open.resume.is_none() && open.worktree.is_none() && open.model.is_none(),
+            "a session that goes on from another one has its folder and its model already"
+        );
+        let fork = open.fork.as_ref().map(|own| {
+            let from =
+                ThreadId::from_string(&own.session).context("the window named no session")?;
+            anyhow::Ok(crate::Fork {
+                from,
+                before: own.before.clone(),
+            })
+        });
+        ensure!(
             open.resume.is_none() || open.worktree.is_none() && open.model.is_none(),
             "a saved session has its folder and its model already"
         );
@@ -479,6 +500,8 @@ impl Args {
             worktree: worktree.transpose()?,
             cd: Some(open.folder.clone()),
             picked: open.model.clone(),
+            fork: fork.transpose()?,
+            read_only: open.read_only,
             verified_credits_disabled: open.team_credits_disabled,
             verified_chatgpt_account: open.chatgpt_account.clone(),
             command: resume.transpose()?,
@@ -653,7 +676,15 @@ enum Wanted {
 /// What a session does with a word of the window.
 fn wanted(up: Up, own: &Run) -> Wanted {
     match up {
-        Up::Do { run, .. } | Up::Compare { run } | Up::Bring { run, .. } | Up::Undo { run, .. }
+        Up::Do { run, .. }
+        | Up::Compare { run }
+        | Up::Bring { run, .. }
+        | Up::Undo { run, .. }
+        | Up::Commit { run, .. }
+        | Up::Switch { run, .. }
+        | Up::Points { run }
+        | Up::Back { run, .. }
+        | Up::Restore { run, .. }
             if run != *own =>
         {
             Wanted::Stale
@@ -661,6 +692,11 @@ fn wanted(up: Up, own: &Run) -> Wanted {
         Up::Compare { .. } => Wanted::Work(Job::Compare),
         Up::Bring { digest, .. } => Wanted::Work(Job::Bring(digest)),
         Up::Undo { changes, .. } => Wanted::Work(Job::Undo(changes)),
+        Up::Commit { commit, .. } => Wanted::Work(Job::Commit(commit)),
+        Up::Switch { head, branch, .. } => Wanted::Work(Job::Switch { head, branch }),
+        Up::Points { .. } => Wanted::Work(Job::Points),
+        Up::Back { turn, .. } => Wanted::Work(Job::Back(turn)),
+        Up::Restore { turn, digest, .. } => Wanted::Work(Job::Restore { turn, digest }),
         Up::Do { request, .. } => match request {
             Request::Say(_)
             | Request::Interrupt
@@ -684,6 +720,9 @@ fn wanted(up: Up, own: &Run) -> Wanted {
         | Up::Add(_)
         | Up::SignIn { .. }
         | Up::Key { .. }
+        | Up::Find { .. }
+        | Up::Spend { .. }
+        | Up::Export { .. }
         | Up::Open(_) => Wanted::Nonsense,
     }
 }

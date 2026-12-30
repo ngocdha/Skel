@@ -26,6 +26,8 @@ use codex_extension_api::ModelProposalStream;
 use codex_extension_api::ModelRequestContributor;
 use codex_extension_api::ModelRequestInput;
 use codex_extension_api::ModelResponseInterceptor;
+use codex_protocol::protocol::RateLimitSnapshot;
+use codex_protocol::protocol::RateLimitWindow;
 use codex_protocol::protocol::SessionRoute;
 use codex_protocol::protocol::TokenUsage;
 use serde_json::Value;
@@ -211,6 +213,32 @@ fn usage(value: &Value) -> Option<TokenUsage> {
     })
 }
 
+/// How much of the plan is used, by what Claude Code said as it checked the credits.
+fn limits(own: &Value) -> Option<RateLimitSnapshot> {
+    let window = |name: &str, minutes| {
+        let resets = own[name]["resets_at"].as_str();
+        let resets = resets.and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+        Some(RateLimitWindow {
+            used_percent: own[name]["utilization"].as_f64()?,
+            window_minutes: Some(minutes),
+            resets_at: resets.map(|at| at.timestamp()),
+        })
+    };
+    let (primary, secondary) = (window("five_hour", 300), window("seven_day", 10_080));
+    (primary.is_some() || secondary.is_some()).then(|| RateLimitSnapshot {
+        limit_id: None,
+        limit_name: None,
+        normal_model_slug: None,
+        primary,
+        secondary,
+        credits: None,
+        individual_limit: None,
+        spend_control_reached: None,
+        plan_type: None,
+        rate_limit_reached_type: None,
+    })
+}
+
 impl Seat {
     fn step(
         &mut self,
@@ -261,6 +289,7 @@ impl Seat {
                 })
                 .collect(),
             usage: usage(&step.usage),
+            rate_limits: limits(&step.limits),
         })
     }
 }
@@ -430,6 +459,26 @@ impl ModelRequestContributor for Adapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_plans_limits_are_read_where_they_are_told() {
+        let own = serde_json::json!({
+            "five_hour": {"utilization": 18.6, "resets_at": "2026-12-30T10:00:00.5+00:00"},
+            "seven_day": {"utilization": 7},
+        });
+        let told = limits(&own).unwrap();
+        let first = told.primary.unwrap();
+        assert_eq!(
+            (first.used_percent, first.window_minutes),
+            (18.6, Some(300))
+        );
+        assert_eq!(first.resets_at, Some(1_798_624_800));
+        let week = told.secondary.unwrap();
+        assert_eq!((week.used_percent, week.resets_at), (7.0, None));
+        // The page often is not there.
+        assert!(limits(&Value::Null).is_none());
+        assert!(limits(&serde_json::json!({"five_hour": null, "seven_day": {}})).is_none());
+    }
 
     #[test]
     fn the_label_names_skel_or_nothing() {

@@ -8,15 +8,21 @@ use std::sync::atomic::AtomicBool;
 use anyhow::Context;
 use anyhow::ensure;
 use skel_events::Change;
+use skel_events::commit::Commit;
+use skel_events::commit::Committed;
+use skel_events::commit::Uncommitted;
+use skel_events::past::Back;
 use skel_events::window::Apart;
 use skel_events::window::Brought;
 use skel_events::window::Compared;
 
 use super::Checkout;
+use super::back;
 use super::bring;
 use super::brought;
 use super::changes::Room;
 use super::changes::Taken;
+use super::commit;
 use super::undo;
 
 /// The work of a session.
@@ -49,13 +55,34 @@ impl Work {
             .map(|why| said(&why.context("Nothing was undone")))
     }
 
+    pub fn commit(&self, wanted: &Commit) -> Committed {
+        refused(commit::commit(self, wanted))
+    }
+
+    pub fn switch(&self, head: &str, branch: &str) -> Committed {
+        refused(commit::switch(self, head, branch))
+    }
+
+    /// What going back over what was `done` since a turn would do to the files.
+    pub fn back(&self, done: &back::Done) -> Back {
+        let back = back::look(self, done);
+        back.unwrap_or_else(|why| back::cannot(&done.turn, &why))
+    }
+
+    /// Goes back over it, or says why not.
+    pub fn restore(&self, done: &back::Done, digest: &str) -> Option<String> {
+        let done = back::restore(self, done, digest);
+        done.err()
+            .map(|why| said(&why.context("Nothing was changed")))
+    }
+
     fn compare(&self) -> anyhow::Result<Compared> {
         let (taken, into) = self.take()?;
         let folder = self.folder.canonicalize()?;
         let told = taken.edits(&folder, &self.base)?;
         // The names are from the top of the checkout on, and the session knows its folder by its own.
         let below = folder.strip_prefix(&taken.checkout.top)?;
-        let whole = |name: &Path| self.folder.join(name.strip_prefix(below).unwrap_or(name));
+        let whole = commit::whole(self, &taken)?;
         let missed = taken.missed.iter().filter(|own| {
             own.starts_with(below) && !told.changes.iter().any(|(name, _)| name == *own)
         });
@@ -83,7 +110,13 @@ impl Work {
                 ..Apart::default()
             },
         });
+        let uncommitted = commit::look(&taken, &folder, &whole);
+        let uncommitted = uncommitted.unwrap_or_else(|why| Uncommitted {
+            blocked: Some(said(&why)),
+            ..Uncommitted::default()
+        });
         Ok(Compared {
+            uncommitted: Some(uncommitted),
             changes,
             untold,
             fault: None,
@@ -110,6 +143,10 @@ impl Work {
         let room = Room::new(room, &own, kept.as_deref(), Some(&*self.stop))?;
         Ok((Taken::of(own, &folder, room)?, into))
     }
+}
+
+fn refused(done: anyhow::Result<Committed>) -> Committed {
+    done.unwrap_or_else(|why| Committed::Refused { why: said(&why) })
 }
 
 /// The commit that the checkout around `folder` is at.

@@ -196,6 +196,7 @@ async fn a_session_without_a_commit_has_the_patches_on_its_record() {
         patch: true,
         recorded,
         trace: false,
+        markdown: false,
         out: Some(out.clone()),
     };
     let error = run(&home, &options(false)).await.unwrap_err().to_string();
@@ -255,6 +256,7 @@ async fn every_line_of_a_trace_is_json_without_the_folder() {
         patch: false,
         recorded: false,
         trace: true,
+        markdown: false,
         out: Some(out.clone()),
     };
     run(&home, &options).await.unwrap();

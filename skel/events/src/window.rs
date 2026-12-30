@@ -4,8 +4,8 @@
 //! Both say [`Hello`] first. The engine then answers [`Up::Look`], [`Up::Check`], [`Up::Search`],
 //! [`Up::Add`], [`Up::SignIn`] and [`Up::Key`] until
 //! [`Up::Open`] makes it the engine of one session, which it stays until it ends. From then on it
-//! takes only [`Up::Do`], [`Up::Compare`], [`Up::Bring`] and [`Up::Undo`], with the [`Run`] that [`Down::Opened`]
-//! named.
+//! takes only [`Up::Do`], [`Up::Compare`], [`Up::Bring`], [`Up::Undo`], [`Up::Commit`], [`Up::Switch`],
+//! [`Up::Points`], [`Up::Back`] and [`Up::Restore`], with the [`Run`] that [`Down::Opened`] named.
 //!
 //! Whatever is not a whole and known line ends the engine, as does the end of its stdin: it then
 //! stops what runs and saves the session, as when a terminal is closed. Nothing is guessed at,
@@ -26,7 +26,15 @@ use crate::Change;
 use crate::Event;
 use crate::Request;
 use crate::Session;
+use crate::commit::Commit;
+use crate::commit::Committed;
+use crate::commit::Uncommitted;
 use crate::lossy;
+use crate::past::Back;
+use crate::past::Fork;
+use crate::past::Point;
+use crate::past::Saying;
+use crate::past::Spending;
 
 /// The number of this protocol. The two programs are installed together, so with another number
 /// they do not talk at all.
@@ -111,6 +119,24 @@ pub enum Down {
     Undone {
         why: Option<String>,
     },
+    /// The answer to [`Up::Commit`] and [`Up::Switch`].
+    Committed(Committed),
+    /// The answer to [`Up::Points`], the oldest first.
+    Points(Vec<Point>),
+    /// The answer to [`Up::Back`].
+    Back(Back),
+    /// The answer to [`Up::Restore`]: nothing was changed if there is a `why`.
+    Restored {
+        why: Option<String>,
+    },
+    /// The answer to [`Up::Find`].
+    Saying(Saying),
+    /// The answer to [`Up::Spend`].
+    Spending(Spending),
+    /// The answer to [`Up::Export`]: nothing was written if there is a `why`.
+    Exported {
+        why: Option<String>,
+    },
     /// A panel to run beside the session.
     Panel(Panel),
     /// All that this panel sees now, in the place of what it saw before.
@@ -184,6 +210,47 @@ pub enum Up {
         run: Run,
         changes: Vec<Change>,
     },
+    /// The person wants these files in a commit, just as they were shown.
+    Commit {
+        run: Run,
+        commit: Commit,
+    },
+    /// The person wants the checkout on another branch. `head` is the commit that they were shown it at.
+    Switch {
+        run: Run,
+        head: String,
+        branch: String,
+    },
+    /// The turns that the session can go back to.
+    Points {
+        run: Run,
+    },
+    /// What going back to before this turn would do to the files.
+    Back {
+        run: Run,
+        turn: String,
+    },
+    /// The person wants those files as they were before the turn. `digest` is that of the [`Back`]
+    /// they were shown.
+    Restore {
+        run: Run,
+        turn: String,
+        digest: String,
+    },
+    /// The saved sessions in which the person or the model said these words.
+    Find {
+        words: String,
+    },
+    /// What the saved sessions used in the last so many days.
+    Spend {
+        days: u32,
+    },
+    /// A saved session as Markdown, in a new file that the person named.
+    Export {
+        session: String,
+        #[serde(serialize_with = "lossy::path")]
+        file: PathBuf,
+    },
 }
 
 /// What differs in the session's folder between the commit it began at and now, whoever changed it.
@@ -200,6 +267,9 @@ pub struct Compared {
     pub git: Option<GitState>,
     /// The session works in a worktree that Skel can bring its work back from.
     pub apart: Option<Apart>,
+    /// What of it can be committed.
+    #[serde(default)]
+    pub uncommitted: Option<Uncommitted>,
 }
 
 /// How a checkout stands, as `git status` counts it.
@@ -357,6 +427,12 @@ pub struct Open {
     /// words.
     #[serde(default)]
     pub worktree: Option<String>,
+    /// A new session begins with what this one had.
+    #[serde(default)]
+    pub fork: Option<Fork>,
+    /// It begins read-only.
+    #[serde(default)]
+    pub read_only: bool,
     /// The person confirmed for this session that Claude's usage credits and paid overage are off, as
     /// `--verified-credits-disabled` says it.
     pub team_credits_disabled: bool,

@@ -116,11 +116,11 @@ struct Against {
 
 /// A file that has to be another one in the checkout, or gone.
 #[derive(Debug)]
-struct Wanted {
-    name: PathBuf,
-    found: Found,
-    before: Option<Entry>,
-    after: Option<Entry>,
+pub struct Wanted {
+    pub name: PathBuf,
+    pub found: Found,
+    pub before: Option<Entry>,
+    pub after: Option<Entry>,
 }
 
 /// Looks at how what was `taken` from a worktree goes into its main checkout.
@@ -352,60 +352,60 @@ impl Plan {
         against.way.dedup();
         Ok(against)
     }
+}
 
-    /// What each file is to have in the checkout, as files elsewhere. Git makes them as it would there,
-    /// with the ends of lines that are set and through filters of the person's own.
-    fn stage(&self, taken: &Taken<'_>, into: &Checkout) -> anyhow::Result<Vec<Put>> {
-        const AFTER: &str = "after";
-        let room = &taken.room;
-        // In here is what the last commit says of files, too.
-        room.copy_index(into, AFTER)?;
-        let (empty, out) = (room.join("empty"), room.join("out"));
-        std::fs::create_dir(&empty)?;
-        let mut git = room.git(into, &empty, AFTER);
-        git.vars.push(("GIT_WORK_TREE", empty.clone().into()));
-        git.settings
-            .extend(programs(&into.git(&into.top), PROGRAMS)?);
-        let files = self.files.iter();
-        let files: Vec<_> = files
-            .map(|own| (own.name.as_path(), own.after.as_ref()))
-            .collect();
-        put(room, &git, &files)?;
+/// What each file is to have in the checkout, as files elsewhere. Git makes them as it would there,
+/// with the ends of lines that are set and through filters of the person's own.
+pub fn stage(wanted: &[Wanted], taken: &Taken<'_>, into: &Checkout) -> anyhow::Result<Vec<Put>> {
+    const AFTER: &str = "after";
+    let room = &taken.room;
+    // In here is what the last commit says of files, too.
+    room.copy_index(into, AFTER)?;
+    let (empty, out) = (room.join("empty"), room.join("out"));
+    std::fs::create_dir(&empty)?;
+    let mut git = room.git(into, &empty, AFTER);
+    git.vars.push(("GIT_WORK_TREE", empty.clone().into()));
+    git.settings
+        .extend(programs(&into.git(&into.top), PROGRAMS)?);
+    let files = wanted.iter();
+    let files: Vec<_> = files
+        .map(|own| (own.name.as_path(), own.after.as_ref()))
+        .collect();
+    put(room, &git, &files)?;
 
-        let mut names = vec![];
-        for (name, _) in files.iter().filter(|(_, after)| after.is_some()) {
-            names.extend(name.as_os_str().as_bytes());
-            names.push(0);
-        }
-        let mut to = OsString::from("--prefix=");
-        to.push(&out);
-        to.push("/");
-        let args = [
-            "checkout-index".as_ref(),
-            to.as_ref(),
-            "-z".as_ref(),
-            "--stdin".as_ref(),
-        ];
-        let made = git.run_with(&args, room.input(&names)?, None)?;
-        let why = String::from_utf8_lossy(&made.stderr).trim().to_string();
-        ensure!(made.status.success(), "git checkout-index failed: {why}");
-
-        let puts = self.files.iter().map(|own| {
-            let from = out.join(&own.name);
-            let new = match &own.after {
-                None => New::Nothing,
-                Some(_) if from.is_symlink() => New::Link(from.read_link()?),
-                Some(after) => New::File(from, after.mode == 0o100755),
-            };
-            let was = match own.found {
-                Found::File(stamp) => Some(stamp),
-                _ => None,
-            };
-            let name = own.name.clone();
-            Ok(Put { name, was, new })
-        });
-        puts.collect()
+    let mut names = vec![];
+    for (name, _) in files.iter().filter(|(_, after)| after.is_some()) {
+        names.extend(name.as_os_str().as_bytes());
+        names.push(0);
     }
+    let mut to = OsString::from("--prefix=");
+    to.push(&out);
+    to.push("/");
+    let args = [
+        "checkout-index".as_ref(),
+        to.as_ref(),
+        "-z".as_ref(),
+        "--stdin".as_ref(),
+    ];
+    let made = git.run_with(&args, room.input(&names)?, None)?;
+    let why = String::from_utf8_lossy(&made.stderr).trim().to_string();
+    ensure!(made.status.success(), "git checkout-index failed: {why}");
+
+    let puts = wanted.iter().map(|own| {
+        let from = out.join(&own.name);
+        let new = match &own.after {
+            None => New::Nothing,
+            Some(_) if from.is_symlink() => New::Link(from.read_link()?),
+            Some(after) => New::File(from, after.mode == 0o100755),
+        };
+        let was = match own.found {
+            Found::File(stamp) => Some(stamp),
+            _ => None,
+        };
+        let name = own.name.clone();
+        Ok(Put { name, was, new })
+    });
+    puts.collect()
 }
 
 /// Brings the work with this `digest` back. Returns where to, and how many files changed there.
@@ -423,7 +423,7 @@ pub fn bring(work: &Work, digest: &str) -> anyhow::Result<(PathBuf, usize)> {
         plan.digest == digest,
         "The work changed since you looked at it. Look at it again, then bring it back"
     );
-    let puts = plan.stage(&taken, &into)?;
+    let puts = stage(&plan.files, &taken, &into)?;
     let files = plan.files.iter();
     let files = files.map(|own| Wrote::new(&own.name, own.before.clone(), own.after.clone()));
     let new = Bring {
@@ -472,7 +472,7 @@ pub(super) fn commit(git: &Git<'_>) -> anyhow::Result<Option<String>> {
 }
 
 /// The branch that a checkout is on.
-fn branch(git: &Git<'_>) -> anyhow::Result<Option<String>> {
+pub(super) fn branch(git: &Git<'_>) -> anyhow::Result<Option<String>> {
     let own = git.head()?;
     Ok(own.and_then(|own| Some(own.strip_prefix("refs/heads/")?.to_string())))
 }
