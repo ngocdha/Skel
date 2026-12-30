@@ -158,8 +158,8 @@ impl Right {
             "run" => format!(
                 "{ABOUT}: {text:?} has to name a program by its whole path, or as ./FILE one of \
                  the extension's own, and then its arguments, with one space between them. No shell \
-                 reads it, so there are no quotes. It has letters, digits and signs of ASCII alone, and \
-                 no two dots in a row"
+                 reads it, so there are no quotes. It has letters, digits and signs of ASCII alone, \
+                 no two dots in a row, and at most {LONGEST} characters in all"
             ),
             "variable" => format!(
                 "{ABOUT}: {text:?} has to be the name of a variable: A-Z, a-z, 0-9 and _. No \

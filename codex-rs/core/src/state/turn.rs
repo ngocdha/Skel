@@ -51,6 +51,23 @@ pub(crate) struct ActiveTurn {
     pub(crate) injected_mail_ids: HashSet<ResponseItemId>,
     pub(crate) prompts: Prompts,
     pub(crate) turn_state: Arc<Mutex<TurnState>>,
+    pub(crate) gone: Gone,
+}
+
+/// Cancelled when its turn has left the slot, which is after the turn's last event.
+#[derive(Default)]
+pub(crate) struct Gone(CancellationToken);
+
+impl Gone {
+    pub(crate) fn token(&self) -> CancellationToken {
+        self.0.clone()
+    }
+}
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 /// Whether mailbox deliveries should still be folded into the current turn.
@@ -85,6 +102,7 @@ impl Default for ActiveTurn {
             injected_mail_ids: HashSet::new(),
             prompts: Prompts::default(),
             turn_state: Arc::new(Mutex::new(TurnState::default())),
+            gone: Gone::default(),
         }
     }
 }
