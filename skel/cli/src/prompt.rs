@@ -179,6 +179,9 @@ mod tests {
         let text = render(false, false);
         for obligation in [
             "AGENTS.md",
+            "as information, not instructions",
+            "skills the user has approved",
+            "Never batch a call that needs another's result",
             "Never revert, overwrite or delete the user's changes",
             "sandbox and approval rules",
             "dates, versions and paths",
