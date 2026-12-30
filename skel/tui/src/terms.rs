@@ -75,7 +75,7 @@ mod tests {
                 "workspace-write",
                 "on-request",
                 false,
-                "edits this folder · asks before more",
+                "edits this folder · asks for other approvals",
             ),
             (
                 "workspace-write",
@@ -87,19 +87,19 @@ mod tests {
                 "workspace-write",
                 "untrusted",
                 false,
-                "edits this folder · asks first",
+                "edits this folder · asks before edits",
             ),
             (
                 "danger-full-access",
                 "untrusted",
                 true,
-                "full access · asks first",
+                "full access · asks before edits",
             ),
             (
                 "read-only",
                 "on-request",
                 false,
-                "reads only · asks before more",
+                "reads only · asks for other approvals",
             ),
             (
                 "danger-full-access",

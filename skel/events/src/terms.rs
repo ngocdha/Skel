@@ -31,9 +31,9 @@ pub fn asks(approvals: &str, sandbox: &str) -> (String, String) {
             "asks if dangerous",
             "only before a command that looks dangerous",
         ),
-        "on-request" => ("asks before more", "before it does more than that"),
+        "on-request" => ("asks for other approvals", "before it does more than that"),
         "never" => ("never asks", "never; what is not allowed fails"),
-        "untrusted" => ("asks first", "before each edit and most commands"),
+        "untrusted" => ("asks before edits", "before each edit and most commands"),
         "granular" => ("asks for some things", "for some things only"),
         own => return (one_row(own), one_row(own)),
     };
@@ -80,6 +80,9 @@ mod tests {
             asks("on-request", "external-sandbox").0,
             "asks if dangerous"
         );
-        assert_eq!(asks("on-request", "read-only").0, "asks before more");
+        assert_eq!(
+            asks("on-request", "read-only").0,
+            "asks for other approvals"
+        );
     }
 }

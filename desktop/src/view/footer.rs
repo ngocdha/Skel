@@ -613,7 +613,7 @@ mod tests {
         for (own, said) in [
             (
                 of("workspace-write", "on-request", false),
-                "edits this folder · asks before more",
+                "edits this folder · asks for other approvals",
             ),
             (
                 of("workspace-write", "never", true),
@@ -625,11 +625,11 @@ mod tests {
             ),
             (
                 of("danger-full-access", "untrusted", true),
-                "FULL ACCESS · asks first",
+                "FULL ACCESS · asks before edits",
             ),
             (
                 of("read-only", "on-request", false),
-                "reads only · asks before more",
+                "reads only · asks for other approvals",
             ),
         ] {
             assert_eq!(own, said);
