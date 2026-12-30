@@ -343,6 +343,10 @@ class ChatFixture(BaseHTTPRequestHandler):
     def parse_request(self):
         if not super().parse_request():
             return False
+        # A session asks its own server once how large the context is, and sends it no key for that.
+        asks = (self.command, self.path) == ("GET", "/v1/models")
+        if asks and not self.server.hosted and "Authorization" not in self.headers:
+            return True
         self.server.attempts.append(
             (
                 self.command,
@@ -1088,6 +1092,9 @@ def check(cli, server, case, root):
     if case != "usage-off":
         fields.add("stream_options")
         require(first["stream_options"] == {"include_usage": True}, "usage", case)
+    if not server.hosted:
+        # Only a server of the user's own is asked how far it is with the prompt.
+        fields.add("return_progress")
     require(
         set(first) == fields
         and first["stream"]

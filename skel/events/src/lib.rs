@@ -377,12 +377,49 @@ pub enum Event {
 pub enum Piece {
     /// The model was asked, and this is about its answer from here on.
     Sent,
+    /// A server of the person's own says how far it is with reading what it was sent.
+    Reading(Reading),
     Thinking(String),
     Text(String),
     /// It begins to write a call of this tool.
     Call(String),
     /// It is whole, or nothing more of it will come.
     Over,
+}
+
+/// How much of a request the server has read, in tokens. What it had from before counts as read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reading {
+    pub total: u64,
+    pub cached: u64,
+    pub read: u64,
+    /// How long it has read, in milliseconds.
+    pub millis: u64,
+}
+
+impl Reading {
+    /// What the session does meanwhile, as "Reading 45% · about 12s left". Nothing where it is
+    /// about to be done, since the words would only flash by.
+    pub fn says(&self) -> Option<String> {
+        // What came at once says nothing of how long the rest takes.
+        let (own, rest) = (
+            self.read.checked_sub(self.cached)?,
+            self.total.checked_sub(self.read)?,
+        );
+        if rest == 0 || self.total == 0 {
+            return None;
+        }
+        let share = (u128::from(self.read) * 100 / u128::from(self.total)) as u64;
+        let said = format!("Reading {share}%");
+        if own == 0 || self.millis < 500 {
+            return Some(said);
+        }
+        let left = u128::from(self.millis) * u128::from(rest) / u128::from(own) / 1000;
+        Some(match u64::try_from(left).unwrap_or(u64::MAX) {
+            0 => said,
+            left => format!("{said} · about {} left", clock(left)),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -774,6 +811,38 @@ mod tests {
     }
 
     #[test]
+    fn a_long_prompt_says_how_far_it_is_read_and_how_long_that_takes_yet() {
+        let says = |total, cached, read, millis| {
+            Reading {
+                total,
+                cached,
+                read,
+                millis,
+            }
+            .says()
+        };
+        let own = |text: &str| Some(text.to_string());
+        assert_eq!(says(20_000, 0, 0, 0), own("Reading 0%"));
+        assert_eq!(
+            says(20_000, 0, 5_000, 4_000),
+            own("Reading 25% · about 12s left")
+        );
+        // Only what it read itself tells how fast it is.
+        assert_eq!(
+            says(20_000, 10_000, 15_000, 5_000),
+            own("Reading 75% · about 5s left")
+        );
+        assert_eq!(says(20_000, 10_000, 10_000, 5_000), own("Reading 50%"));
+        assert_eq!(says(20_000, 0, 19_999, 5_000), own("Reading 99%"));
+        // It is done, or the numbers make no sense.
+        assert_eq!(says(20_000, 0, 20_000, 9_000), None);
+        assert_eq!(says(0, 0, 0, 0), None);
+        assert_eq!(says(10, 5, 3, 1), None);
+        assert_eq!(says(10, 0, 30, 1), None);
+        assert!(says(u64::MAX, 0, 1, u64::MAX).is_some());
+    }
+
+    #[test]
     fn a_retry_without_its_newer_fields_still_reads() {
         let read: Retry = serde_json::from_str(r#"{"why":"reset"}"#).unwrap();
         let why = "reset".into();
@@ -924,6 +993,12 @@ mod tests {
         ];
         let pieces = [
             Piece::Sent,
+            Piece::Reading(Reading {
+                total: 4,
+                cached: 1,
+                read: 2,
+                millis: 3,
+            }),
             Piece::Thinking("t".into()),
             Piece::Text("t".into()),
             Piece::Call("read".into()),

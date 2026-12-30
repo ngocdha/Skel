@@ -10,6 +10,7 @@ use skel_events::End;
 use skel_events::Event;
 use skel_events::Finish;
 use skel_events::Piece;
+use skel_events::Reading;
 use skel_events::Request;
 use skel_events::Retry;
 use skel_events::Said;
@@ -88,6 +89,8 @@ struct Turn {
     /// An answer is being written, which is not whole yet.
     writes: bool,
     doing: Option<&'static str>,
+    /// How far the server is with what it was sent, until it begins to answer.
+    reading: Option<Reading>,
     /// It took what the person said, so the engine has it.
     heard: bool,
 }
@@ -160,9 +163,15 @@ impl Talk {
         Some(match turn.doing {
             _ if turn.compacts => "Making room",
             _ if let Some((_, left)) = self.retry(now) => Retry::doing(left),
+            _ if self.reading().is_some() => "Reading",
             Some(doing) => doing,
             None => "Working",
         })
+    }
+
+    /// How far the server is with what it was sent, and how long that takes yet.
+    pub fn reading(&self) -> Option<String> {
+        self.turn?.reading?.says()
     }
 
     /// Whether a question holds the turn up. One about an extension does not: the turn goes on.
@@ -415,6 +424,12 @@ impl Talk {
 
     fn does(&mut self, event: &Event) {
         let Some(turn) = &mut self.turn else { return };
+        match event {
+            Event::Preview(Piece::Reading(reading)) => turn.reading = Some(*reading),
+            // These come beside it.
+            Event::Usage(_) | Event::Note(_) | Event::Effort(_) | Event::Permissions(_) => {}
+            _ => turn.reading = None,
+        }
         turn.doing = match event {
             Event::Preview(Piece::Thinking(_)) => Some("Thinking"),
             Event::Preview(Piece::Text(_)) => Some("Writing"),

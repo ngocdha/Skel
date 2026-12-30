@@ -5471,6 +5471,60 @@
       ],
       "type": "object"
     },
+    "SkelSampling": {
+      "additionalProperties": false,
+      "description": "How a server of the user's own picks the words of an answer. What is left out is the server's default. A hosted service is never sent any of it.",
+      "properties": {
+        "frequency_penalty": {
+          "format": "double",
+          "maximum": 2,
+          "minimum": -2,
+          "type": "number"
+        },
+        "min_p": {
+          "format": "double",
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "presence_penalty": {
+          "format": "double",
+          "maximum": 2,
+          "minimum": -2,
+          "type": "number"
+        },
+        "repeat_penalty": {
+          "description": "1 is none.",
+          "format": "double",
+          "maximum": 2,
+          "minimum": 0,
+          "type": "number"
+        },
+        "temperature": {
+          "format": "double",
+          "maximum": 2,
+          "minimum": 0,
+          "type": "number"
+        },
+        "thinking": {
+          "description": "Whether the model thinks before it answers, where its chat template lets that be chosen.",
+          "type": "boolean"
+        },
+        "top_k": {
+          "description": "0 is no limit.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "top_p": {
+          "format": "double",
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
     "SkelTheme": {
       "description": "Colours of Skel's terminal interface.",
       "oneOf": [
@@ -5560,6 +5614,14 @@
             }
           ],
           "description": "What the profile's model costs. A ceiling on spending needs it."
+        },
+        "sampling": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/SkelSampling"
+            }
+          ],
+          "description": "How a server of your own picks the words of an answer."
         },
         "skills": {
           "description": "Offer the model the skills that you approved: folders with instructions for one kind of task. Defaults to false.",

@@ -355,6 +355,21 @@ impl ToolRouter {
         }
     }
 
+    /// The tools that a model which made a name up can call, for it to read.
+    fn offered(&self) -> String {
+        const MOST: usize = 40;
+        let specs = &self.model_visible_specs;
+        let mut names: Vec<&str> = specs.iter().map(ToolSpec::name).collect();
+        names.sort_unstable();
+        let more = names.len().saturating_sub(MOST);
+        names.truncate(MOST);
+        match (names.is_empty(), more) {
+            (true, _) => ". There are no tools here".into(),
+            (false, 0) => format!(". The tools here are: {}", names.join(", ")),
+            (false, more) => format!(". The tools here are: {} and {more} more", names.join(", ")),
+        }
+    }
+
     /// Check one call of a group before any of them starts. It must name a tool
     /// offered to the model and parse as its handler would parse it.
     pub(crate) fn check_call(
@@ -367,9 +382,9 @@ impl ToolRouter {
             .registered_tool(&call.tool_name)
             .filter(|_| self.exposes_tool(&call.tool_name))
         else {
-            return Err(FunctionCallError::RespondToModel(
-                unsupported_tool_call_message(&call.payload, &call.tool_name),
-            ));
+            let refusal = unsupported_tool_call_message(&call.payload, &call.tool_name);
+            let there = self.offered();
+            return Err(FunctionCallError::RespondToModel(format!("{refusal}{there}")));
         };
         if !tool.runtime.matches_kind(&call.payload) {
             return Err(FunctionCallError::RespondToModel(format!(

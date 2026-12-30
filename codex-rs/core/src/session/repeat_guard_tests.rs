@@ -1,4 +1,5 @@
 use super::RepeatGuard;
+use super::call_in_text;
 use super::fingerprint;
 use super::sleeps;
 use super::waits;
@@ -210,4 +211,38 @@ fn the_turn_stops_once_refusing_does_not_help() {
     // A step in which some calls ran is not refused as a whole.
     let mut guard = RepeatGuard::default();
     assert_eq!([(); 3].map(|()| guard.step(2, 1)), [false; 3]);
+}
+
+#[test]
+fn only_a_call_that_ends_the_answer_counts_as_one_in_its_text() {
+    let called = |text: &str| call_in_text(text, ["read", "exec_command"].into_iter());
+    for (text, tool) in [
+        (
+            "I will look.\n<tool_call>\n{\"name\": \"read\", \"arguments\": {}}\n</tool_call>",
+            "read",
+        ),
+        (
+            "<function=exec_command>\n<parameter=cmd>read x</parameter>\n</function>\n</tool_call>",
+            "exec_command",
+        ),
+        ("[TOOL_CALLS]exec_command{\"cmd\":\"ls\"}", "exec_command"),
+        // The end of it is missing, and so are words after it.
+        ("<tool_call>{\"name\": \"read\"", "read"),
+        ("  <invoke name=\"read\"></invoke>\n", "read"),
+    ] {
+        assert_eq!(called(text), Some(tool), "{text}");
+    }
+    for text in [
+        "Done.",
+        "",
+        "Call read to see it.",
+        // Said about, shown in code, followed by words, or of no tool there is.
+        "Models write <tool_call>read</tool_call>",
+        "```\n<tool_call>read</tool_call>\n```",
+        "<tool_call>read</tool_call>\nThat is how it looks.",
+        "<tool_call>{\"name\": \"web_search\"}</tool_call>",
+        "<tool_call>{\"name\": \"read_file\"}</tool_call>",
+    ] {
+        assert_eq!(called(text), None, "{text}");
+    }
 }

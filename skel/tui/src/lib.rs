@@ -71,6 +71,7 @@ pub use skel_events::Event;
 pub use skel_events::Finish;
 pub use skel_events::Permissions;
 pub use skel_events::Piece;
+pub use skel_events::Reading;
 pub use skel_events::Request;
 pub use skel_events::Retry;
 pub use skel_events::Said;

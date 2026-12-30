@@ -142,6 +142,15 @@ fn nothing_can_be_answered_once_the_engine_is_gone() {
     assert_eq!(talk.lost(4), []);
 }
 
+fn reads(read: u64) -> Event {
+    Event::Preview(Piece::Reading(Reading {
+        total: 100,
+        cached: 0,
+        read,
+        millis: 5_000,
+    }))
+}
+
 #[test]
 fn a_turn_says_what_it_does() {
     let mut talk = talk();
@@ -163,6 +172,12 @@ fn a_turn_says_what_it_does() {
         (Event::Preview(Piece::Over), "Working"),
         (Event::Retrying(Retry::default()), "Trying again"),
         (Event::Preview(Piece::Sent), "Working"),
+        (reads(20), "Reading"),
+        (Event::Usage(Usage::default()), "Reading"),
+        // There is nothing left to read, so what comes next is an answer.
+        (reads(100), "Working"),
+        (reads(20), "Reading"),
+        (Event::Preview(Piece::Text("w".into())), "Writing"),
     ] {
         after(&mut talk, [event.clone()]);
         assert_eq!(talk.doing(0), Some(doing), "{event:?}");

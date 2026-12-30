@@ -991,6 +991,7 @@ async fn session(
         prompt.as_ref().is_none_or(|text| !text.trim().is_empty()),
         "empty prompt"
     );
+    config.startup_warnings.extend(config::context_there(&config).await);
     let recall = recall::Recall::of(&config);
     let described = interface.then(|| tui::describe(&config, &profile.to_string(), &recall));
     let own_effort = config.model_reasoning_effort.clone();

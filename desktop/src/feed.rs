@@ -262,7 +262,7 @@ impl Feed {
             }
             Event::Preview(Piece::Thinking(text)) => self.words(true, text, false),
             Event::Preview(Piece::Text(text)) => self.words(false, text, false),
-            Event::Preview(Piece::Call(_) | Piece::Over) => {}
+            Event::Preview(Piece::Reading(_) | Piece::Call(_) | Piece::Over) => {}
             Event::Thinking(text) => self.words(true, text, true),
             Event::Text(text) => self.words(false, text, true),
             Event::Answer(text) => self.answer(text),

@@ -622,6 +622,7 @@ fn response_event_records_turn_ttft(event: &ResponseEvent) -> bool {
         | ResponseEvent::Completed { .. }
         | ResponseEvent::ReasoningSummaryPartAdded { .. }
         | ResponseEvent::RateLimits(_)
+        | ResponseEvent::PromptProgress(_)
         | ResponseEvent::ModelsEtag(_) => false,
     }
 }

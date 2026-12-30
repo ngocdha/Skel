@@ -25,7 +25,7 @@ fn home(files: &[(&str, &str)]) -> Home {
 
 fn profile(base: &str, more: &str) -> String {
     format!(
-        "model = 'fixture'\nmodel_provider = 'own'\nmodel_context_window = 4096\n\
+        "model = 'fixture'\nmodel_provider = 'own'\nmodel_context_window = 16384\n\
          [model_providers.own]\nname = 'Own'\nbase_url = '{base}'\nwire_api = 'responses'\n{more}"
     )
 }
@@ -60,20 +60,20 @@ async fn serving(status: u16, body: serde_json::Value) -> MockServer {
 
 #[tokio::test]
 async fn a_profile_that_fits_its_server_passes() {
-    let has = json!({"data": [{"id": "fixture", "meta": {"n_ctx": 4096}}]});
+    let has = json!({"data": [{"id": "fixture", "meta": {"n_ctx": 16384}}]});
     let server = serving(200, has).await;
     let base = format!("{}/v1", server.uri());
     let Line(mark, text) = about_server(&base, "").await;
     assert_eq!(mark, Mark::Ok, "{text}");
-    assert!(text.contains("context of 4096 tokens"), "{text}");
+    assert!(text.contains("context of 16384 tokens"), "{text}");
 }
 
 #[tokio::test]
 async fn a_server_that_differs_from_the_profile_is_a_warning() {
     for (has, wanted) in [
         (
-            json!([{"id": "fixture", "meta": {"n_ctx": 2048}}]),
-            "model_context_window = 2048",
+            json!([{"id": "fixture", "meta": {"n_ctx": 8192}}]),
+            "model_context_window = 8192",
         ),
         (json!([{"id": "other"}]), "does not list fixture"),
         (json!([]), "has no model"),

@@ -1383,14 +1383,55 @@ fn enforce_argument_and_call_limits_before_completion() {
     let excessive_index =
         json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":MAX_CALLS}]}}]});
     assert!(answer.push(&excessive_index.to_string()).is_err());
-    let fragment = json!({"choices":[{"index":0,"delta":{"tool_calls":[{
-        "index":0, "function":{"arguments":"x".repeat(MAX_ARGUMENTS / 4)}
-    }]}}]})
-    .to_string();
+    // Numbers, since text that repeats is a limit of its own.
+    let mut numbers = 0..;
+    let mut fragment = || {
+        let mut arguments = String::new();
+        while arguments.len() < MAX_ARGUMENTS / 4 {
+            arguments.extend(numbers.next().map(|n: u32| format!("{n} ")));
+        }
+        arguments.truncate(MAX_ARGUMENTS / 4);
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{
+            "index":0, "function":{"arguments":arguments}
+        }]}}]})
+        .to_string()
+    };
     for _ in 0..4 {
-        answer.push(&fragment).unwrap();
+        answer.push(&fragment()).unwrap();
     }
-    assert!(answer.push(&fragment).is_err());
+    assert!(answer.push(&fragment()).is_err());
+}
+
+#[test]
+fn a_reply_that_goes_round_in_a_circle_is_stopped_with_the_reason() {
+    for (field, most) in [("reasoning_content", 40_000), ("content", 300_000)] {
+        let mut answer = Answer::default();
+        let chunk = json!({"choices":[{"index":0,"delta":{field:"Wait, once more. "}}]});
+        let chunk = chunk.to_string();
+        let error = (0..most / 17).find_map(|_| answer.push(&chunk).err());
+        let Some(ApiError::ResponseIncomplete(error)) = error else {
+            panic!("{field}: {error:?}");
+        };
+        assert!(error.reason.ends_with(ReplyLoop::REASON), "{}", error.reason);
+    }
+}
+
+#[test]
+fn a_chunk_can_say_how_far_the_prompt_is_read() {
+    let mut answer = Answer::default();
+    let chunk = r#"{"choices":[{"finish_reason":null,"index":0,"delta":{"role":"assistant","content":null}}],"prompt_progress":{"total":3011,"cache":10,"processed":2048,"time_ms":290}}"#;
+    let step = answer.push(chunk).unwrap();
+    let expected = PromptProgress {
+        total: 3011,
+        cache: 10,
+        processed: 2048,
+        time_ms: 290,
+    };
+    assert_eq!(step.progress, Some(expected));
+    // Something else under that name is no reason to lose the answer.
+    let other = r#"{"choices":[{"index":0,"delta":{"content":"a"}}],"prompt_progress":0.5}"#;
+    let step = answer.push(other).unwrap();
+    assert_eq!((step.progress, step.text.as_deref()), (None, Some("a")));
 }
 
 const FINISH: &str =

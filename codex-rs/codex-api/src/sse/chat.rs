@@ -7,10 +7,12 @@
 //! of its own. Core's Chat history sends it to no model.
 use crate::ApiError;
 use crate::ChatCall;
+use crate::PromptProgress;
 use crate::ResponseEvent;
 use crate::ResponseStream;
 use crate::api_bridge::names_spent_balance;
 use crate::error::parse_terminal_provider_error;
+use crate::sse::ReplyLoop;
 use crate::sse::Wait;
 use crate::sse::responses_error::retry_delay_in;
 use codex_client::StreamResponse;
@@ -170,6 +172,8 @@ struct Chunk {
     #[serde(default, deserialize_with = "field::choices")]
     choices: Option<Vec<Choice>>,
     usage: Option<Value>,
+    /// From llama.cpp, where the request asks for it.
+    prompt_progress: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -291,6 +295,7 @@ enum CutOff {
 struct Step {
     thought: Option<String>,
     text: Option<String>,
+    progress: Option<PromptProgress>,
 }
 
 #[derive(Default)]
@@ -308,6 +313,7 @@ struct Answer {
     finish: Option<String>,
     cut_off: Option<CutOff>,
     usage: Option<TokenUsage>,
+    reply: ReplyLoop,
 }
 
 impl Answer {
@@ -367,6 +373,9 @@ impl Answer {
             )));
         }
         retain(&mut self.id, chunk.id)?;
+        let progress = chunk
+            .prompt_progress
+            .and_then(|own| PromptProgress::deserialize(own).ok());
         let choices = chunk.choices.ok_or_else(|| incomplete("missing choices"))?;
         // A report may come on any chunk, before or after the finish. The
         // latest one that can be read counts. It never ends the answer.
@@ -378,7 +387,10 @@ impl Answer {
         }
         if choices.is_empty() {
             // The usage chunk, or the chunk Azure opens with.
-            return Ok(Step::default());
+            return Ok(Step {
+                progress,
+                ..Step::default()
+            });
         }
         let [choice]: [Choice; 1] = choices
             .try_into()
@@ -410,6 +422,11 @@ impl Answer {
             };
         }
         self.thought |= thought.is_some();
+        let looped = thought.as_ref().is_some_and(|own| self.reply.thought(own))
+            || delta.content.as_ref().is_some_and(|own| self.reply.answer(own));
+        if looped {
+            return Err(incomplete(ReplyLoop::REASON));
+        }
         // A thought after the text began is neither shown nor kept: the text
         // is Core's open item by then.
         let thought = thought.filter(|_| self.text.is_empty());
@@ -427,6 +444,9 @@ impl Answer {
                 if self.argument_bytes > MAX_ARGUMENTS {
                     return Err(incomplete("tool arguments too large"));
                 }
+                if self.reply.arguments(&args) {
+                    return Err(incomplete(ReplyLoop::REASON));
+                }
                 call.arguments.push_str(&args);
             }
         }
@@ -434,7 +454,11 @@ impl Answer {
         if let Some(value) = &text {
             self.text.push_str(value);
         }
-        let step = Step { thought, text };
+        let step = Step {
+            thought,
+            text,
+            progress,
+        };
         let Some(finish) = choice.finish_reason else {
             return Ok(step);
         };
@@ -607,6 +631,9 @@ async fn read_answer(
                 )
                 .await?;
                 started = true;
+            }
+            if let Some(progress) = step.progress {
+                send(tx, ResponseEvent::PromptProgress(progress)).await?;
             }
             if let Some(part) = step.thought {
                 if answer.thinks.is_none() {

@@ -28,6 +28,9 @@ class Recorder(Fixture):
     def parse_request(self):
         if not super().parse_request():
             return False
+        # A session asks its own server once how large the context is, and sends it no key for that.
+        if (self.command, self.path) == ("GET", "/v1/models"):
+            return "Authorization" not in self.headers
         self.server.attempts.append((self.command, self.path))
         return True
 

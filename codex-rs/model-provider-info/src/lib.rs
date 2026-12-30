@@ -341,6 +341,14 @@ impl ModelProviderInfo {
         )
     }
 
+    /// Another company's service at an address of the user's choice, on either wire.
+    pub fn is_hosted_custom(&self) -> bool {
+        matches!(
+            self.capabilities.and_then(|caps| caps.validated_route),
+            Some(ValidatedRoute::HostedChat | ValidatedRoute::CustomResponses)
+        )
+    }
+
     /// Another company's API has no use for the installation ID or the checkout's
     /// path, commit and remotes that Codex attaches for OpenAI. Neither has another machine.
     pub fn omits_client_metadata(&self) -> bool {

@@ -1472,6 +1472,7 @@ mod tests {
             store: false,
             stream: true,
             temperature: None,
+            server: Default::default(),
             stream_options: None,
             include: vec!["reasoning.encrypted_content".to_string()],
             service_tier: Some("priority".to_string()),

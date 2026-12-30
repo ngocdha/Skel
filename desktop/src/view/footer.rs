@@ -56,6 +56,15 @@ pub fn retrying(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
     Some(line.child(what).child(when))
 }
 
+/// How far a server of the person's own is with reading what it was sent.
+pub fn reading(p: &Pal, talk: &Talk) -> Option<El> {
+    let said = talk.reading()?;
+    // Not read out: it changes several times a second.
+    let said = text(said).key("reading-said").font(style::UI_SMALL);
+    let line = row().key("reading").w_full().px(4.0).center_y();
+    Some(line.child(said.color(p.muted)))
+}
+
 /// The command that the turn waits for, and the last line that it printed.
 pub fn runs(app: &App, p: &Pal) -> Option<El> {
     let (what, last) = app.waited()?;

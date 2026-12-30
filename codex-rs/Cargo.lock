@@ -11698,6 +11698,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "clap",
+ "codex-api",
  "codex-apply-patch",
  "codex-attachment-store",
  "codex-claude-code",

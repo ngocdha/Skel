@@ -37,6 +37,7 @@ pub(crate) use chat::check_chat_call;
 pub(crate) use chat::is_chat_group_message;
 pub(crate) use chat::takes_function;
 mod http_transport;
+mod own_server;
 mod response_delivery;
 #[path = "client_tool_metadata.rs"]
 mod tool_metadata;
@@ -239,6 +240,8 @@ struct ModelClientState {
     last_http: StdMutex<Option<(Option<AuthOwner>, ResponsesTransportCache)>>,
     /// Last full tool list used for sampling, retained across turns and connection resets.
     last_inference_tools: StdMutex<Option<Arc<[ToolSpec]>>>,
+    /// What the user's own server turned out not to take.
+    refused: own_server::Refused,
 }
 
 impl std::fmt::Debug for ModelClientState {
@@ -379,6 +382,7 @@ pub(crate) struct QuoteGuardianReplies;
 pub struct ModelClient {
     quote_guardian_replies: bool,
     responses_temperature: Option<f64>,
+    server_options: codex_api::ServerOptions,
     usage_attribution_policy: UsageAttributionPolicy,
     state: Arc<ModelClientState>,
     agent_identity_policy: AgentIdentityAuthPolicy,
@@ -555,6 +559,7 @@ fn responses_request_properties_mismatch(
         client_metadata: _,
         access_programs: _,
         request_country: _,
+        server: _,
     } = previous;
     let ResponsesApiRequest {
         model: current_model,
@@ -575,6 +580,7 @@ fn responses_request_properties_mismatch(
         client_metadata: _,
         access_programs: _,
         request_country: _,
+        server: _,
     } = current;
 
     // Stream options control delivery for this response, not the context
@@ -725,6 +731,7 @@ impl ModelClient {
         Self {
             quote_guardian_replies: false,
             responses_temperature: None,
+            server_options: codex_api::ServerOptions::default(),
             state: Arc::new(ModelClientState {
                 thread_id,
                 context_ids,
@@ -747,6 +754,7 @@ impl ModelClient {
                 websocket: StdMutex::default(),
                 last_http: StdMutex::default(),
                 last_inference_tools: StdMutex::new(None),
+                refused: own_server::Refused::default(),
             }),
             agent_identity_policy,
             prompt_cache_key_policy: PromptCacheKey::default(),
@@ -768,6 +776,23 @@ impl ModelClient {
     pub(crate) fn with_responses_temperature(mut self, temperature: Option<f64>) -> Self {
         self.responses_temperature = temperature;
         self
+    }
+
+    pub(crate) fn with_server_options(mut self, options: codex_api::ServerOptions) -> Self {
+        self.server_options = options;
+        self
+    }
+
+    /// What a request to this provider asks of the server beside the answer: nothing, unless it is
+    /// the user's own.
+    fn server_options(&self) -> codex_api::ServerOptions {
+        if !self.state.provider.info().is_self_hosted() {
+            return codex_api::ServerOptions::default();
+        }
+        codex_api::ServerOptions {
+            return_progress: !self.state.refused.progress(),
+            ..self.server_options.clone()
+        }
     }
 
     pub(crate) fn with_executed_tool_calls(mut self, recorder: ExecutedToolCalls) -> Self {
@@ -1169,6 +1194,12 @@ impl ModelClient {
         let (base, consumed) = prompt.request_instructions(self_hosted);
         let mut input = prompt.get_formatted_input_for_request(model_info);
         input.drain(..consumed);
+        if self_hosted {
+            if self.state.refused.late_instructions() {
+                input = own_server::fold_instructions(input);
+            }
+            own_server::history(&mut input);
+        }
         if !self.reasoning_effort_override_enabled(model_info) {
             // Unsupported models and disabled overrides must also accept saved history.
             // Filter only the request copy; persisted history remains unchanged.
@@ -1214,6 +1245,9 @@ impl ModelClient {
             replay_tool
                 .map(|declaration| guardian_replay_tools(declaration, input.iter()))
                 .transpose()?
+        } else if self_hosted {
+            let tools = own_server::tools(&prompt.tools);
+            Some(create_tools_raw_json_for_responses_api(&tools)?.into())
         } else {
             Some(create_tools_raw_json_for_responses_api(&prompt.tools)?.into())
         };
@@ -1320,6 +1354,10 @@ impl ModelClient {
             client_metadata: None,
             access_programs: None,
             request_country: Default::default(),
+            server: codex_api::ServerOptions {
+                temperature: None,
+                ..self.server_options()
+            },
         };
         Ok(request)
     }
@@ -2323,12 +2361,16 @@ impl ResponsesHttpExecutor<'_> {
                 Err(err) => {
                     let response_debug_context =
                         extract_response_debug_context_from_api_error(&err);
+                    let again = provider.is_self_hosted() && self.client.state.refused.learns(&err);
                     let err = self.client.state.provider.map_api_error(err);
                     inference_trace_attempt.record_failed(
                         &err,
                         response_debug_context.request_id.as_deref(),
                         /*output_items*/ &[],
                     );
+                    if again {
+                        continue;
+                    }
                     return Err(err);
                 }
             }
@@ -3175,6 +3217,16 @@ impl OpenedModelResponse {
             .boxed()
         } else {
             self.stream.boxed()
+        };
+        let provider_stream = match self.client.provider.info() {
+            own if own.is_self_hosted() => {
+                let patches = own.wire_api == WireApi::Responses;
+                own_server::answer(provider_stream, patches).boxed()
+            }
+            own if own.is_hosted_custom() => {
+                own_server::answer(provider_stream, /*patches*/ false).boxed()
+            }
+            _ => provider_stream,
         };
         // Interceptors can replace events. Only the provider can confirm completion.
         let provider_stream = if let Some(tx) = self.http_completed {

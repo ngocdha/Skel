@@ -156,6 +156,7 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
     let width = session_view::style::dock_w();
     let mut foot = col().key("foot").w_full().max_w(width).px(12.0).gap(6.0);
     foot = foot.children(footer::retrying(app, p, talk));
+    foot = foot.children(footer::reading(p, talk));
     foot = foot.children(footer::runs(app, p));
     foot = foot.children(footer::waiting(app, p, talk));
     foot = foot.children(answers::over_the_box(app, p, cx));

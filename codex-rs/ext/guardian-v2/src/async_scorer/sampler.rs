@@ -296,6 +296,7 @@ impl LunaSampler {
             store: false,
             stream: true,
             temperature: None,
+            server: Default::default(),
             stream_options: None,
             include: Vec::new(),
             service_tier: None,

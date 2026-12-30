@@ -759,6 +759,11 @@ def cut_step(chat, case):
     return b"".join(b"data: " + encode(event) + b"\n\n" for event in events)
 
 
+def numbers(length):
+    """Filler of so many bytes. A reply that repeats itself would be stopped."""
+    return "".join(f"{n} " for n in range(length // 2))[:length]
+
+
 class RecoveryFixture(ChatFixture):
     def do_POST(self):
         server = self.server
@@ -876,7 +881,7 @@ class RecoveryFixture(ChatFixture):
             # The next generation must be stopped before it reaches the
             # listener. Compaction has room because it omits the catalog.
             fill = CHAT_LIMIT - len(encode(request)) + 256
-            payload = output(True, index, "Earlier observation." + "x" * fill)
+            payload = output(True, index, "Earlier observation." + numbers(fill))
         elif case == "estimate":
             payload = output(
                 True, index, SUMMARY if is_summary(server, request) else "OK"

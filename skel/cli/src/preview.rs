@@ -15,6 +15,7 @@ use codex_extension_api::ModelResponseStream;
 use codex_extension_api::ResponseEvent;
 use codex_protocol::models::ResponseItem;
 use futures::StreamExt;
+use skel_events::Reading;
 use skel_tui::Piece;
 use tokio::sync::mpsc;
 
@@ -109,6 +110,14 @@ impl Response {
 
     fn sees(&mut self, event: &ResponseEvent) {
         match event {
+            ResponseEvent::PromptProgress(own) => {
+                self.tell(Piece::Reading(Reading {
+                    total: own.total,
+                    cached: own.cache,
+                    read: own.processed,
+                    millis: own.time_ms,
+                }));
+            }
             ResponseEvent::OutputTextDelta(text) => {
                 self.wrote = true;
                 self.tell(Piece::Text(text.clone()));

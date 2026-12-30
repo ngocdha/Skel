@@ -1354,6 +1354,15 @@ pub async fn load_with(
         ));
     }
     config.startup_warnings.extend(shared_key);
+    sample(&mut config)?;
+    if config.model_provider.is_self_hosted()
+        && let Some(window) = config.model_context_window
+    {
+        config.startup_warnings.extend(small(window));
+        config
+            .model_auto_compact_token_limit
+            .get_or_insert(leaves_room(window));
+    }
     // No Skel endpoint has qualified for overlapping dispatch with streaming.
     config.response_process_mode = ResponseProcessMode::AfterCompleteResponse;
     // Inference credentials must stay out of shell tools on every route.
@@ -1511,6 +1520,96 @@ pub async fn load_with(
         ));
     }
     Ok(config)
+}
+
+/// Takes `[skel.sampling]` of the user's own files into the requests.
+fn sample(config: &mut Config) -> anyhow::Result<()> {
+    let Some(own) = own_settings(config)?.sampling else {
+        return Ok(());
+    };
+    ensure!(
+        config.model_provider.is_self_hosted(),
+        "[skel.sampling] is for a server on this device or your own network. A hosted service is sent none of it"
+    );
+    let within = |name: &str, value: Option<f64>, least: f64, most: f64| {
+        ensure!(
+            value.is_none_or(|value| (least..=most).contains(&value)),
+            "skel.sampling.{name} takes a number from {least} to {most}"
+        );
+        Ok(value)
+    };
+    let mut options = codex_api::ServerOptions {
+        temperature: within("temperature", own.temperature, 0.0, 2.0)?,
+        top_p: within("top_p", own.top_p, 0.0, 1.0)?,
+        top_k: own.top_k,
+        min_p: within("min_p", own.min_p, 0.0, 1.0)?,
+        presence_penalty: within("presence_penalty", own.presence_penalty, -2.0, 2.0)?,
+        frequency_penalty: within("frequency_penalty", own.frequency_penalty, -2.0, 2.0)?,
+        repeat_penalty: within("repeat_penalty", own.repeat_penalty, 0.0, 2.0)?,
+        chat_template_kwargs: own
+            .thinking
+            .map(|enable_thinking| codex_api::TemplateOptions { enable_thinking }),
+        return_progress: false,
+    };
+    if config.model_provider.wire_api == WireApi::Responses {
+        let own = options.temperature.take();
+        ensure!(
+            own.is_none() || config.responses_temperature.is_none(),
+            "the temperature is in [skel.sampling] and in [responses]. Leave one out"
+        );
+        config.responses_temperature = config.responses_temperature.or(own);
+    }
+    config.server_options = options;
+    Ok(())
+}
+
+/// What the person should know if their own server runs the model with another context than the
+/// profile says. It is asked as each session starts, since a server is often started again.
+pub(crate) async fn context_there(config: &Config) -> Option<String> {
+    let provider = &config.model_provider;
+    let base = provider.base_url.as_deref()?;
+    let model = config.model.as_deref()?;
+    if !provider.is_self_hosted() || !self_hosted(base) {
+        return None;
+    }
+    let there = crate::init::context(base, model).await?;
+    context_differs(there, config.model_context_window)
+}
+
+fn context_differs(there: i64, window: Option<i64>) -> Option<String> {
+    let set = format!("Set model_context_window = {there} in the profile");
+    match window {
+        Some(window) if window > there => Some(format!(
+            "the server runs the model with a context of {there} tokens, and the profile says \
+             {window}. The session will fail once it is longer. {set}, or start the server with more"
+        )),
+        Some(_) => None,
+        None => Some(format!(
+            "the server runs the model with a context of {there} tokens, which the profile does not \
+             say, so Skel guesses. {set}"
+        )),
+    }
+}
+
+/// The least context that a session is any use with: Skel's instructions and tools take a third of it.
+pub(crate) const SMALL_WINDOW: i64 = 8_192;
+
+/// What the person should know of a context of so many tokens.
+pub(crate) fn small(window: i64) -> Option<String> {
+    (window < SMALL_WINDOW).then(|| {
+        format!(
+            "a context of {window} tokens is too small for much work: Skel's instructions and tools \
+             take about 4,000 of it, and older work is summed up again and again. Start the server \
+             with {SMALL_WINDOW} or more, better 32768"
+        )
+    })
+}
+
+/// The tokens at which older context is replaced on the user's own server, where the profile does
+/// not say: what is left has to hold an answer. A tenth of a small window is a few lines.
+pub(crate) fn leaves_room(window: i64) -> i64 {
+    const ANSWER: i64 = 4_096;
+    (window - ANSWER.min(window / 4)).min(window * 9 / 10)
 }
 
 /// The settings in the user's own files, `own`, that ask for something which [`load`] left out of
@@ -2330,6 +2429,10 @@ fn protect_home(
 
 #[cfg(test)]
 mod tests {
+    use super::SMALL_WINDOW;
+    use super::context_differs;
+    use super::leaves_room;
+    use super::small;
     use super::EnvironmentVariablePattern;
     use super::Feature;
     use super::FileSystemSandboxPolicy;
@@ -2838,6 +2941,74 @@ stream_max_retries = 4
     }
 
     /// The windows are the models' own, whatever the route, and commands see no key of any name.
+    #[test]
+    fn a_small_window_leaves_room_for_an_answer() {
+        for (window, trigger) in [
+            (4_096, 3_072),
+            (8_192, 6_144),
+            (32_768, 28_672),
+            (40_960, 36_864),
+            (131_072, 117_964),
+        ] {
+            assert_eq!(leaves_room(window), trigger, "{window}");
+        }
+        assert!(small(4_096).is_some() && small(SMALL_WINDOW).is_none());
+        let more = context_differs(8_192, Some(32_768)).unwrap();
+        assert!(more.contains("model_context_window = 8192"), "{more}");
+        // Less than there is costs nothing but room.
+        assert_eq!(context_differs(32_768, Some(8_192)), None);
+        assert_eq!(context_differs(8_192, Some(8_192)), None);
+        assert!(context_differs(8_192, None).unwrap().contains("guesses"));
+    }
+
+    #[tokio::test]
+    async fn how_words_are_picked_goes_to_the_persons_own_server_alone() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let cwd = tempfile::tempdir()?;
+        let load = async |text: String| {
+            std::fs::write(home.join("p.config.toml"), text)?;
+            let cwd = Some(cwd.path().to_path_buf());
+            let paths = Arg0DispatchPaths::default();
+            Box::pin(load(home.clone(), "p".parse()?, paths, true, cwd)).await
+        };
+        let device = |wire: &str, more: &str| {
+            format!(
+                "model = 'm'\nmodel_provider = 'own'\nmodel_context_window = 32768\n\
+                 [model_providers.own]\nname = 'own'\nbase_url = 'http://127.0.0.1:1/v1'\n\
+                 wire_api = '{wire}'\n[skel.sampling]\n{more}"
+            )
+        };
+        let own = "temperature = 0.5\ntop_k = 20\nmin_p = 0.05\nthinking = false\n";
+        let config = load(device("responses", own)).await?;
+        let options = &config.server_options;
+        assert_eq!(config.responses_temperature, Some(0.5));
+        assert_eq!((options.temperature, options.top_k), (None, Some(20)));
+        let thinks = options.chat_template_kwargs.map(|own| own.enable_thinking);
+        assert_eq!((options.min_p, thinks), (Some(0.05), Some(false)));
+        assert_eq!(config.model_auto_compact_token_limit, Some(28_672));
+        let config = load(device("chat", own)).await?;
+        assert_eq!(config.server_options.temperature, Some(0.5));
+        assert_eq!(config.responses_temperature, None);
+        let hosted = "model = 'm'\nmodel_provider = 'far'\n[model_providers.far]\nname = 'far'\n\
+                      env_key = 'PATH'\nbase_url = 'https://api.fixture.invalid/v1'\n\
+                      [skel.sampling]\ntop_k = 1\n";
+        for (text, why) in [
+            (device("responses", "top_p = 1.5\n"), "from 0 to 1"),
+            (device("responses", "min_p = nan\n"), "from 0 to 1"),
+            (device("responses", "topk = 1\n"), "topk"),
+            (
+                device("responses", "temperature = 1\n[responses]\ntemperature = 1\n"),
+                "Leave one out",
+            ),
+            (hosted.to_string(), "A hosted service is sent none of it"),
+        ] {
+            let error = format!("{:#}", load(text).await.unwrap_err());
+            assert!(error.contains(why), "{error}");
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn subscription_windows_and_device_keys_follow_the_profile() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;

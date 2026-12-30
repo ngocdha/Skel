@@ -20,9 +20,9 @@ fn it_says_what_the_model_does_and_for_how_long_it_thought() {
     let start = Instant::now();
     let at = |seconds| start + Duration::from_secs(seconds);
     let mut preview = Preview::new(start);
-    assert_eq!((preview.doing(), preview.took()), ("Working", None));
+    assert_eq!((preview.doing(), preview.took()), ("Working".into(), None));
     preview.more(Piece::Thinking("Look at the parser.".into()), at(2));
-    assert_eq!((preview.doing(), preview.took()), ("Thinking", None));
+    assert_eq!((preview.doing(), preview.took()), ("Thinking".into(), None));
     // White space alone is nothing written yet, but the thought is over.
     text(&mut preview, "\n", at(14));
     assert_eq!(preview.doing(), "Thinking");
@@ -87,4 +87,26 @@ fn an_answer_cut_off_says_so_and_closes_what_it_opened() {
     let rows = plain(&cut_off("It stops at the **last", 60));
     let says = "□ cut off · Skel will not remember this answer";
     assert_eq!(rows, ["It stops at the last", "", says]);
+}
+
+#[test]
+fn it_says_how_far_the_server_has_read_until_the_answer_begins() {
+    let now = Instant::now();
+    let mut preview = Preview::new(now);
+    let reads = |read| {
+        Piece::Reading(Reading {
+            total: 100,
+            cached: 0,
+            read,
+            millis: 10_000,
+        })
+    };
+    preview.more(reads(25), now);
+    assert_eq!(preview.doing(), "Reading 25% · about 30s left");
+    preview.more(reads(100), now);
+    assert_eq!(preview.doing(), "Working");
+    assert_eq!(preview.took(), None);
+    preview.more(reads(50), now);
+    preview.more(Piece::Thinking("Hm.".into()), now);
+    assert_eq!(preview.doing(), "Thinking");
 }

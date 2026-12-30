@@ -46,6 +46,7 @@ mod unsupported_media;
 mod user_instructions;
 mod user_shell_command;
 pub(crate) mod world_state;
+mod written_tool_call;
 
 pub(crate) use agent_message_board_notification::AgentMessageBoardNotification;
 pub(crate) use approved_command_prefix_saved::APPROVED_COMMAND_PREFIX_SAVED_MESSAGE_PREFIX;
@@ -65,6 +66,7 @@ pub use codex_guardian_reviewer::GuardianContextMode;
 pub(crate) use codex_prompts::MultiAgentRoleInstructions;
 pub use codex_prompts::PermissionsInstructions;
 pub(crate) use compaction_summary::CompactionSummary;
+pub(crate) use written_tool_call::WrittenToolCall;
 pub(crate) use content_filter_guidance::ContentFilterGuidance;
 pub(crate) use contextual_user_message::is_contextual_user_fragment;
 pub(crate) use contextual_user_message::is_guardian_context_message;

@@ -1,7 +1,9 @@
+use super::ReplyLoop;
 use super::Wait;
 use super::output_check::OutputCheck;
 use super::responses_error::parse_error_event;
 use super::responses_error::parse_failed_response;
+use crate::common::PromptProgress;
 use crate::common::ReasoningRemovalReason;
 use crate::common::ResponseEvent;
 use crate::common::ResponseStream;
@@ -190,6 +192,7 @@ pub struct ResponsesStreamEvent {
     text: Option<String>,
     summary_index: Option<i64>,
     content_index: Option<i64>,
+    prompt_progress: Option<Value>,
     #[serde(default, deserialize_with = "deserialize_present_value")]
     safety_buffering: Option<Value>,
 }
@@ -258,10 +261,33 @@ impl ResponsesStreamEvent {
                 .map(ResponseEvent::TurnModerationMetadata),
             safety_buffering.map(ResponseEvent::SafetyBuffering),
             guardian.map(ResponseEvent::GuardianAssessment),
+            self.prompt_progress().map(ResponseEvent::PromptProgress),
         ]
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    /// llama.cpp says it with `response.in_progress`, where the request asks for it.
+    fn prompt_progress(&self) -> Option<PromptProgress> {
+        PromptProgress::deserialize(self.prompt_progress.as_ref()?).ok()
+    }
+
+    /// Whether this event shows that the reply goes round in a circle.
+    fn loops(&self, reply: &mut ReplyLoop) -> bool {
+        let Some(delta) = &self.delta else {
+            return false;
+        };
+        match self.kind() {
+            "response.output_text.delta" => reply.answer(delta),
+            "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
+                reply.thought(delta)
+            }
+            "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta" => {
+                reply.arguments(delta)
+            }
+            _ => false,
+        }
     }
 
     pub(crate) fn engine_timing(&self) -> Option<crate::ResponseEngineTiming> {
@@ -656,6 +682,7 @@ async fn process_sse_with_treatment(
         })
         .eventsource();
     let mut last_server_model: Option<String> = None;
+    let mut reply = output_check.is_strict().then(ReplyLoop::default);
 
     loop {
         let start = Instant::now();
@@ -724,6 +751,11 @@ async fn process_sse_with_treatment(
                 continue;
             }
         };
+        if reply.as_mut().is_some_and(|reply| event.loops(reply)) {
+            let error = incomplete_error(/*response*/ None, ReplyLoop::REASON);
+            let _ = tx_event.send(Err(error)).await;
+            return;
+        }
         let safety_buffering = event.safety_buffering(&safety_buffering_treatment);
         let metadata_events = event.metadata_events(safety_buffering);
 

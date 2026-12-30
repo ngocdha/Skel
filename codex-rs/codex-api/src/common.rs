@@ -255,6 +255,20 @@ pub enum ResponseEvent {
     },
     RateLimits(RateLimitSnapshot),
     ModelsEtag(String),
+    /// How far a server of the user's own is with reading the prompt.
+    PromptProgress(PromptProgress),
+}
+
+/// Counts in tokens. What the server had from before is in `processed` too.
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+pub struct PromptProgress {
+    pub total: u64,
+    #[serde(default)]
+    pub cache: u64,
+    pub processed: u64,
+    /// How long it has read, in milliseconds.
+    #[serde(default)]
+    pub time_ms: u64,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -438,6 +452,9 @@ pub struct ResponsesApiRequest {
     pub access_programs: Option<AccessPrograms>,
     #[serde(skip_serializing_if = "codex_protocol::RequestCountry::is_omitted")]
     pub request_country: codex_protocol::RequestCountry,
+    /// Only for a server of the user's own.
+    #[serde(flatten)]
+    pub server: crate::ServerOptions,
 }
 
 impl<'a> From<&'a ResponsesApiRequest> for ResponseCreateWsRequest<'a> {

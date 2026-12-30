@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **The patch tool reaches a model on `llama-server`.** The server drops tools that are no function, so the model
+  was never told of it. It is now [sent as one](docs/skel/routes.md#what-a-server-of-your-own-is-sent), with two
+  examples: Qwen3-4B then wrote 48 of 48 simple patches that apply, and 12 of 48 without them.
+- **"Reading 45% · about 12s left"** while a local model reads a long prompt, in both interfaces.
+- **More for servers of your own:** `[skel.sampling]` sets `top_p`, `top_k`, `min_p`, penalties and thinking. A
+  session warns if the server has less context than the profile says, or too little for Skel, and keeps room for
+  the answer in a small one.
+- **A reply that repeats itself without end is stopped**, a tool call written as text is answered once and never
+  run, and thoughts that a server leaves in the answer are shown as thoughts.
+- **Clearer words** for llama.cpp's errors about memory slots and tool calls. A model that makes up a tool's name
+  reads which tools there are.
 - **The desktop window [undoes what a turn did to a file](docs/skel/desktop.md#changes)**, by a button in the list
   under that turn. If the file changed there since, nothing is done to it. The window's protocol is 9.
 - **More of the desktop window can be clicked.** Each message that waits can be edited, removed or sent now. The

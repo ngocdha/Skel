@@ -160,7 +160,8 @@ the provider, wire, model, catalog or window. [Project permissions](README.md#pr
 are limited on every route. Device routes reject WebSockets,
 remote compaction, incremental tools and hosted search. On both device APIs Skel joins only leading
 plain developer messages to the base instructions for templates that accept
-one opening system message. Later instructions stay in order. The host waits
+one opening system message. Later instructions stay in order, until a server refuses them: from then
+on they go into the user's message beside them, marked as Skel's. The host waits
 for a complete device response before processing tool calls. Leave `responses.process_mode`
 unset for Chat. Device Responses also accepts `"after_complete_response"`.
 The same rules hold for a server on your network.
@@ -316,6 +317,39 @@ Skel saves the whole step in the order the model sent it before the first
 call starts. Text between two calls stays between them in later requests, on
 disk and after resume. Compaction keeps the latest group's calls and results
 without the text between them.
+
+## What a server of your own is sent
+
+- **The patch tool goes out as a function**, with two short examples. llama.cpp drops every other kind of tool
+  and says so only in its log. The session's record has the calls as before, so older sessions go on.
+- **It is asked how far it is with the prompt**, by `return_progress`. llama.cpp answers, and both interfaces
+  say "Reading 45% · about 12s left". If a server refuses the field, it is left out for the session.
+- **How words are picked** is up to the server, unless a profile or your `config.toml` says otherwise:
+
+```toml
+[skel.sampling]      # leave out what you do not need
+temperature = 0.6    # 0 to 2
+top_p = 0.95
+top_k = 20
+min_p = 0.0
+presence_penalty = 0.0
+frequency_penalty = 0.0
+repeat_penalty = 1.0
+thinking = false     # for a chat template that knows enable_thinking
+```
+
+Each session start asks the server for its models, without a key, and warns if it runs yours with less context
+than the profile says. Skel makes room at 90% of the window, and keeps at least 4,096 tokens, or a quarter of a
+smaller window, for the answer.
+
+What a small model gets wrong:
+
+- **A reply that goes round in a circle is stopped**: after 32 KB of thought or 256 KB of answer in one exact
+  cycle, or 1,024 times the same character. This holds on every route.
+- **A tool call written as text is never run.** The first time in a turn the model is told so and asked again, and
+  you see a warning. The server may not know how that model calls tools.
+- **Thoughts between `<think>` tags** at the start of an answer are shown as thoughts, where the server left
+  them in. Hosted services at an address of your choice too.
 
 ## Set the Responses temperature
 

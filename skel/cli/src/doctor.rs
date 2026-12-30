@@ -280,7 +280,12 @@ async fn server(client: &HttpClient, name: &str, own: &Checked) -> Vec<Line> {
              its context were not checked"
         )),
         Said::Models(models) => {
-            has_model(name, base, model, settings.model_context_window, &models)
+            let small = models.iter().find(|own| own.is(model));
+            let small = small.and_then(|own| config::small(own.context?));
+            let line = has_model(name, base, model, settings.model_context_window, &models);
+            lines.push(line);
+            lines.extend(small.map(|small| warning(format!("{name}: {small}"))));
+            return lines;
         }
     };
     lines.push(line);
