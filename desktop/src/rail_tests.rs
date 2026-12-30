@@ -75,7 +75,11 @@ fn a_bookmark_comes_back_with_its_message() {
 #[test]
 fn the_view_follows_new_output_or_stays_where_it_is() {
     let mut own = Window::opened((1100.0, 500.0), session());
-    let long = |from: usize| -> String { (from..from + 40).map(|at| format!("Line {at}.\n\n")).collect() };
+    let long = |from: usize| -> String {
+        (from..from + 40)
+            .map(|at| format!("Line {at}.\n\n"))
+            .collect()
+    };
     turn(&mut own, "one", &long(0));
     own.waits(1.0);
     let name = own.rt.state.talk.as_ref().unwrap().feed.name().to_owned();

@@ -1203,7 +1203,9 @@ fn ends(id: &str, code: i32, output: &str) -> Event {
 fn printed(w: &Window) -> (String, Option<String>) {
     match &w.rt.state.beside.front().unwrap().holds {
         Holds::Output(own) => (own.text.log.plain_text(), own.how.clone()),
-        Holds::File(_) | Holds::Tree(_) | Holds::Overview(_) | Holds::Chat(_) => panic!("no output"),
+        Holds::File(_) | Holds::Tree(_) | Holds::Overview(_) | Holds::Chat(_) => {
+            panic!("no output")
+        }
     }
 }
 

@@ -126,10 +126,10 @@ mod past;
 mod projects;
 #[path = "review.rs"]
 mod review;
-#[path = "tidy.rs"]
-mod tidy;
 #[path = "side_chat.rs"]
 mod side_chat;
+#[path = "tidy.rs"]
+mod tidy;
 
 pub use aside::Opened;
 pub use beside::BODY;
@@ -173,10 +173,10 @@ pub use review::FILE;
 pub use review::FILES;
 pub use review::Review;
 pub use review::file_key;
-pub use tidy::Tidies;
 pub use side_chat::ASK;
 pub use side_chat::Chat;
 pub use side_chat::Line;
+pub use tidy::Tidies;
 
 /// The most saved sessions that are listed.
 pub const LISTED: usize = 100;
