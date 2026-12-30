@@ -57,8 +57,6 @@ pub struct Prefs {
     pub starred: Vec<(String, String)>,
     /// How much of the room beside the list of sessions the right side takes, in thousandths.
     pub share: u16,
-    /// The sessions that stand first in the list, by their ids, the one pinned first before the others.
-    pub pinned: Vec<String>,
     /// How large the window was when it closed, in points across and down.
     pub size: Option<(u16, u16)>,
 }
@@ -96,7 +94,6 @@ impl Default for Prefs {
             picks: BTreeMap::new(),
             starred: vec![],
             share: SHARE,
-            pinned: vec![],
             size: None,
         }
     }
@@ -186,7 +183,6 @@ impl Prefs {
                 Some(own) if SHARES.contains(&own) => own as u16,
                 _ => SHARE,
             },
-            pinned: names(&own["pinned"]),
             size: size(&own["window"]),
         }
     }
@@ -214,7 +210,6 @@ impl Prefs {
             }).collect::<serde_json::Map<_, _>>(),
             "starred": self.starred,
             "right_side": self.share,
-            "pinned": self.pinned,
             "window": self.size.map(|(width, height)| json!({"width": width, "height": height})),
         })
     }
@@ -250,7 +245,6 @@ mod tests {
                 )]),
                 starred: vec![("p".into(), "a/b".into())],
                 share: 300 + zoom,
-                pinned: vec![format!("{zoom}")],
                 size: Some((1000 + zoom, 700)),
             };
             crate::kept::save(&path, &Prefs::load(Some(&path)).told(), &own.told()).unwrap();

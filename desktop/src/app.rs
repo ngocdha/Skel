@@ -114,6 +114,8 @@ mod offers;
 mod projects;
 #[path = "review.rs"]
 mod review;
+#[path = "tidy.rs"]
+mod tidy;
 
 pub use aside::Opened;
 pub use beside::BODY;
@@ -144,6 +146,7 @@ pub use review::FILE;
 pub use review::FILES;
 pub use review::Review;
 pub use review::file_key;
+pub use tidy::Tidies;
 
 /// The most saved sessions that are listed.
 pub const LISTED: usize = 100;
@@ -179,6 +182,10 @@ pub enum Dialog {
     BringBack,
     /// Whether what a turn did to a file is undone: the row in its card, and the file.
     Undo(String, String),
+    /// Another name for a saved session.
+    Rename(String),
+    /// Whether a saved session goes for good, and whether it is an archived one.
+    Delete(Box<Listed>, bool),
     /// What the keys do.
     Keys,
     /// Every action and session, by what is written.
@@ -197,16 +204,18 @@ pub enum Tab {
     #[default]
     General,
     Providers,
+    Archived,
     About,
 }
 
 impl Tab {
-    pub const ALL: [Self; 3] = [Self::General, Self::Providers, Self::About];
+    pub const ALL: [Self; 4] = [Self::General, Self::Providers, Self::Archived, Self::About];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Providers => "Providers",
+            Self::Archived => "Archived",
             Self::About => "About",
         }
     }
@@ -304,6 +313,8 @@ pub struct App {
     /// The effort that the session which opens begins with.
     first_effort: Option<String>,
     projects: projects::Projects,
+    /// What is done with the saved sessions.
+    pub tidies: Tidies,
     /// The model that a profile is being written for.
     pub adding: Option<Add>,
     /// Why the last one was not written.
@@ -474,6 +485,7 @@ impl App {
             models: BTreeMap::new(),
             first_effort: None,
             projects: projects::Projects::default(),
+            tidies: Tidies::default(),
             adding: None,
             not_added: None,
             added: None,
@@ -839,6 +851,9 @@ impl App {
                 self.search();
             }
         }
+        if tab == Tab::Archived {
+            self.look_archived();
+        }
         if opens {
             tx.focus_when_shown(format!("settings-{}", tab.name()), tx.by_keys());
         }
@@ -952,7 +967,7 @@ impl App {
         }
     }
 
-    fn hear_desk(&mut self) -> bool {
+    fn hear_desk(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
         while let Some(word) = self.desk.as_ref().and_then(Engine::next) {
             changed = true;
@@ -977,6 +992,14 @@ impl App {
                 Word::Says(Down::Models { profile, models }) => {
                     self.questions = self.questions.saturating_sub(1);
                     self.models.insert(profile, Known::Is(models));
+                }
+                Word::Says(Down::Tidied { id, why }) => {
+                    self.questions = self.questions.saturating_sub(1);
+                    self.hear_tidied(&id, why, tx);
+                }
+                Word::Says(Down::Archived { sessions, more }) => {
+                    self.questions = self.questions.saturating_sub(1);
+                    self.hear_archived(sessions, more);
                 }
                 Word::Says(Down::Added(added)) => {
                     self.questions = self.questions.saturating_sub(1);
@@ -1023,6 +1046,7 @@ impl App {
         if self.adding.take().is_some() {
             self.not_added = Some(why.clone());
         }
+        self.tidies_failed(&why);
         for own in self.models.values_mut() {
             if matches!(own, Known::Asked) {
                 *own = Known::Failed(why.clone());
@@ -1221,8 +1245,7 @@ impl App {
                 Some(talk) => talk.session.cwd.clone(),
                 None => open.folder,
             },
-            used: 0,
-            busy: false,
+            ..Listed::default()
         };
         self.resume(saved, tx);
     }
@@ -1413,7 +1436,8 @@ impl App {
         self.close();
         let resumed = self.form.resume.as_ref();
         let resumed = resumed.filter(|own| open.resume.as_ref() == Some(&own.id));
-        self.name = resumed.map(|own| skel_events::one_row(own.asked.trim()));
+        let called = |own: &Listed| own.name.clone().unwrap_or_else(|| own.asked.clone());
+        self.name = resumed.map(|own| skel_events::one_row(called(own).trim()));
         self.name.take_if(|own| own.is_empty());
         self.over = None;
         match self.start() {
@@ -1762,6 +1786,8 @@ impl App {
                     | Down::Found(_)
                     | Down::Added(_)
                     | Down::Refused { .. }
+                    | Down::Tidied { .. }
+                    | Down::Archived { .. }
                     | Down::Models { .. },
                 ) => {}
                 Word::Says(Down::Compared(own)) => {
@@ -1785,7 +1811,7 @@ impl App {
     }
 
     /// Whether the list has the session that is open.
-    fn is_listed(&self) -> bool {
+    pub fn is_listed(&self) -> bool {
         let (Some(talk), Known::Is(home)) = (&self.talk, &self.known) else {
             return false;
         };
@@ -2384,7 +2410,7 @@ pub fn setup(app: &mut App, waker: Waker) {
 pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     let before = std::mem::replace(&mut app.clock, now);
     app.now_ms = now_ms();
-    let mut changed = app.hear_desk()
+    let mut changed = app.hear_desk(tx)
         | app.hear_errand()
         | app.hear_engine(tx)
         | app.hear_asides(tx)

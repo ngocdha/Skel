@@ -64,6 +64,8 @@ pub struct Row {
 /// The list as it is drawn, and as the arrows go through it.
 pub struct Listing<'a> {
     pub open: Vec<Row>,
+    /// The pinned ones that are not open, each with what its project is called.
+    pub pinned: Vec<(&'a Listed, String)>,
     pub shelves: Vec<Shelf<'a>>,
     /// The person looks for words. All that has them is shown then, and nothing can be folded.
     pub searched: bool,
@@ -85,12 +87,22 @@ pub fn whole_key(number: usize) -> String {
     format!("whole-{number}")
 }
 
-/// What a saved session is called in the list.
+/// What a saved session is called in the list: by the name that the person gave it, or by what was
+/// asked first.
 pub fn asked(saved: &Listed) -> String {
-    let asked = one_row(saved.asked.trim());
+    let own = saved.name.as_ref().unwrap_or(&saved.asked);
+    let asked = one_row(own.trim());
     match asked.is_empty() {
         true => "Untitled".to_owned(),
         false => asked,
+    }
+}
+
+/// The words that a saved session is found by: its name, and what was asked first also where it has one.
+pub fn found_by(saved: &Listed) -> String {
+    match &saved.name {
+        Some(_) => format!("{} {}", asked(saved), one_row(saved.asked.trim())),
+        None => asked(saved),
     }
 }
 
@@ -198,7 +210,8 @@ impl App {
         // The projects come in the order of their newest session. One that is open counts too, so that
         // no project moves when it is opened.
         let mut shelves: Vec<Shelf> = vec![];
-        for own in self.saved() {
+        let (pinned, others): (Vec<_>, Vec<_>) = self.saved().iter().partition(|own| own.pinned);
+        for own in others {
             let project = self.projects.of(&own.folder);
             let same = |shelf: &&mut Shelf| shelf.project.number == project.number;
             match shelves.iter_mut().find(same) {
@@ -218,8 +231,13 @@ impl App {
             .iter()
             .map(|own| self.projects.of(&own.folder))
             .collect();
+        let pins: Vec<_> = pinned
+            .iter()
+            .map(|own| self.projects.of(&own.folder))
+            .collect();
         // An open one can have come by a link. It goes by the name that the project has in the list.
-        let all = places.iter().chain(shelves.iter().map(|own| &own.project));
+        let all = places.iter().chain(&pins);
+        let all = all.chain(shelves.iter().map(|own| &own.project));
         let shown = |own: &Path| words::folder(own, self.home_folder.as_deref());
         let names = names(all.map(|own| (own.number, shown(&own.path))).collect());
         for shelf in &mut shelves {
@@ -241,13 +259,20 @@ impl App {
             }
         });
         let open: Vec<Row> = open.collect();
+        let shows = |own: &Listed, project: &Project| {
+            let profile = own.profile.as_deref().unwrap_or_default();
+            open.iter().all(|row| row.own.id != own.id)
+                && (!searched || self.has_words(found_by(own), &own.folder, profile, project))
+        };
+        let pinned = pinned.into_iter().zip(&pins);
+        let pinned = pinned.filter(|(own, project)| shows(own, project));
+        let mut pinned: Vec<_> = pinned
+            .map(|(own, project)| (own, names[&project.number].clone()))
+            .collect();
+        pinned.sort_by_key(|(own, _)| std::cmp::Reverse(own.used));
         for shelf in &mut shelves {
             let project = &shelf.project;
-            shelf.shown.retain(|own| {
-                let profile = own.profile.as_deref().unwrap_or_default();
-                open.iter().all(|row| row.own.id != own.id)
-                    && (!searched || self.has_words(asked(own), &own.folder, profile, project))
-            });
+            shelf.shown.retain(|own| shows(own, project));
             shelf.count = shelf.shown.len();
         }
         shelves.retain(|own| own.count > 0);
@@ -265,6 +290,7 @@ impl App {
         }
         Listing {
             open,
+            pinned,
             shelves,
             searched,
             open_has,
@@ -284,6 +310,8 @@ impl App {
         let open = list.open.iter().map(|own| &own.own);
         let open = open.filter(|own| !own.front && !own.leaving);
         let mut all: Vec<String> = open.map(|own| saved_key(&own.id)).collect();
+        let pinned = list.pinned.iter().filter(|(own, _)| self.opens(own));
+        all.extend(pinned.map(|(own, _)| saved_key(&own.id)));
         for shelf in &list.shelves {
             let number = shelf.project.number;
             all.extend((!list.searched).then(|| fold_key(number)));

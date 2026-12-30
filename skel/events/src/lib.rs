@@ -338,6 +338,9 @@ pub enum Event {
         why: String,
     },
     Usage(Usage),
+    /// What the context holds now. It comes before the usage that it belongs to, and before the failure
+    /// of a request that did not fit.
+    Parts(Parts),
     Compacting,
     Compacted {
         how: Compacted,
@@ -619,6 +622,66 @@ pub struct Usage {
     pub context: u64,
 }
 
+/// What fills the context, in tokens. No server tells this, so each is an estimate from the length of the
+/// text, and together they are not [`Usage::context`], which was counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Parts {
+    /// Skel's own, those of the files that the session follows, and what it says of the folder.
+    pub instructions: u64,
+    /// How to use Skel's tools, and those of MCP servers.
+    pub tools: u64,
+    pub mcp: u64,
+    pub messages: u64,
+    /// The calls of tools with what they returned.
+    pub results: u64,
+}
+
+impl Parts {
+    /// Each with its name.
+    pub fn named(&self) -> [(&'static str, u64); 5] {
+        [
+            ("Instructions", self.instructions),
+            ("Tools", self.tools),
+            ("MCP tools", self.mcp),
+            ("Messages", self.messages),
+            ("Commands and files", self.results),
+        ]
+    }
+
+    /// What takes most of a full context, and what helps. Nothing where nothing is known.
+    pub fn fullest(&self) -> Option<String> {
+        let all = self.named();
+        let sum: u64 = all.iter().map(|(_, tokens)| tokens).sum();
+        let (name, most) = all.into_iter().max_by_key(|(_, tokens)| *tokens)?;
+        if most == 0 {
+            return None;
+        }
+        let share = (u128::from(most) * 100 / u128::from(sum)) as u64;
+        let (what, helps) = match name {
+            "Instructions" => (
+                "The instructions take",
+                "Shorten the files that the session follows, such as AGENTS.md.",
+            ),
+            "Tools" => (
+                "The descriptions of Skel's tools take",
+                "The model needs a larger context window.",
+            ),
+            "MCP tools" => (
+                "The descriptions of the MCP tools take",
+                "Leave out servers that this work does not need.",
+            ),
+            "Messages" => ("The messages take", "Say or paste less at once."),
+            _ => (
+                "What commands printed and the files that were read take",
+                "Ask for a part of a long file or output.",
+            ),
+        };
+        Some(format!(
+            "{what} the most of it, by an estimate {share}%. {helps}"
+        ))
+    }
+}
+
 /// Something the person has to allow.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
@@ -755,6 +818,29 @@ pub enum Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_context_says_what_filled_it() {
+        assert_eq!(Parts::default().fullest(), None);
+        let parts = Parts {
+            instructions: 1_000,
+            tools: 1_000,
+            mcp: 6_000,
+            messages: 1_000,
+            results: 1_000,
+        };
+        let said = parts.fullest().unwrap();
+        assert!(
+            said.starts_with("The descriptions of the MCP tools take"),
+            "{said}"
+        );
+        assert!(said.contains("estimate 60%"), "{said}");
+        let parts = Parts {
+            results: u64::MAX / 8,
+            ..parts
+        };
+        assert!(parts.fullest().unwrap().contains("commands printed"));
+    }
 
     #[test]
     fn a_retry_says_what_is_waited_for_and_for_how_long() {
@@ -1035,6 +1121,13 @@ mod tests {
                 output: 3,
                 thinking: 4,
                 context: 5,
+            }),
+            Event::Parts(Parts {
+                instructions: 1,
+                tools: 2,
+                mcp: 3,
+                messages: 4,
+                results: 5,
             }),
             Event::Compacting,
             Event::Retrying(Retry {

@@ -30,6 +30,8 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         None => return vec![],
         Some(Dialog::Link(url)) => return link(p, url, cx),
         Some(Dialog::Undo(_, file)) => return undo(app, p, file, cx),
+        Some(Dialog::Rename(id)) => return super::tidy::rename(app, p, id, cx),
+        Some(Dialog::Delete(saved, _)) => return super::tidy::delete(app, p, saved, cx),
         Some(Dialog::Keys) => return super::keys::dialog(p, cx),
         Some(Dialog::BringBack) => return super::changes::bring_back(app, p, cx),
         Some(Dialog::Settings) => return super::settings::view(app, p, cx),
@@ -172,7 +174,7 @@ fn undo(app: &App, p: &Pal, file: &str, cx: &Cx<App>) -> Vec<El> {
 }
 
 /// A question with one way to go on, and one to leave it.
-fn question(
+pub fn question(
     p: &Pal,
     key: &'static str,
     title: &'static str,
@@ -180,12 +182,8 @@ fn question(
     yes: El,
     cx: &Cx<App>,
 ) -> Vec<El> {
-    let close = |app: &mut App, tx: &mut Tx| {
-        app.dialog = None;
-        // What was pressed does not get them back.
-        app.give_back_keys(tx);
-        tx.instant();
-    };
+    // What was pressed does not get the keys back.
+    let close = App::leave_question;
     let cancel = button("Cancel", ButtonVariant::Ghost)
         .on_press(close)
         .build(&kit(p))

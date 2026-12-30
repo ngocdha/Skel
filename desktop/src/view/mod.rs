@@ -16,6 +16,7 @@ mod providers;
 pub mod right;
 mod settings;
 mod side;
+mod tidy;
 
 #[cfg(test)]
 pub use side::FIRMER;

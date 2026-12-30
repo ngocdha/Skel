@@ -177,10 +177,7 @@ async fn prune(home: &AbsolutePathBuf, folder: &Path, options: &Options) -> anyh
         }
         !runs
     });
-    // The store follows a link at these names.
-    let linked = ["sessions", "archived_sessions", "thread-writer-locks"];
-    let linked = linked.into_iter().find(|name| root.join(name).is_symlink());
-    let went = match linked {
+    let went = match linked(&root) {
         _ if old.is_empty() => HashSet::new(),
         Some(name) => {
             let count = old.len();
@@ -245,6 +242,31 @@ async fn prune(home: &AbsolutePathBuf, folder: &Path, options: &Options) -> anyh
         &mut report,
     );
     Ok(report)
+}
+
+/// The store follows a link at these names, so nothing is moved or deleted where one of them is a link.
+pub(crate) fn linked(root: &Path) -> Option<&'static str> {
+    let names = ["sessions", "archived_sessions", "thread-writer-locks"];
+    names.into_iter().find(|name| root.join(name).is_symlink())
+}
+
+/// Deletes this one session, saved or archived, with all that is beside it. A worktree of it stays
+/// until the next `skel sessions prune`, which knows whether anything needs it.
+pub(crate) async fn one(home: &AbsolutePathBuf, session: StoredThread) -> anyhow::Result<()> {
+    let root = home.canonicalize()?;
+    let (id, name) = (session.thread_id, named(&session));
+    let mut report = Report::default();
+    let beside = beside(&root);
+    let went = delete(home, &root, &[session], &beside, &mut report).await;
+    let why = report.failed.into_iter().chain(report.left);
+    let why: Vec<String> = why
+        .map(|why| why.trim_start_matches(&format!("{name}: ")).to_owned())
+        .collect();
+    match went.contains(&id) {
+        true if why.is_empty() => Ok(()),
+        true => anyhow::bail!("It is deleted, but something is left: {}", why.join("; ")),
+        false => anyhow::bail!("{}", why.join("; ")),
+    }
 }
 
 /// The session as the person knows it.

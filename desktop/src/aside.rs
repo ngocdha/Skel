@@ -443,6 +443,13 @@ impl App {
         }
     }
 
+    /// What the session `id` is called that is open here and not in front.
+    pub(super) fn name_aside(&mut self, id: &str, name: Option<String>) {
+        if let Some(own) = self.asides.iter_mut().find(|own| own.id() == Some(id)) {
+            own.name = name;
+        }
+    }
+
     /// Whether `id` is open here, and not in front.
     pub fn is_aside(&self, id: &str) -> bool {
         self.asides.iter().any(|own| own.id() == Some(id))

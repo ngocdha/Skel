@@ -110,7 +110,7 @@ mod tests {
         let file = folder.path().join("skel-desktop.json");
         let first = Prefs {
             starred: vec![("p".into(), "a".into()), ("p".into(), "b".into())],
-            pinned: vec!["1".into()],
+            panels_off: vec!["1".into()],
             ..Prefs::default()
         };
         save(&file, &Value::Null, &first.told()).unwrap();
@@ -125,12 +125,12 @@ mod tests {
         };
         one.look = Look::Dark;
         one.starred.remove(0);
-        one.pinned.push("2".into());
+        one.panels_off.push("2".into());
         one.picks.insert("p".into(), picked("m"));
         save(&file, &was.told(), &one.told()).unwrap();
         other.zoom = 125;
         other.starred.push(("q".into(), "c".into()));
-        other.pinned.push("3".into());
+        other.panels_off.push("3".into());
         other.picks.insert("q".into(), picked("n"));
         save(&file, &was.told(), &other.told()).unwrap();
 
@@ -140,18 +140,18 @@ mod tests {
             both.starred,
             [("p".into(), "b".into()), ("q".into(), "c".into())]
         );
-        assert_eq!(both.pinned, ["1", "2", "3"]);
+        assert_eq!(both.panels_off, ["1", "2", "3"]);
         assert_eq!(both.picks.len(), 2);
 
         // What one takes back goes, though the other never knew of it.
         let had = one.clone();
         one.look = Look::System;
         one.picks.clear();
-        one.pinned.clear();
+        one.panels_off.clear();
         save(&file, &had.told(), &one.told()).unwrap();
         let both = Prefs::load(Some(&file));
         assert_eq!((both.look, both.zoom), (Look::System, 125));
-        assert_eq!(both.pinned, ["3"]);
+        assert_eq!(both.panels_off, ["3"]);
         assert_eq!(both.picks.keys().collect::<Vec<_>>(), ["q"]);
     }
 
@@ -183,12 +183,12 @@ mod tests {
             for at in 0..8 {
                 let file = &file;
                 all.spawn(move || {
-                    let own = json!({"pinned": [at.to_string()]});
-                    save(file, &json!({"pinned": []}), &own).unwrap();
+                    let own = json!({"panels_off": [at.to_string()]});
+                    save(file, &json!({"panels_off": []}), &own).unwrap();
                 });
             }
         });
-        let all = Prefs::load(Some(&file)).pinned;
+        let all = Prefs::load(Some(&file)).panels_off;
         assert_eq!(all.len(), 8, "{all:?}");
     }
 }

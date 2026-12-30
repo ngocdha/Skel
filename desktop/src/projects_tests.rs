@@ -17,6 +17,7 @@ fn saved(id: &str, folder: impl AsRef<Path>, profile: &str) -> Listed {
         folder: folder.as_ref().into(),
         used: u64::try_from(now_ms() / 1000).unwrap() - 7_200,
         busy: false,
+        ..Listed::default()
     }
 }
 

@@ -262,7 +262,12 @@ impl App {
         if let Known::Is(home) = &self.known {
             let profile = |own: &Listed| own.profile.clone().unwrap_or_default();
             let saved = home.sessions.iter().filter(|own| {
-                self.opens(own) && has(&[&own.asked, &folder(&own.folder), &profile(own)])
+                self.opens(own)
+                    && has(&[
+                        &projects::found_by(own),
+                        &folder(&own.folder),
+                        &profile(own),
+                    ])
             });
             let most = if words.is_empty() { RECENT } else { FOUND };
             all.extend(saved.take(most).cloned().map(Found::Saved));

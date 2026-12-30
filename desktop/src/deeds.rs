@@ -2,6 +2,7 @@
 //! name there, and the palette has all of it. The names are those of the terminal where it has them.
 
 use crate::app::App;
+use crate::app::Known;
 use crate::app::Next;
 use crate::app::Stage;
 use crate::app::Tab;
@@ -58,7 +59,7 @@ const fn own(
 }
 
 /// Those that are used most come first.
-pub static ALL: [Deed; 30] = [
+pub static ALL: [Deed; 32] = [
     own(
         "next",
         "Go to the session that needs you",
@@ -178,6 +179,20 @@ pub static ALL: [Deed; 30] = [
         Some(keys::SETTINGS),
         |_| true,
         |app, tx| app.open_settings(Tab::General, tx),
+    ),
+    own(
+        "rename",
+        "Give this session another name",
+        None,
+        App::is_listed,
+        App::ask_own_name,
+    ),
+    own(
+        "",
+        "Archived sessions, to bring one back",
+        None,
+        |app| matches!(&app.known, Known::Is(home) if home.archived),
+        |app, tx| app.open_settings(Tab::Archived, tx),
     ),
     own("help", "What the keys do", None, |_| true, App::ask_keys),
     own(

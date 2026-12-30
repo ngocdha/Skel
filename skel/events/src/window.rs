@@ -2,7 +2,7 @@
 //! writes to its stdin and reads its stdout. Every message is one line of JSON.
 //!
 //! Both say [`Hello`] first. The engine then answers [`Up::Look`], [`Up::Check`], [`Up::Search`],
-//! [`Up::Add`], [`Up::SignIn`] and [`Up::Key`] until
+//! [`Up::Add`], [`Up::SignIn`], [`Up::Key`], [`Up::Tidy`] and [`Up::Archived`] until
 //! [`Up::Open`] makes it the engine of one session, which it stays until it ends. From then on it
 //! takes only [`Up::Do`], [`Up::Compare`], [`Up::Bring`] and [`Up::Undo`], with the [`Run`] that [`Down::Opened`]
 //! named.
@@ -97,6 +97,16 @@ pub enum Down {
         profile: String,
         why: String,
     },
+    /// The answer to [`Up::Tidy`]: nothing was changed if there is a `why`.
+    Tidied {
+        id: String,
+        why: Option<String>,
+    },
+    /// The answer to [`Up::Archived`].
+    Archived {
+        sessions: Vec<Listed>,
+        more: bool,
+    },
     /// The session is there. Nothing was asked of a model yet.
     Opened {
         run: Run,
@@ -163,6 +173,16 @@ pub enum Up {
         profile: String,
         key: Secret,
     },
+    /// Something that the person does with a saved session in the list. One that a process has can only
+    /// get another name or place.
+    Tidy {
+        id: String,
+        what: Tidy,
+    },
+    /// The sessions that were archived.
+    Archived {
+        most: usize,
+    },
     Open(Open),
     Do {
         run: Run,
@@ -184,6 +204,22 @@ pub enum Up {
         run: Run,
         changes: Vec<Change>,
     },
+}
+
+/// What the person does with a saved session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tidy {
+    /// It is called so in the list. Without a word it is called by what was asked first again.
+    Rename(String),
+    /// It stands before the others, or no more.
+    Pin(bool),
+    /// It is out of the list, and nothing of it is lost.
+    Archive,
+    /// An archived one is in the list again.
+    Restore,
+    /// All of it goes, for good. The person was asked.
+    Delete,
 }
 
 /// What differs in the session's folder between the commit it began at and now, whoever changed it.
@@ -374,6 +410,9 @@ pub struct Home {
     pub sessions: Vec<Listed>,
     /// There are older sessions than these.
     pub more: bool,
+    /// There are archived ones.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// A profile in Skel's home, as far as its file tells without being checked.
@@ -422,6 +461,12 @@ pub struct Listed {
     pub id: String,
     /// What was asked first.
     pub asked: String,
+    /// What the person called it.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The person pinned it. It can be older than those that are listed for their age.
+    #[serde(default)]
+    pub pinned: bool,
     pub profile: Option<String>,
     #[serde(serialize_with = "lossy::path")]
     pub folder: PathBuf,
@@ -683,6 +728,29 @@ mod tests {
         let undone = |why| said(Down::Undone { why });
         assert_eq!(undone(None), r#"{"undone":{"why":null}}"#);
         assert_eq!(undone(Some("w".into())), r#"{"undone":{"why":"w"}}"#);
+    }
+
+    #[test]
+    fn what_is_done_with_a_saved_session_stays_as_it_is() {
+        let tidy = |what| {
+            let up = Up::Tidy {
+                id: "t".into(),
+                what,
+            };
+            let text = serde_json::to_string(&up).unwrap();
+            assert_eq!(serde_json::from_str::<Up>(&text).unwrap(), up);
+            text
+        };
+        assert_eq!(tidy(Tidy::Delete), r#"{"tidy":{"id":"t","what":"delete"}}"#);
+        assert_eq!(
+            tidy(Tidy::Rename("a".into())),
+            r#"{"tidy":{"id":"t","what":{"rename":"a"}}}"#
+        );
+        // What is not known is no deletion, nor anything else.
+        for what in ["\"erase\"", "{\"delete\":1}", "null"] {
+            let line = format!("{{\"tidy\":{{\"id\":\"t\",\"what\":{what}}}}}\n");
+            assert!(read::<Up>(&mut line.as_bytes(), MOST_UP).is_err(), "{line}");
+        }
     }
 
     #[test]

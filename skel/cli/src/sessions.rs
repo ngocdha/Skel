@@ -456,7 +456,8 @@ pub fn wanted(words: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn profile_of(saved: &StoredThread) -> Option<String> {
+/// The profile that a saved session says it has.
+pub async fn profile_of(saved: &StoredThread) -> Option<String> {
     let meta = codex_rollout::read_session_meta_line(saved.rollout_path.as_ref()?).await;
     Some(meta.ok()?.meta.route?.profile)
 }

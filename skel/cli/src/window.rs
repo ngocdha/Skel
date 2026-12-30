@@ -5,8 +5,10 @@
 //! then on. When the window goes away, however it does, the session ends as when a terminal is
 //! closed.
 
+mod tidy;
 mod work;
 
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::BufReader;
@@ -30,6 +32,8 @@ use codex_core_api::AbsolutePathBuf;
 use codex_core_api::Arg0DispatchPaths;
 use codex_core_api::ThreadId;
 use codex_core_api::find_codex_home;
+use codex_state::PINNED_THREAD_SECTION_ID;
+use codex_thread_store::StoredThread;
 use skel_events::Event;
 use skel_events::Request;
 use skel_events::Session;
@@ -295,6 +299,14 @@ async fn desk(ups: &mut Ups, downs: &Downs) -> anyhow::Result<Option<Open>> {
                     let done = sign_in(&home, profile, Arc::clone(&gone)).await;
                     told(profile, done)
                 }
+                Up::Tidy { id, what } => Down::Tidied {
+                    id: id.clone(),
+                    why: tidy::tidy(&home, id, what)
+                        .await
+                        .err()
+                        .map(|why| format!("{why:#}")),
+                },
+                Up::Archived { most } => tidy::archived(&home, (*most).clamp(1, MOST)).await?,
                 Up::Key { profile, key } => told(profile, save_key(&home, profile, &key.0).await),
                 Up::Open(_)
                 | Up::Hello(_)
@@ -350,20 +362,37 @@ async fn look(home: &AbsolutePathBuf, folder: Option<&Path>, most: usize) -> any
         profiles.push(profile);
     }
     let found = sessions::find(home, folder, None, most.clamp(1, MOST)).await?;
-    let sessions = found.saved.iter().map(|(saved, profile)| Listed {
-        id: saved.thread_id.to_string(),
-        asked: saved.preview.clone(),
-        profile: profile.clone(),
-        folder: saved.cwd.clone(),
-        used: u64::try_from(saved.recency_at.timestamp()).unwrap_or_default(),
-        busy: found.state(home, &saved.thread_id).is_some(),
+    let mut saved = found.saved.clone();
+    let listed: HashSet<_> = saved.iter().map(|(own, _)| own.thread_id).collect();
+    let mut pinned = tidy::pinned(home, folder).await;
+    pinned.retain(|(own, _)| !listed.contains(&own.thread_id));
+    saved.append(&mut pinned);
+    let sessions = saved.into_iter().map(|own| {
+        let busy = found.state(home, &own.0.thread_id).is_some();
+        listed_as(own, busy)
     });
     Ok(Home {
         offers: services::offers(&settings),
         profiles,
         sessions: sessions.collect(),
         more: found.more,
+        archived: tidy::has_archived(home),
     })
+}
+
+/// A saved session with its profile, as the window has it in a list.
+fn listed_as((saved, profile): (StoredThread, Option<String>), busy: bool) -> Listed {
+    let section = saved.section.as_ref();
+    Listed {
+        id: saved.thread_id.to_string(),
+        asked: saved.preview,
+        name: saved.name.filter(|name| !name.trim().is_empty()),
+        pinned: section.is_some_and(|own| own.id == PINNED_THREAD_SECTION_ID),
+        profile,
+        folder: saved.cwd,
+        used: u64::try_from(saved.recency_at.timestamp()).unwrap_or_default(),
+        busy,
+    }
 }
 
 fn confirms(own: &ConfigToml) -> Confirms {
@@ -684,6 +713,8 @@ fn wanted(up: Up, own: &Run) -> Wanted {
         | Up::Add(_)
         | Up::SignIn { .. }
         | Up::Key { .. }
+        | Up::Tidy { .. }
+        | Up::Archived { .. }
         | Up::Open(_) => Wanted::Nonsense,
     }
 }

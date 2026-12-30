@@ -2515,6 +2515,9 @@ async fn run_sampling_request(
             )
             .await?;
         }
+        sess.services
+            .thread_extension_data
+            .insert(super::context_parts::Around::of(&prompt));
         if first_attempt && turn_context.config.notify.is_some() {
             notify_messages = legacy_notify_input_messages(&prompt.input);
         }

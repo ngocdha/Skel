@@ -11,11 +11,13 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::Cause;
 use crate::Change;
 use crate::Compacted;
 use crate::End;
 use crate::Event;
 use crate::Finish;
+use crate::Parts;
 use crate::Piece;
 use crate::Request;
 use crate::Retry;
@@ -186,6 +188,8 @@ pub(crate) struct App {
     pub(crate) later: VecDeque<String>,
     pub(crate) approvals: VecDeque<Approval>,
     pub(crate) usage: Usage,
+    /// What the context holds, as far as is known.
+    parts: Parts,
     /// How the last turn ended, until a key says that the person saw it.
     unseen: Option<Attention>,
     pub(crate) watch: Watch,
@@ -257,6 +261,7 @@ impl App {
             later: VecDeque::new(),
             approvals: VecDeque::new(),
             usage: session.usage,
+            parts: Parts::default(),
             unseen: None,
             watch: Watch::new(session.alerts),
             last_answer: None,
@@ -614,6 +619,7 @@ impl App {
                 event,
                 Event::Retrying(_)
                     | Event::Usage(_)
+                    | Event::Parts(_)
                     | Event::Note(_)
                     | Event::Preview(Piece::Sent | Piece::Over)
             )
@@ -735,6 +741,7 @@ impl App {
                 self.error(why, Some("Your message is in the box again.".into()));
             }
             Event::Usage(usage) => self.usage = usage,
+            Event::Parts(parts) => self.parts = parts,
             Event::Compacting => {
                 self.words_over();
                 self.compacting = true;
@@ -806,6 +813,9 @@ impl App {
                 self.push(Block::new(move |width| {
                     failure::rows(&text, cause, &session, (compacts, kept), width)
                 }));
+                if let Some(most) = self.parts.fullest().filter(|_| cause == Cause::Full) {
+                    self.note(most);
+                }
                 // It could not even begin, so no end of it will send what waits.
                 if self.turn.is_none() && std::mem::take(&mut self.compact_asked) {
                     let kept: Vec<String> = self.later.drain(..).collect();

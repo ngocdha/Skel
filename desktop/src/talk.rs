@@ -5,10 +5,12 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use skel_events::Cause;
 use skel_events::Change;
 use skel_events::End;
 use skel_events::Event;
 use skel_events::Finish;
+use skel_events::Parts;
 use skel_events::Piece;
 use skel_events::Reading;
 use skel_events::Request;
@@ -46,6 +48,8 @@ pub struct Talk {
     pub session: Session,
     pub feed: Feed,
     pub usage: Usage,
+    /// What fills the context, once something was sent to the model.
+    pub parts: Option<Parts>,
     pub effort: Option<String>,
     /// The questions that wait, the first of them on the screen.
     pub cards: VecDeque<Card>,
@@ -103,6 +107,7 @@ impl Talk {
         let mut talk = Self {
             run,
             usage: session.usage,
+            parts: None,
             effort: session.effort.clone(),
             session,
             feed,
@@ -302,7 +307,7 @@ impl Talk {
         if !beside
             && !matches!(
                 event,
-                Event::Usage(_) | Event::Note(_) | Event::Preview(Piece::Over)
+                Event::Usage(_) | Event::Parts(_) | Event::Note(_) | Event::Preview(Piece::Over)
             )
         {
             self.retry = None;
@@ -353,6 +358,7 @@ impl Talk {
                 acts.push(Act::GiveBack(vec![text.clone()]));
             }
             Event::Usage(usage) => self.usage = *usage,
+            Event::Parts(parts) => self.parts = Some(*parts),
             Event::Effort(effort) => {
                 self.effort = Some(effort.clone()).filter(|effort| !effort.is_empty());
             }
@@ -395,7 +401,11 @@ impl Talk {
             }
             Event::Error { text, cause } => {
                 let kept = self.turn.is_some_and(|turn| turn.heard && !turn.compacts);
-                let text = words::failure(text, *cause, &self.session, kept);
+                let mut text = words::failure(text, *cause, &self.session, kept);
+                let most = self.parts.filter(|_| *cause == Cause::Full);
+                if let Some(most) = most.and_then(|own| own.fullest()) {
+                    text = format!("{text}\n{most}");
+                }
                 self.feed.failed(&text, now);
                 // It could not even begin, so no end of it will come.
                 if self.turn.take_if(|turn| !turn.started).is_some() {
@@ -427,7 +437,11 @@ impl Talk {
         match event {
             Event::Preview(Piece::Reading(reading)) => turn.reading = Some(*reading),
             // These come beside it.
-            Event::Usage(_) | Event::Note(_) | Event::Effort(_) | Event::Permissions(_) => {}
+            Event::Usage(_)
+            | Event::Parts(_)
+            | Event::Note(_)
+            | Event::Effort(_)
+            | Event::Permissions(_) => {}
             _ => turn.reading = None,
         }
         turn.doing = match event {
@@ -441,6 +455,7 @@ impl Talk {
             Event::Compacting => Some("Making room"),
             // These say nothing of what the model does.
             Event::Usage(_)
+            | Event::Parts(_)
             | Event::Note(_)
             | Event::Output { .. }
             | Event::Effort(_)

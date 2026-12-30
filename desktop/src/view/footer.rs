@@ -345,6 +345,18 @@ fn used(own: &Usage) -> String {
     }
 }
 
+/// How much there is left before older context is replaced. That was counted, and is no estimate.
+pub fn left(talk: &Talk) -> String {
+    let limit = talk.session.limit.unwrap_or_default();
+    match limit.saturating_sub(talk.usage.context) {
+        0 => "Older context is replaced with the next step".into(),
+        left => format!(
+            "{} left before older context is replaced",
+            words::tokens(left)
+        ),
+    }
+}
+
 /// What the context and the session came to, and the way to make room.
 pub fn context_menu(app: &mut App, tx: &mut Tx) {
     let Some(talk) = &app.talk else { return };
@@ -352,6 +364,14 @@ pub fn context_menu(app: &mut App, tx: &mut Tx) {
     if let (Some(share), Some(limit)) = (talk.context(), talk.session.limit) {
         let [now, limit] = [talk.usage.context, limit].map(words::tokens);
         menu = menu.group(format!("{share}% used: {now} of {limit} tokens"));
+        menu = menu.group(left(talk));
+    }
+    if let Some(parts) = talk.parts {
+        menu = menu.separator().group("What is in it, by an estimate");
+        for (name, tokens) in parts.named().into_iter().filter(|(_, own)| *own > 0) {
+            menu = menu.group(format!("{name}: about {}", words::tokens(tokens)));
+        }
+        menu = menu.separator();
     }
     if let Some(last) = talk.last_turn().filter(|own| own.input + own.output > 0) {
         let what = if talk.running() {
@@ -578,6 +598,7 @@ pub fn more(p: &Pal) -> El {
             .separator()
             .item(Item::new("answer", "Copy the last answer").enabled(answered))
             .item(Item::new("copy", "Copy the command that resumes it"))
+            .item(Item::new("rename", "Rename").enabled(app.is_listed()))
             .item(Item::new("keys", "Keys"))
             .item(Item::new("leave", "Leave the session").enabled(live));
         popup::open(app, menu, "more-button", tx, |app: &mut App, id, tx| {
@@ -588,6 +609,7 @@ pub fn more(p: &Pal) -> El {
                 Some("compact") => app.compact(tx),
                 Some("answer") => app.copy_answer(tx),
                 Some("keys") => app.ask_keys(tx),
+                Some("rename") => app.ask_own_name(tx),
                 Some("copy") => {
                     if let Some(talk) = &app.talk {
                         tx.copy(talk.session.resume());

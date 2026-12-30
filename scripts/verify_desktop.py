@@ -771,6 +771,89 @@ def switch(p):
         p.there("prompt")
 
 
+def tidy(p):
+    """Another name, a pin, out of the list and back, and gone for good."""
+    p.server.script = ["To the first.", "To the second.", "Once more."]
+    p.open()
+    p.start()
+    p.say("first one")
+    p.sees("To the first.")
+    p.gone(text="Working")
+
+    def rows():
+        found = [own for own in p.shown(role="button") if (own["key"] or "").startswith("saved-")]
+        return {own["label"].split(",")[0]: own["key"] for own in found}
+
+    def menu(key):
+        p.w("input", paced=True, events=[{"t": 0, "type": "secondary-click", "key": key}])
+
+    # The session in front gets its name while its engine has it, and keeps it over the next turn.
+    p.until(lambda: "first one" in rows(), "the session in the list")
+    p.keys("text:/rename", "Enter")
+    p.there("rename-field")
+    p.keys("text:The parser")
+    p.picture("tidy-rename")
+    p.keys("Enter")
+    p.until(lambda: "The parser" in rows(), "its new name")
+    p.say("go on")
+    p.sees("To the second.")
+    p.gone(text="Working")
+    p.keys("cmd+k")
+    p.there("palette-input")
+    p.keys("text:End this session", "Enter")
+    p.there("start")
+    p.until(lambda: "The parser" in rows(), "the name of a session that is left")
+    key = rows()["The parser"]
+    menu(key)
+    p.sees("Archive")
+    p.picture("tidy-menu")
+    p.keys("Down", "Down", "Enter")
+    p.sees("Pinned")
+    p.pictures("tidy-pinned")
+    p.w("window.resize", width=1100, height=760)
+    menu(key)
+    p.sees("Unpin")
+    p.keys("Down", "Down", "Down", "Enter")
+    p.gone(key=key)
+    p.tap("archived-button")
+    p.there("archived-list")
+    p.sees("The parser")
+    p.picture("tidy-archived")
+    p.sees("Bring back")
+    p.w.tap(p.shown(text="Bring back")[0]["path"])
+    p.there("archived-none")
+    p.keys("Escape")
+    p.there(key)
+    # By key alone, from the button over the list.
+    p.keys("cmd+l", "shift+Tab")
+    for _ in range(30):
+        if any(own["focused"] and own["path"].endswith(key) for own in p.w("tree")["tree"]["elements"]):
+            break
+        p.keys("shift+Tab")
+    p.has_keys(key)
+    p.keys("Delete")
+    p.there("delete-yes")
+    p.picture("tidy-delete")
+    p.tap("delete-yes")
+    p.gone(key=key)
+    home = Path(p.env["SKEL_HOME"])
+    require(not [*home.glob("sessions/**/*.jsonl*"), *home.glob("archived_sessions/*")], "its record stays")
+    p.quits(lambda: p.keys("cmd+q"))
+
+
+def size(p):
+    """The next window is as large as the last one was."""
+    p.open()
+    p.there("start")
+    p.w("window.resize", width=900, height=640)
+    p.until(lambda: round(p.across()) == 900, "the other size")
+    p.quits(lambda: p.keys("cmd+q"))
+    require(p.kept("window") == {"width": 900, "height": 640}, f"it kept {p.kept('window')}")
+    p.open()
+    p.there("start")
+    p.until(lambda: round(p.across()) == 900, "the size of the last time")
+
+
 def live(p):
     """Two sessions at once: one works and asks while the other is in front."""
     p.server.script = [
@@ -1719,6 +1802,8 @@ CASES = {
     "frozen": frozen,
     "switch": switch,
     "live": live,
+    "tidy": tidy,
+    "size": size,
     "menus": menus,
     "folders": folders,
     "providers": providers,

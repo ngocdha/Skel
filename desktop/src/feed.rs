@@ -318,6 +318,7 @@ impl Feed {
             Event::TurnStarted
             | Event::CompactStarted
             | Event::Usage(_)
+            | Event::Parts(_)
             | Event::Ask(_)
             | Event::Withdrawn { .. }
             | Event::Effort(_)
