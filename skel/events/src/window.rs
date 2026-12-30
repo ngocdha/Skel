@@ -269,7 +269,7 @@ pub struct Compared {
     pub apart: Option<Apart>,
     /// What of it can be committed.
     #[serde(default)]
-    pub uncommitted: Option<Uncommitted>,
+    pub uncommitted: Option<Box<Uncommitted>>,
 }
 
 /// How a checkout stands, as `git status` counts it.
@@ -430,9 +430,9 @@ pub struct Open {
     /// A new session begins with what this one had.
     #[serde(default)]
     pub fork: Option<Fork>,
-    /// It begins read-only.
+    /// It is only beside the one that it goes on from: it is read-only, and nothing of it is saved.
     #[serde(default)]
-    pub read_only: bool,
+    pub aside: bool,
     /// The person confirmed for this session that Claude's usage credits and paid overage are off, as
     /// `--verified-credits-disabled` says it.
     pub team_credits_disabled: bool,

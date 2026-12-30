@@ -15,6 +15,8 @@ fn found(w: &Window) -> Vec<String> {
         Found::Session(own) => own.id,
         Found::Deed(own) => own.words.to_owned(),
         Found::Saved(own) => own.asked,
+        Found::Search(words) => format!("search {words}"),
+        Found::Said(_, around) => around,
     };
     w.rt.state.found().into_iter().map(of).collect()
 }
@@ -95,7 +97,7 @@ fn the_palette_finds_commands_and_sessions() {
     // Before anything is written it has the commands and the newest sessions.
     assert!(found(&w).iter().any(|own| own == "New session"));
     w.types("changes");
-    assert_eq!(found(&w), ["Show the changes"]);
+    assert_eq!(found(&w), ["Show the changes", "search changes"]);
     w.key(Key::Enter);
     w.waits(0.3);
     assert!(!w.has("palette") && w.rt.state.changes);
@@ -105,8 +107,12 @@ fn the_palette_finds_commands_and_sessions() {
         w.chord('k', false);
         w.waits(0.3);
         w.types("no such thing");
+        // Only what was said can still have it. There is no engine here that knows.
+        if closes {
+            assert_eq!(found(&w), ["search no such thing"]);
+            w.key(Key::Enter);
+        }
         assert!(found(&w).is_empty());
-        w.key(Key::Enter);
         assert!(w.has("palette"));
         match closes {
             true => w.chord('k', false),

@@ -480,12 +480,17 @@ impl Args {
                 || open.resume.is_none() && open.worktree.is_none() && open.model.is_none(),
             "a session that goes on from another one has its folder and its model already"
         );
+        ensure!(
+            open.fork.is_some() || !open.aside,
+            "the window named no session that this one is beside"
+        );
         let fork = open.fork.as_ref().map(|own| {
             let from =
                 ThreadId::from_string(&own.session).context("the window named no session")?;
             anyhow::Ok(crate::Fork {
                 from,
                 before: own.before.clone(),
+                aside: open.aside,
             })
         });
         ensure!(
@@ -501,7 +506,7 @@ impl Args {
             cd: Some(open.folder.clone()),
             picked: open.model.clone(),
             fork: fork.transpose()?,
-            read_only: open.read_only,
+            read_only: open.aside,
             verified_credits_disabled: open.team_credits_disabled,
             verified_chatgpt_account: open.chatgpt_account.clone(),
             command: resume.transpose()?,

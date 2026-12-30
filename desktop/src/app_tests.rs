@@ -35,6 +35,8 @@ mod remarks;
 mod review;
 #[path = "turns_tests.rs"]
 mod turns;
+#[path = "work_tests.rs"]
+mod work;
 
 /// A window without a screen, and the far ends of its session's pipe.
 pub struct Window {

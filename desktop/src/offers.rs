@@ -29,6 +29,10 @@ pub enum Found {
     Session(Opened),
     Deed(&'static Deed),
     Saved(Listed),
+    /// To look for these words in what was said in every saved session.
+    Search(String),
+    /// A session that says them, and where.
+    Said(Listed, String),
 }
 
 /// The element of the offer at this place.
@@ -268,6 +272,14 @@ impl App {
             all.extend(saved.take(most).cloned().map(Found::Saved));
         }
         all.truncate(FOUND);
+        match self.said_in() {
+            Some(Known::Is(own)) => {
+                let own = own.sessions.iter().filter(|(own, _)| self.opens(own));
+                all.extend(own.cloned().map(|(own, around)| Found::Said(own, around)));
+            }
+            Some(_) => {}
+            None => all.extend(self.searchable().map(|own| Found::Search(own.into()))),
+        }
         all
     }
 
@@ -306,12 +318,16 @@ impl App {
         let Some(own) = self.found().into_iter().nth(at) else {
             return;
         };
+        if let Found::Search(words) = &own {
+            return self.find_sessions(words, tx);
+        }
         self.close_palette(tx);
         self.uncover(tx);
         match own {
             Found::Session(own) => self.bring(&own.id, tx),
             Found::Deed(own) => (own.does)(self, tx),
-            Found::Saved(own) => self.resume(own, tx),
+            Found::Saved(own) | Found::Said(own, _) => self.resume(own, tx),
+            Found::Search(_) => {}
         }
     }
 }

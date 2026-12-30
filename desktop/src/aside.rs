@@ -112,6 +112,10 @@ impl Aside {
         self.talk.as_mut().filter(|talk| talk.run == *run)
     }
 
+    pub fn chats(&mut self) -> impl Iterator<Item = &mut Chat> {
+        self.beside.chats()
+    }
+
     fn at(&self) -> Option<Attention> {
         let talk = self.talk.as_ref().filter(|_| self.stage == Stage::Live)?;
         Some(talk.attention())
@@ -184,6 +188,11 @@ impl Aside {
                 Word::Says(Down::Brought(own)) => {
                     if let Some(talk) = &mut self.talk {
                         talk.brings(own);
+                    }
+                }
+                Word::Says(Down::Committed(own)) => {
+                    if let Some(talk) = &mut self.talk {
+                        talk.review.commit.hears(own);
                     }
                 }
                 // The rest answers questions, or comes before a session is there.

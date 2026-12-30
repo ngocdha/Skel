@@ -116,7 +116,7 @@ impl Work {
             ..Uncommitted::default()
         });
         Ok(Compared {
-            uncommitted: Some(uncommitted),
+            uncommitted: Some(Box::new(uncommitted)),
             changes,
             untold,
             fault: None,

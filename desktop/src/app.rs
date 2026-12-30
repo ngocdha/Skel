@@ -102,16 +102,22 @@ use crate::zoom;
 mod aside;
 #[path = "beside.rs"]
 mod beside;
+#[path = "commit.rs"]
+mod commit;
 #[path = "folders.rs"]
 mod folders;
 #[path = "models.rs"]
 mod models;
 #[path = "offers.rs"]
 mod offers;
+#[path = "past.rs"]
+mod past;
 #[path = "projects.rs"]
 mod projects;
 #[path = "review.rs"]
 mod review;
+#[path = "side_chat.rs"]
+mod side_chat;
 
 pub use aside::Opened;
 pub use beside::BODY;
@@ -122,6 +128,10 @@ use beside::Named;
 pub use beside::Right;
 pub use beside::STRIP;
 pub use beside::Tab as BesideTab;
+pub use commit::BRANCH;
+pub use commit::Commits;
+pub use commit::MESSAGE;
+pub use commit::committed_words;
 pub use folders::FOLDERS;
 pub use folders::Place;
 pub use models::MODELS;
@@ -131,6 +141,11 @@ pub use offers::Offer;
 pub use offers::PALETTE;
 pub use offers::found_key;
 pub use offers::offer_key;
+pub use past::DAYS;
+pub use past::EXPORT;
+pub use past::POINTS;
+pub use past::Past;
+pub use past::point_key;
 pub use projects::Listing;
 pub use projects::Row;
 pub use projects::Shelf;
@@ -142,6 +157,9 @@ pub use review::FILE;
 pub use review::FILES;
 pub use review::Review;
 pub use review::file_key;
+pub use side_chat::ASK;
+pub use side_chat::Chat;
+pub use side_chat::Line;
 
 /// The most saved sessions that are listed.
 pub const LISTED: usize = 100;
@@ -177,6 +195,12 @@ pub enum Dialog {
     BringBack,
     /// Whether what a turn did to a file is undone: the row in its card, and the file.
     Undo(String, String),
+    /// Where the session goes back to.
+    Rewind,
+    /// The file that the conversation is written to.
+    Export,
+    /// Whether the side chat in this tab ends, of which nothing is saved.
+    EndChat(u64),
     /// What the keys do.
     Keys,
     /// Every action and session, by what is written.
@@ -195,16 +219,18 @@ pub enum Tab {
     #[default]
     General,
     Providers,
+    Usage,
     About,
 }
 
 impl Tab {
-    pub const ALL: [Self; 3] = [Self::General, Self::Providers, Self::About];
+    pub const ALL: [Self; 4] = [Self::General, Self::Providers, Self::Usage, Self::About];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Providers => "Providers",
+            Self::Usage => "Usage",
             Self::About => "About",
         }
     }
@@ -238,6 +264,8 @@ pub struct Form {
     pub confirmed: Option<(String, Option<String>)>,
     /// The saved session to go on with.
     pub resume: Option<Listed>,
+    /// The part of it that a new session begins with instead.
+    pub fork: Option<skel_events::past::Fork>,
     /// A new session works in a Git worktree of its own.
     pub apart: bool,
     /// Its model, where that is not the profile's own, and how hard it thinks.
@@ -308,6 +336,9 @@ pub struct App {
     /// How the accounts stand that were asked about.
     pub standings: BTreeMap<String, Known<Standing>>,
     pub form: Form,
+
+    /// Commits, earlier messages and sessions, and what is written for them.
+    pub past: Past,
 
     /// The sessions that are open and not in front.
     asides: Vec<aside::Aside>,
@@ -440,6 +471,7 @@ impl App {
                 profile: prefs.profile.clone(),
                 confirmed: None,
                 resume: None,
+                fork: None,
                 apart: prefs.apart,
                 model: None,
                 effort: None,
@@ -469,6 +501,7 @@ impl App {
             added: None,
             begins: false,
             standings: BTreeMap::new(),
+            past: Past::default(),
             asides: vec![],
             count: 0,
             order: 0,
@@ -829,6 +862,9 @@ impl App {
                 self.search();
             }
         }
+        if tab == Tab::Usage {
+            self.look_spending(self.past.days);
+        }
         if opens {
             tx.focus_when_shown(format!("settings-{}", tab.name()), tx.by_keys());
         }
@@ -981,7 +1017,10 @@ impl App {
                     self.standings.insert(profile, Known::Is(standing));
                 }
                 Word::Says(Down::Over { error, .. }) => self.desk_failed(error),
-                Word::Says(_) => {}
+                Word::Says(own) => {
+                    let answers = self.hear_past(own);
+                    self.questions -= usize::from(answers).min(self.questions);
+                }
                 Word::Gone(why) => {
                     self.desk_failed(why);
                     self.desk = None;
@@ -1010,6 +1049,7 @@ impl App {
         if matches!(self.servers, Some(Known::Asked)) {
             self.servers = Some(Known::Failed(why.clone()));
         }
+        self.past_failed(&why);
         if self.adding.take().is_some() {
             self.not_added = Some(why.clone());
         }
@@ -1092,7 +1132,6 @@ impl App {
         if !folder.is_dir() {
             return Err("There is no such folder");
         }
-        let standing = self.standings.get(&profile.name);
         let mut open = Open {
             profile: profile.name.clone(),
             folder,
@@ -1108,6 +1147,17 @@ impl App {
             }),
             ..Open::default()
         };
+        // It is another session, which begins with a part of the one that it was chosen in.
+        if let Some(fork) = &self.form.fork {
+            (open.resume, open.fork) = (None, Some(fork.clone()));
+        }
+        self.confirmed(profile, &mut open)?;
+        Ok(open)
+    }
+
+    /// Puts into `open` what the person confirmed of the account of `profile`, or says what is missing.
+    fn confirmed(&self, profile: &Profile, open: &mut Open) -> Result<(), &'static str> {
+        let standing = self.standings.get(&profile.name);
         match (profile.confirms, standing) {
             (Confirms::Nothing, Some(Known::Is(Standing::None { missing: Some(_) }))) => {
                 return Err("The key is missing");
@@ -1128,7 +1178,7 @@ impl App {
             }
             (_, Some(_)) => return Err("The account is not ready"),
         }
-        Ok(open)
+        Ok(())
     }
 
     /// The account of `profile` that a confirmation would be about, once it is known to fit.
@@ -1176,6 +1226,7 @@ impl App {
             return;
         };
         self.form.confirmed = None;
+        self.form.fork = None;
         self.keep_first();
         self.form.resume = Some(saved);
         self.choose(&profile);
@@ -1219,6 +1270,7 @@ impl App {
 
     pub fn fresh(&mut self, tx: &mut Tx) {
         self.form.resume = None;
+        self.form.fork = None;
         self.form.confirmed = None;
         self.filter.focused = false;
         // The list would lie over the form.
@@ -1696,6 +1748,7 @@ impl App {
                     if std::mem::take(&mut self.begins) {
                         self.say(tx);
                     }
+                    self.begin_fork(tx);
                     self.begin_changes();
                     // The one before it is free by now.
                     self.look();
@@ -1759,6 +1812,12 @@ impl App {
                 }
                 Word::Says(Down::Brought(own)) => self.hear_brought(own, tx),
                 Word::Says(Down::Undone { why }) => self.hear_undone(why, tx),
+                Word::Says(Down::Committed(own)) => self.hear_committed(own, tx),
+                Word::Says(Down::Points(own)) => self.hear_points(own, tx),
+                Word::Says(Down::Back(own)) => self.hear_back(own, tx),
+                Word::Says(Down::Restored { why }) => self.hear_restored(why, tx),
+                // It was asked at the desk.
+                Word::Says(Down::Saying(_) | Down::Spending(_) | Down::Exported { .. }) => {}
                 Word::Gone(why) => self.gone(why, tx),
             }
         }
@@ -2353,6 +2412,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     app.settle_filter(tx);
     changed |= app.poll_turns(before, tx);
     changed |= app.poll_remarks();
+    changed |= app.poll_chats();
     changed |= app.count_down(tx);
     changed |= app.wait_for_command(tx);
     // A question that something lay over is read once more when that is gone.
@@ -2601,6 +2661,12 @@ impl session_view::TimelineHost for App {
     }
     fn on_timeline_selection_change(app: &mut Self, change: &SelectionChange, _: &mut Tx) {
         app.selects(change);
+    }
+    fn user_actions(&self, p: &Pal, _: &str, id: &str) -> Option<El> {
+        crate::view::rewind_under(self, p, id)
+    }
+    fn user_actions_version(&self, _: &str, _: &str) -> u64 {
+        u64::from(self.can_rewind())
     }
     fn message_footer(&self, p: &Pal, info: &MessageFooterInfo<'_>) -> Vec<El> {
         crate::view::answers::under(self, p, info)

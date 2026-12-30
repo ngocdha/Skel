@@ -760,7 +760,12 @@ async fn session(
             let resume = thread_id.map_or(Resume::Latest(latest), Resume::Thread);
             (Some(resume), prompt, false, confirm_legacy_route)
         }
-        None => (None, None, false, false),
+        None => (
+            None,
+            None,
+            args.fork.as_ref().is_some_and(|own| own.aside),
+            false,
+        ),
         Some(
             Command::Stop { .. }
             | Command::Init { .. }
@@ -986,8 +991,8 @@ async fn session(
     // so the processes its commands left running are stopped too. Listen
     // before the thread starts, so a signal during startup is not lost.
     let mut signals = Signals::new()?;
-    // One that goes on from another shows what was said there.
-    let resumed = resume.is_some() || args.fork.is_some();
+    // One that goes on from another shows what was said there, unless it is beside it.
+    let resumed = resume.is_some() || args.fork.as_ref().is_some_and(|own| !own.aside);
     let prompt = match prompt {
         Some(text) => Some(text),
         // The interface has a composer of its own.
@@ -1169,14 +1174,12 @@ async fn session(
                 keep: settings.earlier,
                 ..described
             };
-            if let Some(model) = picked
-                .as_deref()
-                .filter(|_| !resumed || args.fork.is_some())
-            {
+            let keeps = !ephemeral && (!resumed || args.fork.is_some());
+            if let Some(model) = picked.as_deref().filter(|_| keeps) {
                 models::keep(&codex_home, thread_id, model)
                     .context("keep which model was picked")?;
             }
-            if let Some(fork) = &args.fork {
+            if let Some(fork) = args.fork.as_ref().filter(|own| !own.aside) {
                 effort::copy(&codex_home, fork.from, thread_id);
             }
             let chosen =
@@ -1578,6 +1581,8 @@ struct Fork {
     from: ThreadId,
     /// The turn that it goes back to before. Without it, all of the turns that are over come along.
     before: Option<String>,
+    /// It is only beside that one, and nothing of it is saved.
+    aside: bool,
 }
 
 /// What a session takes along from another one: all of the turns that are over, or those before the one

@@ -14,6 +14,7 @@ mod feed;
 mod find;
 mod keys;
 mod names;
+mod narrow;
 mod notes;
 mod output;
 mod panel;

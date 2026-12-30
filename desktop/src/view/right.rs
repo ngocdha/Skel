@@ -181,6 +181,7 @@ fn tabs(app: &App, p: &Pal) -> El {
                 (file_icons::file(&name), title, path)
             }
             Holds::Output(own) => (&icons::CONSOLE, name.clone(), own.what.clone()),
+            Holds::Chat(_) => (&icons::COMMENT, name.clone(), "Side chat".into()),
         };
         TabItem::new(tab.number.to_string(), title)
             .icon(glyph)
@@ -246,10 +247,14 @@ fn about(p: &Pal, tab: &BesideTab) -> Vec<El> {
                 copy.shrink_by(0.0).on_press(App::copy_output),
             ]
         }
+        Holds::Chat(own) => super::side_chat::about(p, own),
     }
 }
 
 fn body(app: &App, p: &Pal, tab: &BesideTab) -> El {
+    if let Holds::Chat(own) = &tab.holds {
+        return super::side_chat::view(app, p, own, format!("{}-lines", tab.key()));
+    }
     let number = tab.number;
     let own = col()
         .key(BODY)
@@ -307,6 +312,7 @@ fn body(app: &App, p: &Pal, tab: &BesideTab) -> El {
                 .fill(p.code_bg)
                 .child(log)
         }
+        Holds::Chat(_) => own,
     }
 }
 

@@ -106,6 +106,8 @@ struct Spot {
 pub enum Holds {
     File(Box<Sheet>),
     Output(Box<Print>),
+    /// A second conversation about some words of the session.
+    Chat(Box<Chat>),
 }
 
 /// A file, as it was when it was read last.
@@ -170,6 +172,7 @@ impl Tab {
         match &self.holds {
             Holds::File(own) => one_row(&words::name(&own.path)),
             Holds::Output(own) => short(own.what.clone(), 60),
+            Holds::Chat(own) => own.name(),
         }
     }
 
@@ -182,6 +185,7 @@ impl Tab {
         match &self.holds {
             Holds::File(_) => format!("{}-scroll", self.key()),
             Holds::Output(_) => format!("{}/scroll-scroll-area/scroll", self.key()),
+            Holds::Chat(_) => format!("{}-lines", self.key()),
         }
     }
 }
@@ -203,14 +207,14 @@ impl Beside {
     fn sheet(&mut self, number: u64) -> Option<&mut Sheet> {
         match &mut self.tab(number)?.holds {
             Holds::File(own) => Some(own),
-            Holds::Output(_) => None,
+            Holds::Output(_) | Holds::Chat(_) => None,
         }
     }
 
     fn sheets(&mut self) -> impl Iterator<Item = (u64, &mut Sheet)> {
         self.tabs.iter_mut().filter_map(|tab| match &mut tab.holds {
             Holds::File(own) => Some((tab.number, &mut **own)),
-            Holds::Output(_) => None,
+            Holds::Output(_) | Holds::Chat(_) => None,
         })
     }
 
@@ -229,7 +233,7 @@ impl Beside {
                 };
                 let prints = self.tabs.iter_mut().filter_map(|tab| match &mut tab.holds {
                     Holds::Output(own) => Some(own),
-                    Holds::File(_) => None,
+                    Holds::File(_) | Holds::Chat(_) => None,
                 });
                 for own in prints.filter(|own| own.id == *id && !output.is_empty()) {
                     own.text.is(output);
@@ -246,7 +250,10 @@ impl Beside {
     fn add(&mut self, holds: Holds) -> (u64, Option<String>) {
         let number = next();
         let gone = (self.tabs.len() >= TABS).then(|| {
-            let oldest = self.tabs.iter().min_by_key(|own| own.seen);
+            // Nothing of a side chat is saved, so only the person closes one.
+            let others = self.tabs.iter();
+            let others = others.filter(|own| !matches!(own.holds, Holds::Chat(_)));
+            let oldest = others.min_by_key(|own| own.seen);
             let oldest = oldest.map(|own| own.number);
             oldest.and_then(|own| self.take(own))
         });
@@ -257,6 +264,20 @@ impl Beside {
             at: Spot::default(),
         });
         (number, gone.flatten().map(|own| own.name()))
+    }
+
+    pub fn chats(&mut self) -> impl Iterator<Item = &mut Chat> {
+        self.tabs.iter_mut().filter_map(|tab| match &mut tab.holds {
+            Holds::Chat(own) => Some(&mut **own),
+            Holds::File(_) | Holds::Output(_) => None,
+        })
+    }
+
+    pub fn chat_mut(&mut self, number: u64) -> Option<&mut Chat> {
+        match &mut self.tab(number)?.holds {
+            Holds::Chat(own) => Some(own),
+            Holds::File(_) | Holds::Output(_) => None,
+        }
     }
 
     fn take(&mut self, number: u64) -> Option<Tab> {
@@ -653,7 +674,7 @@ impl App {
                     Holds::File(own) => own.stale = true,
                     // One that was followed is followed again, which it does by itself.
                     Holds::Output(_) if at.ends => at = Spot::default(),
-                    Holds::Output(_) => {}
+                    Holds::Output(_) | Holds::Chat(_) => {}
                 }
                 (at, own.scrolls(), number.to_string())
             }
@@ -742,6 +763,15 @@ impl App {
     }
 
     pub fn shut_tab(&mut self, number: u64, tx: &mut Tx) {
+        // Nothing of it is saved.
+        let ends = Dialog::EndChat(number);
+        let said = |own: &mut Chat| !own.lines.is_empty();
+        if self.beside.chat_mut(number).is_some_and(said) && self.dialog.as_ref() != Some(&ends) {
+            self.edit.focused = false;
+            self.dialog = Some(ends);
+            return tx.instant();
+        }
+        self.dialog.take_if(|own| *own == ends);
         let tabs = &self.beside.tabs;
         let Some(at) = tabs.iter().position(|own| own.number == number) else {
             return;
@@ -773,6 +803,7 @@ impl App {
                 let line = own.lines.map(|(line, _)| line);
                 self.enter_lines(line, LATER, tx);
             }
+            Holds::Chat(_) => self.write_ask(tx),
             // It has them until there is a line, and while there is none to come.
             _ => tx.focus_when_shown(BODY, true),
         }
@@ -892,6 +923,7 @@ impl App {
                     None => return false,
                 }
             }
+            Holds::Chat(_) => return false,
             Holds::Output(_) if ev.mods != rune::Mods::NONE => return false,
             Holds::Output(_) => match ev.key {
                 Key::PageDown => tx.scroll_page(scrolls, 1),
@@ -1010,7 +1042,7 @@ impl App {
         self.choose_tab(Some(number), tx);
     }
 
-    fn add_tab(&mut self, holds: Holds, tx: &mut Tx) -> u64 {
+    pub(super) fn add_tab(&mut self, holds: Holds, tx: &mut Tx) -> u64 {
         let (number, gone) = self.beside.add(holds);
         if let Some(name) = gone {
             let said = format!("Closed {name}. {TABS} tabs stay open");
@@ -1077,7 +1109,7 @@ impl App {
         };
         let open = self.beside.tabs.iter().find(|tab| match &tab.holds {
             Holds::Output(own) => own.id == id,
-            Holds::File(_) => false,
+            Holds::File(_) | Holds::Chat(_) => false,
         });
         let number = match open.map(|own| own.number) {
             Some(number) => number,

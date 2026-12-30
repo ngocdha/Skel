@@ -332,6 +332,16 @@ impl App {
         self.remark(own, tx);
     }
 
+    /// The words that are selected in an answer, line by line.
+    pub fn selected_words(&self, tx: &Tx) -> Vec<String> {
+        let feed = self.talk.as_ref().map(|talk| &talk.feed);
+        let own = feed.zip(tx.text_selection());
+        match own.map(|(feed, own)| picked(feed, own)) {
+            Some(Picked::Passage(own)) => own.quoted,
+            _ => vec![],
+        }
+    }
+
     /// Begins a comment on all of the answer that the turn with this message in it came to.
     pub fn comment_answer(&mut self, message: &str, tx: &mut Tx) {
         let own = self.talk.as_ref().and_then(|talk| {

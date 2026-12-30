@@ -225,7 +225,7 @@ fn limits(own: &Value) -> Option<RateLimitSnapshot> {
         })
     };
     let (primary, secondary) = (window("five_hour", 300), window("seven_day", 10_080));
-    (primary.is_some() || secondary.is_some()).then(|| RateLimitSnapshot {
+    (primary.is_some() || secondary.is_some()).then_some(RateLimitSnapshot {
         limit_id: None,
         limit_name: None,
         normal_model_slug: None,

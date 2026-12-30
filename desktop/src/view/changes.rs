@@ -35,6 +35,7 @@ use rune::spacer;
 use rune::text;
 use rune_kit::ButtonVariant;
 use rune_kit::SegmentedControl;
+use rune_kit::TextInput;
 use rune_kit::diff::DiffMode;
 use rune_kit::diff::FileStatus;
 use rune_theme_opencode::icons;
@@ -53,8 +54,12 @@ use crate::app::Stage;
 use crate::app::file_key;
 use crate::changes::Entry;
 use crate::changes::Scope;
+use crate::narrow::Kind;
 use crate::notes::Beside;
 use crate::talk::Talk;
+
+/// Of so many files the names can be looked through.
+const MANY: usize = 6;
 
 /// What is chosen about them, in the top row of the right side.
 pub fn tools(app: &App, p: &Pal) -> Vec<El> {
@@ -83,6 +88,7 @@ pub fn body(app: &App, p: &Pal) -> Vec<El> {
     };
     let review = &talk.review;
     let mut all = vec![head(p, review)];
+    all.extend(narrowed(app, p, review));
     all.extend(about(p, talk));
     let empty = review.sheet.entries.is_empty();
     let tall = review.tall(app.height.get());
@@ -99,6 +105,7 @@ pub fn body(app: &App, p: &Pal) -> Vec<El> {
         }
         (_, Some(own)) => {
             let words = match own {
+                _ if review.narrow.is_on() => "No file is like that.",
                 Scope::Began if !review.untold.is_empty() => "None of these has lines to show.",
                 Scope::Began => "Nothing differs since the session began.",
                 Scope::Edits => "Skel edited nothing since this session was opened here.",
@@ -115,6 +122,7 @@ pub fn body(app: &App, p: &Pal) -> Vec<El> {
             .keyed
             .then(|| hint(p, "↑ ↓ file · v seen · enter shows it")),
     );
+    all.extend(super::commit::view(app, p, talk));
     all.extend(back(app, p, talk));
     all.extend(comments(app, p));
     all
@@ -134,9 +142,11 @@ fn head(p: &Pal, review: &Review) -> El {
     let own = row().key("changes-head").w_full().px(6.0).pb(4.0).gap(8.0);
     let own = own.center_y().child(scope).child(spacer());
     let (seen, count) = review.sheet.progress();
+    let narrow = narrow_button(p, review);
     if review.len() == 0 {
-        return own;
+        return own.children(review.narrow.is_on().then_some(narrow));
     }
+    let own = own.child(narrow);
     let words = format!("{seen} of {count} seen");
     let small = text(words.clone()).font(style::UI_SMALL).color(p.muted);
     let glyph = match review.folded {
@@ -166,6 +176,86 @@ fn head(p: &Pal, review: &Review) -> El {
         .child(small)
         .child(icon(glyph, 12.0).color(p.icon_faint).a11y_hidden());
     own.child(list)
+}
+
+/// Opens to which of the files are shown.
+fn narrow_button(p: &Pal, review: &Review) -> El {
+    let on = review.narrow.is_on();
+    let words = match review.narrow.kind {
+        Kind::All if on => "Some",
+        Kind::All => "Filter",
+        Kind::New => "New",
+        Kind::Changed => "Changed",
+        Kind::Deleted => "Deleted",
+    };
+    parts::quiet_button(p, "changes-narrow", words.into())
+        .label(format!("Which files: {words}"))
+        .help("Which files are shown")
+        .fill(if on { p.pressed } else { Color::TRANSPARENT })
+        .menu_button("changes-narrow", kinds)
+}
+
+fn kinds(app: &mut App, tx: &mut Tx) {
+    let Some(talk) = &app.talk else { return };
+    let now = talk.review.narrow.clone();
+    let mut menu = Menu::new("Which files");
+    for (kind, id, words) in Kind::ALL {
+        menu = menu.item(Item::new(id, words).radio(now.kind == kind));
+    }
+    let space = Item::new("space", "Hide white-space changes").checked(now.no_space);
+    let menu = menu.group("Lines").item(space);
+    popup::open(app, menu, "changes-narrow", tx, |app: &mut App, id, tx| {
+        let Some(id) = id else { return };
+        let kind = Kind::ALL.iter().find(|own| own.1 == id).map(|own| own.0);
+        app.narrow_changes(
+            |own| match kind {
+                Some(kind) => own.kind = kind,
+                None => own.no_space = !own.no_space,
+            },
+            tx,
+        );
+    });
+}
+
+/// What is looked for in the names, and how many files are not shown.
+fn narrowed(app: &App, p: &Pal, review: &Review) -> Option<El> {
+    let on = review.narrow.is_on();
+    if !on && review.len() < MANY {
+        return None;
+    }
+    let mut field = TextInput::new(&app.past.names)
+        .label("Filter the files by name")
+        .placeholder("Filter by name")
+        .width(None)
+        .selection_style(p.field_selection)
+        .on_edit(|app: &mut App| &mut app.past.names)
+        .on_change(App::name_changes);
+    if on {
+        field = field
+            .clear_button()
+            .clear_button_label("Show all files")
+            .on_action(App::show_all_changes);
+    }
+    let field = field.build(&kit(p)).key("changes-names").w_full();
+    let own = col().w_full().px(12.0).pb(6.0).gap(4.0).child(field);
+    let hidden = review.narrowed.as_ref().map(|own| {
+        let files = |count: usize| match count {
+            1 => "1 file".to_owned(),
+            count => format!("{count} files"),
+        };
+        let mut said = vec![];
+        said.extend((own.hidden > 0).then(|| format!("{} not shown", files(own.hidden))));
+        said.extend((own.spaces > 0).then(|| {
+            let differ = if own.spaces == 1 { "differs" } else { "differ" };
+            format!("{} {differ} in white space alone", files(own.spaces))
+        }));
+        said.join(", ")
+    });
+    let hidden = hidden.filter(|own| !own.is_empty());
+    Some(own.children(hidden.map(|own| {
+        let own = text(own).key("changes-hidden").role("status");
+        own.font(style::UI_SMALL).color(p.muted).wrap().w_full()
+    })))
 }
 
 fn scopes(app: &mut App, tx: &mut Tx) {

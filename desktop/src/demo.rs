@@ -9,6 +9,8 @@ use skel_events::Said;
 use skel_events::Session;
 use skel_events::Tool;
 use skel_events::Usage;
+use skel_events::commit::Loose;
+use skel_events::commit::Uncommitted;
 use skel_events::window::Apart;
 use skel_events::window::Brought;
 use skel_events::window::Compared;
@@ -250,7 +252,21 @@ pub fn compared(turns: usize) -> Compared {
         files: changes.len(),
         blocked: None,
     };
+    let files = changes.iter().map(|own: &Change| Loose {
+        path: own.path.clone(),
+        digest: "demo".into(),
+    });
+    let uncommitted = Uncommitted {
+        branch: Some("skel/fix-the-failing-test".into()),
+        head: "demo".into(),
+        files: files.collect(),
+        author: Some("You <you@example.com>".into()),
+        notes: vec!["Hooks do not run: pre-commit".into()],
+        blocked: None,
+        branches: vec!["main".into()],
+    };
     Compared {
+        uncommitted: Some(Box::new(uncommitted)),
         changes,
         untold: vec!["/home/you/parser/docs/railroad.png".into()],
         fault: None,

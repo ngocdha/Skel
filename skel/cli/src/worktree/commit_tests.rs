@@ -44,7 +44,7 @@ impl Session {
     fn seen(&self) -> Uncommitted {
         let own: Compared = self.work().compared();
         assert_eq!(own.fault, None);
-        own.uncommitted.unwrap()
+        *own.uncommitted.unwrap()
     }
 
     /// A yes to those files of `seen` that have these names.

@@ -90,7 +90,7 @@ fn a_session_of_the_window_is_checked_like_a_command_line() -> anyhow::Result<()
         worktree: None,
         model: None,
         fork: None,
-        read_only: false,
+        aside: false,
     };
     let args = Args::of_window(&open)?;
     assert!(args.verified_credits_disabled && args.verified_chatgpt_account.is_none());
@@ -128,7 +128,7 @@ fn a_session_of_the_window_is_checked_like_a_command_line() -> anyhow::Result<()
     };
     let on = Open {
         fork: Some(fork.clone()),
-        read_only: true,
+        aside: true,
         ..plain
     };
     let args = Args::of_window(&on)?;
@@ -164,8 +164,9 @@ fn a_session_of_the_window_is_checked_like_a_command_line() -> anyhow::Result<()
         },
         Open {
             fork: Some(Fork::default()),
-            ..on
+            ..on.clone()
         },
+        Open { fork: None, ..on },
         // It has its folder already.
         Open {
             worktree: Some("x".into()),

@@ -497,10 +497,11 @@ def goes_back(start):
     # One beside it takes all that is over, and writes nothing.
     beside = start([run("touch beside", "call_9"), "Beside."])
     beside.cwd = e.cwd
-    own = beside.open(fork={"session": session["thread_id"], "before": None}, read_only=True)
-    require(own["read_only"] and len(own["earlier"]) == 4, own["earlier"])
+    own = beside.open(fork={"session": session["thread_id"], "before": None}, aside=True)
+    require(own["read_only"] and own["earlier"] == [] and own["file"] is None, own)
     beside.do({"say": "What was that?"})
     beside.until("turn_ended")
+    require("Second answer." in json.dumps(beside.server.requests[-1]["input"]), "it knows nothing")
     require(not (e.cwd / "beside").exists(), "it wrote a file")
     beside.do("quit")
     beside.ends(0)
@@ -537,9 +538,9 @@ def goes_back(start):
     require([own["id"] for own, _ in found["sessions"]] == [forked["thread_id"]], found)
     last.say({"spend": {"days": 7}})
     spent = last.until("spending")
-    require(spent["sessions"] == 4 and not spent["cut"], spent)
+    require(spent["sessions"] == 3 and not spent["cut"], spent)
     count = sum(row["requests"] for row in spent["rows"])
-    require(count == 10, f"{count} requests: {spent}")
+    require(count == 8, f"{count} requests: {spent}")
     out = last.root / "said.md"
     last.say({"export": {"session": forked["thread_id"], "file": str(out)}})
     require(last.until("exported")["why"] is None, "nothing was written")
