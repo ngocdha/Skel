@@ -2817,14 +2817,14 @@ fn what_was_written_for_a_new_session_goes_to_no_other() {
 fn nothing_lies_under_the_buttons_of_the_system() {
     const TAKEN: f32 = 76.0;
     let clear = |w: &mut Window, what: &str| {
-        w.rt.set_chrome_insets(rune::ChromeInsets::new(TAKEN, 0.0, 48.0));
+        w.rt.set_chrome_insets(rune::ChromeInsets::new(TAKEN, 0.0, crate::view::parts::TOP));
         w.waits(0.3);
         assert_eq!(w.rt.state.inset.get(), TAKEN, "{what}");
         let mut seen = 0;
         for own in w.rt.elements() {
             let words = own.text.is_some() || own.role == "button";
             let [x, y, _, height] = own.rect;
-            if words && y + height <= 48.0 {
+            if words && y + height <= crate::view::parts::TOP {
                 seen += 1;
                 assert!(x >= TAKEN, "{what}: {:?} at {x}", own.key);
             }
@@ -2844,4 +2844,124 @@ fn nothing_lies_under_the_buttons_of_the_system() {
         w.rt.update(App::fresh);
         clear(&mut w, "the form");
     }
+}
+
+/// Skel's name is at the left edge under the top row, whatever is in that. The buttons are at the right
+/// end of the list.
+#[test]
+fn the_name_is_at_the_left_under_the_top_row() {
+    use crate::view::parts::TOP;
+    for size in [(1100.0, 760.0), (420.0, 400.0)] {
+        for taken in [0.0, 76.0] {
+            let mut w = changed();
+            w.rt.set_viewport(size, 1.0);
+            w.rt.set_chrome_insets(rune::ChromeInsets::new(taken, 0.0, TOP));
+            // Whether the list is open depends on the size, once that is drawn.
+            w.waits(0.3);
+            if !w.rt.state.side_open() {
+                w.rt.update(App::toggle_side);
+            }
+            w.waits(0.3);
+            let (x, _) =
+                w.rt.find("side/side-head/search-button")
+                    .expect("the button");
+            assert_eq!(x, SIDE - 26.0, "{size:?} {taken}");
+            let elements = w.rt.elements();
+            let name = elements
+                .iter()
+                .find(|own| own.key.as_deref() == Some("side-name"));
+            let [x, y, _, _] = name.expect("the name").rect;
+            assert_eq!(x, 36.0, "{size:?} {taken}");
+            assert!(y >= TOP, "{size:?} {taken}: at {y}");
+        }
+    }
+}
+
+#[test]
+fn the_button_on_a_block_of_code_wraps_its_long_lines() {
+    let mut w = Window::live();
+    let line = "long ".repeat(80);
+    w.happens(Event::Answer(format!("```text\n{line}\n```\n")));
+    w.happens(Event::TurnEnded {
+        end: skel_events::End::Done,
+        unread: vec![],
+    });
+    w.waits(0.5);
+    let high = |w: &Window| {
+        let all = w.rt.elements();
+        let own = all.iter().filter(|own| {
+            own.text
+                .as_ref()
+                .is_some_and(|text| text.contains("long long"))
+        });
+        own.map(|own| own.rect[3]).fold(0.0, f32::max)
+    };
+    let before = high(&w);
+    assert!(before > 0.0 && w.has("wrap"));
+    w.click("wrap");
+    w.waits(0.5);
+    assert!(high(&w) > before, "{} after {before}", high(&w));
+    w.click("wrap");
+    w.waits(0.5);
+    assert_eq!(high(&w), before);
+}
+
+/// What shows nothing else says so for a moment, and never over a question.
+#[test]
+fn short_words_come_and_go_and_leave_a_question_alone() {
+    let mut w = Window::live();
+    let said = |w: &Window| {
+        let all = w.rt.elements();
+        all.iter()
+            .any(|own| own.text.as_deref() == Some("Steps shown"))
+    };
+    w.chord('o', false);
+    w.waits(0.5);
+    assert!(said(&w));
+    // It lies above the message box, and what is around it can be clicked.
+    let place = |w: &Window, key: &str| {
+        let all = w.rt.elements();
+        let own = all.iter().find(|own| own.key.as_deref() == Some(key));
+        own.unwrap_or_else(|| panic!("no {key}")).rect
+    };
+    let [_, y, _, high] = place(&w, "toast-stack");
+    assert!(y + high <= place(&w, "composer")[1], "it covers the box");
+    w.click("more-button");
+    w.waits(0.3);
+    assert!(w.has("popup-menu"));
+    w.key(Key::Escape);
+    w.waits(0.3);
+    // How the notice itself takes the keys and how large its button is are OpenCode's.
+    let mut found = w.rt.a11y_audit();
+    found.retain(|own| {
+        let key = own.key.as_deref().unwrap_or_default();
+        !["toast-stack", "toast-dismiss"].contains(&key)
+    });
+    assert!(found.is_empty(), "{found:#?}");
+    w.is_asked(1, &[]);
+    w.waits(0.5);
+    assert!(!said(&w), "it lies over a question");
+    let mut w = Window::live();
+    w.chord('o', false);
+    w.waits(8.0);
+    assert!(!said(&w), "it stays");
+}
+
+#[test]
+fn a_light_goes_round_the_message_box_only_while_skel_works() {
+    let mut w = Window::live();
+    assert!(w.has("light"));
+    w.is_asked(1, &[]);
+    assert!(!w.has("light"), "it is the person's turn");
+    w.key(Key::Text("1".into()));
+    w.happens(Event::TurnStarted);
+    w.waits(0.5);
+    assert!(w.has("light"));
+    w.rt.update(|app, tx| app.set_minimal(true, tx));
+    w.waits(0.5);
+    assert!(!w.has("light"));
+
+    let mut w = Window::opened((1100.0, 760.0), session());
+    w.waits(0.5);
+    assert!(!w.has("light"), "nothing runs");
 }

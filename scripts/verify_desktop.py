@@ -961,6 +961,9 @@ def apart(p):
     p.w("window.resize", width=480, height=760)
     p.picture("settings-narrow")
     p.w("window.resize", width=1100, height=760)
+    # It is further down than the page shows.
+    p.w("input", events=[{"t": 0, "type": "wheel", "x": 620, "y": 400, "dy": -900}])
+    time.sleep(0.4)
     p.tap("set-apart/segment1")
     p.keys("Escape")
     p.gone(key="settings-close")

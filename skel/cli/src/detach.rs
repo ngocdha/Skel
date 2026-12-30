@@ -770,12 +770,15 @@ impl Host {
     ) -> anyhow::Result<()> {
         let provider = self.provider.clone();
         let mut first = self.first.take().context("no terminal waits")?;
-        // Before anyone else can come.
-        let name = visitor.as_ref().map(|visitor| visitor.name.clone());
-        let claim = entrance.claim(visitor, false);
-        if let Some(name) = name {
-            crate::ssh::remember_let_in(home, &name);
+        if let Some(visitor) = &visitor {
+            ensure!(
+                !crate::ssh::came_too_late(home, visitor),
+                "the session was opened over a later connection"
+            );
+            crate::ssh::remember_let_in(home, visitor);
         }
+        // Before anyone else can come.
+        let claim = entrance.claim(visitor, false);
         // Core holds the session's lock, so no other process runs it: what is left is stale.
         let thread = ThreadId::from_string(&session.thread_id)?;
         let sockets = Sockets::new(home)?;
@@ -941,14 +944,18 @@ impl Porter {
                                 which this one does not pass on)";
             return say(&mut stream, &refusal);
         }
-        let name = visit.visitor.as_ref().map(|visitor| visitor.name.clone());
+        let visitor = visit.visitor;
         // An earlier process of the session may have let them in already.
-        let again = |name: &String| crate::ssh::was_let_in(&self.home, name);
-        let take_over = visit.take_over && !name.as_ref().is_some_and(again);
-        match self.entrance.claim(visit.visitor, take_over) {
+        let late = |own: &Visitor| crate::ssh::came_too_late(&self.home, own);
+        if visitor.as_ref().is_some_and(late) {
+            return say(&mut stream, &answer(Answer::Busy));
+        }
+        let again = |own: &Visitor| crate::ssh::was_let_in(&self.home, &own.name);
+        let take_over = visit.take_over && !visitor.as_ref().is_some_and(again);
+        match self.entrance.claim(visitor.clone(), take_over) {
             Claim::Yes(number) => {
-                if let Some(name) = name {
-                    crate::ssh::remember_let_in(&self.home, &name);
+                if let Some(visitor) = &visitor {
+                    crate::ssh::remember_let_in(&self.home, visitor);
                 }
                 let welcomed = say(&mut stream, &answer(Answer::Welcome));
                 // They fail where the visitor has left already.

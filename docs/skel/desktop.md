@@ -65,7 +65,7 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R. Those with Tab stay o
 | --- | --- |
 | Enter, Shift+Enter | send, or begin a new line |
 | `@`, `/` | name a file of the folder, or do one of the window's commands |
-| Ctrl+K | find a command or a session |
+| Ctrl+K | find a command or a session; the magnifying glass above the list does too |
 | Ctrl+, | settings |
 | Ctrl+J | go to the next session that needs you |
 | Esc | stop the turn, or say no to a question |
@@ -156,6 +156,15 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R. Those with Tab stay o
 - **Drafts.** What you wrote and did not send, comments too, comes back with its session. What you wrote
   for a new session, before you opened another one, is kept until the window closes.
 - **Links** in an answer show their whole address and ask before they open.
+- **Long lines of code** in an answer scroll sideways, or go on in the next row. The settings say which, and a
+  button on each block that is too wide does the other one.
+- **Look.** Beside light and dark, the settings and the commands have two looks. In the default one a faint light
+  goes round the message box while Skel works. It stops when a question waits for you, and stands still if your
+  system asks for less motion. The minimal look has no such light, and colour only for what is done, waits or failed.
+- **Spelling.** The settings can have the message box mark the words that your system's own dictionary lacks.
+  It is off at first.
+- **Marks in the list.** A moving grid is a session at work, a yellow dot one that needs you, a blue one that
+  is done and that you have not seen, and a red one that failed. The label of the row says it in words.
 - **Closing the window** stops every turn and its commands, and saves each session. It asks first if
   something runs, and waits for your answer even if that ends meanwhile. So does Quit in the menu or
   the Dock of a Mac. When you log out nothing waits for an answer.
@@ -329,7 +338,10 @@ the window was behind others, where it draws less. The size of a release was not
 
 `desktop/` is a workspace of its own, and [`skel-events`](../../skel/events/src/lib.rs) is
 all it shares with Skel. The timeline, the message box, the diffs and the widgets are OpenCode's
-crates, unpatched, on the [Rune](https://github.com/anomalyco/rune) revision of the same commit.
+crates, unpatched. The [Rune](https://github.com/anomalyco/rune) under them is the revision of the same
+commit, from [Skel's fork](https://github.com/ngocdha/rune/tree/skel), whose branch `skel` has Skel's changes on
+top. There is one: a picture of a window that others cover shows what fades and slides as it is, and not as
+it first was. To change Rune, commit to that branch and set the new revision under `patch` in `desktop/Cargo.toml`.
 
 | Dependency | Why |
 | --- | --- |

@@ -19,6 +19,10 @@ use tracing::warn;
 
 const WRITER_LOCK_DIR: &str = "thread-writer-locks";
 const COORDINATION_LOCK_FILE: &str = ".coordination.lock";
+/// How long a thread's lock may be held before its writer counts as active. A program that is
+/// starting shares the locks of its parent until it runs, so one that was just released can be
+/// held for a moment longer.
+const RELEASE_GRACE: Duration = Duration::from_secs(/*secs*/ 1);
 
 /// Coordinates writer ownership within one Codex home.
 pub struct WriterLockCoordinator {
@@ -42,7 +46,8 @@ impl WriterLockCoordinator {
         }
     }
 
-    /// Acquires exclusive writer ownership, returning `WouldBlock` for an active writer.
+    /// Acquires exclusive writer ownership, returning `WouldBlock` for a writer that is still
+    /// active after a moment.
     pub fn acquire(self: &Arc<Self>, thread_id: ThreadId) -> io::Result<WriterLockGuard> {
         let file = self.open_coordination()?;
         // Never queue a directory sweep behind another writer. Removal remains exclusive.
@@ -59,7 +64,7 @@ impl WriterLockCoordinator {
         } else {
             Self::wait_for_coordination(|| file.try_lock_shared())?;
         }
-        self.acquire_thread_lock(thread_id, file)
+        self.acquire_thread_lock(thread_id, file, RELEASE_GRACE)
     }
 
     /// A scan can retry later. Skip busy writers and avoid waiting for home coordination
@@ -70,13 +75,14 @@ impl WriterLockCoordinator {
     ) -> io::Result<WriterLockGuard> {
         let file = self.open_coordination()?;
         file.try_lock_shared()?;
-        self.acquire_thread_lock(thread_id, file)
+        self.acquire_thread_lock(thread_id, file, Duration::ZERO)
     }
 
     fn acquire_thread_lock(
         self: &Arc<Self>,
         thread_id: ThreadId,
         _coordination_lock: File,
+        grace: Duration,
     ) -> io::Result<WriterLockGuard> {
         let path = self.directory.join(format!("{thread_id}.lock"));
         let file = OpenOptions::new()
@@ -92,19 +98,25 @@ impl WriterLockCoordinator {
                 ))
             })?;
 
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    format!("thread {thread_id} already has an active writer"),
-                ));
-            }
-            Err(std::fs::TryLockError::Error(err)) => {
-                return Err(io::Error::other(format!(
-                    "failed to acquire thread writer lock {}: {err}",
-                    path.display()
-                )));
+        let deadline = Instant::now() + grace;
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(/*millis*/ 10));
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        format!("thread {thread_id} already has an active writer"),
+                    ));
+                }
+                Err(std::fs::TryLockError::Error(err)) => {
+                    return Err(io::Error::other(format!(
+                        "failed to acquire thread writer lock {}: {err}",
+                        path.display()
+                    )));
+                }
             }
         }
 

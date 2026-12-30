@@ -262,12 +262,29 @@ fn a_visitor_is_known_to_the_processes_that_come_later() {
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir(home.path().join("detached")).unwrap();
     let (visitor, other) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    let of = |name: &str, visit| Visitor {
+        name: name.into(),
+        visit,
+    };
     assert!(!was_let_in(home.path(), &visitor));
-    remember_let_in(home.path(), &visitor);
+    assert!(!came_too_late(home.path(), &of(&visitor, 1)));
+    remember_let_in(home.path(), &of(&visitor, 2));
     assert!(was_let_in(home.path(), &visitor));
     assert!(!was_let_in(home.path(), &other));
+    // The connection before that one is lost, and the ones after it are not.
+    for (own, visit, late) in [
+        (&visitor, 1, true),
+        (&visitor, 2, false),
+        (&visitor, 3, false),
+        (&other, 1, false),
+    ] {
+        assert_eq!(came_too_late(home.path(), &of(own, visit)), late, "{visit}");
+    }
+    // An earlier Skel wrote that they were let in, and no more.
+    std::fs::write(home.path().join(format!("detached/{other}.in")), "").unwrap();
+    assert!(!came_too_late(home.path(), &of(&other, 1)));
     // No name of a visitor is a path.
-    remember_let_in(home.path(), "../out");
+    remember_let_in(home.path(), &of("../out", 1));
     assert!(!home.path().join("out.in").exists());
 }
 

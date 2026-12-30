@@ -153,3 +153,35 @@ fn publication_skips_live_writers_and_keeps_coordination_locked() {
     );
     assert!(writer.acquire(thread_id).is_ok());
 }
+
+/// A program that is starting has the locks of its parent until it runs. Here a second handle on the
+/// open file has them, as such a program does.
+#[test]
+fn a_lock_that_a_starting_program_shares_is_waited_for() {
+    let home = TempDir::new().expect("temp dir");
+    let first = Arc::new(WriterLockCoordinator::new(home.path()));
+    let second = Arc::new(WriterLockCoordinator::new(home.path()));
+    let thread_id = ThreadId::default();
+
+    let owner = first.acquire(thread_id).expect("acquire writer lock");
+    let shared = owner.file.as_ref().unwrap().try_clone().unwrap();
+    // It keeps the file, as it does while another writer opens.
+    let coordination = first.open_coordination().unwrap();
+    coordination.try_lock_shared().unwrap();
+    drop(owner);
+    drop(coordination);
+
+    let error = second
+        .try_acquire_for_repair(thread_id)
+        .err()
+        .expect("a repair does not wait");
+    assert_eq!(error.kind(), ErrorKind::WouldBlock);
+    let starting = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(shared);
+    });
+    second
+        .acquire(thread_id)
+        .expect("the writer before it is gone");
+    starting.join().unwrap();
+}

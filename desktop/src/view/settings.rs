@@ -35,6 +35,8 @@ use crate::prefs::Look;
 
 /// The width from which the names of the pages stand beside them.
 const BESIDE: f32 = 640.0;
+/// How round the corners of a `dialog_card` are.
+const ROUND: f32 = 12.0;
 
 pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let window = dialog_window(cx, 1.0);
@@ -47,6 +49,8 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
             .padding(8.0)
             .gap(2.0)
             .fill(p.bg_deep)
+            // The card clips to a rectangle, so this has to have its corners.
+            .corners([ROUND, 0.0, 0.0, ROUND])
             .children(names),
         false => row().w_full().px(8.0).pt(8.0).gap(2.0).children(names),
     };
@@ -165,6 +169,13 @@ fn general(app: &App, p: &Pal) -> El {
     let look = pick(p, "set-look", &looks, look.unwrap_or(0), |app, at, tx| {
         app.set_look(Look::ALL[at.min(2)], tx);
     });
+    let minimal = pick(
+        p,
+        "set-minimal",
+        &["Default", "Minimal"],
+        usize::from(app.prefs.minimal),
+        |app, at, tx| app.set_minimal(at == 1, tx),
+    );
     let step =
         |key: &'static str, words: &'static str, name: &'static str, larger: Option<bool>| {
             button(words, ButtonVariant::Neutral)
@@ -199,6 +210,20 @@ fn general(app: &App, p: &Pal) -> El {
         usize::from(app.prefs.apart),
         |app, at, tx| app.set_apart(at == 1, tx),
     );
+    let wrap = pick(
+        p,
+        "set-wrap",
+        &["Scroll", "Wrap"],
+        usize::from(app.prefs.wrap),
+        |app, at, tx| app.set_wrap(at == 1, tx),
+    );
+    let spelling = pick(
+        p,
+        "set-spelling",
+        &["Off", "On"],
+        usize::from(app.prefs.spelling),
+        |app, at, tx| app.set_spelling(at == 1, tx),
+    );
     let keys = button("Show", ButtonVariant::Neutral)
         .on_press(|app: &mut App, tx: &mut Tx| {
             app.close_settings(tx);
@@ -220,6 +245,13 @@ fn general(app: &App, p: &Pal) -> El {
         .key("set-prune");
     let all = [
         choice(app, p, "Theme", "Light, dark, or as your system is.", look),
+        choice(
+            app,
+            p,
+            "Look",
+            "Minimal has color only for what is done, waits or failed, and no light that moves while Skel works.",
+            minimal,
+        ),
         choice(app, p, "Size", "How large the whole window is drawn.", size),
         choice(
             app,
@@ -227,6 +259,20 @@ fn general(app: &App, p: &Pal) -> El {
             "Steps",
             "Whether what Skel did stands open, or is folded into a row.",
             steps,
+        ),
+        choice(
+            app,
+            p,
+            "Long lines of code",
+            "In an answer. A button on each block does the other one.",
+            wrap,
+        ),
+        choice(
+            app,
+            p,
+            "Check spelling",
+            "Marks words in the message box that your system's dictionary lacks.",
+            spelling,
         ),
         choice(
             app,

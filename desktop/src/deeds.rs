@@ -58,7 +58,7 @@ const fn own(
 }
 
 /// Those that are used most come first.
-pub static ALL: [Deed; 28] = [
+pub static ALL: [Deed; 30] = [
     own(
         "next",
         "Go to the session that needs you",
@@ -246,6 +246,20 @@ pub static ALL: [Deed; 28] = [
         None,
         |app| app.prefs.look != Look::Dark,
         |app, tx| app.set_look(Look::Dark, tx),
+    ),
+    own(
+        "",
+        "Look: default",
+        None,
+        |app| app.prefs.minimal,
+        |app, tx| app.set_minimal(false, tx),
+    ),
+    own(
+        "",
+        "Look: minimal",
+        None,
+        |app| !app.prefs.minimal,
+        |app, tx| app.set_minimal(true, tx),
     ),
 ];
 

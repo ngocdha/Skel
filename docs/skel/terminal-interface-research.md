@@ -63,6 +63,11 @@ a single sign. Brick now leans to crimson, ochre to gold, moss is greener and sl
 All still pass 4.5 to 1 on the grounds the test names, so the table above no longer has
 the exact figures. Text that says less could not be made fainter for the same reason.
 
+On 30 December 2026 the shades became clearer and their lightness was spread. They had all been about as light as
+each other, so that with red-green colour blindness (simulated) done and failed looked the same on a dark ground.
+They no longer do. On a light ground there is less room above 4.5 to 1, and the brand and waiting stay close there,
+so the signs still count. The greys lost their warm tint, in the desktop window too.
+
 `/copy` asks your terminal over SSH, and `/open` prints older folded output. What
 is left to do is in the [design note](terminal-interface-design.md#worth-doing-later),
 and one thing more: the background is asked for once, while terminals can

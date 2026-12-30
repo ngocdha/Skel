@@ -35,6 +35,8 @@ impl Look {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prefs {
     pub look: Look,
+    /// Colour only where it says something, and no light that moves.
+    pub minimal: bool,
     /// How large it is drawn, in percent.
     pub zoom: u16,
     pub folder: Option<PathBuf>,
@@ -45,6 +47,10 @@ pub struct Prefs {
     pub steps: bool,
     /// New sessions get a Git worktree of their own.
     pub apart: bool,
+    /// Long lines of code in an answer go on in the next row.
+    pub wrap: bool,
+    /// Words that the system's dictionary lacks are marked in the message box.
+    pub spelling: bool,
     /// What was picked last for each profile.
     pub picks: BTreeMap<String, Picked>,
     /// The models that the person starred, each with its profile.
@@ -69,11 +75,14 @@ impl Default for Prefs {
         Self {
             look: Look::default(),
             zoom: zoom::NORMAL,
+            minimal: false,
             folder: None,
             profile: None,
             panels_off: vec![],
             steps: false,
             apart: false,
+            wrap: false,
+            spelling: false,
             picks: BTreeMap::new(),
             starred: vec![],
             share: SHARE,
@@ -117,12 +126,15 @@ impl Prefs {
         let off = own["panels_off"].as_array().into_iter().flatten();
         Self {
             look: look.unwrap_or_default(),
+            minimal: own["style"] == "minimal",
             zoom: zoom::read(&own["zoom"]),
             folder: folder.filter(|own| own.is_absolute()),
             profile: own["profile"].as_str().map(str::to_owned),
             panels_off: off.filter_map(|own| Some(own.as_str()?.into())).collect(),
             steps: own["steps"] == true,
             apart: own["worktrees"] == true,
+            wrap: own["wrap_code"] == true,
+            spelling: own["spelling"] == true,
             picks: picks(&own["models"]),
             starred: starred(&own["starred"]),
             share: match own["right_side"].as_u64() {
@@ -142,12 +154,15 @@ impl Prefs {
         let Some(file) = file else { return };
         let own = json!({
             "look": self.look.name(),
+            "style": if self.minimal { "minimal" } else { "default" },
             "zoom": self.zoom,
             "folder": self.folder,
             "profile": self.profile,
             "panels_off": self.panels_off,
             "steps": self.steps,
             "worktrees": self.apart,
+            "wrap_code": self.wrap,
+            "spelling": self.spelling,
             "models": self.picks.iter().map(|(name, own)| {
                 (name.clone(), json!({"model": own.model, "effort": own.effort}))
             }).collect::<serde_json::Map<_, _>>(),
@@ -178,12 +193,15 @@ mod tests {
         for (look, zoom) in Look::ALL.into_iter().zip([80, 100, 175]) {
             let own = Prefs {
                 look,
+                minimal: zoom == 100,
                 zoom,
                 folder: Some("/w x".into()),
                 profile: Some("p".into()),
                 panels_off: vec!["usage".into()],
                 steps: zoom == 80,
                 apart: zoom == 100,
+                wrap: zoom == 80,
+                spelling: zoom == 175,
                 picks: BTreeMap::from([(
                     "p".into(),
                     Picked {

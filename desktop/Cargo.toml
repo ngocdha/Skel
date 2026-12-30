@@ -14,7 +14,7 @@ description = "Skel's desktop window. It draws a session and leaves everything e
 skel-events = { path = "../skel/events" }
 
 # OpenCode's timeline, code views and widgets, and the Rune that their commit is built with. All
-# are pinned, and none is patched.
+# are pinned. Rune comes from Skel's fork: see `patch` below.
 opencode-code-view = { git = "https://github.com/anomalyco/opencode", rev = "749499592f03a9d566f94e3a5feadb7f13cef7a8" }
 opencode-feature-find = { git = "https://github.com/anomalyco/opencode", rev = "749499592f03a9d566f94e3a5feadb7f13cef7a8" }
 opencode-i18n = { git = "https://github.com/anomalyco/opencode", rev = "749499592f03a9d566f94e3a5feadb7f13cef7a8" }
@@ -48,6 +48,21 @@ tempfile = "3"
 [features]
 # Rune's own flags in a release build, for the tests that drive the real window.
 tooling = ["rune/tooling"]
+
+# Skel's fork of Rune: the revision named above, and what Skel changed since. Each crate that something
+# outside of Rune names is here, OpenCode's crates included. They bring the rest from the fork too.
+[patch."https://github.com/anomalyco/rune"]
+rune = { git = "https://github.com/ngocdha/rune", rev = "42fba964420efd962decf1d6821f670461cf35e2" }
+rune-core = { git = "https://github.com/ngocdha/rune", rev = "42fba964420efd962decf1d6821f670461cf35e2" }
+rune-deflate = { git = "https://github.com/ngocdha/rune", rev = "42fba964420efd962decf1d6821f670461cf35e2" }
+rune-i18n = { git = "https://github.com/ngocdha/rune", rev = "42fba964420efd962decf1d6821f670461cf35e2" }
+rune-kit-core = { git = "https://github.com/ngocdha/rune", rev = "42fba964420efd962decf1d6821f670461cf35e2" }
+rune-knobs = { git = "https://github.com/ngocdha/rune", rev = "42fba964420efd962decf1d6821f670461cf35e2" }
+rune-markdown = { git = "https://github.com/ngocdha/rune", rev = "42fba964420efd962decf1d6821f670461cf35e2" }
+rune-notify = { git = "https://github.com/ngocdha/rune", rev = "42fba964420efd962decf1d6821f670461cf35e2" }
+rune-sha = { git = "https://github.com/ngocdha/rune", rev = "42fba964420efd962decf1d6821f670461cf35e2" }
+rune-text = { git = "https://github.com/ngocdha/rune", rev = "42fba964420efd962decf1d6821f670461cf35e2" }
+rune-theme-opencode = { git = "https://github.com/ngocdha/rune", rev = "42fba964420efd962decf1d6821f670461cf35e2" }
 
 [profile.dev]
 debug = "line-tables-only"
