@@ -100,6 +100,21 @@ reports them. It lists licenses and does not copy their texts.
 - `--desktop` packs the [desktop window](desktop.md#install) too, on macOS as an app. A release does
   not hold it.
 
+## Record the README's pictures
+
+When a change shows in the [README's pictures](images), record them again:
+
+```sh
+(cd codex-rs && cargo build --locked --profile dev-small -p skel)
+(cd desktop && cargo build --locked)
+uv run --no-project --with pillow --with matplotlib scripts/record_readme.py \
+    --binary codex-rs/target/dev-small/skel --window desktop/target/debug/skel-desktop
+```
+
+[The script](../../scripts/record_readme.py) does one short task in the terminal interface and in the
+desktop window, dark and light, against a stand-in for the model. It replaces the four pictures only
+once all are made. Matplotlib is there for its font alone. Look at the pictures before you commit them.
+
 ## Publish a release
 
 The [release workflow](../../.github/workflows/release.yml) starts when a tag `v*` is pushed. It
