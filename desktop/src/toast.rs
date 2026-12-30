@@ -45,6 +45,14 @@ impl App {
     }
 }
 
+impl App {
+    /// The same for what did not work.
+    pub fn mention_trouble(&mut self, words: &str, tx: &mut Tx) {
+        toast::fail(self, words, "");
+        tx.announce(words.to_owned(), LiveRegion::Assertive);
+    }
+}
+
 /// How far from the bottom OpenCode puts them in a window that is not narrow.
 const LOW: f32 = 48.0;
 const NARROW: f32 = 600.0;

@@ -11,37 +11,50 @@ use std::os::fd::FromRawFd as _;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
+use std::path::PathBuf;
 
 use skel_events::printable;
 
 /// The largest file that is shown, in bytes.
 const MOST: u64 = 2 << 20;
 
-/// The text of the file `path` names in `folder`, as it can be shown, or why there is none. It can
-/// take as long as the disk does.
-pub fn read(folder: &Path, path: &Path) -> Result<String, String> {
-    let cannot = |err: io::Error| match err.kind() {
+fn cannot(err: io::Error) -> String {
+    match err.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => "There is no such file.".into(),
         _ => format!("It cannot be read: {err}"),
-    };
+    }
+}
+
+const OTHER: &str = "It is no regular file, so it is not opened.";
+
+/// Where the file `path` names in `folder` really is, if that is in there too and a regular file.
+pub fn find(folder: &Path, path: &Path) -> Result<PathBuf, String> {
     let root = folder.canonicalize().map_err(cannot)?;
     let real = root.join(path).canonicalize().map_err(cannot)?;
-    let Ok(inside) = real.strip_prefix(&root) else {
+    if !real.starts_with(&root) {
         return Err("It is outside of the session's folder, so it is not opened here.".into());
-    };
+    }
     // Before it is opened, which a device could take for more than a look.
     let kind = real.symlink_metadata().map_err(cannot)?.file_type();
     if kind.is_dir() {
         return Err("It is a folder.".into());
     }
-    let other = "It is no regular file, so it is not opened.";
-    if !kind.is_file() {
-        return Err(other.into());
+    match kind.is_file() {
+        true => Ok(real),
+        false => Err(OTHER.into()),
     }
+}
+
+/// The text of the file `path` names in `folder`, as it can be shown, or why there is none. It can
+/// take as long as the disk does.
+pub fn read(folder: &Path, path: &Path) -> Result<String, String> {
+    let real = find(folder, path)?;
+    let root = folder.canonicalize().map_err(cannot)?;
+    let inside = real.strip_prefix(&root).map_err(|err| err.to_string())?;
     let file = open(&root, inside).map_err(cannot)?;
     let own = file.metadata().map_err(cannot)?;
     if !own.is_file() {
-        return Err(other.into());
+        return Err(OTHER.into());
     }
     let large = |size: u64| {
         // Never as much as the most, which would be shown.

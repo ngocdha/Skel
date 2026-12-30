@@ -28,6 +28,7 @@ use crate::app::request_key;
 use crate::card::Card;
 use crate::card::Choice;
 use crate::card::Line;
+use crate::card::sandboxed;
 
 /// The share of the window that a request takes before it scrolls.
 const TALL: f32 = 0.36;
@@ -49,6 +50,10 @@ pub fn view(app: &App, p: &Pal, run: &Run, card: &Card, more: usize, cx: &Cx<App
                 .font(style::H3)
                 .color(p.text),
         );
+    if let Some(long) = app.asked_for() {
+        let long = text(format!("waits {long}")).key("ask-waits");
+        head = head.child(long.font(style::UI_SMALL).color(p.muted));
+    }
     if more > 0 {
         let after = format!("{more} more after this");
         head = head
@@ -78,7 +83,20 @@ pub fn view(app: &App, p: &Pal, run: &Run, card: &Card, more: usize, cx: &Cx<App
                 card.scrolled(whole);
             }
         });
-    let body = col().w_full().px(10.0).py(8.0).children(rows);
+    let session = app.talk.as_ref().map(|talk| &talk.session);
+    let place = session.and_then(|own| sandboxed(&card.ask, own));
+    let loud = card
+        .lines
+        .iter()
+        .any(|own| matches!(own, Line::Fact { loud: true, .. }));
+    // Before the request itself, so that it is seen at once and takes no room from the answers.
+    let place = place.map(|words| {
+        let words = text(words).key("ask-sandbox").font(style::UI_SMALL);
+        let ink = if loud { p.danger } else { p.muted };
+        words.color(ink).wrap().w_full().pb(4.0)
+    });
+    let body = col().w_full().px(10.0).py(8.0).children(place);
+    let body = body.children(rows);
     let request = scroller(request_key(run, id)).build::<App>(p, port, body);
     let answers = match card.saying {
         true => reason(app, p),
@@ -88,6 +106,12 @@ pub fn view(app: &App, p: &Pal, run: &Run, card: &Card, more: usize, cx: &Cx<App
     let answers = answers.child(hint(app, p, card, settling));
     // The number is in the key of what is around it, and the run that counts it, so that a press on
     // one question is over when the next one takes its place, or another session.
+    let unsent = card.unsent.then(|| {
+        let words = "Your answer could not be sent: the engine of this session does not listen any \
+                     more. Nothing was allowed.";
+        let words = text(words).key("ask-unsent").role("alert").font(style::UI);
+        words.color(p.danger).wrap().w_full()
+    });
     let own = col()
         .key(CARD)
         .role("alertdialog")
@@ -106,6 +130,7 @@ pub fn view(app: &App, p: &Pal, run: &Run, card: &Card, more: usize, cx: &Cx<App
         .border(1.0, p.v2.warning.border)
         .child(head)
         .child(request)
+        .children(unsent)
         .child(answers);
     let own = match card.saying {
         true => own,
@@ -269,7 +294,7 @@ fn hint(app: &App, p: &Pal, card: &Card, settling: bool) -> El {
             "click an answer, or tab to this card"
         }
         () if !app.card_has_keys => "esc says no · click an answer, or tab to this card",
-        () if !app.edit.text.is_empty() && !card.moved => "↑ ↓, then enter answers · esc says no",
+        () if app.has_draft() && !card.moved => "↑ ↓, then enter answers · esc says no",
         () if card.ask.takes_enter() => "↑ ↓ or a number, then enter · esc says no",
         () => "↑ ↓ and enter, or a number · esc says no",
     };

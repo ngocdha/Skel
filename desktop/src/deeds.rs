@@ -58,7 +58,7 @@ const fn own(
 }
 
 /// Those that are used most come first.
-pub static ALL: [Deed; 30] = [
+pub static ALL: [Deed; 35] = [
     own(
         "next",
         "Go to the session that needs you",
@@ -87,6 +87,41 @@ pub static ALL: [Deed; 30] = [
         None,
         |app| talked(app, |talk| talk.feed.commands().next().is_some()),
         App::open_last_output,
+    ),
+    own(
+        "files",
+        "Show the files of the folder",
+        None,
+        |app| app.talk.is_some(),
+        App::open_tree,
+    ),
+    own(
+        "editor",
+        "Open the file beside the session in your own editor",
+        None,
+        App::can_open_outside,
+        App::open_outside,
+    ),
+    own(
+        "follow",
+        "Follow new output, or stay where the view is",
+        None,
+        |app| app.talk.is_some(),
+        App::toggle_follow,
+    ),
+    own(
+        "bookmark",
+        "Bookmark the message you went to or the last answer, or take that back",
+        None,
+        |app| app.at_hand().is_some(),
+        App::bookmark_here,
+    ),
+    own(
+        "",
+        "Keep the message in the box under a name",
+        None,
+        |app| !app.pasted.words(&app.edit.text).is_empty(),
+        App::name_prompt,
     ),
     own(
         "find",

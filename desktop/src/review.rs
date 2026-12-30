@@ -857,7 +857,7 @@ impl App {
         talk.brought = None;
         self.leave_bring_back(tx);
         match &self.engine {
-            Some(engine) => engine.say(Up::Bring { run, digest }),
+            Some(engine) => drop(engine.say(Up::Bring { run, digest })),
             // Only the made-up session has none.
             None => {
                 let done = self.about().map(|own| demo::brought(&own.apart));
@@ -941,7 +941,7 @@ impl App {
             return talk.undid(Some(why.into()), now);
         }
         match &self.engine {
-            Some(engine) => engine.say(up),
+            Some(engine) => drop(engine.say(up)),
             // Only the made-up session has none.
             None => self.hear_undone(None, tx),
         }

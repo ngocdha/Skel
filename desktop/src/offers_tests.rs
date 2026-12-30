@@ -13,6 +13,7 @@ fn files(w: &mut Window, all: &[&str]) {
 fn found(w: &Window) -> Vec<String> {
     let of = |own: Found| match own {
         Found::Session(own) => own.id,
+        Found::Message(own) => own.words,
         Found::Deed(own) => own.words.to_owned(),
         Found::Saved(own) => own.asked,
     };

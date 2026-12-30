@@ -30,6 +30,8 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         None => return vec![],
         Some(Dialog::Link(url)) => return link(p, url, cx),
         Some(Dialog::Undo(_, file)) => return undo(app, p, file, cx),
+        Some(Dialog::Pasted(number)) => return super::pasted::dialog(app, p, *number, cx),
+        Some(Dialog::KeepPrompt) => return super::prompts::keep(app, p, cx),
         Some(Dialog::Keys) => return super::keys::dialog(p, cx),
         Some(Dialog::BringBack) => return super::changes::bring_back(app, p, cx),
         Some(Dialog::Settings) => return super::settings::view(app, p, cx),

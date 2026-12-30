@@ -25,6 +25,8 @@ use crate::changes::Scope;
 use crate::notes::Beside;
 use crate::notes::NOTE;
 
+#[path = "extras_tests.rs"]
+mod extras;
 #[path = "frame_tests.rs"]
 mod frames;
 #[path = "panel_tests.rs"]
@@ -70,6 +72,9 @@ fn runtime(size: (f32, f32)) -> Runtime<App> {
     // Nothing of these tests is remembered, and nothing of the person who runs them counts.
     state.prefs_file = None;
     state.prefs = Prefs::default();
+    keys::adopt(&state.prefs.keys);
+    state.prompts = Prompts::default();
+    state.kept_marks = Seen::default();
     state.drafts = Drafts::default();
     state.seen = Seen::default();
     state.known = Known::Is(Home {
