@@ -855,6 +855,12 @@ impl App {
         tx.instant();
     }
 
+    pub fn set_minimal(&mut self, minimal: bool, tx: &mut Tx) {
+        self.prefs.minimal = minimal;
+        self.save_prefs();
+        tx.instant();
+    }
+
     pub fn set_wrap(&mut self, wrap: bool, tx: &mut Tx) {
         self.prefs.wrap = wrap;
         self.wraps.clear();

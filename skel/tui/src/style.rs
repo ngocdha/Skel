@@ -140,15 +140,15 @@ impl Paint {
         // the 256 colours, then the terminal's own colour.
         let (shades, indexed, ansi) = match hue {
             // None of the sixteen is it. Yellow means a warning everywhere, which is Ochre's.
-            Hue::Rust => (palette::RUST, [173, 94, 173], None),
+            Hue::Rust => (palette::RUST, [209, 94, 166], None),
             // Each of the others is a hue of its own, well away from Rust: at the size of one sign
             // a brick red ten degrees from the brand read as the brand. Brick leans to crimson and
             // Ochre to gold, which is also the brightest on a dark ground, since it waits for the
             // person.
-            Hue::Moss => (palette::MOSS, [107, 22, 107], Some(32)),
-            Hue::Ochre => (palette::OCHRE, [179, 58, 136], Some(33)),
-            Hue::Brick => (palette::BRICK, [204, 125, 168], Some(31)),
-            Hue::Slate => (palette::SLATE, [110, 24, 67], Some(36)),
+            Hue::Moss => (palette::MOSS, [115, 22, 72], Some(32)),
+            Hue::Ochre => (palette::OCHRE, [221, 58, 136], Some(33)),
+            Hue::Brick => (palette::BRICK, [204, 124, 168], Some(31)),
+            Hue::Slate => (palette::SLATE, [111, 25, 68], Some(36)),
             Hue::Panel | Hue::Added | Hue::AddedWords | Hue::Removed | Hue::RemovedWords => {
                 return None;
             }
@@ -185,11 +185,9 @@ impl Paint {
     fn band(self) -> Option<String> {
         let light = self.light?;
         let step = |own: [u8; 3]| -> [u8; 3] {
-            // A little warm, as the palette is.
-            let of = if light { [17, 14, 11] } else { [11, 12, 13] };
-            std::array::from_fn(|at| match light {
-                true => own[at] - own[at] / of[at],
-                false => own[at] + (u8::MAX - own[at]) / of[at],
+            own.map(|own| match light {
+                true => own - own / 14,
+                false => own + (u8::MAX - own) / 12,
             })
         };
         let usual = if light { [0xFF; 3] } else { [0x1E; 3] };
@@ -210,12 +208,14 @@ impl Paint {
 
     /// The SGR codes for text that says less. A terminal's own faint text is as faint as it likes, on
     /// a light ground often too faint to read, so where the ground is known it has a shade.
-    fn quiet(self) -> Option<&'static str> {
+    fn quiet(self) -> Option<String> {
         match (self.depth, self.light?) {
-            (Depth::True, false) => Some("38;2;156;150;142"),
-            (Depth::True, true) => Some("38;2;102;97;90"),
-            (Depth::Indexed, false) => Some("38;5;247"),
-            (Depth::Indexed, true) => Some("38;5;241"),
+            (Depth::True, light) => {
+                let shade = palette::QUIET[usize::from(light)];
+                Some(format!("38;2;{}", rgb(shade)))
+            }
+            (Depth::Indexed, false) => Some("38;5;248".into()),
+            (Depth::Indexed, true) => Some("38;5;240".into()),
             (Depth::Ansi | Depth::None, _) => None,
         }
     }
@@ -287,7 +287,7 @@ impl Paint {
             .collect();
         // A colour says something, which it must not do faintly.
         if style.fg.is_none() {
-            codes.extend(quiet.map(str::to_string));
+            codes.extend(quiet);
         }
         codes.extend(style.fg.and_then(|hue| self.text(hue)));
         codes.extend(style.bg.and_then(|hue| self.ground(hue)));
@@ -395,7 +395,7 @@ mod tests {
         assert_eq!(shown(Some(false), Depth::Ansi), "hi");
         assert_eq!(
             shown(Some(false), Depth::True),
-            "\x1b[48;2;50;48;47m\x1b[K\x1b[0m\x1b[48;2;50;48;47mhi\x1b[0m"
+            "\x1b[48;2;48;48;48m\x1b[K\x1b[0m\x1b[48;2;48;48;48mhi\x1b[0m"
         );
         assert!(shown(Some(true), Depth::Indexed).ends_with("\x1b[48;5;255mhi\x1b[0m"));
     }
@@ -485,7 +485,7 @@ mod tests {
                 let own = own.into_iter().filter_map(|hue| paint.ground(hue));
                 let own: Vec<_> = own.map(|codes| colour(&codes)).collect();
                 let texts = hues.map(|hue| paint.text(hue).unwrap());
-                let quiet = paint.quiet().map(str::to_string);
+                let quiet = paint.quiet();
                 for text in texts.into_iter().chain(quiet) {
                     let hue = text.clone();
                     let text = colour(&text);
@@ -549,7 +549,7 @@ mod tests {
             out
         };
         let tinted = shown(Some(false), Depth::True);
-        assert!(tinted.starts_with("\x1b[48;2;32;42;26m\x1b[K\x1b[0m\x1b["));
+        assert!(tinted.starts_with("\x1b[48;2;27;48;36m\x1b[K\x1b[0m\x1b["));
         assert_eq!(tinted.matches("\x1b[K").count(), 1);
         let coloured = "\x1b[32m+ let\x1b[0m\x1b[1;32mx\x1b[0m";
         assert_eq!(shown(Some(false), Depth::Ansi), coloured);

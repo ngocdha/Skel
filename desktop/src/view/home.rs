@@ -172,7 +172,7 @@ fn fresh(app: &App, p: &Pal, cx: &Cx<App>) -> El {
                 .font(TITLE)
                 .color(p.text),
         );
-    let first = session_view::composer::composer(app, p);
+    let first = super::light::composer(app, p);
     let first = col().key("form-first").w_full().gap(6.0).child(first);
     let first = first.children(super::offers::over_the_box(app, p, cx));
     let mut column = col()

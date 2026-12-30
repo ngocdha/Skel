@@ -35,6 +35,8 @@ impl Look {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prefs {
     pub look: Look,
+    /// Colour only where it says something, and no light that moves.
+    pub minimal: bool,
     /// How large it is drawn, in percent.
     pub zoom: u16,
     pub folder: Option<PathBuf>,
@@ -73,6 +75,7 @@ impl Default for Prefs {
         Self {
             look: Look::default(),
             zoom: zoom::NORMAL,
+            minimal: false,
             folder: None,
             profile: None,
             panels_off: vec![],
@@ -123,6 +126,7 @@ impl Prefs {
         let off = own["panels_off"].as_array().into_iter().flatten();
         Self {
             look: look.unwrap_or_default(),
+            minimal: own["style"] == "minimal",
             zoom: zoom::read(&own["zoom"]),
             folder: folder.filter(|own| own.is_absolute()),
             profile: own["profile"].as_str().map(str::to_owned),
@@ -150,6 +154,7 @@ impl Prefs {
         let Some(file) = file else { return };
         let own = json!({
             "look": self.look.name(),
+            "style": if self.minimal { "minimal" } else { "default" },
             "zoom": self.zoom,
             "folder": self.folder,
             "profile": self.profile,
@@ -188,6 +193,7 @@ mod tests {
         for (look, zoom) in Look::ALL.into_iter().zip([80, 100, 175]) {
             let own = Prefs {
                 look,
+                minimal: zoom == 100,
                 zoom,
                 folder: Some("/w x".into()),
                 profile: Some("p".into()),

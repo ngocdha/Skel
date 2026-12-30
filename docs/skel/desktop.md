@@ -158,6 +158,9 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R. Those with Tab stay o
 - **Links** in an answer show their whole address and ask before they open.
 - **Long lines of code** in an answer scroll sideways, or go on in the next row. The settings say which, and a
   button on each block that is too wide does the other one.
+- **Look.** Beside light and dark, the settings and the commands have two looks. In the default one a faint light
+  goes round the message box while Skel works. It stops when a question waits for you, and stands still if your
+  system asks for less motion. The minimal look has no such light, and colour only for what is done, waits or failed.
 - **Spelling.** The settings can have the message box mark the words that your system's own dictionary lacks.
   It is off at first.
 - **Marks in the list.** A moving grid is a session at work, a yellow dot one that needs you, a blue one that

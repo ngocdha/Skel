@@ -169,6 +169,13 @@ fn general(app: &App, p: &Pal) -> El {
     let look = pick(p, "set-look", &looks, look.unwrap_or(0), |app, at, tx| {
         app.set_look(Look::ALL[at.min(2)], tx);
     });
+    let minimal = pick(
+        p,
+        "set-minimal",
+        &["Default", "Minimal"],
+        usize::from(app.prefs.minimal),
+        |app, at, tx| app.set_minimal(at == 1, tx),
+    );
     let step =
         |key: &'static str, words: &'static str, name: &'static str, larger: Option<bool>| {
             button(words, ButtonVariant::Neutral)
@@ -238,6 +245,13 @@ fn general(app: &App, p: &Pal) -> El {
         .key("set-prune");
     let all = [
         choice(app, p, "Theme", "Light, dark, or as your system is.", look),
+        choice(
+            app,
+            p,
+            "Look",
+            "Minimal has color only for what is done, waits or failed, and no light that moves while Skel works.",
+            minimal,
+        ),
         choice(app, p, "Size", "How large the whole window is drawn.", size),
         choice(
             app,

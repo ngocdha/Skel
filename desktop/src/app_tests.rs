@@ -2946,3 +2946,22 @@ fn short_words_come_and_go_and_leave_a_question_alone() {
     w.waits(8.0);
     assert!(!said(&w), "it stays");
 }
+
+#[test]
+fn a_light_goes_round_the_message_box_only_while_skel_works() {
+    let mut w = Window::live();
+    assert!(w.has("light"));
+    w.is_asked(1, &[]);
+    assert!(!w.has("light"), "it is the person's turn");
+    w.key(Key::Text("1".into()));
+    w.happens(Event::TurnStarted);
+    w.waits(0.5);
+    assert!(w.has("light"));
+    w.rt.update(|app, tx| app.set_minimal(true, tx));
+    w.waits(0.5);
+    assert!(!w.has("light"));
+
+    let mut w = Window::opened((1100.0, 760.0), session());
+    w.waits(0.5);
+    assert!(!w.has("light"), "nothing runs");
+}

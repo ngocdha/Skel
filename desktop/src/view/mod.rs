@@ -8,6 +8,7 @@ mod dialog;
 pub mod footer;
 mod home;
 mod keys;
+mod light;
 mod offers;
 mod panel;
 pub mod parts;
@@ -65,7 +66,10 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     cx.press_on_return();
     opencode_ui::scroller::set_device_scale(scale);
     opencode_ui::keycap::set_scale(scale);
-    opencode_ui::themes::set_active(theme::SKEL);
+    opencode_ui::themes::set_active(match app.prefs.minimal {
+        true => theme::MINIMAL,
+        false => theme::SKEL,
+    });
     // What the person wrote is shown as they wrote it.
     opencode_ui::readability::set_user_markdown(false);
     app.width.set(cx.window_size().0);
@@ -160,10 +164,9 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
         (_, Some(question)) => {
             let more = talk.cards.len() - 1;
             let own = card::view(app, p, &talk.run, question, more, cx);
-            foot.child(own)
-                .child(session_view::composer::composer(app, p))
+            foot.child(own).child(light::composer(app, p))
         }
-        _ => foot.child(session_view::composer::composer(app, p)),
+        _ => foot.child(light::composer(app, p)),
     };
     foot = foot.child(footer::place(app, p, talk));
     col()

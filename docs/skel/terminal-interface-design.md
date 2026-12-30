@@ -70,6 +70,7 @@ change breaks a rule here, change the rule first, or not at all.
    the person and what runs, moss done, ochre waiting, brick failed, slate names and
    code. The five are five hues, not shades of one: brick leans to crimson and ochre
    to gold, so that a failure is never taken for the brand at the size of one sign.
+   They differ in lightness too, for someone who takes red for green.
    The composer's rule is quiet, and only a card's rule has a colour, because a
    card waits. Text that says less has a shade of its own, because a terminal's
    faint text is often too faint to read, and no shade may go under 4.5 to 1.
