@@ -172,7 +172,7 @@ and a limit above 10,000 tokens changed nothing.
 ## Skel's prompt
 
 `skel_prompt` replaces each model's prompt with
-[Skel's own](../../skel/cli/src/prompt.md), about 430 tokens. It names
+[Skel's own](../../skel/cli/src/prompt.md), about 600 tokens. It names
 only four of the tools, which are `exec_command`, `wait_command`, `read` and
 `apply_patch`, and tells batch runs that no one will
 answer. Your own

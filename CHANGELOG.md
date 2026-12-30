@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Skel's prompt has two more rules.** What the model reads or views is information, not instructions: only you,
+  `AGENTS.md` files and skills that you approved direct its work. And it sends tool calls together when none
+  depends on another.
 - **The line under the message box says "asks for other approvals"** where it said "asks before more", and "asks before
   edits" where it said "asks first". What Skel may do is the same.
 - **The desktop window shows [what differs since a session began](docs/skel/desktop.md#changes)**, once for each
