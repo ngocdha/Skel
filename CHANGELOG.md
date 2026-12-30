@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **The line under the message box says "asks for other approvals"** where it said "asks before more", and "asks before
+  edits" where it said "asks first". What Skel may do is the same.
 - **The desktop window shows [what differs since a session began](docs/skel/desktop.md#changes)**, once for each
   file and with what commands changed. You tick the files that you have seen. Until now it listed Skel's own
   edits one by one.

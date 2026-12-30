@@ -20,7 +20,7 @@ change breaks a rule here, change the rule first, or not at all.
 
 ─ ╲ Working 12s ───────────────────────────────────────────────────
 ╱ Add something while Skel works
-  edits this folder · asks before more                     esc stop
+  edits this folder · asks for other approvals             esc stop
   ~/skel on main · 1 changed      deepseek-flash · high  context 12%
 ```
 
@@ -114,7 +114,7 @@ Skel is the one who acts, and "the model" is only its name or setting. Plain wor
 come first, and the profile's own words, such as `workspace-write`, stand beside
 them in `/status`. A hint is in lower case, and a question or a failure is a
 sentence. Never promise more than there is: with full access Skel "asks if
-dangerous", not "before more".
+dangerous", not "asks for other approvals".
 
 ## Left out, and why
 
