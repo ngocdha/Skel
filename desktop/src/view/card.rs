@@ -85,14 +85,12 @@ pub fn view(app: &App, p: &Pal, run: &Run, card: &Card, more: usize, cx: &Cx<App
         });
     let session = app.talk.as_ref().map(|talk| &talk.session);
     let place = session.and_then(|own| sandboxed(&card.ask, own));
-    let loud = card
-        .lines
-        .iter()
-        .any(|own| matches!(own, Line::Fact { loud: true, .. }));
-    // Before the request itself, so that it is seen at once and takes no room from the answers.
+    // It is a part of the request, so it is seen at once and takes no room from the answers.
     let place = place.map(|words| {
         let words = text(words).key("ask-sandbox").font(style::UI_SMALL);
-        let ink = if loud { p.danger } else { p.muted };
+        // Without any sandbox a yes takes a guard away, as one does that lets a command out of it.
+        let bare = session.is_some_and(|own| own.sandbox == "danger-full-access");
+        let ink = if bare { p.danger } else { p.muted };
         words.color(ink).wrap().w_full().pb(4.0)
     });
     let body = col().w_full().px(10.0).py(8.0).children(place);

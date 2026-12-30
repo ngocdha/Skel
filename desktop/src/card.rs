@@ -162,28 +162,18 @@ fn changed(change: &Change, cwd: &Path, out: &mut Vec<Line>) {
 /// The title of a question about a command, as the engine puts it.
 const RUNS: &str = "Run this command?";
 
-/// What the sandbox does with the command that `ask` is about, in one line. The engine says where a
-/// command runs that leaves it, and of any other nothing.
-pub fn sandboxed(ask: &Ask, session: &Session) -> Option<String> {
-    if !matches!(ask.subject, Subject::Command(_)) || ask.title != RUNS {
+/// What the sandbox does with the command that `ask` is about, in one line. `None` where the request says
+/// so itself: the engine tells where a command runs that leaves the sandbox, and of any other nothing.
+pub fn sandboxed(ask: &Ask, session: &Session) -> Option<&'static str> {
+    let has = |name: &str| ask.facts.iter().any(|(own, _)| own == name);
+    if !matches!(ask.subject, Subject::Command(_)) || ask.title != RUNS || has("runs") {
         return None;
     }
-    let fact = |name: &str| ask.facts.iter().find(|(own, _)| own == name);
-    if let Some((_, place)) = fact("runs") {
-        return Some(match place.as_str() {
-            "outside the sandbox" => {
-                "Runs outside the sandbox: it can do whatever you can.".to_owned()
-            }
-            place => format!("Runs {}.", one_row(place)),
-        });
-    }
     Some(match session.sandbox.as_str() {
-        "danger-full-access" => "This session has no sandbox: it can do whatever you can.".into(),
-        "external-sandbox" => "Skel puts no sandbox around it. One around Skel may hold it.".into(),
-        _ if fact("also allows").is_some() => {
-            "Stays in the sandbox, which allows more for it, as said below.".into()
-        }
-        _ => "Stays in the sandbox.".into(),
+        "danger-full-access" => "This session has no sandbox: it can do whatever you can",
+        "external-sandbox" => "Skel puts no sandbox around it. One around Skel may hold it",
+        _ if has("also allows") => "Stays in the sandbox, which allows more for it, as said below",
+        _ => "Stays in the sandbox",
     })
 }
 
@@ -200,7 +190,7 @@ pub struct Card {
     from: Option<f64>,
     /// All of the request has been on the screen.
     seen: bool,
-    /// The last answer could not be sent. No answer counts until another one is.
+    /// The last answer could not be sent.
     pub unsent: bool,
     /// When it came, in milliseconds.
     pub since: i64,

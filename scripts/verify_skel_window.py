@@ -767,6 +767,7 @@ def skills(start):
     e, _, ask = begins(call("read_skill", {"skill": "notes"}, "call_1"), "Two.", "Three.")
     e.allow(ask)
     require(e.until("note") == "the skill notes is on", e.seen)
+    require(e.until("skills") == [["notes", "Use it for notes."]], e.seen)
     other = e.until("ask")
     e.do({"say": "take notes"})
     e.until("turn_ended")
@@ -780,11 +781,40 @@ def skills(start):
     e.until("turn_ended")
     require("- other: " not in json.dumps(e.server.requests), "the list changed in the middle")
     e = start(["Four."])
-    require("2 skills are on" in e.open()["notes"], e.seen)
+    session = e.open()
+    require("2 skills are on" in session["notes"], e.seen)
+    require([name for name, _ in session["skills"]] == ["notes", "other"], session)
     e.do({"say": "go on"})
     e.until("turn_ended")
     require("- notes: " in json.dumps(e.server.requests[0]), "it is not there from the start")
     require(not [own for kind, own in e.seen if kind == "ask"], "it was asked about again")
+
+
+def pictures(start):
+    """Commands read what the window puts into the session's folder for pictures, and none writes there.
+    It goes with the session."""
+    e = start([])
+    path = Path(e.env["SKEL_HOME"]) / "skel-output"
+    session = e.open()
+    folder = Path(session["pictures"])
+    require(folder == path / session["thread_id"], session)
+    folder.mkdir(mode=0o700, parents=True)
+    file = folder / "pasted-1.png"
+    file.write_text("what is in it")
+    e.server.script = [
+        call("read", {"path": str(file)}, "call_1"),
+        run(f"echo x > {folder}/more; echo wrote $?", "call_2"),
+        "Done.",
+    ]
+    e.do({"say": "look"})
+    e.until("turn_ended")
+    first, second = [item["output"] for item in e.sent("function_call_output")][-2:]
+    require("what is in it" in str(first), first)
+    require("wrote 1" in str(second) and not (folder / "more").exists(), second)
+    e.do("quit")
+    e.until("over")
+    e.ends(0)
+    require(not folder.exists(), "the picture stays")
 
 
 def stops(start):
@@ -1021,6 +1051,7 @@ CASES = {
     "approvals": approvals,
     "panels": panels,
     "skills": skills,
+    "pictures": pictures,
     "forged": forged,
     "stops": stops,
     "left": left,

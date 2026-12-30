@@ -140,10 +140,7 @@ pub fn pressed(ev: &KeyEvent, tx: &Tx) -> Option<Chord> {
     };
     let mac = KeyPlatform::current() == KeyPlatform::Mac;
     let mods = [
-        (
-            ev.mods.cmd || ev.mods.ctrl && !mac,
-            ChordMod::Primary,
-        ),
+        (ev.mods.cmd || ev.mods.ctrl && !mac, ChordMod::Primary),
         (ev.mods.ctrl && mac, ChordMod::Ctrl),
         (ev.mods.alt, ChordMod::Alt),
         (ev.mods.shift, ChordMod::Shift),

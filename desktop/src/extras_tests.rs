@@ -96,19 +96,18 @@ fn a_question_says_what_the_sandbox_does_with_the_command() {
     };
     let run = "Run this command?";
     let of = |facts: &[(&str, &str)], sandbox: &str| place(facts, sandbox, run).unwrap();
-    let out = [("runs", "outside the sandbox")];
-    assert!(of(&out, "workspace-write").starts_with("Runs outside the sandbox"));
-    assert!(of(&[], "workspace-write").starts_with("Stays in the sandbox."));
+    assert_eq!(of(&[], "workspace-write"), "Stays in the sandbox");
     let more = [("also allows", "may use the network")];
     assert!(of(&more, "workspace-write").contains("allows more"));
     assert!(of(&[], "danger-full-access").contains("no sandbox"));
-    let wide = [("runs", "in a wider sandbox: it may edit any file")];
-    assert!(of(&wide, "read-only").starts_with("Runs in a wider sandbox"));
+    // One that leaves it says so in the request, where it stands out.
+    let out = [("runs", "outside the sandbox")];
+    assert_eq!(place(&out, "workspace-write", run), None);
     // Of an address, and of what is typed to a command, it says nothing.
     assert_eq!(place(&[], "read-only", "Allow this network access?"), None);
 
     let mut own = Window::live();
-    own.is_asked(1, &out);
+    own.is_asked(1, &[]);
     assert!(own.has("ask-sandbox"));
 }
 

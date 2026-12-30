@@ -313,7 +313,7 @@ impl App {
         own.lose_pictures();
         if !own.is_empty() {
             let focused = self.edit.focused;
-            self.edit = TextEdit::new(&own.whole(&self.edit.text));
+            self.edit = TextEdit::new(own.whole(&self.edit.text));
             self.edit.focused = focused;
         }
     }

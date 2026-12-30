@@ -2074,7 +2074,7 @@ impl App {
         let entry = match self.pasted.is_empty() {
             true => Entry::of(&self.edit),
             // A picture is gone with its session, and what is kept is for all of them.
-            false => Entry::of(&TextEdit::new(&self.pasted.words(&written))),
+            false => Entry::of(&TextEdit::new(self.pasted.words(&written))),
         };
         self.history.add(entry, false);
         self.pasted = Pasted::default();
