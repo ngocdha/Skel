@@ -65,6 +65,9 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     let system = cx.system_text_scale();
     let zoom = app.fit.at(app.prefs.zoom, system, cx.window_size(), scale);
     cx.zoom(zoom);
+    if !cx.is_maximized() && !cx.is_full_screen() {
+        app.sized.set(app.fit.window());
+    }
     // The system's buttons stay in the middle of the top row at every size.
     cx.titlebar_height(parts::TOP * zoom);
     app.inset.set(cx.chrome_insets().leading);

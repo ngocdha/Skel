@@ -57,7 +57,17 @@ pub struct Prefs {
     pub starred: Vec<(String, String)>,
     /// How much of the room beside the list of sessions the right side takes, in thousandths.
     pub share: u16,
+    /// The sessions that stand first in the list, by their ids, the one pinned first before the others.
+    pub pinned: Vec<String>,
+    /// How large the window was when it closed, in points across and down.
+    pub size: Option<(u16, u16)>,
 }
+
+/// How large it is until then, and the least that it can be made.
+const SIZE: (u16, u16) = (1100, 760);
+pub const LEAST: (u16, u16) = (420, 400);
+/// More than any screen has. A file can name anything.
+const MOST: u16 = 16_384;
 
 /// That share until the person drags the divider, and what a file can name.
 pub const SHARE: u16 = 460;
@@ -86,6 +96,8 @@ impl Default for Prefs {
             picks: BTreeMap::new(),
             starred: vec![],
             share: SHARE,
+            pinned: vec![],
+            size: None,
         }
     }
 }
@@ -110,27 +122,60 @@ fn picks(own: &Value) -> BTreeMap<String, Picked> {
     .collect()
 }
 
+fn names(own: &Value) -> Vec<String> {
+    let all = own.as_array().into_iter().flatten();
+    all.filter_map(|own| Some(own.as_str()?.into())).collect()
+}
+
 fn starred(own: &Value) -> Vec<(String, String)> {
     let all = own.as_array().into_iter().flatten();
     all.filter_map(|own| Some((own[0].as_str()?.into(), own[1].as_str()?.into())))
         .collect()
 }
 
+fn size(own: &Value) -> Option<(u16, u16)> {
+    let of = |name: &str, least: u16| {
+        let own = own[name].as_u64()?;
+        u16::try_from(own.clamp(least.into(), MOST.into())).ok()
+    };
+    Some((of("width", LEAST.0)?, of("height", LEAST.1)?))
+}
+
+/// `size` on the largest of these screens, which can be smaller ones than those of the last time.
+pub fn on_screen(size: (u16, u16), screens: &[(f32, f32)]) -> (u16, u16) {
+    let largest = screens
+        .iter()
+        .max_by(|one, other| (one.0 * one.1).total_cmp(&(other.0 * other.1)));
+    let Some((across, down)) = largest else {
+        return size;
+    };
+    let within = |own: u16, room: f32, least: u16| own.min(room as u16).max(least);
+    (
+        within(size.0, *across, LEAST.0),
+        within(size.1, *down, LEAST.1),
+    )
+}
+
 impl Prefs {
+    /// How large the window opens.
+    pub fn opens_at(&self) -> (f32, f32) {
+        let (across, down) = self.size.unwrap_or(SIZE);
+        (across.into(), down.into())
+    }
+
     /// What `text` says. Whatever is not understood is as if it was never said.
     pub fn read(text: &str) -> Self {
         let own: Value = serde_json::from_str(text).unwrap_or_default();
         let look = own["look"].as_str().unwrap_or_default();
         let look = Look::ALL.into_iter().find(|own| own.name() == look);
         let folder = own["folder"].as_str().map(PathBuf::from);
-        let off = own["panels_off"].as_array().into_iter().flatten();
         Self {
             look: look.unwrap_or_default(),
             minimal: own["style"] == "minimal",
             zoom: zoom::read(&own["zoom"]),
             folder: folder.filter(|own| own.is_absolute()),
             profile: own["profile"].as_str().map(str::to_owned),
-            panels_off: off.filter_map(|own| Some(own.as_str()?.into())).collect(),
+            panels_off: names(&own["panels_off"]),
             steps: own["steps"] == true,
             apart: own["worktrees"] == true,
             wrap: own["wrap_code"] == true,
@@ -141,6 +186,8 @@ impl Prefs {
                 Some(own) if SHARES.contains(&own) => own as u16,
                 _ => SHARE,
             },
+            pinned: names(&own["pinned"]),
+            size: size(&own["window"]),
         }
     }
 
@@ -149,10 +196,9 @@ impl Prefs {
         Self::read(&text.unwrap_or_default())
     }
 
-    /// A window that cannot remember works all the same.
-    pub fn save(&self, file: Option<&Path>) {
-        let Some(file) = file else { return };
-        let own = json!({
+    /// All of it, as the file has it.
+    pub fn told(&self) -> Value {
+        json!({
             "look": self.look.name(),
             "style": if self.minimal { "minimal" } else { "default" },
             "zoom": self.zoom,
@@ -168,16 +214,9 @@ impl Prefs {
             }).collect::<serde_json::Map<_, _>>(),
             "starred": self.starred,
             "right_side": self.share,
-        });
-        if let Some(folder) = file.parent() {
-            let _ = std::fs::create_dir_all(folder);
-        }
-        // Another window may read it at this moment.
-        let new = file.with_extension(format!("{}.new", std::process::id()));
-        let text = format!("{own:#}\n");
-        if std::fs::write(&new, text).is_err() || std::fs::rename(&new, file).is_err() {
-            let _ = std::fs::remove_file(&new);
-        }
+            "pinned": self.pinned,
+            "window": self.size.map(|(width, height)| json!({"width": width, "height": height})),
+        })
     }
 }
 
@@ -211,15 +250,16 @@ mod tests {
                 )]),
                 starred: vec![("p".into(), "a/b".into())],
                 share: 300 + zoom,
+                pinned: vec![format!("{zoom}")],
+                size: Some((1000 + zoom, 700)),
             };
-            own.save(Some(&path));
+            crate::kept::save(&path, &Prefs::load(Some(&path)).told(), &own.told()).unwrap();
             assert_eq!(Prefs::load(Some(&path)), own);
         }
         let left = std::fs::read_dir(folder.path().join("new"))
             .unwrap()
             .count();
         assert_eq!(left, 1, "nothing is left beside it");
-        Prefs::default().save(None);
     }
 
     #[test]
@@ -250,6 +290,29 @@ mod tests {
             Prefs::read("{\"look\":\"Dark\",\"zoom\":{}}").look,
             Look::Dark
         );
+    }
+
+    #[test]
+    fn a_window_opens_no_smaller_than_it_can_be_and_no_larger_than_the_screen() {
+        let of = |text: &str| Prefs::read(text).size;
+        let named =
+            |w: &str, h: &str| of(&format!("{{\"window\":{{\"width\":{w},\"height\":{h}}}}}"));
+        assert_eq!(named("1400", "900"), Some((1400, 900)));
+        assert_eq!(named("1", "0"), Some(LEAST));
+        assert_eq!(named("9999999999", "900"), Some((MOST, 900)));
+        for (width, height) in [("-1", "900"), ("1400", "null"), ("\"1400\"", "900")] {
+            assert_eq!(named(width, height), None);
+        }
+        assert_eq!(Prefs::read("").opens_at(), (1100.0, 760.0));
+
+        let large = (2400, 1300);
+        assert_eq!(on_screen(large, &[]), large);
+        assert_eq!(on_screen(large, &[(2560.0, 1440.0)]), large);
+        assert_eq!(on_screen(large, &[(1280.0, 800.0)]), (1280, 800));
+        // It may be on either, so the larger one says how large it can be.
+        let two = [(1280.0, 800.0), (1920.0, 1080.0)];
+        assert_eq!(on_screen(large, &two), (1920, 1080));
+        assert_eq!(on_screen(large, &[(300.0, 200.0)]), LEAST);
     }
 
     #[test]

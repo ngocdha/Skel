@@ -81,12 +81,14 @@ use crate::errand;
 use crate::errand::Errand;
 use crate::errand::Writes;
 use crate::feed::FileCard;
+use crate::kept;
 use crate::keys;
 use crate::names::Names;
 use crate::notes::Notes;
 use crate::panel;
 use crate::panel::Panel;
 use crate::panel::State;
+use crate::prefs;
 use crate::prefs::Look;
 use crate::prefs::Prefs;
 use crate::program::Program;
@@ -269,6 +271,11 @@ pub struct App {
     wraps: HashMap<String, bool>,
     pub toast: StatusToast,
     prefs_file: Option<PathBuf>,
+    /// What the file knows of them from this window.
+    prefs_kept: RefCell<serde_json::Value>,
+    /// How large the window is while it does not fill the screen, and whether that is remembered.
+    pub sized: Cell<(f32, f32)>,
+    keeps_size: bool,
     pub home_folder: Option<PathBuf>,
     /// Where the engine's program is, or why there is none.
     pub program: Result<Program, String>,
@@ -410,7 +417,7 @@ impl App {
     pub fn new(program: Result<Program, String>, folder: Option<PathBuf>) -> Self {
         let home_folder = std::env::var_os("HOME").map(PathBuf::from);
         let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-        let prefs_file = crate::prefs::file(config, home_folder.as_deref());
+        let prefs_file = prefs::file(config, home_folder.as_deref());
         let prefs = Prefs::load(prefs_file.as_deref());
         let steps = prefs.steps;
         let folder = folder.or_else(|| last_folder(&prefs, home_folder.as_deref()));
@@ -444,6 +451,9 @@ impl App {
                 model: None,
                 effort: None,
             },
+            prefs_kept: RefCell::new(prefs.told()),
+            sized: Cell::new(prefs.opens_at()),
+            keeps_size: false,
             prefs,
             prefs_file,
             home_folder,
@@ -2192,7 +2202,39 @@ impl App {
     }
 
     fn save_prefs(&self) {
-        self.prefs.save(self.prefs_file.as_deref());
+        // A window that cannot remember works all the same.
+        if let Some(file) = &self.prefs_file {
+            let own = self.prefs.told();
+            if kept::save(file, &self.prefs_kept.borrow(), &own).is_ok() {
+                self.prefs_kept.replace(own);
+            }
+        }
+    }
+
+    /// The window is there. The screen can be a smaller one than that of the last time.
+    pub fn fit_screen(&mut self, tx: &mut Tx) {
+        self.keeps_size = true;
+        let screens = rune::displays().into_iter().map(|own| {
+            let (across, down) = own.work_area().1;
+            let points = |pixels: u32| (f64::from(pixels) / own.scale) as f32;
+            (points(across), points(down))
+        });
+        let screens: Vec<_> = screens.collect();
+        let Some(size) = self.prefs.size else { return };
+        let fits = prefs::on_screen(size, &screens);
+        if fits != size {
+            tx.resize_window((fits.0.into(), fits.1.into()));
+        }
+    }
+
+    /// Remembers how large the window is as it closes.
+    fn keep_size(&mut self) {
+        let (across, down) = self.sized.get();
+        let size = (across.round() as u16, down.round() as u16);
+        if self.keeps_size && self.prefs.opens_at() != (size.0.into(), size.1.into()) {
+            self.prefs.size = Some(size);
+            self.save_prefs();
+        }
     }
 
     /// The window's title says what the session is at, as that of a terminal does.
@@ -2239,6 +2281,7 @@ impl App {
 
     /// The person closes the window, or something else ends it. Every engine is let go.
     pub fn quit(&mut self) {
+        self.keep_size();
         self.keep_draft();
         self.quit_asides();
         self.give_up();
