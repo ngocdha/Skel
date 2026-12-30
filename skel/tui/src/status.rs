@@ -168,7 +168,7 @@ impl App {
             ),
             (false, false) => fixed.with(
                 "may edit",
-                terms::may_write(session, home),
+                terms::may_write(session, temporary().as_deref(), home),
                 &session.sandbox,
             ),
         }
@@ -270,6 +270,12 @@ impl App {
             (false, None) => "none yet: this terminal has not said when you look elsewhere".into(),
         }
     }
+}
+
+/// The folder for temporary files, without links.
+fn temporary() -> Option<PathBuf> {
+    let own = std::env::var_os("TMPDIR").map(PathBuf::from)?;
+    Some(own.canonicalize().unwrap_or(own))
 }
 
 #[cfg(test)]

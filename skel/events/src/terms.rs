@@ -2,7 +2,6 @@
 //! for whoever writes one.
 
 use std::path::Path;
-use std::path::PathBuf;
 
 use crate::Session;
 use crate::one_row;
@@ -44,19 +43,20 @@ pub fn asks(approvals: &str, sandbox: &str) -> (String, String) {
     (short.into(), long.into())
 }
 
-/// The folders that commands may write, by what they are to the session. `shown` says how a path is told.
-pub fn may_write(session: &Session, shown: impl Fn(&Path) -> String) -> String {
+/// The folders that commands may write, by what they are to the session. `temporary` is the folder that
+/// `TMPDIR` names for them, without links, and `shown` says how a path is told.
+pub fn may_write(
+    session: &Session,
+    temporary: Option<&Path>,
+    shown: impl Fn(&Path) -> String,
+) -> String {
     let folders = match &session.writable {
         None => return writes(&session.sandbox, &session.approvals).1,
         Some(folders) if folders.is_empty() => return "nothing, it only reads".into(),
         Some(folders) => folders,
     };
-    let own = std::env::var_os("TMPDIR").map(PathBuf::from);
-    let own = own.map(|own| own.canonicalize().unwrap_or(own));
     let passing = |path: &Path| {
-        path == Path::new("/tmp")
-            || path == Path::new("/private/tmp")
-            || own.as_deref() == Some(path)
+        path == Path::new("/tmp") || path == Path::new("/private/tmp") || temporary == Some(path)
     };
     let mut said = vec![];
     if folders.contains(&session.cwd) {
@@ -126,6 +126,28 @@ mod tests {
                 assert_eq!(words.contains("not encrypted"), plain, "{words}");
             }
         }
+    }
+
+    #[test]
+    fn a_folder_is_told_by_what_it_is_to_the_session() {
+        let own = |writable: Option<Vec<std::path::PathBuf>>| {
+            let session = Session {
+                cwd: "/w".into(),
+                writable,
+                sandbox: "workspace-write".into(),
+                approvals: "untrusted".into(),
+                ..Session::default()
+            };
+            let shown = |path: &Path| path.display().to_string();
+            may_write(&session, Some(Path::new("/t")), shown)
+        };
+        let all = ["/w", "/tmp", "/t", "/data"].map(Into::into).to_vec();
+        assert_eq!(
+            own(Some(all)),
+            "this folder, /data, temporary ones, once you allow it"
+        );
+        assert_eq!(own(Some(vec![])), "nothing, it only reads");
+        assert_eq!(own(None), "this folder, once you allow it");
     }
 
     #[test]

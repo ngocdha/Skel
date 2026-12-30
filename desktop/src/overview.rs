@@ -76,7 +76,7 @@ fn may(session: &Session, shown: impl Fn(&Path) -> String) -> Part {
     part.put("Sandbox", sandbox, bare);
     part.put(
         "May change",
-        one_row(&terms::may_write(session, shown)),
+        one_row(&terms::may_write(session, crate::temp::shared(), shown)),
         bare,
     );
     let asks = match session.asked_for.is_empty() {

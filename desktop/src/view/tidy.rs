@@ -133,7 +133,7 @@ pub fn archived(app: &App, p: &Pal) -> El {
         Some(Known::Failed(why)) => {
             return page.child(quiet(
                 p,
-                &format!("They could not be listed. {}", one_row(why)),
+                format!("They could not be listed. {}", one_row(why)),
             ));
         }
         Some(Known::Is((sessions, more))) => (sessions, *more),

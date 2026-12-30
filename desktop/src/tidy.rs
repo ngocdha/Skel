@@ -178,7 +178,7 @@ impl App {
         let Some(saved) = self.listed(id) else {
             return self.mention("Nothing was said there yet, so it is not saved", tx);
         };
-        self.tidies.name = TextEdit::new(&asked(saved));
+        self.tidies.name = TextEdit::new(asked(saved));
         // What is written takes its place.
         let whole = self.tidies.name.text.len();
         self.tidies.name.set_selection(0, whole);
