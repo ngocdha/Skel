@@ -232,7 +232,7 @@ fn later_instructions_go_into_the_message_beside_them() {
             .collect()
     };
     let said = |role: &str, parts: &[&str]| {
-        let parts = parts.iter().map(|own| own.to_string()).collect();
+        let parts = parts.iter().map(ToString::to_string).collect();
         (role.to_string(), parts)
     };
     let own = || message("developer", "be brief");

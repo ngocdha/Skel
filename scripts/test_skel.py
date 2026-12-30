@@ -113,6 +113,8 @@ VERIFIERS = [
     # A skill from the folder that a person writes to a script in the sandbox.
     ("verify_skel_skills.py",),
     ("verify_agent_routes.py",),
+    # What small models and strict templates on the user's own server need.
+    ("verify_skel_own_server.py",),
     ("verify_skel_chat.py",),
     ("verify_skel_hosted_responses.py",),
     ("verify_skel_custom_responses.py",),

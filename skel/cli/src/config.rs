@@ -323,7 +323,7 @@ fn hidden_names(there: impl Iterator<Item = String>, may: &[String]) -> Vec<Stri
     let whole = patterns
         .iter()
         .filter(|own| !may.iter().any(|name| own.matches(name)));
-    names.extend(whole.map(|own| own.pattern().to_owned()));
+    names.extend(whole.map(EnvironmentVariablePattern::pattern));
     names
 }
 

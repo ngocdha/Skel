@@ -14,7 +14,7 @@ const ROUNDS: usize = 4;
 /// One kind of text in a reply.
 struct Watch {
     limit: usize,
-    /// The end of the text, at most twice the limit.
+    /// The end of the text, a little more than the limit.
     tail: Vec<u8>,
     /// Bytes since the last look.
     new: usize,

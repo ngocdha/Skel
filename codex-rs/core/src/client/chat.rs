@@ -692,6 +692,9 @@ impl ModelClientSession {
             )
             .await
             .map_err(|err| {
+                if own {
+                    client.state.refused.learns(&err);
+                }
                 let context = extract_response_debug_context_from_api_error(&err);
                 let err = explain_refused_usage(client.state.provider.map_api_error(err));
                 trace.record_failed(&err, context.request_id.as_deref(), &[]);

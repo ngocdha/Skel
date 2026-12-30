@@ -226,8 +226,7 @@ fn a_check_is_one_line_and_the_last_one_counts_them() {
 #[test]
 fn it_names_the_variables_that_commands_do_not_get_and_no_value() {
     let of = |names: &[&str]| {
-        let own: Vec<_> = names.iter().map(|name| (name.into(), "planted".into())).collect();
-        variables(own.into_iter())
+        variables(names.iter().map(|name| (name.into(), "planted".into())))
     };
     assert_eq!(of(&["PATH", "HOME"]), None);
     let Some(Line(Mark::Ok, text)) = of(&["PATH", "NPM_TOKEN", "GH_TOKEN"]) else {

@@ -2940,17 +2940,23 @@ impl ModelClientSession {
     ) -> Result<OpenedModelResponse> {
         let wire_api = self.client.state.provider.info().wire_api;
         match wire_api {
-            WireApi::Chat => {
-                self.open_chat_response(
-                    prompt,
-                    model_info,
-                    session_telemetry,
-                    sampling,
-                    responses_metadata,
-                    inference_trace,
-                )
-                .await
-            }
+            WireApi::Chat => loop {
+                let known = self.client.state.refused.known();
+                let opened = self
+                    .open_chat_response(
+                        prompt,
+                        model_info,
+                        session_telemetry,
+                        sampling.clone(),
+                        responses_metadata,
+                        inference_trace,
+                    )
+                    .await;
+                // Each thing is learned once, so this ends.
+                if opened.is_ok() || self.client.state.refused.known() == known {
+                    return opened;
+                }
+            },
             WireApi::Responses => {
                 if let Some(generation) = self.client.active_websocket_generation() {
                     if self.websocket_generation != generation {

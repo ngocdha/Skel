@@ -43,6 +43,11 @@ impl Refused {
         self.progress.load(Ordering::Relaxed)
     }
 
+    /// All that is known, to see whether a request taught something.
+    pub(super) fn known(&self) -> [bool; 2] {
+        [self.late_instructions(), self.progress()]
+    }
+
     /// Whether `error` says something new of this kind, so that the same request can succeed in
     /// another form. The server read none of it, so nothing is done twice.
     pub(super) fn learns(&self, error: &ApiError) -> bool {
@@ -254,6 +259,7 @@ where
     let mut thoughts = Thoughts::default();
     stream.flat_map(move |event| {
         let mut out = Vec::with_capacity(1);
+        let mut failed = None;
         match event {
             Ok(ResponseEvent::OutputItemAdded(mut item)) => {
                 if patches {
@@ -269,9 +275,9 @@ where
                 thoughts.done(item, &mut out);
             }
             Ok(event) => out.push(event),
-            Err(error) => return futures::stream::iter(vec![Err(error)]),
+            Err(error) => failed = Some(Err(error)),
         }
-        futures::stream::iter(out.into_iter().map(Ok).collect::<Vec<_>>())
+        futures::stream::iter(out.into_iter().map(Ok).chain(failed))
     })
 }
 
