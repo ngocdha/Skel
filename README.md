@@ -24,7 +24,7 @@
   </picture>
 </p>
 
-- **Bare.** A prompt of about 300 words and at most six tools, on the Rust engine of OpenAI Codex,
+- **Bare.** A prompt of about 450 words and at most six tools, on the Rust engine of OpenAI Codex,
   with its sandbox, approvals and checked patches.
 - **Your model.** One on your own machine, or DeepSeek with your own key. With a local profile,
   Skel sends your code to that server and nowhere else.
