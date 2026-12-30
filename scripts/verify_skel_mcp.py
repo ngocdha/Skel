@@ -32,6 +32,11 @@ from verify_skel_window import Engine
 
 FAKE = Path(__file__).with_name("skel_fake_mcp.py")
 PYTHON = str(Path(shutil.which("python3", path="/usr/bin:/bin") or sys.executable).resolve())
+if sys.platform == "darwin":
+    # Apple's only finds the real one and starts it. On a machine that is new that takes long the
+    # first time, longer than a server may take when several cases begin with it at once.
+    find = [PYTHON, "-c", "import json, signal, socket, sys; print(sys.executable)"]
+    PYTHON = str(Path(subprocess.check_output(find, text=True).strip()).resolve())
 LOG = "SKEL_FAKE_MCP_LOG"
 OWN = ["exec_command", "wait_command", "checkpoint", "apply_patch", "read"]
 
@@ -742,7 +747,7 @@ PLAIN = {
     *("TZ", "USER", "__CF_USER_TEXT_ENCODING", LOG),
 }
 if sys.platform == "darwin":
-    # Apple's /usr/bin/python3 finds the real one, and sets these for it.
+    # Apple's /usr/bin/python3, which a script can name, finds the real one and sets these for it.
     PLAIN |= {"CPATH", "LIBRARY_PATH", "MANPATH", "SDKROOT"}
 
 
@@ -1007,7 +1012,7 @@ def claude(start):
     refused = "No such file"
     if sys.platform == "darwin":
         refused = "peration not permitted"
-        # Apple's /usr/bin/python3 starts the one of its developer tools, which `:minimal` leaves out.
+        # Python is the one of Apple's developer tools, which `:minimal` leaves out.
         tools = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True, check=True)
         tools = Path(tools.stdout.strip())
         tools = next((own for own in tools.parents if own.suffix == ".app"), tools)
