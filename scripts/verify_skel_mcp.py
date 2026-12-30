@@ -9,7 +9,6 @@ network is contacted.
 import dataclasses
 import json
 import os
-import pty
 import re
 import shutil
 import signal
@@ -23,7 +22,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
-from verify_skel import STAND_IN, bound, linux_descendants
+from verify_skel import STAND_IN, approves, bound, linux_descendants
 from verify_skel import elsewhere as placed
 from verify_skel_chat import DONE, frame
 from verify_skel_claude import FLAG, configure
@@ -68,24 +67,7 @@ class Server:
     def approve(self, answer=b"yes\n"):
         """Answers `skel extensions approve` at a terminal. Returns what it showed."""
         command = [self.start.cli.binary, "extensions", "approve", f"mcp/{self.name}"]
-        pid, master = pty.fork()
-        if pid == 0:
-            os.chdir(self.work)
-            os.execve(command[0], command, self.env)
-        shown = b""
-        try:
-            while b"Type yes" not in shown:
-                shown += os.read(master, 65536)
-            time.sleep(0.3)
-            os.write(master, answer)
-            while more := os.read(master, 65536):
-                shown += more
-        except OSError:
-            pass  # The other end closed.
-        finally:
-            os.close(master)
-        status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
-        shown = shown.decode()
+        status, shown = approves(command, self.env, answer, self.work)
         require(status == (0 if answer == b"yes\n" else 3), f"approve: {status}: {shown[-500:]}")
         return shown
 

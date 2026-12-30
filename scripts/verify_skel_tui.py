@@ -39,7 +39,7 @@ from probe_agent_profile import (
     reply,
     select_cli,
 )
-from verify_skel import linux_descendants
+from verify_skel import OWN_TERMINAL, linux_descendants
 
 SIZE = (30, 100)
 READY = "What should Skel do?"
@@ -67,11 +67,6 @@ OWN = re.compile(
 )
 # What a terminal says when its window loses the focus and gets it.
 AWAY, BACK = "\x1b[O", "\x1b[I"
-
-# Takes the terminal for its session, then becomes the command.
-OWN_TERMINAL = """import fcntl, os, sys, termios
-fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-os.execv(sys.argv[1], sys.argv[1:])"""
 
 
 def require(condition, detail):

@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -93,6 +94,8 @@ EXEC_SERVER_LINUX_SKIP = [
 # Other crates' programs that Core's integration tests start. Cargo does not
 # build them for Core's tests, which then fail as if the programs were gone.
 CORE_HELPERS = ["codex-rmcp-client"]
+# How long a fixture script may take, in seconds. The longest takes 14 minutes on a slow machine.
+LONGEST = 40 * 60
 VERIFIERS = [
     ("verify_skel.py", "--cli", "skel"),
     ("verify_skel.py", "--cli", "skel", "--codex-defaults"),
@@ -188,7 +191,9 @@ class Suite:
         if alone:
             print(f"\n== {name}", flush=True)
         start = time.monotonic()
-        said = b""
+        said, stuck = b"", False
+        # Python says where each thread is when it is told to abort.
+        options["env"] = {**options.get("env", os.environ), "PYTHONFAULTHANDLER": "1"}
         with (
             tempfile.TemporaryFile() as out,
             subprocess.Popen(
@@ -208,6 +213,9 @@ class Suite:
                         sys.stdout.buffer.flush()
                 if ended:
                     break
+                if not stuck and time.monotonic() - start > LONGEST:
+                    stuck = True
+                    proc.send_signal(signal.SIGABRT)
                 time.sleep(0.1)
         code = proc.returncode
         skipped = b'{"skipped"' in said
@@ -219,6 +227,8 @@ class Suite:
             if code == 0 and (skipped or not said.strip()):
                 print(f"{name} checked nothing", flush=True)
                 code = 1
+            if stuck:
+                print(f"{name} was stopped after {LONGEST} s", flush=True)
             self.results.append((name, code, time.monotonic() - start))
 
     def report(self):

@@ -89,6 +89,54 @@ def require(condition, category, detail):
         raise RuntimeError(f"{category}: {detail}")
 
 
+# Takes the terminal that it was given, as a shell's child has it, and becomes the program.
+OWN_TERMINAL = """import fcntl, os, sys, termios
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+os.execv(sys.argv[1], sys.argv[1:])"""
+
+
+def approves(command, env, answer=b"yes\n", cwd=None, early=b"", timeout=90):
+    """Answers the question of `skel extensions approve` at a terminal. Returns how that ended and
+    what it showed.
+
+    A thread of the scripts calls this, so nothing is forked here: a copy of a program with several
+    threads can hang. And the terminal of a program that is gone reads as nothing for ever on a Mac,
+    which is no reason to wait for the question.
+    """
+    master, slave = pty.openpty()
+    command = [sys.executable, "-c", OWN_TERMINAL, *map(str, command)]
+    streams = {name: slave for name in ("stdin", "stdout", "stderr")}
+    proc = subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True, **streams)
+    os.close(slave)
+    shown, answered, end = b"", False, time.monotonic() + timeout
+    try:
+        os.write(master, early)
+        while True:
+            require(time.monotonic() < end, "approval", f"it did not end: {shown[-500:]!r}")
+            if select.select([master], [], [], 0.1)[0]:
+                try:
+                    more = os.read(master, 65536)
+                except OSError:
+                    more = b""  # The other end closed, as Linux says it.
+                if not more:
+                    break
+                shown += more
+            elif proc.poll() is not None:
+                break
+            if not answered and b"Type yes" in shown:
+                # What is typed before the question is no answer to it.
+                time.sleep(0.3)
+                os.write(master, answer)
+                answered = True
+        status = proc.wait(max(1, end - time.monotonic()))
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        os.close(master)
+    return status, shown.decode(errors="replace")
+
+
 METER = re.compile(
     r"\ncontext: [\d,]+ of [\d,]+ tokens \(\d+%\)(?:\. Past \d+%: call checkpoint\.)?\Z"
 )
@@ -1286,25 +1334,7 @@ def extensions(cli, server, cwd, env, root):
                 start_new_session=True,
             )
             return proc.returncode, (proc.stdout + proc.stderr).decode()
-        pid, master = pty.fork()
-        if pid == 0:
-            os.chdir(cwd)
-            os.execve(command[0], command, env)
-        shown = b""
-        try:
-            # What is typed before the question is no answer to it.
-            os.write(master, b"yes\n")
-            while b"Type yes" not in shown:
-                shown += os.read(master, 65536)
-            time.sleep(0.3)
-            os.write(master, answer)
-            while chunk := os.read(master, 65536):
-                shown += chunk
-        except OSError:
-            pass  # The other end closed.
-        finally:
-            os.close(master)
-        return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), shown.decode()
+        return approves(command, env, answer, cwd, early=b"yes\n")
 
     for answer in (None, b"no\n", b"\n", b"y\n"):
         status, shown = run("approve", "notes", answer=answer)
@@ -1778,22 +1808,7 @@ def without_an_id(cli, env, home):
 
     status, shown = run(none, "show", "notes")
     require(status == 0 and "Take notes." in shown, "approval", f"show without an ID: {shown!r}")
-    pid, master = pty.fork()
-    if pid == 0:
-        os.execve(none.binary, [none.binary, "extensions", "approve", "notes"], env)
-    said = b""
-    try:
-        while b"Type yes" not in said:
-            said += os.read(master, 65536)
-        time.sleep(0.3)
-        os.write(master, b"yes\n")
-        while chunk := os.read(master, 65536):
-            said += chunk
-    except OSError:
-        pass  # The other end closed.
-    finally:
-        os.close(master)
-    status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    status, said = approves([none.binary, "extensions", "approve", "notes"], env)
     _, there = run(none)
     _, here = run(cli)
     require(
