@@ -668,7 +668,11 @@ async fn run(
                     let told = match yes.flatten() {
                         Some(Ok(own)) if own.kind() == Kind::Skill => {
                             let skills = Arc::clone(&skills);
-                            on_disk(move || vec![skills.take(own)]).await
+                            on_disk(move || {
+                                let told = skills.take(own);
+                                vec![told, Event::Skills(skills.listed())]
+                            })
+                            .await
                         }
                         Some(Ok(own)) => Some(take_server(thread, &mut bridge.servers, &own).await),
                         Some(Err(why)) => Some(vec![why]),

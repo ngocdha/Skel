@@ -75,6 +75,13 @@ pub struct Session {
     pub plain: bool,
     /// Whether the model can be shown images by naming a file, where that is known.
     pub images: Option<bool>,
+    /// A folder for pictures of the person's that commands can read and none can write. It is there for
+    /// as long as the session is.
+    #[serde(default, serialize_with = "lossy::some_path")]
+    pub pictures: Option<PathBuf>,
+    /// The skills that the person approved, each with what it says of itself.
+    #[serde(default)]
+    pub skills: Vec<(String, String)>,
     /// The file that the session is saved in.
     #[serde(serialize_with = "lossy::some_path")]
     pub file: Option<PathBuf>,
@@ -332,6 +339,8 @@ pub enum Event {
     },
     /// The running turn read what the person said to it.
     Heard(String),
+    /// The person approved another skill, and these are all that the session has now.
+    Skills(Vec<(String, String)>),
     /// What the person said was not taken, and why. It goes back to the composer.
     Refused {
         text: String,

@@ -1017,6 +1017,11 @@ async fn session(
         move || codex_sandboxing::system_bwrap_warning(&permissions, &cwd)
     });
     let codex_home = config.codex_home.to_path_buf();
+    // Where cut output is kept for the model to read, a picture of the person's can be too.
+    let reads_output = config
+        .permissions
+        .file_system_sandbox_policy()
+        .can_read_local_path_with_cwd(&codex_home.join(SAVED_OUTPUT), config.cwd.as_path());
     let source = effort::Source {
         home: config.codex_home.clone(),
         profile: profile.clone(),
@@ -1140,6 +1145,9 @@ async fn session(
                 effort: model.effort,
                 efforts: model.efforts,
                 images: Some(model.images),
+                pictures: (reads_output && model.away.is_none())
+                    .then(|| codex_core_api::skel_output_dir(&codex_home, &thread_id)),
+                skills: skills.listed(),
                 left: model.left,
                 prompt,
                 resumed,

@@ -228,6 +228,13 @@ impl Skills {
         }
     }
 
+    /// Their names, each with what it says of itself, for the person.
+    pub(crate) fn listed(&self) -> Vec<(String, String)> {
+        let standing = self.standing().into_iter();
+        let own = |(name, skill): (String, Arc<Skill>)| (name, skill.says.replace("&lt;", "<"));
+        standing.map(own).collect()
+    }
+
     /// The model is about to be told. Says whether the session has skills, which stays as it is from
     /// now on.
     fn begin(&self) -> bool {
