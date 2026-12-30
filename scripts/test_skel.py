@@ -72,6 +72,7 @@ CRATES = [
     "codex-utils-path-uri",
     "codex-utils-pty",
     "codex-web-search-extension",
+    "codex-websocket-auth",
     "core_test_support",
 ]
 # Their tests change metrics that belong to the whole process, so they run one at a time.
