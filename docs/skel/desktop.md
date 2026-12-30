@@ -113,7 +113,11 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R. Those with Tab stay o
   sessions in one folder change the same files, which the form of a new session says.
 - **Steps** are folded into a row such as "Ran 2 commands · Read 1 file", which opens with a click. One that
   failed is also told on a row of its own, and a command that takes long shows its last line until it
-  ends. When a turn is over, the files that it changed are listed under it, each with its diff.
+  ends. A step that took a second or more says how long. When a turn is over, the files that it changed are listed under it, each with its diff.
+- **Messages that wait** for an answer to be whole are listed over the message box. Each can go back into the
+  box, be removed, or be sent now, which cuts the answer off.
+- **The context**, at the end of the row under the message box, opens to what it holds, what the last turn and
+  the session used, and **Make room now**.
 - **Files and output beside the session.** A click on a file that an answer names opens it on the right, at
   the line that is named. So does the button of a command for all that it printed; `/output` shows the last
   one. Only text of up to 2 MB in the session's folder opens. There is room for 12 tabs beside the
@@ -161,6 +165,11 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R. Those with Tab stay o
 - **Look.** Beside light and dark, the settings and the commands have two looks. In the default one a faint light
   goes round the message box while Skel works. It stops when a question waits for you, and stands still if your
   system asks for less motion. The minimal look has no such light, and colour only for what is done, waits or failed.
+- **More contrast.** If your system asks for it, words and edges are firmer in both looks. That is Increase
+  Contrast on a Mac, and High Contrast in GNOME.
+- **Glass.** What is behind the window shows softly through the list of sessions. The list is solid in the
+  minimal look, in full screen, in a narrow window, and where your system asks for more contrast or less
+  transparency. On Linux the glass takes a Wayland desktop that can blur, and nobody has looked at it there yet.
 - **Spelling.** The settings can have the message box mark the words that your system's own dictionary lacks.
   It is off at first.
 - **Marks in the list.** A moving grid is a session at work, a yellow dot one that needs you, a blue one that
@@ -184,7 +193,16 @@ as outside of Git, and says why.
   their numbers first. A comment stays with its lines while the file changes. If they are gone, it is on
   an entry called "earlier".
 - **Git.** The line under the session counts the files that are changed, new, staged and in conflict, and
-  the commits that the branch is ahead and behind.
+  the commits that the branch is ahead and behind. A click on it shows the changes.
+
+**Undo**, the bent arrow in the list of files under a turn, makes a file what it was before that turn. It asks
+first, and waits while Skel works.
+
+- It takes back Skel's own edits, not what commands changed. The lines that the turn left have to be there, in
+  their places. If they are not, it says so and does nothing. A file that is new goes, unless it is in a commit.
+- The model is not told. It finds out when it reads the file again, or you tell it.
+- A file that the turn deleted has no such button. It takes a session that began at a commit, in a Git
+  checkout on this machine.
 
 **Bring into my checkout** takes the work of a session [in a worktree](#use) into the checkout that the
 worktree was made from. It asks first, and names the folder, its branch and the number of files.

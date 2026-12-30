@@ -45,6 +45,8 @@ pub mod review;
 pub mod spare;
 #[cfg(unix)]
 mod swap;
+/// Takes back what a turn did to a file.
+mod undo;
 
 /// Variables that point Git at another repository or change what it reads, as `git rev-parse
 /// --local-env-vars` lists them. A Git alias or a hook that starts Skel sets some. Of those only

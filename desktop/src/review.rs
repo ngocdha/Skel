@@ -171,7 +171,9 @@ impl Talk {
         let names = |own: &'_ Change| [Some(own.path.clone()), own.moved_to.clone()];
         let told = own.changes.iter().flat_map(names).flatten();
         let told: HashSet<PathBuf> = told.chain(own.untold.iter().cloned()).collect();
-        let others = edits.iter().flat_map(names).flatten();
+        let undone = &self.undone;
+        let edits = edits.iter().filter(|own| !undone.contains(own));
+        let others = edits.flat_map(names).flatten();
         let others: HashSet<PathBuf> = others.filter(|own| !told.contains(own)).collect();
         review.others = others.len();
         let cwd = &self.session.cwd;
@@ -895,6 +897,64 @@ impl App {
             }
             Brought::Refused { why } => format!("Nothing was brought there. {}", printable(why)),
         }
+    }
+
+    // ---- back to before a turn --------------------------------------------------------------
+
+    /// Asks whether what a turn did to a file is to be undone.
+    pub fn ask_undo(&mut self, row: &str, file: &str, tx: &mut Tx) {
+        let Some(talk) = self.talk.as_ref().filter(|_| self.stage == Stage::Live) else {
+            return;
+        };
+        if self.leaving || talk.undoes.is_some() || tx.key_repeat() {
+            return;
+        }
+        self.edit.focused = false;
+        self.dialog = Some(Dialog::Undo(row.into(), file.into()));
+        tx.instant();
+    }
+
+    /// The person's yes.
+    pub fn undo(&mut self, tx: &mut Tx) {
+        let Some(Dialog::Undo(row, file)) = self.dialog.clone() else {
+            return;
+        };
+        // It can be writing that file right now, and the question says so.
+        let live = self.stage == Stage::Live && !self.leaving;
+        if !live || self.talk.as_ref().is_none_or(Talk::running) {
+            return;
+        }
+        self.dialog = None;
+        self.give_back_keys(tx);
+        tx.instant();
+        let now = self.now_ms;
+        let Some(talk) = &mut self.talk else { return };
+        let changes = talk.feed.made(&row, &file);
+        if changes.is_empty() {
+            return;
+        }
+        talk.undoes = Some((row, file));
+        let run = talk.run.clone();
+        let up = Up::Undo { run, changes };
+        if is_too_long(&up) {
+            let why = "Nothing was undone: the change is too large for that.";
+            return talk.undid(Some(why.into()), now);
+        }
+        match &self.engine {
+            Some(engine) => engine.say(up),
+            // Only the made-up session has none.
+            None => self.hear_undone(None, tx),
+        }
+    }
+
+    pub(super) fn hear_undone(&mut self, why: Option<String>, tx: &mut Tx) {
+        let said = why.as_deref().unwrap_or("Undone");
+        tx.announce(said.to_owned(), LiveRegion::Polite);
+        let now = self.now_ms;
+        if let Some(talk) = &mut self.talk {
+            talk.undid(why, now);
+        }
+        self.ask_changes();
     }
 
     /// The engine told what differs, once or more often since the last frame.

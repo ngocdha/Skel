@@ -115,6 +115,13 @@ pub fn folder(path: &Path, home: Option<&Path>) -> String {
     one_row(&said)
 }
 
+/// A file as it is called from the session's folder on.
+pub fn below(file: &str, folder: &Path) -> String {
+    let own = Path::new(file);
+    let own = own.strip_prefix(folder).unwrap_or(own);
+    one_row(&own.to_string_lossy())
+}
+
 /// The last part of a folder's name.
 pub fn name(path: &Path) -> String {
     let name = path.file_name().unwrap_or(path.as_os_str());

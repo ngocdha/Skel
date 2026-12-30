@@ -79,6 +79,30 @@ pub fn icon_button(
         .child(icon(glyph, 16.0).color(p.icon_muted))
 }
 
+/// The same in a row of text. A click on it takes the keys from nobody who writes.
+pub fn small_icon(
+    p: &Pal,
+    key: String,
+    label: String,
+    glyph: &'static Icon,
+    does: impl Fn(&mut App, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .size(24.0, 24.0)
+        .radius(6.0)
+        .center()
+        .focusable(true)
+        .keyboard_focus_only()
+        .preserve_focus_on_press(true)
+        .focus_default(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .on_press(does)
+        .child(icon(glyph, 16.0).color(p.icon_muted))
+}
+
 /// A button in a quiet row, as small as the words beside it.
 pub fn quiet_button(p: &Pal, key: &'static str, words: String) -> El {
     row()

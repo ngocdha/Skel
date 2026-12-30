@@ -58,6 +58,12 @@ pub struct Talk {
     pub compared: Option<Compared>,
     /// What became of bringing it back from a worktree.
     pub brought: Option<Brought>,
+    /// What is being undone: the row and the file.
+    pub undoes: Option<(String, String)>,
+    /// What was undone.
+    pub undone: Vec<Change>,
+    /// What was used before the last turn.
+    before: Option<Usage>,
     /// What the window keeps of all that.
     pub review: Review,
     /// A turn runs, since then in milliseconds.
@@ -103,6 +109,9 @@ impl Talk {
             changes: vec![],
             compared: None,
             brought: None,
+            undoes: None,
+            undone: vec![],
+            before: None,
             review: Review::default(),
             turn: None,
             retry: None,
@@ -211,6 +220,57 @@ impl Talk {
         self.held.pop()
     }
 
+    /// Takes back the one at this place, if that is still what it says.
+    pub fn take_held(&mut self, at: usize, text: &str) -> bool {
+        let own = self.held.get(at).is_some_and(|own| own == text);
+        if own {
+            self.held.remove(at);
+        }
+        own
+    }
+
+    /// Whether a message is read now, though it may cut an answer off.
+    pub fn reads(&self) -> bool {
+        self.turn.is_some_and(|turn| !turn.compacts)
+    }
+
+    /// Sends it without waiting for the answer.
+    pub fn send_held(&mut self, at: usize, text: &str) -> Vec<Act> {
+        match self.reads() && self.take_held(at, text) {
+            true => self.tell(text.to_owned()),
+            false => vec![],
+        }
+    }
+
+    /// What the last turn used, if there was one here.
+    pub fn last_turn(&self) -> Option<Usage> {
+        let (before, now) = (self.before?, self.usage);
+        Some(Usage {
+            input: now.input.saturating_sub(before.input),
+            cached: now.cached.saturating_sub(before.cached),
+            output: now.output.saturating_sub(before.output),
+            thinking: now.thinking.saturating_sub(before.thinking),
+            context: now.context,
+        })
+    }
+
+    /// The engine undid what it was asked to, or says why not.
+    pub fn undid(&mut self, why: Option<String>, now: i64) {
+        let Some((row, file)) = self.undoes.take() else {
+            return;
+        };
+        let said = match why {
+            Some(why) => why,
+            None => {
+                self.undone.extend(self.feed.made(&row, &file));
+                self.feed.undone(&row, &file);
+                let file = words::below(&file, &self.session.cwd);
+                format!("Undid what that turn did to {file}. The model was not told.")
+            }
+        };
+        self.feed.take(&Event::Note(said), now);
+    }
+
     /// No answer is left that a message would cut off.
     fn release(&mut self) -> Vec<Act> {
         if let Some(turn) = &mut self.turn {
@@ -242,6 +302,9 @@ impl Talk {
             Event::TurnStarted | Event::CompactStarted => {
                 let turn = self.turn.get_or_insert_default();
                 turn.compacts = event == Event::CompactStarted;
+                if !turn.started && !turn.compacts {
+                    self.before = Some(self.usage);
+                }
                 turn.started = true;
                 self.unseen = None;
                 self.brought = None;
@@ -420,6 +483,7 @@ impl Talk {
         }
         self.turn = None;
         self.stopping.clear();
+        self.undoes = None;
         self.feed.lost(now);
         let mut said = std::mem::take(&mut self.told);
         said.append(&mut self.held);

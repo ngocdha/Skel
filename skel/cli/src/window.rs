@@ -300,7 +300,8 @@ async fn desk(ups: &mut Ups, downs: &Downs) -> anyhow::Result<Option<Open>> {
                 | Up::Hello(_)
                 | Up::Do { .. }
                 | Up::Compare { .. }
-                | Up::Bring { .. } => {
+                | Up::Bring { .. }
+                | Up::Undo { .. } => {
                     anyhow::bail!("the window said something out of turn")
                 }
             })
@@ -652,11 +653,14 @@ enum Wanted {
 /// What a session does with a word of the window.
 fn wanted(up: Up, own: &Run) -> Wanted {
     match up {
-        Up::Do { run, .. } | Up::Compare { run } | Up::Bring { run, .. } if run != *own => {
+        Up::Do { run, .. } | Up::Compare { run } | Up::Bring { run, .. } | Up::Undo { run, .. }
+            if run != *own =>
+        {
             Wanted::Stale
         }
         Up::Compare { .. } => Wanted::Work(Job::Compare),
         Up::Bring { digest, .. } => Wanted::Work(Job::Bring(digest)),
+        Up::Undo { changes, .. } => Wanted::Work(Job::Undo(changes)),
         Up::Do { request, .. } => match request {
             Request::Say(_)
             | Request::Interrupt

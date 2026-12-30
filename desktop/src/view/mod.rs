@@ -17,11 +17,17 @@ pub mod right;
 mod settings;
 mod side;
 
+#[cfg(test)]
+pub use side::FIRMER;
+#[cfg(test)]
+pub use side::coat;
+
 use opencode_ui::palette::Pal;
 use opencode_ui::palette::kit;
 use opencode_ui::palette::pal;
 use opencode_ui::style;
 use opencode_ui::widgets::button;
+use rune::Color;
 use rune::Cx;
 use rune::El;
 use rune::col;
@@ -66,10 +72,9 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     cx.press_on_return();
     opencode_ui::scroller::set_device_scale(scale);
     opencode_ui::keycap::set_scale(scale);
-    opencode_ui::themes::set_active(match app.prefs.minimal {
-        true => theme::MINIMAL,
-        false => theme::SKEL,
-    });
+    let more = cx.system_increased_contrast();
+    opencode_ui::themes::set_raised_contrast(more);
+    opencode_ui::themes::set_active(theme::named(app.prefs.minimal, more));
     // What the person wrote is shown as they wrote it.
     opencode_ui::readability::set_user_markdown(false);
     app.width.set(cx.window_size().0);
@@ -84,10 +89,15 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     let mut across = row().key("window").w_full().h_full().min_h(0.0);
     let narrow = !app.wide();
     let list = app.side_open();
+    let glass = list && !narrow && app.has_glass(cx);
     if list && !narrow {
-        across = across.child(side::list(app, p).w(SIDE));
+        across = across.child(side::list(app, p, glass).w(SIDE));
     }
     let mut main = main.w(middle(app)).h_full();
+    if glass {
+        // Nothing lies under all of it then.
+        main = main.fill(p.bg_base);
+    }
     // No key goes to what is covered.
     if app.over() || narrow && list {
         main = main.inert();
@@ -111,7 +121,7 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
         .key("zoom")
         .w_full()
         .h_full()
-        .fill(p.bg_base)
+        .fill(if glass { Color::TRANSPARENT } else { p.bg_base })
         .on_layout_tx(|app: &mut App, _, tx| app.laid_out(tx))
         .child(across);
     if narrow && list {

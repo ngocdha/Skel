@@ -9,6 +9,19 @@ pub const SKEL: &str = "skel";
 /// The same with colour only where something is done, waits or failed.
 pub const MINIMAL: &str = "skel-minimal";
 
+/// The same two with more contrast, for a system that asks for it.
+const SKEL_MORE: &str = "skel-contrast";
+const MINIMAL_MORE: &str = "skel-minimal-contrast";
+
+pub fn named(minimal: bool, more: bool) -> &'static str {
+    match (minimal, more) {
+        (false, false) => SKEL,
+        (true, false) => MINIMAL,
+        (false, true) => SKEL_MORE,
+        (true, true) => MINIMAL_MORE,
+    }
+}
+
 fn text(shade: u32) -> Value {
     Value::String(format!("#{shade:06x}ff"))
 }
@@ -47,12 +60,15 @@ const LIGHT: Ground = Ground {
 
 /// Offers Skel's themes beside those of `opencode-ui`.
 pub fn register() {
-    opencode_ui::themes::register(SKEL, "Skel", [tokens(false, false), tokens(true, false)]);
-    opencode_ui::themes::register(
-        MINIMAL,
-        "Skel, minimal",
-        [tokens(false, true), tokens(true, true)],
-    );
+    for (minimal, more, words) in [
+        (false, false, "Skel"),
+        (true, false, "Skel, minimal"),
+        (false, true, "Skel, more contrast"),
+        (true, true, "Skel, minimal, more contrast"),
+    ] {
+        let looks = [false, true].map(|dark| tokens(dark, minimal, more));
+        opencode_ui::themes::register(named(minimal, more), words, looks);
+    }
 }
 
 /// `over` at `part` of 255 on `ground`.
@@ -65,10 +81,20 @@ fn mixed(ground: u32, over: u32, part: u32) -> u32 {
 }
 
 /// What Skel says otherwise than the default theme, by the names that `opencode-ui` knows.
-fn tokens(dark: bool, minimal: bool) -> Map<String, Value> {
-    let own = if dark { DARK } else { LIGHT };
+fn tokens(dark: bool, minimal: bool, more: bool) -> Map<String, Value> {
+    let mut own = if dark { DARK } else { LIGHT };
+    // How far each word goes towards the plain text.
+    let nearer = |shade, part| {
+        if more {
+            mixed(shade, own.text, part)
+        } else {
+            shade
+        }
+    };
+    let [icon, faint] = [nearer(own.icon, 0x66), nearer(own.faint, 0xAA)];
+    let quiet = nearer(palette::QUIET[usize::from(!dark)], 0x99);
+    (own.icon, own.faint) = (icon, faint);
     let of_text = |shades: palette::Text| shades[usize::from(!dark)];
-    let of_ground = |shades: palette::Ground| shades[usize::from(!dark)];
     let [rust, moss, ochre, brick, slate] = [
         palette::RUST,
         palette::MOSS,
@@ -76,8 +102,7 @@ fn tokens(dark: bool, minimal: bool) -> Map<String, Value> {
         palette::BRICK,
         palette::SLATE,
     ]
-    .map(of_text);
-    let quiet = of_ground(palette::QUIET);
+    .map(|shades| nearer(of_text(shades), 0x55));
     // Words that only name something say it without colour in the minimal look.
     let (accent, names, strings, info) = match minimal {
         true => (own.text, own.text, quiet, quiet),
@@ -158,7 +183,15 @@ fn tokens(dark: bool, minimal: bool) -> Map<String, Value> {
         ("syntax-diff-add", moss),
         ("syntax-diff-delete", brick),
     ];
-    let all = all.into_iter();
+    // Every edge is one that can be seen, and not only guessed.
+    let edges = [
+        ("border-border-base", 0x99),
+        ("border-border-muted", 0x8C),
+        ("border-border-strong", 0xCC),
+    ];
+    let edges = edges.map(|(name, part)| (name, mixed(own.base, own.text, part)));
+    let edges = edges.into_iter().filter(|_| more);
+    let all = all.into_iter().chain(edges);
     all.map(|(name, shade)| (name.to_owned(), text(shade)))
         .collect()
 }
@@ -167,7 +200,16 @@ fn tokens(dark: bool, minimal: bool) -> Map<String, Value> {
 mod tests {
     use super::*;
 
-    const LOOKS: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+    const LOOKS: [(bool, bool, bool); 8] = [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+        (false, false, true),
+        (true, false, true),
+        (false, true, true),
+        (true, true, true),
+    ];
 
     /// The contrast of two shades, as WCAG has it.
     fn contrast(a: u32, b: u32) -> f64 {
@@ -192,8 +234,8 @@ mod tests {
 
     #[test]
     fn every_word_can_be_read_on_every_ground_it_stands_on() {
-        for (dark, minimal) in LOOKS {
-            let tokens = tokens(dark, minimal);
+        for (dark, minimal, more) in LOOKS {
+            let tokens = tokens(dark, minimal, more);
             let grounds = ["base", "deep", "layer-01"].map(|own| format!("background-bg-{own}"));
             for ground in &grounds {
                 let ground = shade(&tokens, ground);
@@ -208,8 +250,8 @@ mod tests {
                 ] {
                     let own = contrast(shade(&tokens, word), ground);
                     assert!(
-                        own >= 4.5,
-                        "dark {dark}: {word} on {ground:06x} is {own:.2}"
+                        own >= if more { 7.0 } else { 4.5 },
+                        "dark {dark}, more {more}: {word} on {ground:06x} is {own:.2}"
                     );
                 }
             }
@@ -224,9 +266,47 @@ mod tests {
     }
 
     #[test]
+    fn with_more_contrast_an_edge_can_be_seen() {
+        for (dark, minimal, _) in LOOKS {
+            let tokens = tokens(dark, minimal, true);
+            for ground in ["base", "deep", "layer-01"] {
+                let ground = shade(&tokens, &format!("background-bg-{ground}"));
+                for edge in ["base", "muted", "strong"] {
+                    let own = shade(&tokens, &format!("border-border-{edge}"));
+                    let own = contrast(own, ground);
+                    assert!(
+                        own >= 3.0,
+                        "dark {dark}: {edge} on {ground:06x} is {own:.2}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_list_can_be_read_over_glass() {
+        use crate::view::FIRMER;
+        use crate::view::coat;
+        let part = |own: f32| (own * 255.0) as u32;
+        for (dark, minimal, _) in LOOKS {
+            let tokens = tokens(dark, minimal, false);
+            let [plain, quiet, deep] = ["text-text-base", "text-text-muted", "background-bg-deep"]
+                .map(|name| shade(&tokens, name));
+            let quiet = mixed(quiet, plain, part(FIRMER));
+            // The furthest that a desktop of the other kind is taken to make the glass.
+            let worst = if dark { 0x70_70_70 } else { 0xD0_D0_D0 };
+            let ground = mixed(worst, deep, part(coat(dark)));
+            for word in [plain, quiet] {
+                let own = contrast(word, ground);
+                assert!(own >= 4.5, "dark {dark}: {word:06x} is {own:.2}");
+            }
+        }
+    }
+
+    #[test]
     fn a_filled_button_can_be_read() {
-        for (dark, minimal) in LOOKS {
-            let tokens = tokens(dark, minimal);
+        for (dark, minimal, more) in LOOKS {
+            let tokens = tokens(dark, minimal, more);
             for fill in ["background-bg-contrast", "background-bg-accent"] {
                 let own = contrast(shade(&tokens, "text-text-contrast"), shade(&tokens, fill));
                 assert!(own >= 4.5, "dark {dark}: {fill} is {own:.2}");
@@ -236,9 +316,9 @@ mod tests {
 
     #[test]
     fn a_state_has_the_colour_it_has_in_the_terminal() {
-        let dark = tokens(true, false);
+        let dark = tokens(true, false, false);
         assert_eq!(shade(&dark, "state-fg-danger"), palette::BRICK[0]);
-        let light = tokens(false, false);
+        let light = tokens(false, false, false);
         assert_eq!(shade(&light, "state-fg-warning"), palette::OCHRE[1]);
         assert_eq!(shade(&light, "text-text-accent"), palette::RUST[1]);
     }

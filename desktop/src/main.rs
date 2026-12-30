@@ -186,6 +186,8 @@ fn window(state: App, looks: bool) -> rune::App<App> {
         Look::Light => window = window.color_scheme(ColorScheme::Light),
         Look::Dark => window = window.color_scheme(ColorScheme::Dark),
     }
+    // Else nothing behind it could show through the list of sessions.
+    window = window.transparent(true);
     let handle = window.handle();
     signals(window.handle());
     // Its own top row is the title bar, and the system's three buttons are drawn into that.

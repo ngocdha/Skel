@@ -22,6 +22,10 @@ pub fn composer(app: &App, p: &Pal) -> El {
     let mut own = composer::composer(app, p);
     let live = composer::ready(app) || composer::stopping(app);
     plain(&mut own, p, live);
+    if p.forced {
+        // Its own edge is a shadow, which is too faint for a system that asks for more contrast.
+        own = own.border(1.0, p.border);
+    }
     row()
         .key("lit")
         .w_full()

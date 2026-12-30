@@ -1,6 +1,7 @@
 //! The rows around the message box: what waits to be told, what Skel may do, and where the
 //! session is at. Each fact has one place, as in the terminal.
 
+use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::palette::kit;
 use opencode_ui::popup;
@@ -17,6 +18,8 @@ use rune::spacer;
 use rune::text;
 use rune_theme_opencode::icons;
 use skel_events::Session;
+use skel_events::Usage;
+use skel_events::attention::short;
 use skel_events::one_row;
 use skel_events::terms;
 use skel_events::window::GitState;
@@ -26,6 +29,8 @@ use super::parts;
 use crate::app::App;
 use crate::app::Next;
 use crate::app::Stage;
+use crate::keys::ALL;
+use crate::keys::CHANGES;
 use crate::keys::shortcut;
 use crate::talk::Talk;
 use crate::words;
@@ -89,14 +94,16 @@ pub fn waiting(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
     if talk.told.is_empty() && talk.held.is_empty() {
         return None;
     }
-    let line = |own: &String, when: &str| {
+    let line = |key: String, own: &String, when: &str| {
         row()
+            .key(key)
             .w_full()
             .gap(8.0)
             .center_y()
             .child(text("╱").font(style::UI).color(p.accent).a11y_hidden())
             .child(
                 text(one_row(own))
+                    .role("status")
                     .font(style::UI)
                     .color(p.text)
                     .truncate()
@@ -105,17 +112,25 @@ pub fn waiting(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
             )
             .child(text(when).font(style::UI_SMALL).color(p.muted))
     };
-    let told = talk.told.iter().map(|own| line(own, "sent, not read yet"));
-    let held = talk
-        .held
-        .iter()
-        .map(|own| line(own, "waits for the answer · ↑ takes it back"));
-    let all = col()
-        .key("waiting")
-        .role("status")
-        .w_full()
-        .px(4.0)
-        .gap(4.0);
+    let told = talk.told.iter().enumerate();
+    let told = told.map(|(at, own)| line(format!("told-{at}"), own, "sent, not read yet"));
+    let held = talk.held.iter().enumerate().map(|(at, own)| {
+        let name = short(one_row(own), 40);
+        let small = |what: &str, glyph, does: fn(&mut App, usize, &str, &mut Tx)| {
+            let (key, own) = (format!("held-{}-{at}", what.to_lowercase()), own.clone());
+            let does = move |app: &mut App, tx: &mut Tx| does(app, at, &own, tx);
+            parts::small_icon(p, key, format!("{what}: {name}"), glyph, does)
+        };
+        let edit = small("Edit", &icons::EDIT, App::edit_held).help("Edit");
+        let gone = small("Remove", &icons::XMARK_SMALL, App::drop_held).help("Remove");
+        let send = small("Send", &icons::ARROW_UP, App::send_held);
+        let send = send.help("Send now, which cuts the answer off");
+        let own = line(format!("held-{at}"), own, "waits for the answer");
+        // While room is made nothing is read.
+        let own = own.child(spacer()).child(edit).child(gone);
+        own.children(talk.reads().then_some(send))
+    });
+    let all = col().key("waiting").w_full().px(4.0).gap(4.0);
     Some(all.children(told).children(held))
 }
 
@@ -241,8 +256,24 @@ pub fn place(app: &App, p: &Pal, talk: &Talk) -> El {
         let whole = format!("{} {}{}", whole.head, whole.loud, whole.quiet);
         let whole = whole.trim_end().to_owned();
         let head = small(own.head.clone(), ink).key("branch");
-        at = at.child(head.help(whole.clone()));
-        at = at.children(counts(p, own, whole));
+        let both = row()
+            .key("branch-button")
+            .role("button")
+            .label(format!("{whole}. Show the changes"))
+            .help(whole.clone())
+            .help_keys(ALL[CHANGES].caps())
+            .gap(NEAR)
+            .center_y()
+            .h(24.0)
+            .radius(4.0)
+            .shrink()
+            .min_w(0.0)
+            .focusable(true)
+            .focus_default(p)
+            .hover(p.hover)
+            .press(p.pressed)
+            .on_press(App::toggle_changes);
+        at = at.child(both.child(head).children(counts(p, own, whole)));
     }
     let mut bar = row()
         .key("place")
@@ -265,7 +296,7 @@ pub fn place(app: &App, p: &Pal, talk: &Talk) -> El {
         };
         let limit = words::tokens(talk.session.limit.unwrap_or_default());
         let used = words::tokens(talk.usage.context);
-        let help = format!("{used} of {limit} tokens. Older context is replaced at the limit.");
+        let help = format!("{used} of {limit} tokens");
         let ring = ProgressCircle::new(share as f32 / 100.0)
             .size(RING)
             .thickness(1.5)
@@ -276,15 +307,63 @@ pub fn place(app: &App, p: &Pal, talk: &Talk) -> El {
             .a11y_hidden();
         let own = row()
             .key("context")
+            .role("button")
             .label(format!("context {share}%"))
             .help(help)
             .gap(BESIDE)
             .center_y()
+            .h(24.0)
+            .radius(4.0)
+            .focusable(true)
+            .focus_default(p)
+            .hover(p.hover)
+            .press(p.pressed)
+            .expanded(app.popup.open_at("context"))
+            .menu_button("context", context_menu)
             .child(ring)
             .child(small(way(&shares, 4), ink));
         bar = bar.child(own);
     }
     bar
+}
+
+/// Tokens as they are read: what went in, how much of that the server had already, and what came out.
+fn used(own: &Usage) -> String {
+    let [input, cached, output] = [own.input, own.cached, own.output].map(words::tokens);
+    match own.cached {
+        0 => format!("{input} in, {output} out"),
+        _ => format!("{input} in ({cached} cached), {output} out"),
+    }
+}
+
+/// What the context and the session came to, and the way to make room.
+pub fn context_menu(app: &mut App, tx: &mut Tx) {
+    let Some(talk) = &app.talk else { return };
+    let mut menu = Menu::new("Context").above();
+    if let (Some(share), Some(limit)) = (talk.context(), talk.session.limit) {
+        let [now, limit] = [talk.usage.context, limit].map(words::tokens);
+        menu = menu.group(format!("{share}% used: {now} of {limit} tokens"));
+    }
+    if let Some(last) = talk.last_turn().filter(|own| own.input + own.output > 0) {
+        let what = if talk.running() {
+            "This turn"
+        } else {
+            "Last turn"
+        };
+        menu = menu.group(format!("{what}: {}", used(&last)));
+    }
+    if talk.usage.input + talk.usage.output > 0 {
+        menu = menu.group(format!("Session: {}", used(&talk.usage)));
+    }
+    let idle = app.stage == Stage::Live && !talk.running();
+    let room = Item::new("compact", "Make room now").enabled(idle);
+    let menu = menu.item(room);
+    popup::open(app, menu, "context", tx, |app: &mut App, id, tx| {
+        if id.is_some() {
+            app.compact(tx);
+        }
+        tx.instant();
+    });
 }
 
 /// The width of these words as they are drawn.

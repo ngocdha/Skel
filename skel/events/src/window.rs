@@ -4,7 +4,7 @@
 //! Both say [`Hello`] first. The engine then answers [`Up::Look`], [`Up::Check`], [`Up::Search`],
 //! [`Up::Add`], [`Up::SignIn`] and [`Up::Key`] until
 //! [`Up::Open`] makes it the engine of one session, which it stays until it ends. From then on it
-//! takes only [`Up::Do`], [`Up::Compare`] and [`Up::Bring`], with the [`Run`] that [`Down::Opened`]
+//! takes only [`Up::Do`], [`Up::Compare`], [`Up::Bring`] and [`Up::Undo`], with the [`Run`] that [`Down::Opened`]
 //! named.
 //!
 //! Whatever is not a whole and known line ends the engine, as does the end of its stdin: it then
@@ -30,7 +30,7 @@ use crate::lossy;
 
 /// The number of this protocol. The two programs are installed together, so with another number
 /// they do not talk at all.
-pub const WINDOW: u32 = 8;
+pub const WINDOW: u32 = 9;
 
 /// The longest line the engine takes. A prompt can hold a pasted file.
 pub const MOST_UP: usize = 16 << 20;
@@ -107,6 +107,10 @@ pub enum Down {
     Compared(Compared),
     /// The answer to [`Up::Bring`].
     Brought(Brought),
+    /// The answer to [`Up::Undo`]: nothing was changed if there is a `why`.
+    Undone {
+        why: Option<String>,
+    },
     /// A panel to run beside the session.
     Panel(Panel),
     /// All that this panel sees now, in the place of what it saw before.
@@ -173,6 +177,12 @@ pub enum Up {
     Bring {
         run: Run,
         digest: String,
+    },
+    /// The person wants these changes of a turn undone, all of them to one file and in the order they
+    /// were made.
+    Undo {
+        run: Run,
+        changes: Vec<Change>,
     },
 }
 
@@ -581,7 +591,7 @@ mod tests {
         );
         assert_eq!(
             said(&Up::Hello(Hello::new("0.1"))),
-            r#"{"hello":{"window":8,"version":"0.1"}}"#
+            r#"{"hello":{"window":9,"version":"0.1"}}"#
         );
         let said = |down: &Down| serde_json::to_string(down).unwrap();
         let down = Down::Event(Event::Withdrawn { id: 7 });
@@ -620,18 +630,26 @@ mod tests {
             said(&Up::Bring { run: run(), digest }),
             r#"{"bring":{"run":"r","digest":"d"}}"#
         );
+        let change = || Change {
+            path: "/w/a".into(),
+            moved_to: None,
+            edit: Edit::Changed("@@ -1 +1 @@\n-a\n+b\n".into()),
+        };
+        let changes = vec![change()];
+        assert_eq!(
+            said(&Up::Undo {
+                run: run(),
+                changes
+            }),
+            r#"{"undo":{"run":"r","changes":[{"path":"/w/a","moved_to":null,"edit":{"changed":"@@ -1 +1 @@\n-a\n+b\n"}}]}}"#
+        );
         let said = |down: Down| {
             let text = serde_json::to_string(&down).unwrap();
             assert_eq!(serde_json::from_str::<Down>(&text).unwrap(), down);
             text
         };
-        let change = Change {
-            path: "/w/a".into(),
-            moved_to: None,
-            edit: Edit::Changed("@@ -1 +1 @@\n-a\n+b\n".into()),
-        };
         let compared = Compared {
-            changes: vec![change],
+            changes: vec![change()],
             untold: vec!["/w/b".into()],
             git: Some(GitState::default()),
             apart: Some(Apart {
@@ -662,6 +680,9 @@ mod tests {
             said(Down::Brought(Brought::Refused { why })),
             r#"{"brought":{"refused":{"why":"w"}}}"#
         );
+        let undone = |why| said(Down::Undone { why });
+        assert_eq!(undone(None), r#"{"undone":{"why":null}}"#);
+        assert_eq!(undone(Some("w".into())), r#"{"undone":{"why":"w"}}"#);
     }
 
     #[test]

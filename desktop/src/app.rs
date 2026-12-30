@@ -175,6 +175,8 @@ pub enum Dialog {
     Link(String),
     /// Whether the work of a worktree goes into the person's checkout.
     BringBack,
+    /// Whether what a turn did to a file is undone: the row in its card, and the file.
+    Undo(String, String),
     /// What the keys do.
     Keys,
     /// Every action and session, by what is written.
@@ -859,6 +861,17 @@ impl App {
         self.prefs.minimal = minimal;
         self.save_prefs();
         tx.instant();
+    }
+
+    /// Whether the list of sessions is of glass now. It is solid where anything asks for a plain ground.
+    pub fn has_glass(&self, cx: &rune::Cx<Self>) -> bool {
+        let plain = self.prefs.minimal
+            || cx.system_reduced_transparency()
+            || cx.system_increased_contrast()
+            || cx.is_full_screen();
+        let can =
+            cfg!(target_os = "macos") || cx.window_backdrop_supported(rune::WindowBackdrop::Blur);
+        !plain && can
     }
 
     pub fn set_wrap(&mut self, wrap: bool, tx: &mut Tx) {
@@ -1745,6 +1758,7 @@ impl App {
                     compared = self.talk.as_mut().map(|talk| talk.compares(own));
                 }
                 Word::Says(Down::Brought(own)) => self.hear_brought(own, tx),
+                Word::Says(Down::Undone { why }) => self.hear_undone(why, tx),
                 Word::Gone(why) => self.gone(why, tx),
             }
         }
@@ -2050,6 +2064,33 @@ impl App {
         let Some(talk) = &self.talk else { return };
         let on = !talk.session.read_only;
         self.send(Request::ReadOnly(on));
+        tx.instant();
+    }
+
+    /// Has a message that waits back in the message box.
+    pub fn edit_held(&mut self, at: usize, text: &str, tx: &mut Tx) {
+        let talk = self.talk.as_mut();
+        if talk.is_some_and(|talk| talk.take_held(at, text)) {
+            self.give_back(text);
+            self.write(tx);
+        }
+    }
+
+    pub fn drop_held(&mut self, at: usize, text: &str, tx: &mut Tx) {
+        let talk = self.talk.as_mut();
+        if talk.is_some_and(|talk| talk.take_held(at, text)) {
+            // Words on the screen would lie over the others that wait.
+            tx.announce("Removed".to_owned(), LiveRegion::Polite);
+            self.give_back_keys(tx);
+            tx.instant();
+        }
+    }
+
+    /// Sends a message that waits, though that cuts the answer off.
+    pub fn send_held(&mut self, at: usize, text: &str, tx: &mut Tx) {
+        let acts = self.talk.as_mut().map(|talk| talk.send_held(at, text));
+        self.act(acts.unwrap_or_default(), tx);
+        self.give_back_keys(tx);
         tx.instant();
     }
 
@@ -2400,7 +2441,7 @@ pub fn on_visibility(app: &mut App, visible: bool, tx: &mut Tx) {
 }
 
 /// Whether the engine would take `text` for a fault, as it takes no longer line.
-fn is_too_long(text: &str) -> bool {
+fn is_too_long(text: &(impl serde::Serialize + ?Sized)) -> bool {
     let length = serde_json::to_string(text).map_or(usize::MAX, |line| line.len());
     length > MOST_UP - (1 << 10)
 }
@@ -2609,10 +2650,14 @@ impl session_view::TimelineHost for App {
         self.names_version()
     }
     fn tool_row_action(&self, p: &Pal, _: &str, call: &tools::Call) -> Option<El> {
-        crate::view::right::opens_call(self, p, call)
+        crate::view::right::of_call(self, p, call)
+    }
+    fn tool_row_action_version(&self, id: &str) -> u64 {
+        let talk = self.talk.as_ref();
+        talk.and_then(|talk| talk.feed.took(id)).unwrap_or_default()
     }
     fn changed_file_actions(&self, p: &Pal, _: &str, file: ChangedFile, row: &str) -> Option<El> {
-        crate::view::right::opens_changed(self, p, file, row)
+        crate::view::right::of_changed(self, p, file, row)
     }
     // What would start another program or write a file on a click.
     fn context_menu(
