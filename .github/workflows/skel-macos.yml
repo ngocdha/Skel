@@ -41,8 +41,9 @@ env:
   CARGO_BUILD_JOBS: "6"
 
 jobs:
-  # The suite in parts, one after another, as there is one Mac. What a part built is there for the
-  # next one.
+  # The suite in parts, one after another, as there is one Mac, whose runner takes one job at a time.
+  # What a part built is there for the next one. The fixtures mostly wait, so two of them run side by
+  # side within their job.
   suite:
     name: ${{ matrix.name }}
     runs-on: [self-hosted, macOS, ARM64]
@@ -53,7 +54,7 @@ jobs:
       matrix:
         include:
           - name: Fixtures on macOS
-            part: --fixtures
+            part: --fixtures --at-once 2
           - name: Changed crates on macOS
             part: --crates
           - name: Core on macOS
