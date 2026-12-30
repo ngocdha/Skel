@@ -519,6 +519,9 @@ def main():
         help="how many fixture scripts run side by side",
     )
     args = parser.parse_args()
+    # Git's settings from whoever started this, such as an editor's terminal, reach
+    # past the tests' own and can forbid the bare repositories that some of them make.
+    os.environ.pop("GIT_CONFIG_PARAMETERS", None)
     part, _, parts = args.part.partition("/")
     if not (part.isdecimal() and parts.isdecimal() and 1 <= int(part) <= int(parts)):
         parser.error("--part takes a part and the number of parts, such as 1/2")

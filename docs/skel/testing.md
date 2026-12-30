@@ -118,13 +118,16 @@ Nobody has measured it with Skel yet. It takes your key and money, so nothing he
 
 The [macOS workflow](../../.github/workflows/skel-macos.yml) runs the fixtures, the changed crates,
 the Core library and Core's integration tests for every push that changes more than prose, on `main`
-and on any other branch of this repository. The desktop window has
+and on any other branch of this repository. A branch that changes nothing in `codex-rs`, nor how the tests
+run, leaves out the last two, as [ci_changes.py](../../scripts/ci_changes.py) decides. The desktop window has
 [one of its own](../../.github/workflows/skel-desktop-macos.yml). They leave out what no system
 changes: links, licenses, schemas and the build graph.
 
 **They run on a Mac of our own**, a runner with the labels `self-hosted`, `macOS` and `ARM64`, as
 GitHub has few Macs for a personal account and cancelled most jobs. It takes one job at a time and
-keeps what it built. Within their job, the fixtures run two at a time. **Require none of its checks
+keeps what it built. Its jobs inherit the environment of the terminal that started it, so start it from
+a plain one; `test_skel.py` drops the Git settings that an editor's terminal may add. Within their job, the
+fixtures run two at a time. **Require none of its checks
 before a merge**: while that Mac is off, they wait.
 
 **That Mac must never run a stranger's code**, and this repository is public. Both workflows start for a

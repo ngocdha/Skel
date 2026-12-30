@@ -41,6 +41,22 @@ env:
   CARGO_BUILD_JOBS: "6"
 
 jobs:
+  # What Core's own tests need to run. It is one of GitHub's machines, as it only reads.
+  changes:
+    name: What changed for macOS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      core: ${{ steps.changes.outputs.core }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The branch is compared with main.
+          fetch-depth: 0
+      - id: changes
+        run: python3 scripts/ci_changes.py
+
   # The suite in parts, one after another, as there is one Mac, whose runner takes one job at a time.
   # What a part built is there for the next one. The fixtures mostly wait, so two of them run side by
   # side within their job.
@@ -57,11 +73,7 @@ jobs:
             part: --fixtures --at-once 2
           - name: Changed crates on macOS
             part: --crates
-          - name: Core on macOS
-            part: --core
-          - name: Core integration on macOS
-            part: --integration
-    steps:
+    steps: &tests
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -82,3 +94,23 @@ jobs:
       # It must not fall asleep meanwhile.
       - name: Run the tests
         run: caffeinate -i python3 scripts/test_skel.py ${{ matrix.part }} --offline
+
+  # Core's own tests build nothing of Skel's crates in skel/. On a branch that changes neither Core nor
+  # what it is built from they would only repeat what main has.
+  core:
+    name: ${{ matrix.name }}
+    needs: changes
+    # Skip only on a clear no.
+    if: ${{ !cancelled() && needs.changes.outputs.core != 'false' }}
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - name: Core on macOS
+            part: --core
+          - name: Core integration on macOS
+            part: --integration
+    steps: *tests

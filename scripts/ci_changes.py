@@ -1,10 +1,11 @@
-"""Decide in CI which tests a pull request needs.
+"""Decide in CI which tests a pull request or a branch needs.
 
     python3 scripts/ci_changes.py
 
 Writes `suite=`, `core=` and `licenses=`, each `true` or `false`, for the workflow's other jobs, and
 prints the files behind a yes. It says false only when it has read the change and nothing
-in it matters to those tests. It needs a checkout with two commits.
+in it matters to those tests. For a pull request it needs a checkout with two commits, and for a push
+to a branch the whole history. On main all tests run.
 
 For a push the paths-ignore of the Linux and the macOS workflow has the rule of `needs_suite`.
 Change them together.
@@ -30,6 +31,7 @@ CORE = (
     "scripts/test_skel.py",
     ".github/actions/setup-skel-linux/",
     ".github/workflows/skel-linux.yml",
+    ".github/workflows/skel-macos.yml",
 )
 LICENSES = (
     "scripts/check_licenses.py",
@@ -51,7 +53,7 @@ def needs_suite(path):
 
 
 def needs_core(path):
-    """Whether Core's integration tests cover this. They build nothing of Skel's crates in skel/."""
+    """Whether Core's own tests cover this. They build nothing of Skel's crates in skel/."""
     return path.startswith(CORE)
 
 
@@ -65,13 +67,19 @@ def needs_licenses(path):
 
 
 def changed_files():
-    """The files a pull request changes, or None if this is not one."""
-    if os.environ.get("GITHUB_EVENT_NAME") != "pull_request":
+    """The files that a pull request or a branch changes, or None if this is neither."""
+    event, ref = (os.environ.get(name) for name in ("GITHUB_EVENT_NAME", "GITHUB_REF"))
+    if event == "pull_request":
+        # CI checks out the merge with the base, which is its first parent.
+        change = ["HEAD^1", "HEAD"]
+    elif event == "push" and (ref or "").startswith("refs/heads/") and ref != "refs/heads/main":
+        # All of the branch: the next push cancels the tests of the last one.
+        change = ["origin/main...HEAD"]
+    else:
         return None
-    # CI checks out the merge with the base, which is its first parent. A file that
-    # moved counts at both places.
+    # A file that moved counts at both places.
     names = subprocess.run(
-        ["git", "diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD"],
+        ["git", "diff", "--name-only", "--no-renames", "-z", *change],
         cwd=ROOT,
         check=True,
         stdout=subprocess.PIPE,
