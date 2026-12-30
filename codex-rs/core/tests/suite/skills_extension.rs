@@ -3974,10 +3974,9 @@ async fn production_turn_keeps_rebalanced_catalogs_stable_after_compaction_and_r
     // The executor below runs in this process, so use host-local workspace paths.
     let test = builder.build(&server).await?;
     // Use a real remote transport: cloud skills are disabled for local attachments.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let executor_address = listener.local_addr()?;
+    let executor_address =
+        std::net::SocketAddr::from(([127, 0, 0, 1], core_test_support::unassigned_port()));
     let executor_url = format!("ws://{executor_address}");
-    drop(listener);
     let runtime_paths = codex_exec_server::ExecServerRuntimeOptions::new(
         core_test_support::exec_server_helper_exe()?,
         /*codex_linux_sandbox_exe*/ None,

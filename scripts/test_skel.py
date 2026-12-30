@@ -8,11 +8,14 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,6 +95,8 @@ EXEC_SERVER_LINUX_SKIP = [
 # Other crates' programs that Core's integration tests start. Cargo does not
 # build them for Core's tests, which then fail as if the programs were gone.
 CORE_HELPERS = ["codex-rmcp-client"]
+# How long a fixture script may take, in seconds. The longest takes 14 minutes on a slow machine.
+LONGEST = 40 * 60
 VERIFIERS = [
     ("verify_skel.py", "--cli", "skel"),
     ("verify_skel.py", "--cli", "skel", "--codex-defaults"),
@@ -168,6 +173,7 @@ CLAUDE_VERIFIERS = [
 class Suite:
     def __init__(self):
         self.results = []
+        self.saying = threading.Lock()
 
     def run(self, name, command, **options):
         print(f"\n== {name}", flush=True)
@@ -176,35 +182,55 @@ class Suite:
         self.results.append((name, code, time.monotonic() - start))
         return code == 0
 
-    def check(self, name, command, **options):
+    def check(self, name, command, alone=True, **options):
         """Like `run`, for a fixture script, which also fails when it checked nothing.
 
         Each says what it checked. Its words go through a file, as a process that it leaves
-        behind would hold a pipe open.
+        behind would hold a pipe open. Unless it runs alone, they are shown once it is over, so
+        that those of two scripts do not mix.
         """
-        print(f"\n== {name}", flush=True)
+        if alone:
+            print(f"\n== {name}", flush=True)
         start = time.monotonic()
-        said = b""
+        said, stuck = b"", False
+        # Python says where each thread is when it is told to abort.
+        options["env"] = {**options.get("env", os.environ), "PYTHONFAULTHANDLER": "1"}
         with (
             tempfile.TemporaryFile() as out,
-            subprocess.Popen(command, stdout=out, **options) as proc,
+            subprocess.Popen(
+                command,
+                stdout=out,
+                stderr=None if alone else subprocess.STDOUT,
+                **options,
+            ) as proc,
         ):
             while True:
                 ended = proc.poll() is not None
                 # The script writes at the file's own position, so this must not move it.
                 while more := os.pread(out.fileno(), 1 << 16, len(said)):
                     said += more
-                    sys.stdout.buffer.write(more)
-                    sys.stdout.buffer.flush()
+                    if alone:
+                        sys.stdout.buffer.write(more)
+                        sys.stdout.buffer.flush()
                 if ended:
                     break
+                if not stuck and time.monotonic() - start > LONGEST:
+                    stuck = True
+                    proc.send_signal(signal.SIGABRT)
                 time.sleep(0.1)
         code = proc.returncode
         skipped = b'{"skipped"' in said
-        if code == 0 and (skipped or not said.strip()):
-            print(f"{name} checked nothing", flush=True)
-            code = 1
-        self.results.append((name, code, time.monotonic() - start))
+        with self.saying:
+            if not alone:
+                print(f"\n== {name}", flush=True)
+                sys.stdout.buffer.write(said)
+                sys.stdout.buffer.flush()
+            if code == 0 and (skipped or not said.strip()):
+                print(f"{name} checked nothing", flush=True)
+                code = 1
+            if stuck:
+                print(f"{name} was stopped after {LONGEST} s", flush=True)
+            self.results.append((name, code, time.monotonic() - start))
 
     def report(self):
         print("\n== Summary")
@@ -426,17 +452,25 @@ def build(suite, cargo, target, *features):
     return shutil.copy2(built[-1], target)
 
 
-def fixtures(suite, binary, claude_binary):
+def fixtures(suite, binary, claude_binary, at_once):
+    """Run the fixture scripts, `at_once` of them side by side. Each has its own folders and ports.
+    They come from one queue, so that no side is left with all the slow ones."""
     verifiers = VERIFIERS + (MAC_VERIFIERS if sys.platform == "darwin" else [])
     runs = [(binary, v) for v in verifiers]
     if claude_binary:
         runs += [(claude_binary, verifier) for verifier in CLAUDE_VERIFIERS]
-    for path, (script, *args) in runs:
+
+    def check(run):
+        path, (script, *args) = run
         suite.check(
             script,
             [sys.executable, ROOT / "scripts" / script, *args, "--binary", path],
+            alone=at_once == 1,
             cwd=ROOT,
         )
+
+    with ThreadPoolExecutor(at_once) as pool:
+        list(pool.map(check, runs))
 
 
 def main():
@@ -477,12 +511,21 @@ def main():
         metavar="N/OF",
         help="run only this part of Core's integration tests",
     )
+    parser.add_argument(
+        "--at-once",
+        type=int,
+        choices=range(1, 5),
+        default=1,
+        help="how many fixture scripts run side by side",
+    )
     args = parser.parse_args()
     part, _, parts = args.part.partition("/")
     if not (part.isdecimal() and parts.isdecimal() and 1 <= int(part) <= int(parts)):
         parser.error("--part takes a part and the number of parts, such as 1/2")
     if args.part != "1/1" and not args.integration:
         parser.error("--part only applies to --integration")
+    if args.at_once > 1 and (args.rust or args.crates or args.core or args.integration):
+        parser.error("--at-once only applies to the fixtures")
     if args.binary and (args.rust or args.crates or args.core or args.integration):
         parser.error("--binary only applies to the fixtures")
     if args.binary and not args.binary.is_file():
@@ -499,7 +542,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         if args.binary:
             print("Skipping Claude Code. Its offline checks need a fixture build.")
-            fixtures(suite, args.binary.resolve(), None)
+            fixtures(suite, args.binary.resolve(), None, args.at_once)
             return suite.report()
         if everything or args.fixtures:
             # It takes no time and needs no build, so it comes first.
@@ -510,7 +553,7 @@ def main():
             claude = build(suite, cargo, Path(tmp) / "skel-claude", "claude-fixtures")
             binary = build(suite, cargo, Path(tmp) / "skel")
             if binary:
-                fixtures(suite, binary, claude)
+                fixtures(suite, binary, claude, args.at_once)
     if everything or args.rust or args.crates:
         crate_tests(suite, cargo)
     if everything or args.rust or args.core:

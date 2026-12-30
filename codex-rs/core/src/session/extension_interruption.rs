@@ -98,6 +98,7 @@ impl Session {
                 sampling_interrupt: None,
                 turn_state: Arc::clone(&turn.turn_state),
                 finishing: turn.finishing.clone(),
+                gone: std::mem::take(&mut turn.gone),
             };
             active.replace(finishing_turn)
         };

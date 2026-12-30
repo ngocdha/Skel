@@ -53,6 +53,7 @@ use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::TestCodexBuilder;
 use core_test_support::test_codex::environment_config_for_selection;
 use core_test_support::test_codex::test_codex;
+use core_test_support::unassigned_port;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_event_match;
 use core_test_support::wait_for_event_with_timeout;
@@ -61,10 +62,10 @@ use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use test_case::test_case;
-use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use wiremock::Mock;
 use wiremock::MockServer;
@@ -815,10 +816,8 @@ async fn executor_stop_hook_rejects_mismatched_environment() -> Result<()> {
         if let Some(executor_url) = fixture.test.executor_environment().exec_server_url() {
             (executor_url.to_string(), None)
         } else {
-            let listener = TcpListener::bind("127.0.0.1:0").await?;
-            let executor_address = listener.local_addr()?;
+            let executor_address = SocketAddr::from(([127, 0, 0, 1], unassigned_port()));
             let executor_url = format!("ws://{executor_address}");
-            drop(listener);
             let runtime_paths = ExecServerRuntimeOptions::new(
                 core_test_support::exec_server_helper_exe()?,
                 /*codex_linux_sandbox_exe*/ None,

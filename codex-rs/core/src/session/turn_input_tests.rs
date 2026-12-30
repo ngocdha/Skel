@@ -67,6 +67,30 @@ impl SessionTask for NeverEndingTask {
     }
 }
 
+/// A turn that ends when it is told to.
+struct EndsWhenTold(Arc<tokio::sync::Notify>);
+
+impl SessionTask for EndsWhenTold {
+    fn kind(&self) -> TaskKind {
+        TaskKind::Regular
+    }
+
+    fn span_name(&self) -> &'static str {
+        "session_task.turn_input_test"
+    }
+
+    async fn run(
+        self: Arc<Self>,
+        _session: Arc<Session>,
+        _ctx: Arc<TurnContext>,
+        _input: Vec<TurnInput>,
+        _cancellation_token: CancellationToken,
+    ) -> SessionTaskResult {
+        self.0.notified().await;
+        Ok(None)
+    }
+}
+
 fn user_message(text: &str) -> ResponseItem {
     ResponseItem::Message {
         status: None,
@@ -1191,4 +1215,74 @@ async fn scored_prompt_keeps_its_submission_item_id() {
         .collect::<std::collections::HashSet<_>>();
     assert_eq!(ui_ids.len(), 3);
     session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+}
+
+/// A failed turn says so before it closes. It asks the model nothing more, so a message that it
+/// still took would be recorded and never answered.
+#[tokio::test]
+async fn a_message_after_an_error_starts_a_turn_of_its_own() {
+    let (session, turn_context, rx) = make_session_and_context_with_rx().await;
+    let ends = Arc::new(tokio::sync::Notify::new());
+    session
+        .spawn_task(
+            Arc::clone(&turn_context),
+            Vec::new(),
+            EndsWhenTold(Arc::clone(&ends)),
+        )
+        .await;
+    let failed = turn_context.sub_id.clone();
+    session
+        .send_event(
+            &turn_context,
+            EventMsg::Error(ErrorEvent {
+                message: "Bad key.".to_string(),
+                codex_error_info: Some(CodexErrorInfo::Other),
+                misalignment: None,
+                retry_at: None,
+            }),
+        )
+        .await;
+
+    let said = tokio::spawn({
+        let session = Arc::clone(&session);
+        async move {
+            let input = vec![ResolvedUserInput::text("go on".to_string())];
+            let request = TurnInputRequest::user_input(input);
+            let mode = TurnInputMode::StartOrSteer;
+            handle(&session, request, mode, "go-on".to_string()).await
+        }
+    });
+    sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!said.is_finished(), "it waits until that turn has closed");
+    let state = session
+        .input_queue
+        .turn_state_for_sub_id(&session.active_turn, &failed)
+        .await
+        .expect("the failed turn is still there");
+    assert!(state.lock().await.pending_input.is_empty());
+    // Whoever means that turn alone is told that it takes nothing more.
+    let steer = vec![ResolvedUserInput::text("steer".to_string())];
+    assert_eq!(
+        submit_steer_only(&session, steer, &failed).await,
+        TurnInputSubmission::NotSubmitted {
+            reason: NotSubmittedReason::NoActiveTurn,
+        }
+    );
+
+    ends.notify_one();
+    let said = said.await.expect("submission").expect("valid input");
+    let TurnInputSubmission::Started { turn_id, .. } = said else {
+        panic!("{said:?}");
+    };
+    assert_ne!(turn_id, failed);
+    // The first turn has said that it is over before the second one begins.
+    let mut order = Vec::new();
+    while order.len() < 2 {
+        match rx.recv().await.expect("event").msg {
+            EventMsg::TurnComplete(ended) => order.push(ended.turn_id),
+            EventMsg::TurnStarted(began) if began.turn_id != failed => order.push(began.turn_id),
+            _ => {}
+        }
+    }
+    assert_eq!(order, [failed, turn_id]);
 }

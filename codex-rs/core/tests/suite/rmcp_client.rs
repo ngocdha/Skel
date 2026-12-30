@@ -10,7 +10,6 @@ use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
 use std::net::SocketAddr;
-use std::net::TcpListener;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command as StdCommand;
@@ -110,6 +109,7 @@ use core_test_support::test_codex::test_env;
 use core_test_support::test_codex::turn_permission_fields;
 use core_test_support::test_docker_container_name;
 use core_test_support::tracing::NamedTraceEvents;
+use core_test_support::unassigned_port;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_mcp_server;
 use http::StatusCode;
@@ -4682,10 +4682,7 @@ async fn start_streamable_http_test_server(
         ));
     }
 
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let port = listener.local_addr()?.port();
-    drop(listener);
-    let bind_addr = format!("127.0.0.1:{port}");
+    let bind_addr = format!("127.0.0.1:{}", unassigned_port());
     let server_url = format!("http://{bind_addr}/mcp");
 
     let mut command = Command::new(&rmcp_http_server_bin);

@@ -7,7 +7,6 @@ do in the real sandbox, and what the person was told. No model or account is con
 
 import json
 import os
-import pty
 import re
 import subprocess
 import sys
@@ -15,7 +14,7 @@ import time
 from pathlib import Path
 
 from probe_agent_profile import asks_for_summary, reply
-from verify_skel import held
+from verify_skel import approves, held
 from verify_skel_tui import OVER, READY, batch, call, main, require, run
 
 OPEN, CLOSE = "<external_skills>", "</external_skills>"
@@ -75,24 +74,8 @@ def put(s, files=None, name="deploy"):
 
 def approve(binary, env, name="deploy", answer="yes"):
     """Answers the question of `skel extensions approve` at a terminal. Returns what that showed."""
-    pid, master = pty.fork()
-    if pid == 0:
-        os.execve(binary, [binary, "extensions", "approve", name], env)
-    shown = b""
-    try:
-        while b"Type yes" not in shown:
-            shown += os.read(master, 65536)
-        # What is typed before the question is no answer to it.
-        time.sleep(0.3)
-        os.write(master, f"{answer}\n".encode())
-        while more := os.read(master, 65536):
-            shown += more
-    except OSError:
-        pass  # The other end closed.
-    finally:
-        os.close(master)
-    status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
-    shown = shown.decode(errors="replace")
+    command = [binary, "extensions", "approve", name]
+    status, shown = approves(command, env, f"{answer}\n".encode())
     require(status == (0 if answer == "yes" else 3), f"approve: exit {status}: {shown[-500:]}")
     return shown
 

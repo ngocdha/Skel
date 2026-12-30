@@ -16,7 +16,8 @@ and the Core library. `just test-skel` does the same. Later checks still run
 after a failure, and the exit code is 1 if any failed. Use `--fixtures`,
 `--crates` or `--core` for one part, `--rust` for the last two, or
 `--binary "$agent"` to check an existing build with the fixtures. For the CLI's own
-tests alone, run `(cd codex-rs && cargo test --locked -p skel)`. No check
+tests alone, run `(cd codex-rs && cargo test --locked -p skel)`. `--at-once 2` runs
+two fixture scripts side by side and shows the words of each once it is over. No check
 contacts a model or an account. Cargo may download locked crates unless you pass
 `--offline`. On an M4 Mac it takes about 15 minutes, mostly compilation and the
 recovery suite. It leaves out the stock comparison, timing probes, live trials
@@ -123,7 +124,8 @@ changes: links, licenses, schemas and the build graph.
 
 **They run on a Mac of our own**, a runner with the labels `self-hosted`, `macOS` and `ARM64`, as
 GitHub has few Macs for a personal account and cancelled most jobs. It takes one job at a time and
-keeps what it built. **Require none of its checks before a merge**: while that Mac is off, they wait.
+keeps what it built. Within their job, the fixtures run two at a time. **Require none of its checks
+before a merge**: while that Mac is off, they wait.
 
 **That Mac must never run a stranger's code**, and this repository is public. Both workflows start for a
 push alone, which needs the right to write here, and leave out Dependabot's branches. Never give them

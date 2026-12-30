@@ -9,7 +9,6 @@ network is contacted.
 import dataclasses
 import json
 import os
-import pty
 import re
 import shutil
 import signal
@@ -23,7 +22,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
-from verify_skel import STAND_IN, bound, linux_descendants
+from verify_skel import STAND_IN, approves, bound, linux_descendants
 from verify_skel import elsewhere as placed
 from verify_skel_chat import DONE, frame
 from verify_skel_claude import FLAG, configure
@@ -32,6 +31,13 @@ from verify_skel_window import Engine
 
 FAKE = Path(__file__).with_name("skel_fake_mcp.py")
 PYTHON = str(Path(shutil.which("python3", path="/usr/bin:/bin") or sys.executable).resolve())
+if sys.platform == "darwin":
+    # Apple's only finds the real one and starts it. On a machine that is new that takes long the
+    # first time, longer than a server may take when several cases begin with it at once.
+    find = [PYTHON, "-c", "import json, signal, socket, sys; print(sys.executable)"]
+    # Its name there, and not where that leads: a program with its arguments may have 200 characters,
+    # and inside Xcode the whole path takes half of them.
+    PYTHON = subprocess.check_output(find, text=True).strip()
 LOG = "SKEL_FAKE_MCP_LOG"
 OWN = ["exec_command", "wait_command", "checkpoint", "apply_patch", "read"]
 
@@ -63,24 +69,7 @@ class Server:
     def approve(self, answer=b"yes\n"):
         """Answers `skel extensions approve` at a terminal. Returns what it showed."""
         command = [self.start.cli.binary, "extensions", "approve", f"mcp/{self.name}"]
-        pid, master = pty.fork()
-        if pid == 0:
-            os.chdir(self.work)
-            os.execve(command[0], command, self.env)
-        shown = b""
-        try:
-            while b"Type yes" not in shown:
-                shown += os.read(master, 65536)
-            time.sleep(0.3)
-            os.write(master, answer)
-            while more := os.read(master, 65536):
-                shown += more
-        except OSError:
-            pass  # The other end closed.
-        finally:
-            os.close(master)
-        status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
-        shown = shown.decode()
+        status, shown = approves(command, self.env, answer, self.work)
         require(status == (0 if answer == b"yes\n" else 3), f"approve: {status}: {shown[-500:]}")
         return shown
 
@@ -742,7 +731,7 @@ PLAIN = {
     *("TZ", "USER", "__CF_USER_TEXT_ENCODING", LOG),
 }
 if sys.platform == "darwin":
-    # Apple's /usr/bin/python3 finds the real one, and sets these for it.
+    # Apple's /usr/bin/python3, which a script can name, finds the real one and sets these for it.
     PLAIN |= {"CPATH", "LIBRARY_PATH", "MANPATH", "SDKROOT"}
 
 
@@ -833,7 +822,7 @@ def elsewhere(start):
 def told(start):
     """The person reads why a server is not there, and that one is waited for."""
     breaks = Server(start, "breaks", words=("breaks",))
-    slow = Server(start, "slow", words=("hangs",), tools=("echo", "loud"))
+    slow = Server(start, "slow", words=("hangs", "held"), tools=("echo", "loud"))
     idle = Server(start, "idle", tools=())
     for server in (breaks, slow, idle):
         server.approve()
@@ -842,6 +831,7 @@ def told(start):
     session.until(wraps("No key was given. Look for one."), wraps("The model is offered none of its tools"))
     session.say("go")
     session.until("Waiting for the MCP server slow")
+    Path(f"{slow.log}.go").touch()
     session.until(wraps("MCP server slow is ready and speaks MCP 2025-11-25"), timeout=20)
     # What a tool says of itself would go into each request.
     session.until(wraps("the tool loud of the MCP server slow is left out"))
@@ -1006,7 +996,7 @@ def claude(start):
     refused = "No such file"
     if sys.platform == "darwin":
         refused = "peration not permitted"
-        # Apple's /usr/bin/python3 starts the one of its developer tools, which `:minimal` leaves out.
+        # Python is the one of Apple's developer tools, which `:minimal` leaves out.
         tools = subprocess.run(["xcode-select", "-p"], capture_output=True, text=True, check=True)
         tools = Path(tools.stdout.strip())
         tools = next((own for own in tools.parents if own.suffix == ".app"), tools)

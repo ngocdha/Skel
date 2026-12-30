@@ -59,6 +59,7 @@ use codex_user_input::ResolvedUserInput;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
 #[path = "turn_input_agent.rs"]
 mod agent;
@@ -1051,18 +1052,22 @@ impl Session {
     ) -> Result<(String, String), NotSubmittedReason> {
         let mut active = loop {
             let active = self.active_turn.lock().await;
-            let Some(interrupt) = active
+            let interrupted = active
                 .as_ref()
                 .and_then(|turn| turn.sampling_interrupt.as_ref())
                 .filter(|interrupt| interrupt.is_requested())
-            else {
-                break active;
+                .map(|interrupt| interrupt.finished.clone());
+            let finished = match interrupted {
+                Some(finished) => finished,
+                None => match failed_turn(active.as_ref()).await {
+                    Some(gone) => gone,
+                    None => break active,
+                },
             };
             if expected_turn_id.is_some() {
                 return Err(NotSubmittedReason::NoActiveTurn);
             }
             // Start-or-steer can open a new turn once the old terminal event is published.
-            let finished = interrupt.finished.clone();
             drop(active);
             tokio::select! {
                 () = finished.cancelled() => {}
@@ -1161,6 +1166,16 @@ impl Session {
             active_task.turn_context.root_turn_id(),
         ))
     }
+}
+
+/// What ends with the active turn, where that one has failed. It says so before it closes, and asks
+/// the model nothing more: a message that it still took would be recorded and never answered.
+async fn failed_turn(active: Option<&ActiveTurn>) -> Option<CancellationToken> {
+    let turn = active?;
+    let task = turn.task.as_ref()?;
+    let failed = task.kind == crate::state::TaskKind::Regular
+        && task.turn_context.terminal_error.lock().await.is_some();
+    failed.then(|| turn.gone.token())
 }
 
 async fn capture_sender_user_messages(
