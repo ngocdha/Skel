@@ -327,7 +327,7 @@ pub(super) fn is_blank(c: char) -> bool {
 }
 
 /// Whether `name` can name an extension. It is part of the name of its record.
-pub(super) fn is_name(name: &str) -> bool {
+pub(in crate::extensions) fn is_name(name: &str) -> bool {
     let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_';
     (1..=64).contains(&name.len()) && name.chars().all(plain) && !name.starts_with(['-', '_'])
 }

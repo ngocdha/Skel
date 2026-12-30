@@ -24,6 +24,8 @@
 - **Results say [what misleads a model otherwise](docs/skel/tools.md#what-a-result-says-beside-the-output)**: that a
   search found nothing, the first error in output that was cut, another place that a patch fits, and a second copy of
   a running command.
+- **`skel extensions import`** takes the MCP servers of Claude Code and Codex, each to [wait for your
+  approval](docs/skel/mcp.md#add-one). `skel doctor` names the command that repairs a broken sandbox.
 - **Clearer words** for llama.cpp's errors about memory slots and tool calls. A model that makes up a tool's name
   reads which tools there are.
 - **The desktop window [undoes what a turn did to a file](docs/skel/desktop.md#changes)**, by a button in the list

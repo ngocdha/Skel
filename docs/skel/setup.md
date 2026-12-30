@@ -54,7 +54,7 @@ Each check is a line marked `ok`, `warning` or `failed`. The exit code is 1 if o
 | --- | --- | --- |
 | Home | Others can write to it | |
 | Settings | A `*.toml` file has a mistake, a session would refuse a profile, or there is no profile | A hosted service's key also goes to another host |
-| Sandbox | `bubblewrap` or macOS's `sandbox-exec` is missing, or a known problem stops it | |
+| Sandbox | `bubblewrap` or macOS's `sandbox-exec` is missing, or a known problem stops it. On a Linux that it knows, doctor names the command that repairs it | |
 | Your own servers | One does not answer | The model is not on its list, or its context size is not the profile's |
 | Hosted services | The key's variable is not set | |
 | Keys | | One is written into a settings file, or others can read `.env` or a login |

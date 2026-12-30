@@ -219,6 +219,78 @@ fn parses(path: &Path) -> Result<(), String> {
     })
 }
 
+/// What says how the sandbox can be put right on this Linux.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct System {
+    /// `/etc/os-release`.
+    about: String,
+    has_bwrap: bool,
+    /// Ubuntu lets only programs with an AppArmor profile make user namespaces.
+    apparmor: bool,
+    /// Debian's own switch for them is off.
+    switched_off: bool,
+    /// None may be made at all.
+    none_allowed: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl System {
+    fn now() -> Self {
+        let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+        let is = |path: &str, value: &str| read(path).trim() == value;
+        let search = std::env::var_os("PATH").unwrap_or_default();
+        Self {
+            about: read("/etc/os-release"),
+            has_bwrap: std::env::split_paths(&search).any(|own| own.join("bwrap").is_file()),
+            apparmor: is("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1"),
+            switched_off: is("/proc/sys/kernel/unprivileged_userns_clone", "0"),
+            none_allowed: is("/proc/sys/user/max_user_namespaces", "0"),
+        }
+    }
+
+    /// The command that repairs it, where it is known. The person runs it: Skel changes no system.
+    fn repair(&self) -> Option<&'static str> {
+        let field = |name: &str| {
+            let own = self.about.lines().find_map(|line| line.strip_prefix(name));
+            own.unwrap_or_default().trim_matches('"').to_owned()
+        };
+        let own = format!("{} {}", field("ID="), field("ID_LIKE="));
+        let is = |name: &str| own.split_whitespace().any(|own| own == name);
+        if !self.has_bwrap {
+            return [
+                ("debian", "sudo apt install bubblewrap"),
+                ("ubuntu", "sudo apt install bubblewrap"),
+                ("fedora", "sudo dnf install bubblewrap"),
+                ("rhel", "sudo dnf install bubblewrap"),
+                ("arch", "sudo pacman -S bubblewrap"),
+                ("suse", "sudo zypper install bubblewrap"),
+                ("opensuse", "sudo zypper install bubblewrap"),
+                ("alpine", "sudo apk add bubblewrap"),
+            ]
+            .into_iter()
+            .find_map(|(name, command)| is(name).then_some(command));
+        }
+        if self.switched_off {
+            return Some(
+                "echo kernel.unprivileged_userns_clone=1 | sudo tee /etc/sysctl.d/60-userns.conf && \
+                 sudo sysctl --system",
+            );
+        }
+        if self.none_allowed {
+            return Some(
+                "echo user.max_user_namespaces=15000 | sudo tee /etc/sysctl.d/60-userns.conf && sudo \
+                 sysctl --system",
+            );
+        }
+        (self.apparmor && is("ubuntu")).then_some(
+            "sudo apt install apparmor-profiles && sudo install -m 0644 \
+             /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo \
+             apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict",
+        )
+    }
+}
+
 /// Whether commands can have their sandbox here, as far as that can be told without one.
 #[cfg(target_os = "linux")]
 async fn sandbox() -> anyhow::Result<Line> {
@@ -229,7 +301,11 @@ async fn sandbox() -> anyhow::Result<Line> {
         codex_sandboxing::system_bwrap_warning(&PermissionProfile::read_only(), &here)
     });
     Ok(match looked.await? {
-        Some(why) => failed(format!("sandbox: {why}")),
+        Some(why) => {
+            let system = System::now();
+            let repair = system.repair().map(|own| format!(" Run: {own}"));
+            failed(format!("sandbox: {why}{}", repair.unwrap_or_default()))
+        }
         None => ok("sandbox: bubblewrap is there, and no known problem was found with it"),
     })
 }

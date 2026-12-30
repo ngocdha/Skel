@@ -236,3 +236,36 @@ fn it_names_the_variables_that_commands_do_not_get_and_no_value() {
     assert!(text.contains("GH_TOKEN, NPM_TOKEN,"), "{text}");
     assert!(!text.contains("planted") && !text.contains("PATH"), "{text}");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_broken_sandbox_is_repaired_by_a_command_for_this_very_system() {
+    let on = |about: &str| System {
+        about: about.into(),
+        has_bwrap: true,
+        ..System::default()
+    };
+    let without = |about: &str| System {
+        has_bwrap: false,
+        ..on(about)
+    };
+    let mint = "NAME=x\nID=linuxmint\nID_LIKE=\"ubuntu debian\"\n";
+    assert_eq!(without(mint).repair(), Some("sudo apt install bubblewrap"));
+    assert_eq!(
+        without("ID=cachyos\nID_LIKE=arch\n").repair(),
+        Some("sudo pacman -S bubblewrap")
+    );
+    // Nothing is guessed at.
+    assert_eq!(without("ID=nixos\n").repair(), None);
+    assert_eq!(on("ID=arch\n").repair(), None);
+    let held = System {
+        apparmor: true,
+        ..on(mint)
+    };
+    assert!(held.repair().unwrap().contains("bwrap-userns-restrict"));
+    let held = System {
+        switched_off: true,
+        ..on("ID=debian\n")
+    };
+    assert!(held.repair().unwrap().contains("unprivileged_userns_clone=1"));
+}

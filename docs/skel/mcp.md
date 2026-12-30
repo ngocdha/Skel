@@ -49,6 +49,11 @@ the provider takes, or that says more than 8,000 bytes of itself, is left out, a
 it. All tools together may take 64,000 bytes of a request or a tenth of the model's window, if that
 is less.
 
+**From Claude Code or Codex.** `skel extensions import` takes the servers that these have in your home, or those
+of a file such as `.mcp.json` that you name. Each then waits for your approval. It copies no value of a variable,
+since that is often a key, and leaves out servers over HTTP. For the instructions of a project that has only a
+`CLAUDE.md`, put `project_doc_fallback_filenames = ["CLAUDE.md"]` in your `config.toml`.
+
 ## Each call asks you
 
 The question names the server and the tool and shows all that is sent. A yes is for this once, or for
