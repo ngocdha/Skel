@@ -102,8 +102,9 @@ async fn an_archived_session_is_out_of_the_list_until_it_is_brought_back() {
 
     own.tidy(0, Tidy::Restore).await.unwrap();
     assert!(own.archived().await.is_empty() && !own.look(10).await.archived);
+    // It is where it was in the order too.
     let found = own.look(10).await.sessions;
-    assert!(found.iter().any(|own| own.name.as_deref() == Some("kept")));
+    assert_eq!(names(&found), ["two", "kept"]);
     assert_eq!(std::fs::read(&own.files[0]).unwrap(), text);
 }
 

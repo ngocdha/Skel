@@ -106,7 +106,8 @@ pub fn delete(app: &App, p: &Pal, saved: &Listed, cx: &Cx<App>) -> Vec<El> {
     let name = short(asked(saved), REPEATED);
     let mut what = format!(
         "\u{201c}{name}\u{201d} goes for good, with all that was said in it and the output that Skel \
-         saved. Your files stay as they are."
+         saved. Your messages can still come up with \u{2191} in this folder. Your files stay as they \
+         are."
     );
     if app.project(&saved.folder) != words::name(&saved.folder) {
         what.push_str(
