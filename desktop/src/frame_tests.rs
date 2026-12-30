@@ -158,6 +158,10 @@ fn a_large_change_of_a_session_aside_is_folded_when_it_comes_back() {
     own.click("saved-t");
     own.waits(1.0);
     assert!(own.has_lines());
+    // The button that goes to what is new lies over the middle of the first head.
+    own.rt
+        .update(|app, tx| app.talk.as_mut().unwrap().news.clear(tx));
+    own.waits(0.1);
     own.click("head/file-patch-0-29");
     own.waits(1.0);
     assert!(!own.has_lines());

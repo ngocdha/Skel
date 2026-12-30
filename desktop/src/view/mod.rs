@@ -9,7 +9,9 @@ pub mod footer;
 mod home;
 mod keys;
 mod light;
+mod news;
 mod offers;
+mod overview;
 mod panel;
 pub mod parts;
 mod pasted;
@@ -21,6 +23,7 @@ mod settings;
 mod shortcuts;
 mod side;
 mod tree;
+mod tidy;
 
 pub use pasted::chips;
 #[cfg(test)]
@@ -71,6 +74,9 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     let system = cx.system_text_scale();
     let zoom = app.fit.at(app.prefs.zoom, system, cx.window_size(), scale);
     cx.zoom(zoom);
+    if !cx.is_maximized() && !cx.is_full_screen() {
+        app.sized.set(app.fit.window());
+    }
     // The system's buttons stay in the middle of the top row at every size.
     cx.titlebar_height(parts::TOP * zoom);
     app.inset.set(cx.chrome_insets().leading);
@@ -134,7 +140,8 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     if narrow && list {
         all = all.child(side::over(app, p));
     }
-    all.children(answers::beside_selection(app, p, cx))
+    all.children(news::view(app, p, cx))
+        .children(answers::beside_selection(app, p, cx))
         .children(session_view::overlays(app, p, cx))
         .children(dialog::view(app, p, cx))
         .children(crate::toast::view(app, p))

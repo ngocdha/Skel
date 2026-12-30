@@ -1,0 +1,281 @@
+//! What the person does with the saved sessions in the list: another name, a pin, out of the list and
+//! back, or gone for good. The engine does it, and the list is read anew then. How it is drawn is in
+//! `view/tidy.rs`.
+
+use opencode_ui::popup;
+use opencode_ui::popup::Item;
+use opencode_ui::popup::Menu;
+use opencode_ui::toast;
+use rune::PopupAnchor;
+use skel_events::attention::short;
+use skel_events::one_row;
+use skel_events::window::Tidy;
+
+use super::*;
+
+/// Where a session's name is written.
+const NAME: &str = "rename-field/input";
+
+pub struct Tidies {
+    /// What the engine was asked to do and has not answered yet, the first one first.
+    asked: Vec<(String, Tidy)>,
+    /// The archived sessions and whether there are older ones, once somebody wants to see them.
+    pub archived: Option<Known<(Vec<Listed>, bool)>>,
+    pub name: TextEdit,
+}
+
+impl Default for Tidies {
+    fn default() -> Self {
+        Self {
+            asked: vec![],
+            archived: None,
+            name: TextEdit::new(""),
+        }
+    }
+}
+
+/// Where a session stands that something is to be done with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Has {
+    Nobody,
+    /// It is open in this window.
+    Here,
+    /// Another process has it.
+    Other,
+}
+
+impl App {
+    /// The saved session `id`, once the engine has listed it.
+    pub fn listed(&self, id: &str) -> Option<&Listed> {
+        let Known::Is(home) = &self.known else {
+            return None;
+        };
+        home.sessions.iter().find(|own| own.id == id)
+    }
+
+    /// Who has this session now. One that is open can only get another name or a pin.
+    pub fn has_it(&self, saved: &Listed) -> Has {
+        let here = self.open_sessions().iter().any(|own| own.id == saved.id);
+        match here {
+            true => Has::Here,
+            false if saved.busy => Has::Other,
+            false => Has::Nobody,
+        }
+    }
+
+    /// What can be done with the session `id`, at its row in the list or where the pointer is.
+    pub fn session_menu(&mut self, id: &str, at: impl Into<PopupAnchor>, tx: &mut Tx) {
+        let Some(saved) = self.listed(id).cloned() else {
+            return self.mention("Nothing was said there yet, so it is not saved", tx);
+        };
+        let has = self.has_it(&saved);
+        let mut menu = Menu::new(short(asked(&saved), 60));
+        menu = match has {
+            Has::Nobody => menu,
+            Has::Here => menu.group("Leave it first to archive or delete it"),
+            Has::Other => menu.group("Open elsewhere: leave it there first"),
+        };
+        let pin = if saved.pinned { "Unpin" } else { "Pin" };
+        let free = has == Has::Nobody;
+        let menu = menu
+            .item(Item::new("rename", "Rename"))
+            .item(Item::new("pin", pin))
+            .separator()
+            .item(Item::new("archive", "Archive").enabled(free))
+            .item(Item::new("delete", "Delete").enabled(free).danger(free));
+        popup::open(self, menu, at, tx, move |app: &mut App, what, tx| {
+            match what {
+                Some("rename") => app.ask_name(&saved.id, tx),
+                Some("pin") => app.tidy(&saved.id, Tidy::Pin(!saved.pinned), tx),
+                Some("archive") => app.tidy(&saved.id, Tidy::Archive, tx),
+                Some("delete") => app.ask_delete(saved, false, tx),
+                _ => {}
+            }
+            tx.instant();
+        });
+    }
+
+    /// Has the engine do it. The list says what came of it.
+    pub fn tidy(&mut self, id: &str, what: Tidy, tx: &mut Tx) {
+        let up = Up::Tidy {
+            id: id.into(),
+            what: what.clone(),
+        };
+        match self.question(up) {
+            Ok(()) => self.tidies.asked.push((id.into(), what)),
+            Err(why) => self.not_tidied(&what, &why, tx),
+        }
+        tx.instant();
+    }
+
+    fn not_tidied(&mut self, what: &Tidy, why: &str, tx: &mut Tx) {
+        let did = match what {
+            Tidy::Rename(_) => "It was not renamed",
+            Tidy::Pin(true) => "It was not pinned",
+            Tidy::Pin(false) => "It was not unpinned",
+            Tidy::Archive => "It was not archived",
+            Tidy::Restore => "It was not brought back",
+            Tidy::Delete => "It was not deleted",
+        };
+        let why = one_row(why);
+        toast::fail(self, did, why.clone());
+        tx.announce(format!("{did}. {why}"), LiveRegion::Assertive);
+    }
+
+    pub(super) fn hear_tidied(&mut self, id: &str, why: Option<String>, tx: &mut Tx) {
+        let at = self.tidies.asked.iter().position(|(own, _)| own == id);
+        let Some((_, what)) = at.map(|at| self.tidies.asked.remove(at)) else {
+            return;
+        };
+        if let Some(why) = why {
+            self.not_tidied(&what, &why, tx);
+        } else {
+            match &what {
+                Tidy::Rename(name) => self.renamed(id, name),
+                Tidy::Archive => {
+                    self.mention("Archived. It is under Archived in the settings", tx);
+                }
+                Tidy::Restore => self.mention("It is in the list again", tx),
+                Tidy::Delete => {
+                    // What was written there and not sent goes with it.
+                    self.drafts.keep(id, "", false);
+                    self.mention("Deleted", tx);
+                }
+                Tidy::Pin(_) => {}
+            }
+        }
+        self.look();
+        if self.tidies.archived.is_some() {
+            self.look_archived();
+        }
+    }
+
+    /// The engine is gone and answers none of it any more.
+    pub(super) fn tidies_failed(&mut self, why: &str) {
+        self.tidies.asked.clear();
+        if let Some(own @ Known::Asked) = &mut self.tidies.archived {
+            *own = Known::Failed(why.into());
+        }
+    }
+
+    /// An open session goes by its new name at once.
+    fn renamed(&mut self, id: &str, name: &str) {
+        let first = self.listed(id).map(|own| one_row(own.asked.trim()));
+        let name = Some(one_row(name.trim())).filter(|own| !own.is_empty());
+        let name = name.or(first.filter(|own| !own.is_empty()));
+        let front = self.talk.as_ref().map(|talk| &talk.session.thread_id);
+        if front.is_some_and(|own| own == id) {
+            self.name = name;
+        } else {
+            self.name_aside(id, name);
+        }
+    }
+
+    // ---- a name ----------------------------------------------------------------------------
+
+    /// Asks for another name of the session `id`.
+    pub fn ask_name(&mut self, id: &str, tx: &mut Tx) {
+        let Some(saved) = self.listed(id) else {
+            return self.mention("Nothing was said there yet, so it is not saved", tx);
+        };
+        self.tidies.name = TextEdit::new(asked(saved));
+        // What is written takes its place.
+        let whole = self.tidies.name.text.len();
+        self.tidies.name.set_selection(0, whole);
+        self.tidies.name.focused = true;
+        self.edit.focused = false;
+        self.filter.focused = false;
+        self.dialog = Some(Dialog::Rename(id.into()));
+        tx.focus_when_shown(NAME, false);
+        tx.instant();
+    }
+
+    /// The same for the session in front.
+    pub fn ask_own_name(&mut self, tx: &mut Tx) {
+        let id = self.talk.as_ref().map(|own| own.session.thread_id.clone());
+        if let Some(id) = id {
+            self.ask_name(&id, tx);
+        }
+    }
+
+    pub fn rename(&mut self, tx: &mut Tx) {
+        let Some(Dialog::Rename(id)) = self.dialog.clone() else {
+            return;
+        };
+        let name = self.tidies.name.text.trim().to_owned();
+        let same = self.listed(&id).is_some_and(|own| asked(own) == name);
+        self.leave_question(tx);
+        if !same {
+            self.tidy(&id, Tidy::Rename(name), tx);
+        }
+    }
+
+    // ---- for good --------------------------------------------------------------------------
+
+    /// Asks before a session is deleted. `archived` says that they came from the list of those.
+    pub fn ask_delete(&mut self, saved: Listed, archived: bool, tx: &mut Tx) {
+        self.edit.focused = false;
+        self.filter.focused = false;
+        self.dialog = Some(Dialog::Delete(Box::new(saved), archived));
+        // It shows what Enter presses.
+        tx.focus_when_shown("delete-cancel", true);
+        tx.instant();
+    }
+
+    pub fn delete(&mut self, tx: &mut Tx) {
+        if let Some(Dialog::Delete(saved, _)) = self.dialog.clone() {
+            self.leave_question(tx);
+            self.tidy(&saved.id, Tidy::Delete, tx);
+        }
+    }
+
+    /// The question is over, however it was answered. What was there before it is there again.
+    pub fn leave_question(&mut self, tx: &mut Tx) {
+        self.tidies.name.focused = false;
+        match self.dialog.take() {
+            Some(Dialog::Delete(_, true)) => self.open_settings(Tab::Archived, tx),
+            _ if self.stage == Stage::Live => self.give_back_keys(tx),
+            _ => self.arrives = true,
+        }
+        tx.instant();
+    }
+
+    /// A key on the row of a session.
+    pub fn session_key(&mut self, id: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if ev.mods != rune::Mods::NONE || tx.key_repeat() {
+            return false;
+        }
+        match ev.key {
+            Key::Function(2) => self.ask_name(id, tx),
+            Key::Delete => match self.listed(id).cloned() {
+                Some(saved) if self.has_it(&saved) == Has::Nobody => {
+                    self.ask_delete(saved, false, tx);
+                }
+                _ => return false,
+            },
+            _ => return false,
+        }
+        true
+    }
+
+    // ---- the archived ones -----------------------------------------------------------------
+
+    pub fn look_archived(&mut self) {
+        match self.question(Up::Archived { most: LISTED }) {
+            Ok(()) if self.tidies.archived.is_none() => {
+                self.tidies.archived = Some(Known::Asked);
+            }
+            // Those that are shown stay until there are others.
+            Ok(()) => {}
+            Err(why) => self.tidies.archived = Some(Known::Failed(why)),
+        }
+    }
+
+    pub(super) fn hear_archived(&mut self, sessions: Vec<Listed>, more: bool) {
+        self.tidies.archived = Some(Known::Is((sessions, more)));
+    }
+}
+
+#[cfg(test)]
+#[path = "tidy_tests.rs"]
+mod tests;

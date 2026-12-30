@@ -14,8 +14,10 @@ mod engine;
 mod errand;
 mod feed;
 mod find;
+mod kept;
 mod keys;
 mod names;
+mod news;
 mod notes;
 mod output;
 mod panel;
@@ -170,7 +172,7 @@ fn opencode_i18n_en() {
 fn window(state: App, looks: bool) -> rune::App<App> {
     let look = state.prefs.look;
     let spec = AppSpec {
-        min_size: Some((420.0, 400.0)),
+        min_size: Some((prefs::LEAST.0.into(), prefs::LEAST.1.into())),
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
         setup: Some(app::setup),
@@ -178,7 +180,7 @@ fn window(state: App, looks: bool) -> rune::App<App> {
         on_key: Some(app::on_key),
         ..AppSpec::new(
             "Skel",
-            (1100.0, 760.0),
+            state.prefs.opens_at(),
             || unreachable!("the state is given"),
             view::root,
         )
@@ -214,7 +216,10 @@ fn window(state: App, looks: bool) -> rune::App<App> {
         .unfocused_fps(30.0)
         .on_ready(move |_| {
             if looks {
-                handle.update(|app, _| app.look());
+                handle.update(|app, tx| {
+                    app.fit_screen(tx);
+                    app.look();
+                });
             }
         })
 }

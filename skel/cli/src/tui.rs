@@ -21,6 +21,7 @@ use codex_config::types::Notifications;
 use codex_config::types::TuiNotificationSettings;
 use codex_core_api::CodexThread;
 use codex_core_api::Config;
+use codex_core_api::ContextParts;
 use codex_core_api::EventMsg;
 use codex_core_api::Feature;
 use codex_core_api::Op;
@@ -41,8 +42,10 @@ use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_rollout::RolloutRecorder;
 use futures::FutureExt;
 use skel_tui::Alerts;
+use skel_tui::Cause;
 use skel_tui::Event;
 use skel_tui::Last;
+use skel_tui::Parts;
 use skel_tui::Permissions;
 use skel_tui::Request;
 use skel_tui::Said;
@@ -790,6 +793,23 @@ async fn set_effort(thread: &Arc<CodexThread>, effort: &str) -> anyhow::Result<S
     Ok(now.map_or_else(|| effort.to_string(), |now| now.to_string()))
 }
 
+fn parts_of(own: ContextParts) -> Parts {
+    let ContextParts {
+        instructions,
+        tools,
+        mcp_tools: mcp,
+        messages,
+        results,
+    } = own;
+    Parts {
+        instructions,
+        tools,
+        mcp,
+        messages,
+        results,
+    }
+}
+
 /// Does what the bridge says is to be done, in order.
 async fn perform(
     bridge: &mut Bridge,
@@ -800,7 +820,17 @@ async fn perform(
 ) -> anyhow::Result<()> {
     while let Some(step) = bridge.steps.pop_front() {
         match step {
-            Step::Show(event) => ui.send(event),
+            Step::Show(event) => {
+                let counts = match &event {
+                    Event::Usage(_) => true,
+                    Event::Error { cause, .. } => *cause == Cause::Full,
+                    _ => false,
+                };
+                if counts && let Some(parts) = thread.context_parts().await {
+                    ui.send(Event::Parts(parts_of(parts)));
+                }
+                ui.send(event);
+            }
             Step::Say(text) => {
                 let input = TurnInputRequest::user_input(vec![UserInput::Text {
                     text: text.clone(),

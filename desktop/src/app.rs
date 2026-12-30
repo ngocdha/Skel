@@ -83,13 +83,16 @@ use crate::errand;
 use crate::errand::Errand;
 use crate::errand::Writes;
 use crate::feed::FileCard;
+use crate::kept;
 use crate::keys;
 use crate::names::Names;
+use crate::news::News;
 use crate::notes::Notes;
 use crate::panel;
 use crate::panel::Panel;
 use crate::panel::State;
 use crate::pasted::Pasted;
+use crate::prefs;
 use crate::prefs::Look;
 use crate::prefs::Prefs;
 use crate::program::Program;
@@ -113,10 +116,14 @@ mod folders;
 mod models;
 #[path = "offers.rs"]
 mod offers;
+#[path = "overview.rs"]
+mod overview;
 #[path = "projects.rs"]
 mod projects;
 #[path = "review.rs"]
 mod review;
+#[path = "tidy.rs"]
+mod tidy;
 
 pub use aside::Opened;
 pub use beside::BODY;
@@ -137,6 +144,9 @@ pub use offers::Offer;
 pub use offers::PALETTE;
 pub use offers::found_key;
 pub use offers::offer_key;
+pub use overview::Part;
+pub use overview::parts;
+pub use overview::stands;
 pub use projects::Listing;
 pub use projects::Row;
 pub use projects::Shelf;
@@ -148,6 +158,7 @@ pub use review::FILE;
 pub use review::FILES;
 pub use review::Review;
 pub use review::file_key;
+pub use tidy::Tidies;
 
 /// The most saved sessions that are listed.
 pub const LISTED: usize = 100;
@@ -183,6 +194,10 @@ pub enum Dialog {
     BringBack,
     /// Whether what a turn did to a file is undone: the row in its card, and the file.
     Undo(String, String),
+    /// Another name for a saved session.
+    Rename(String),
+    /// Whether a saved session goes for good, and whether it is an archived one.
+    Delete(Box<Listed>, bool),
     /// What the keys do.
     Keys,
     /// Something that was pasted, by its number.
@@ -207,15 +222,17 @@ pub enum Tab {
     Keys,
     Prompts,
     Providers,
+    Archived,
     About,
 }
 
 impl Tab {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::General,
         Self::Keys,
         Self::Prompts,
         Self::Providers,
+        Self::Archived,
         Self::About,
     ];
 
@@ -225,6 +242,7 @@ impl Tab {
             Self::Keys => "Keys",
             Self::Prompts => "Prompts",
             Self::Providers => "Providers",
+            Self::Archived => "Archived",
             Self::About => "About",
         }
     }
@@ -308,6 +326,11 @@ pub struct App {
     wraps: HashMap<String, bool>,
     pub toast: StatusToast,
     prefs_file: Option<PathBuf>,
+    /// What the file knows of them from this window.
+    prefs_kept: RefCell<serde_json::Value>,
+    /// How large the window is while it does not fill the screen, and whether that is remembered.
+    pub sized: Cell<(f32, f32)>,
+    keeps_size: bool,
     pub home_folder: Option<PathBuf>,
     /// Where the engine's program is, or why there is none.
     pub program: Result<Program, String>,
@@ -336,6 +359,8 @@ pub struct App {
     /// The effort that the session which opens begins with.
     first_effort: Option<String>,
     projects: projects::Projects,
+    /// What is done with the saved sessions.
+    pub tidies: Tidies,
     /// The model that a profile is being written for.
     pub adding: Option<Add>,
     /// Why the last one was not written.
@@ -449,7 +474,7 @@ impl App {
     pub fn new(program: Result<Program, String>, folder: Option<PathBuf>) -> Self {
         let home_folder = std::env::var_os("HOME").map(PathBuf::from);
         let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-        let prefs_file = crate::prefs::file(config, home_folder.as_deref());
+        let prefs_file = prefs::file(config, home_folder.as_deref());
         let prefs = Prefs::load(prefs_file.as_deref());
         keys::adopt(&prefs.keys);
         let seen_file = seen::file(
@@ -500,6 +525,9 @@ impl App {
                 model: None,
                 effort: None,
             },
+            prefs_kept: RefCell::new(prefs.told()),
+            sized: Cell::new(prefs.opens_at()),
+            keeps_size: false,
             prefs,
             prefs_file,
             home_folder,
@@ -520,6 +548,7 @@ impl App {
             models: BTreeMap::new(),
             first_effort: None,
             projects: projects::Projects::default(),
+            tidies: Tidies::default(),
             adding: None,
             not_added: None,
             added: None,
@@ -904,6 +933,9 @@ impl App {
                 self.search();
             }
         }
+        if tab == Tab::Archived {
+            self.look_archived();
+        }
         if opens {
             tx.focus_when_shown(format!("settings-{}", tab.name()), tx.by_keys());
         }
@@ -1020,7 +1052,7 @@ impl App {
         }
     }
 
-    fn hear_desk(&mut self) -> bool {
+    fn hear_desk(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
         while let Some(word) = self.desk.as_ref().and_then(Engine::next) {
             changed = true;
@@ -1045,6 +1077,14 @@ impl App {
                 Word::Says(Down::Models { profile, models }) => {
                     self.questions = self.questions.saturating_sub(1);
                     self.models.insert(profile, Known::Is(models));
+                }
+                Word::Says(Down::Tidied { id, why }) => {
+                    self.questions = self.questions.saturating_sub(1);
+                    self.hear_tidied(&id, why, tx);
+                }
+                Word::Says(Down::Archived { sessions, more }) => {
+                    self.questions = self.questions.saturating_sub(1);
+                    self.hear_archived(sessions, more);
                 }
                 Word::Says(Down::Added(added)) => {
                     self.questions = self.questions.saturating_sub(1);
@@ -1091,6 +1131,7 @@ impl App {
         if self.adding.take().is_some() {
             self.not_added = Some(why.clone());
         }
+        self.tidies_failed(&why);
         for own in self.models.values_mut() {
             if matches!(own, Known::Asked) {
                 *own = Known::Failed(why.clone());
@@ -1290,8 +1331,7 @@ impl App {
                 Some(talk) => talk.session.cwd.clone(),
                 None => open.folder,
             },
-            used: 0,
-            busy: false,
+            ..Listed::default()
         };
         self.resume(saved, tx);
     }
@@ -1489,7 +1529,8 @@ impl App {
         self.close();
         let resumed = self.form.resume.as_ref();
         let resumed = resumed.filter(|own| open.resume.as_ref() == Some(&own.id));
-        self.name = resumed.map(|own| skel_events::one_row(own.asked.trim()));
+        let called = |own: &Listed| own.name.clone().unwrap_or_else(|| own.asked.clone());
+        self.name = resumed.map(|own| skel_events::one_row(called(own).trim()));
         self.name.take_if(|own| own.is_empty());
         self.over = None;
         match self.start() {
@@ -1840,6 +1881,8 @@ impl App {
                     | Down::Found(_)
                     | Down::Added(_)
                     | Down::Refused { .. }
+                    | Down::Tidied { .. }
+                    | Down::Archived { .. }
                     | Down::Models { .. },
                 ) => {}
                 Word::Says(Down::Compared(own)) => {
@@ -1863,7 +1906,7 @@ impl App {
     }
 
     /// Whether the list has the session that is open.
-    fn is_listed(&self) -> bool {
+    pub fn is_listed(&self) -> bool {
         let (Some(talk), Known::Is(home)) = (&self.talk, &self.known) else {
             return false;
         };
@@ -2153,7 +2196,10 @@ impl App {
     }
 
     fn said(&mut self, text: String, cuts: bool, tx: &mut Tx) {
-        let acts = self.talk.as_mut().map(|talk| talk.say(text, cuts));
+        let acts = self.talk.as_mut().map(|talk| {
+            talk.news = News::default();
+            talk.say(text, cuts)
+        });
         self.act(acts.unwrap_or_default(), tx);
         let name = self.talk.as_ref().map(|talk| talk.feed.name().to_owned());
         self.turns = Turns::default();
@@ -2353,7 +2399,39 @@ impl App {
     }
 
     pub(crate) fn save_prefs(&self) {
-        self.prefs.save(self.prefs_file.as_deref());
+        // A window that cannot remember works all the same.
+        if let Some(file) = &self.prefs_file {
+            let own = self.prefs.told();
+            if kept::save(file, &self.prefs_kept.borrow(), &own).is_ok() {
+                self.prefs_kept.replace(own);
+            }
+        }
+    }
+
+    /// The window is there. The screen can be a smaller one than that of the last time.
+    pub fn fit_screen(&mut self, tx: &mut Tx) {
+        self.keeps_size = true;
+        let screens = rune::displays().into_iter().map(|own| {
+            let (across, down) = own.work_area().1;
+            let points = |pixels: u32| (f64::from(pixels) / own.scale) as f32;
+            (points(across), points(down))
+        });
+        let screens: Vec<_> = screens.collect();
+        let Some(size) = self.prefs.size else { return };
+        let fits = prefs::on_screen(size, &screens);
+        if fits != size {
+            tx.resize_window((fits.0.into(), fits.1.into()));
+        }
+    }
+
+    /// Remembers how large the window is as it closes.
+    fn keep_size(&mut self) {
+        let (across, down) = self.sized.get();
+        let size = (across.round() as u16, down.round() as u16);
+        if self.keeps_size && self.prefs.opens_at() != (size.0.into(), size.1.into()) {
+            self.prefs.size = Some(size);
+            self.save_prefs();
+        }
     }
 
     /// The window's title says what the session is at, as that of a terminal does.
@@ -2400,6 +2478,7 @@ impl App {
 
     /// The person closes the window, or something else ends it. Every engine is let go.
     pub fn quit(&mut self) {
+        self.keep_size();
         self.keep_draft();
         self.quit_asides();
         self.give_up();
@@ -2510,7 +2589,7 @@ pub fn setup(app: &mut App, waker: Waker) {
 pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     let before = std::mem::replace(&mut app.clock, now);
     app.now_ms = now_ms();
-    let mut changed = app.hear_desk()
+    let mut changed = app.hear_desk(tx)
         | app.hear_errand()
         | app.hear_engine(tx)
         | app.hear_asides(tx)
@@ -2518,9 +2597,11 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= app.poll_offers();
     changed |= app.poll_changes(before, tx);
     changed |= app.poll_beside(tx);
+    changed |= app.poll_overview(tx);
     changed |= app.run_panels(tx);
     app.settle_filter(tx);
     changed |= app.poll_turns(before, tx);
+    changed |= app.poll_news(app.focused, tx);
     changed |= app.poll_remarks();
     changed |= app.poll_bookmarks();
     app.poll_follow(tx);
@@ -2597,7 +2678,10 @@ pub fn on_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 pub fn on_focus(app: &mut App, focused: bool, tx: &mut Tx) {
     app.focused = focused;
-    if focused {
+    if !focused {
+        app.looks_away();
+    } else {
+        app.looks_back(tx);
         app.tell(None);
         app.back(tx);
         // They may have changed something elsewhere, or what kept the work from being brought back.

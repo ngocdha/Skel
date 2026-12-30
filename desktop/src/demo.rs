@@ -81,6 +81,7 @@ pub fn home(now_ms: i64) -> Home {
         used: now.saturating_sub(ago * 3600),
         // The first is open here, and the other one in another window.
         busy: matches!(at, 0 | 6),
+        ..Listed::default()
     });
     let profile = |name: &str, model: &str| Profile {
         name: name.into(),
@@ -96,6 +97,7 @@ pub fn home(now_ms: i64) -> Home {
         ],
         sessions: sessions.collect(),
         more: false,
+        archived: true,
     }
 }
 

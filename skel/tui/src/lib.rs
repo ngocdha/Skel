@@ -69,6 +69,7 @@ pub use skel_events::Edit;
 pub use skel_events::End;
 pub use skel_events::Event;
 pub use skel_events::Finish;
+pub use skel_events::Parts;
 pub use skel_events::Permissions;
 pub use skel_events::Piece;
 pub use skel_events::Reading;

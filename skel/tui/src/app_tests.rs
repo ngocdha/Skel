@@ -3190,6 +3190,10 @@ fn hostile_turn() -> Vec<Event> {
         Event::Effort(text()),
         Event::Warning(text()),
     ]);
+    events.push(Event::Parts(Parts {
+        mcp: 7,
+        ..Parts::default()
+    }));
     let causes = [
         Cause::NoAnswer,
         Cause::Key,

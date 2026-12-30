@@ -74,6 +74,11 @@ impl Default for Fit {
 }
 
 impl Fit {
+    /// How large the window is, in points of the screen.
+    pub fn window(&self) -> (f32, f32) {
+        self.window.get()
+    }
+
     /// The size to draw at now, for the person's size and what the system says of its text.
     /// `left` is the points that the window has at the size it is drawn at, and `scale` the pixels
     /// to one of them.

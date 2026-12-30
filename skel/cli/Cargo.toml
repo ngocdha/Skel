@@ -42,6 +42,7 @@ codex-rollout = { workspace = true }
 codex-sandboxing = { workspace = true }
 codex-secrets = { workspace = true }
 codex-skills = { workspace = true }
+codex-state = { workspace = true }
 codex-thread-store = { workspace = true }
 codex-tools = { workspace = true }
 codex-utils-audio = { workspace = true }

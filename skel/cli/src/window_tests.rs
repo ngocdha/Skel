@@ -71,6 +71,11 @@ fn a_window_asks_only_for_what_is_its_own() {
             profile: "p".into(),
             key: window::Secret("k".into()),
         },
+        Up::Tidy {
+            id: "t".into(),
+            what: window::Tidy::Delete,
+        },
+        Up::Archived { most: 1 },
         Up::Open(Open::default()),
     ] {
         assert_eq!(wanted(up, &own), Wanted::Nonsense);

@@ -1245,6 +1245,11 @@ impl CodexThread {
         self.session.token_usage_info().await
     }
 
+    /// Estimates what the context holds by kind, once something was sent to the model.
+    pub async fn context_parts(&self) -> Option<crate::ContextParts> {
+        self.session.context_parts().await
+    }
+
     /// Records a context fragment without creating a new user turn boundary.
     pub(crate) async fn inject_fragment_without_turn(&self, fragment: impl ContextualUserFragment) {
         let item = ContextualUserFragment::into(fragment);

@@ -221,7 +221,7 @@ pub const WHOLE: usize = 17;
 pub const CLOSE_TAB: usize = 20;
 
 /// What the keys do, for whoever asks. The words are those of the terminal where it has the key too.
-const TOLD: [(&str, &str); 27] = [
+const TOLD: [(&str, &str); 29] = [
     ("enter", "send, or tell Skel now"),
     (
         shortcut!("enter"),
@@ -256,6 +256,8 @@ const TOLD: [(&str, &str); 27] = [
         "comment on the last answer, or on what is selected in one",
     ),
     (shortcut!("b"), "sessions: ↑ ↓ line, ← → fold a project"),
+    ("f2 del", "in the list: rename a session, delete it"),
+    ("menu", "in the list: what can be done with a session"),
     (shortcut!("n"), "new session"),
     (
         concat!(shortcut!("="), " ", shortcut!("-")),

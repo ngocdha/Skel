@@ -447,3 +447,27 @@ fn read_only_replaces_what_the_session_may_do_and_is_said_once() {
     assert!(!talk.session.read_only && talk.session.sandbox == "workspace-write");
     assert!(talk.feed.rev() > rev);
 }
+
+#[test]
+fn a_full_context_says_which_part_filled_it() {
+    let full = |parts: Option<Parts>| {
+        let mut talk = talk();
+        let error = Event::Error {
+            text: "ctrl+c".into(),
+            cause: Cause::Full,
+        };
+        after(&mut talk, [Event::TurnStarted]);
+        after(&mut talk, parts.map(Event::Parts));
+        after(&mut talk, [error]);
+        format!("{:?}", talk.feed.transcript().messages)
+    };
+    let parts = Parts {
+        results: 9,
+        messages: 1,
+        ..Parts::default()
+    };
+    let said = full(Some(parts));
+    assert!(said.contains("Start a new session"), "{said}");
+    assert!(said.contains("commands printed") && said.contains("90%"));
+    assert!(!full(None).contains("estimate"));
+}

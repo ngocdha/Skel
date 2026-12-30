@@ -2,6 +2,7 @@
 //! name there, and the palette has all of it. The names are those of the terminal where it has them.
 
 use crate::app::App;
+use crate::app::Known;
 use crate::app::Next;
 use crate::app::Stage;
 use crate::app::Tab;
@@ -58,7 +59,7 @@ const fn own(
 }
 
 /// Those that are used most come first.
-pub static ALL: [Deed; 35] = [
+pub static ALL: [Deed; 39] = [
     own(
         "next",
         "Go to the session that needs you",
@@ -146,6 +147,13 @@ pub static ALL: [Deed; 35] = [
     ),
     own(
         "",
+        "Go to what is new since you looked",
+        None,
+        |app| app.new_from().is_some(),
+        App::go_to_news,
+    ),
+    own(
+        "",
         "Comment on the last answer",
         Some(keys::COMMENT),
         live,
@@ -181,10 +189,17 @@ pub static ALL: [Deed; 35] = [
     ),
     own(
         "ps",
-        "Commands in the background, to stop one",
+        "Commands in the background, with their output, to stop one",
         None,
         |app| talks(app, |talk| !talk.feed.background().is_empty()),
-        footer::running_menu,
+        App::open_overview,
+    ),
+    own(
+        "status",
+        "The session at a glance: what runs, what Skel may do, what it used",
+        None,
+        |app| app.talk.is_some(),
+        App::open_overview,
     ),
     own(
         "open",
@@ -213,6 +228,20 @@ pub static ALL: [Deed; 35] = [
         Some(keys::SETTINGS),
         |_| true,
         |app, tx| app.open_settings(Tab::General, tx),
+    ),
+    own(
+        "rename",
+        "Give this session another name",
+        None,
+        App::is_listed,
+        App::ask_own_name,
+    ),
+    own(
+        "",
+        "Archived sessions, to bring one back",
+        None,
+        |app| matches!(&app.known, Known::Is(home) if home.archived),
+        |app, tx| app.open_settings(Tab::Archived, tx),
     ),
     own("help", "What the keys do", None, |_| true, App::ask_keys),
     own(

@@ -270,6 +270,7 @@ impl App {
     fn put_aside(&mut self) {
         match self.stage {
             Stage::Live if self.talk.as_ref().is_some_and(is_kept) => {
+                self.looks_away();
                 let mut own = Aside::blank();
                 self.swap(&mut own);
                 own.edit.focused = false;
@@ -333,6 +334,9 @@ impl App {
         self.close();
         self.swap(&mut own);
         self.fold(&own.folds);
+        if self.focused {
+            self.looks_back(tx);
+        }
         self.dialog = None;
         self.arrives = false;
         self.card_has_keys = false;
@@ -444,6 +448,13 @@ impl App {
         if let Some(own) = self.needed().first() {
             let id = own.id.clone();
             self.bring(&id, tx);
+        }
+    }
+
+    /// What the session `id` is called that is open here and not in front.
+    pub(super) fn name_aside(&mut self, id: &str, name: Option<String>) {
+        if let Some(own) = self.asides.iter_mut().find(|own| own.id() == Some(id)) {
+            own.name = name;
         }
     }
 

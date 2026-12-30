@@ -54,6 +54,16 @@ pub unsafe fn keep_apart() {
     unsafe { std::env::set_var(NAME, folder) };
 }
 
+/// The folder that everything else has, without links, where the variable names one.
+pub fn shared() -> Option<&'static Path> {
+    static OWN: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let own = OWN.get_or_init(|| {
+        let own = PathBuf::from(WAS.get()?.as_ref()?);
+        Some(own.canonicalize().unwrap_or(own))
+    });
+    own.as_deref()
+}
+
 /// Gives a program that the window starts the folder that everything else has.
 pub fn share(command: &mut Command) {
     match WAS.get() {

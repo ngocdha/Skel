@@ -981,7 +981,7 @@ fn the_form_says_what_is_missing() {
 #[test]
 fn a_question_that_gets_no_answer_says_so() {
     let mut rt = runtime((1100.0, 760.0));
-    rt.update(|app, _| {
+    rt.update(|app, tx| {
         app.known = Known::Asked;
         app.look();
         assert!(matches!(&app.known, Known::Failed(why) if why == "no engine here"));
@@ -994,7 +994,7 @@ fn a_question_that_gets_no_answer_says_so() {
         app.check("p");
         assert!(matches!(app.known, Known::Asked));
         says.send(Word::Gone(Some("why".into()))).unwrap();
-        assert!(app.hear_desk());
+        assert!(app.hear_desk(tx));
         assert!(matches!(&app.known, Known::Failed(why) if why == "why"));
         assert!(matches!(&app.standings["p"], Known::Failed(why) if why == "why"));
         assert!(app.desk.is_none());
@@ -1629,6 +1629,7 @@ pub fn lists(rt: &mut Runtime<App>, count: usize, more: bool) {
         folder: folder.into(),
         used: 0,
         busy: false,
+        ..Listed::default()
     };
     let sessions: Vec<Listed> = SAVED.iter().take(count).enumerate().map(saved).collect();
     rt.update(move |app, tx| {
@@ -2288,6 +2289,7 @@ fn resumes(goes_on: bool) -> Window {
         folder: "/".into(),
         used: 0,
         busy: false,
+        ..Listed::default()
     };
     rt.update(move |app, tx| {
         app.resume(saved, tx);

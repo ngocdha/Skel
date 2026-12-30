@@ -5,10 +5,12 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use skel_events::Cause;
 use skel_events::Change;
 use skel_events::End;
 use skel_events::Event;
 use skel_events::Finish;
+use skel_events::Parts;
 use skel_events::Piece;
 use skel_events::Reading;
 use skel_events::Request;
@@ -27,6 +29,7 @@ use crate::card::Card;
 use crate::feed::Feed;
 use crate::feed::FileCard;
 use crate::keys;
+use crate::news::News;
 use crate::rail::Bookmarks;
 use crate::words;
 
@@ -47,6 +50,8 @@ pub struct Talk {
     pub session: Session,
     pub feed: Feed,
     pub usage: Usage,
+    /// What fills the context, once something was sent to the model.
+    pub parts: Option<Parts>,
     pub effort: Option<String>,
     /// The questions that wait, the first of them on the screen.
     pub cards: VecDeque<Card>,
@@ -82,6 +87,8 @@ pub struct Talk {
     pub notes: Vec<String>,
     /// The last answer that is whole.
     pub answer: Option<String>,
+    /// What came in it while the person looked elsewhere.
+    pub news: News,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -106,6 +113,7 @@ impl Talk {
         let mut talk = Self {
             run,
             usage: session.usage,
+            parts: None,
             effort: session.effort.clone(),
             session,
             feed,
@@ -126,6 +134,7 @@ impl Talk {
             bookmarks: Bookmarks::default(),
             notes: vec![],
             answer: None,
+            news: News::default(),
         };
         talk.answer = talk
             .session
@@ -152,6 +161,11 @@ impl Talk {
 
     pub fn running(&self) -> bool {
         self.turn.is_some()
+    }
+
+    /// Whether an answer is being written, which is not whole yet.
+    pub fn writes(&self) -> bool {
+        self.turn.is_some_and(|turn| turn.writes)
     }
 
     /// Why the request is sent again, and how long until then where that is known.
@@ -310,6 +324,14 @@ impl Talk {
     pub fn happened(&mut self, event: Event, now: i64) -> Vec<Act> {
         let mut acts = vec![];
         self.tell_notes(now);
+        // One that the person stopped did not fail.
+        let event = match event {
+            Event::Finished { id, finish } if self.stopping.contains(&id) => {
+                let finish = finish.stopped();
+                Event::Finished { id, finish }
+            }
+            event => event,
+        };
         // The turn goes on beside a question about an extension, which says nothing of it.
         let beside = matches!(&event, Event::Ask(ask) if ask.of_extension());
         if !beside {
@@ -319,7 +341,11 @@ impl Talk {
         if !beside
             && !matches!(
                 event,
-                Event::Usage(_) | Event::Note(_) | Event::Skills(_) | Event::Preview(Piece::Over)
+                Event::Usage(_)
+                    | Event::Parts(_)
+                    | Event::Note(_)
+                    | Event::Skills(_)
+                    | Event::Preview(Piece::Over)
             )
         {
             self.retry = None;
@@ -370,6 +396,7 @@ impl Talk {
                 acts.push(Act::GiveBack(vec![text.clone()]));
             }
             Event::Usage(usage) => self.usage = *usage,
+            Event::Parts(parts) => self.parts = Some(*parts),
             Event::Effort(effort) => {
                 self.effort = Some(effort.clone()).filter(|effort| !effort.is_empty());
             }
@@ -413,7 +440,11 @@ impl Talk {
             }
             Event::Error { text, cause } => {
                 let kept = self.turn.is_some_and(|turn| turn.heard && !turn.compacts);
-                let text = words::failure(text, *cause, &self.session, kept);
+                let mut text = words::failure(text, *cause, &self.session, kept);
+                let most = self.parts.filter(|_| *cause == Cause::Full);
+                if let Some(most) = most.and_then(|own| own.fullest()) {
+                    text = format!("{text}\n{most}");
+                }
                 self.feed.failed(&text, now);
                 // It could not even begin, so no end of it will come.
                 if self.turn.take_if(|turn| !turn.started).is_some() {
@@ -449,6 +480,7 @@ impl Talk {
             | Event::Note(_)
             | Event::Effort(_)
             | Event::Skills(_)
+            | Event::Parts(_)
             | Event::Permissions(_) => {}
             _ => turn.reading = None,
         }
@@ -463,6 +495,7 @@ impl Talk {
             Event::Compacting => Some("Making room"),
             // These say nothing of what the model does.
             Event::Usage(_)
+            | Event::Parts(_)
             | Event::Note(_)
             | Event::Output { .. }
             | Event::Effort(_)

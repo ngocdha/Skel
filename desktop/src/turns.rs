@@ -18,6 +18,8 @@ use crate::app::App;
 const MARKED: f64 = 1.5;
 /// How far from its place a row still counts as there, in points.
 const NEAR: f32 = 2.0;
+/// The points over a row that is not a message of theirs.
+const ROOM: f32 = 24.0;
 /// After so many frames the view was drawn with a message at its place. The first of them can come
 /// before that.
 const DRAWN: u8 = 2;
@@ -85,7 +87,7 @@ impl App {
     }
 
     /// How far below the top of the view this row is, if any of it is seen.
-    fn top_of(&self, session: &str, row: &str) -> Option<f32> {
+    pub fn top_of(&self, session: &str, row: &str) -> Option<f32> {
         let marks = self.view.ends.recall.marks(session);
         // What was drawn of a row that is out of sight says where it was once.
         let seen = marks.with_visible(|all| all.iter().any(|own| own == row));
@@ -177,7 +179,7 @@ impl App {
         let words = self.first_line(&row).unwrap_or_default();
         let said = format!("Message {} of {of}: {words}", at + 1);
         tx.announce(said, LiveRegion::Polite);
-        self.stop_at(session, row, tx);
+        self.put_at_top(session, row, 0.0, MARKED, tx);
     }
 
     /// Goes to the message that begins in this row.
@@ -187,7 +189,7 @@ impl App {
         };
         self.come_to_session(tx);
         tx.announce(words.to_owned(), LiveRegion::Polite);
-        self.stop_at(session, row, tx);
+        self.put_at_top(session, row, 0.0, MARKED, tx);
         tx.instant();
     }
 
@@ -212,9 +214,19 @@ impl App {
         id.filter(|_| stays).map(str::to_owned)
     }
 
-    fn stop_at(&mut self, session: String, row: String, tx: &mut Tx) {
-        tx.scroll_key_to(row.clone(), 0.0);
-        let until = self.clock + MARKED;
+    /// Goes to this row of the session in front, with some room over it.
+    pub fn go_to_row(&mut self, row: String, tx: &mut Tx) {
+        let Some(talk) = &self.talk else { return };
+        let session = talk.feed.name().to_owned();
+        self.come_to_session(tx);
+        tx.instant();
+        // The line over it says enough.
+        self.put_at_top(session, row, ROOM, 0.0, tx);
+    }
+
+    fn put_at_top(&mut self, session: String, row: String, room: f32, marked: f64, tx: &mut Tx) {
+        tx.scroll_key_to(row.clone(), room);
+        let until = self.clock + marked;
         tx.wake_at(until);
         self.turns.at = Some(Stop {
             session,

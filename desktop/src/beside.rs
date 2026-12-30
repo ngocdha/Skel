@@ -110,6 +110,8 @@ pub enum Holds {
     Output(Box<Print>),
     /// The files of the folder. There is one such tab at most.
     Tree(Tree),
+    /// The session at a glance, with the second that its times were drawn at.
+    Overview(i64),
 }
 
 /// A file, as it was when it was read last.
@@ -175,6 +177,7 @@ impl Tab {
             Holds::File(own) => one_row(&words::name(&own.path)),
             Holds::Output(own) => short(own.what.clone(), 60),
             Holds::Tree(_) => "Files".into(),
+            Holds::Overview(_) => "Overview".into(),
         }
     }
 
@@ -183,9 +186,9 @@ impl Tab {
         format!("beside-{}", self.number)
     }
 
-    fn scrolls(&self) -> String {
+    pub fn scrolls(&self) -> String {
         match &self.holds {
-            Holds::File(_) => format!("{}-scroll", self.key()),
+            Holds::File(_) | Holds::Overview(_) => format!("{}-scroll", self.key()),
             Holds::Tree(_) => TREE.into(),
             Holds::Output(_) => format!("{}/scroll-scroll-area/scroll", self.key()),
         }
@@ -209,7 +212,7 @@ impl Beside {
     fn sheet(&mut self, number: u64) -> Option<&mut Sheet> {
         match &mut self.tab(number)?.holds {
             Holds::File(own) => Some(own),
-            Holds::Output(_) | Holds::Tree(_) => None,
+            Holds::Output(_) | Holds::Tree(_) | Holds::Overview(_) => None,
         }
     }
 
@@ -224,7 +227,7 @@ impl Beside {
     fn sheets(&mut self) -> impl Iterator<Item = (u64, &mut Sheet)> {
         self.tabs.iter_mut().filter_map(|tab| match &mut tab.holds {
             Holds::File(own) => Some((tab.number, &mut **own)),
-            Holds::Output(_) | Holds::Tree(_) => None,
+            Holds::Output(_) | Holds::Tree(_) | Holds::Overview(_) => None,
         })
     }
 
@@ -243,7 +246,7 @@ impl Beside {
                 };
                 let prints = self.tabs.iter_mut().filter_map(|tab| match &mut tab.holds {
                     Holds::Output(own) => Some(own),
-                    Holds::File(_) | Holds::Tree(_) => None,
+                    Holds::File(_) | Holds::Tree(_) | Holds::Overview(_) => None,
                 });
                 for own in prints.filter(|own| own.id == *id && !output.is_empty()) {
                     own.text.is(output);
@@ -667,7 +670,7 @@ impl App {
                     Holds::File(own) => own.stale = true,
                     // One that was followed is followed again, which it does by itself.
                     Holds::Output(_) if at.ends => at = Spot::default(),
-                    Holds::Output(_) | Holds::Tree(_) => {}
+                    Holds::Output(_) | Holds::Tree(_) | Holds::Overview(_) => {}
                 }
                 (at, own.scrolls(), number.to_string())
             }
@@ -907,8 +910,8 @@ impl App {
                 }
             }
             Holds::Tree(_) => return self.tree_key(ev, tx),
-            Holds::Output(_) if ev.mods != rune::Mods::NONE => return false,
-            Holds::Output(_) => match ev.key {
+            _ if ev.mods != rune::Mods::NONE => return false,
+            Holds::Output(_) | Holds::Overview(_) => match ev.key {
                 Key::PageDown => tx.scroll_page(scrolls, 1),
                 Key::PageUp => tx.scroll_page(scrolls, -1),
                 Key::Home => tx.scroll_to_instant(scrolls, 0.0, 0.0),
@@ -1043,6 +1046,12 @@ impl App {
         self.choose_tab(Some(number), tx);
     }
 
+    /// What the tab in front holds, while it is shown.
+    pub(super) fn front_holds(&mut self) -> Option<&mut Holds> {
+        let front = self.beside.front.filter(|_| self.changes)?;
+        self.beside.tab(front).map(|own| &mut own.holds)
+    }
+
     pub fn add_tab(&mut self, holds: Holds, tx: &mut Tx) -> u64 {
         let (number, gone) = self.beside.add(holds);
         if let Some(name) = gone {
@@ -1110,7 +1119,7 @@ impl App {
         };
         let open = self.beside.tabs.iter().find(|tab| match &tab.holds {
             Holds::Output(own) => own.id == id,
-            Holds::File(_) | Holds::Tree(_) => false,
+            Holds::File(_) | Holds::Tree(_) | Holds::Overview(_) => false,
         });
         let number = match open.map(|own| own.number) {
             Some(number) => number,
