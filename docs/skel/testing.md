@@ -118,7 +118,8 @@ Nobody has measured it with Skel yet. It takes your key and money, so nothing he
 
 The [macOS workflow](../../.github/workflows/skel-macos.yml) runs the fixtures, the changed crates,
 the Core library and Core's integration tests for every push that changes more than prose, on `main`
-and on any other branch of this repository. The desktop window has
+and on any other branch of this repository. A branch that changes nothing in `codex-rs`, nor how the tests
+run, leaves out the last two, as [ci_changes.py](../../scripts/ci_changes.py) decides. The desktop window has
 [one of its own](../../.github/workflows/skel-desktop-macos.yml). They leave out what no system
 changes: links, licenses, schemas and the build graph.
 
