@@ -17,6 +17,7 @@ use super::bring;
 use super::brought;
 use super::changes::Room;
 use super::changes::Taken;
+use super::undo;
 
 /// The work of a session.
 pub struct Work {
@@ -39,6 +40,13 @@ impl Work {
             Ok((into, files)) => Brought::Done { into, files },
             Err(why) => Brought::Refused { why: said(&why) },
         }
+    }
+
+    /// Undoes these changes of a turn, or says why not.
+    pub fn undo(&self, changes: &[Change]) -> Option<String> {
+        let done = undo::undo(self, changes);
+        done.err()
+            .map(|why| said(&why.context("Nothing was undone")))
     }
 
     fn compare(&self) -> anyhow::Result<Compared> {

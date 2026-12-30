@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::Context;
 use anyhow::ensure;
+use skel_events::Change;
 use skel_events::Session;
 use skel_events::window::Brought;
 use skel_events::window::Down;
@@ -24,6 +25,8 @@ pub enum Job {
     Compare,
     /// The work with this digest.
     Bring(String),
+    /// These changes are to be undone.
+    Undo(Vec<Change>),
 }
 
 /// Does it for one session.
@@ -72,22 +75,29 @@ impl Worker {
         }
         let mut jobs = Jobs { asked, next: None };
         while let Some(job) = jobs.next().await {
-            let compares = job == Job::Compare;
+            let failed = match job {
+                Job::Compare => |why: &_| Down::Compared(review::cannot(why)),
+                Job::Bring(_) => |why: &_| {
+                    let why = review::said(why);
+                    Down::Brought(Brought::Refused { why })
+                },
+                Job::Undo(_) => |why: &_| Down::Undone {
+                    why: Some(review::said(why)),
+                },
+            };
             let done = match self.work(now.as_deref()).await {
                 Ok(work) => spawn_blocking(move || match job {
                     Job::Compare => Down::Compared(work.compared()),
                     Job::Bring(digest) => Down::Brought(work.bring(&digest)),
+                    Job::Undo(changes) => Down::Undone {
+                        why: work.undo(&changes),
+                    },
                 })
                 .await
                 .context("Skel failed at it"),
                 Err(why) => Err(why),
             };
-            downs.say(done.unwrap_or_else(|why| match compares {
-                true => Down::Compared(review::cannot(&why)),
-                false => Down::Brought(Brought::Refused {
-                    why: review::said(&why),
-                }),
-            }));
+            downs.say(done.unwrap_or_else(|why| failed(&why)));
         }
     }
 

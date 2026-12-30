@@ -29,6 +29,7 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let next = match &app.dialog {
         None => return vec![],
         Some(Dialog::Link(url)) => return link(p, url, cx),
+        Some(Dialog::Undo(_, file)) => return undo(app, p, file, cx),
         Some(Dialog::Keys) => return super::keys::dialog(p, cx),
         Some(Dialog::BringBack) => return super::changes::bring_back(app, p, cx),
         Some(Dialog::Settings) => return super::settings::view(app, p, cx),
@@ -127,13 +128,6 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
 
 /// Where a link of the model's leads, before anything opens it.
 fn link(p: &Pal, url: &str, cx: &Cx<App>) -> Vec<El> {
-    let k = &kit(p);
-    let close = |app: &mut App, tx: &mut Tx| {
-        app.dialog = None;
-        // The link does not get them back.
-        app.give_back_keys(tx);
-        tx.instant();
-    };
     let own = url.to_owned();
     let open = button("Open in the browser", ButtonVariant::Contrast)
         .on_press(move |app: &mut App, tx: &mut Tx| {
@@ -142,19 +136,67 @@ fn link(p: &Pal, url: &str, cx: &Cx<App>) -> Vec<El> {
             let _ = tx.open_url(&own);
             tx.instant();
         })
-        .build(k)
+        .build(&kit(p))
         .key("link-open");
+    let what = text(url.to_owned())
+        .font(opencode_ui::style::CODE)
+        .color(p.info)
+        .wrap_anywhere()
+        .selectable(true);
+    let what = what.key("link-address");
+    question(p, "link", "Open this address?", what, open, cx)
+}
+
+/// Before the file is another one.
+fn undo(app: &App, p: &Pal, file: &str, cx: &Cx<App>) -> Vec<El> {
+    let Some(talk) = &app.talk else { return vec![] };
+    let file = crate::words::below(file, &talk.session.cwd);
+    let works = talk.running();
+    let what = match works {
+        true => format!(
+            "Skel works, and can change {file} again. Wait until it is done, or stop it first."
+        ),
+        false => format!(
+            "{file} will be as it was before that turn. If it changed since, nothing is done to it."
+        ),
+    };
+    let what = text(what).font(BODY).color(p.muted).wrap_anywhere();
+    let what = what.key("undo-address");
+    let yes = button("Undo", ButtonVariant::Danger)
+        .disabled(works)
+        .on_press(App::undo)
+        .build(&kit(p))
+        .key("undo-yes");
+    let title = "Undo what this turn did to the file?";
+    question(p, "undo", title, what, danger_surface(p, yes), cx)
+}
+
+/// A question with one way to go on, and one to leave it.
+fn question(
+    p: &Pal,
+    key: &'static str,
+    title: &'static str,
+    what: El,
+    yes: El,
+    cx: &Cx<App>,
+) -> Vec<El> {
+    let close = |app: &mut App, tx: &mut Tx| {
+        app.dialog = None;
+        // What was pressed does not get them back.
+        app.give_back_keys(tx);
+        tx.instant();
+    };
     let cancel = button("Cancel", ButtonVariant::Ghost)
         .on_press(close)
-        .build(k)
-        .key("link-cancel")
+        .build(&kit(p))
+        .key(format!("{key}-cancel"))
         .autofocus();
-    let title = "Open this address?";
+    let about = format!("{key}-address");
     let card = dialog_card(p, DialogKind::Form)
-        .key("link")
+        .key(key)
         .role("alertdialog")
         .label(title)
-        .described_by("link-address")
+        .described_by(about)
         .modal_tx(true, close)
         .child(
             col()
@@ -162,15 +204,7 @@ fn link(p: &Pal, url: &str, cx: &Cx<App>) -> Vec<El> {
                 .padding(16.0)
                 .gap(6.0)
                 .child(text(title).font(BODY_MED).color(p.text))
-                .child(
-                    text(url.to_owned())
-                        .key("link-address")
-                        .font(opencode_ui::style::CODE)
-                        .color(p.info)
-                        .wrap_anywhere()
-                        .selectable(true)
-                        .w_full(),
-                ),
+                .child(what.w_full()),
         )
         .child(
             row()
@@ -179,8 +213,8 @@ fn link(p: &Pal, url: &str, cx: &Cx<App>) -> Vec<El> {
                 .gap(8.0)
                 .child(spacer())
                 .child(cancel)
-                .child(open),
+                .child(yes),
         );
     let window = dialog_window(cx, 1.0);
-    sized_modal("link", p, DialogSize::Normal, Fit::Content, window, card)
+    sized_modal(key, p, DialogSize::Normal, Fit::Content, window, card)
 }

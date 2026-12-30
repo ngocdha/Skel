@@ -76,6 +76,11 @@ pub struct Feed {
     unnamed: Vec<String>,
     /// The files that each turn changed, by the message it began with.
     turns: BTreeMap<String, Box<[TurnDiffFile]>>,
+    /// What each turn changed as the engine told it, by the message that ended it, with the message
+    /// that it began with.
+    made: BTreeMap<String, (String, Vec<Change>)>,
+    /// The seconds that a call took, where it was one or more.
+    took: HashMap<String, u64>,
     /// The messages that hold an aside of Skel's own, which look like the model's.
     asides: HashSet<String>,
 }
@@ -153,6 +158,8 @@ impl Feed {
             from: None,
             changed: vec![],
             unnamed: vec![],
+            made: BTreeMap::new(),
+            took: HashMap::new(),
             turns: BTreeMap::new(),
             asides: HashSet::new(),
         }
@@ -177,6 +184,33 @@ impl Feed {
     /// The files that the turn which began with the message `from` changed, once it is over.
     pub fn turn_changes(&self, from: &str) -> Option<&[TurnDiffFile]> {
         self.turns.get(from).map(AsRef::as_ref)
+    }
+
+    /// The seconds that the call `id` took, if it took any.
+    pub fn took(&self, id: &str) -> Option<u64> {
+        self.took.get(id).copied()
+    }
+
+    /// What a turn did to the file that is called so in this row of its card, in its order.
+    pub fn made(&self, row: &str, file: &str) -> Vec<Change> {
+        let made = turn_of(row).and_then(|turn| self.made.get(turn));
+        let made = made.map_or(&[][..], |(_, made)| made.as_slice());
+        let own = history(made, file).into_iter();
+        own.filter_map(|at| made.get(at).cloned()).collect()
+    }
+
+    /// That was undone, so the card of the turn does not have it any more.
+    pub fn undone(&mut self, row: &str, file: &str) {
+        let made = turn_of(row).and_then(|turn| self.made.get_mut(turn));
+        let Some((from, made)) = made else { return };
+        for at in history(made, file).into_iter().rev() {
+            made.remove(at);
+        }
+        let left = files(made).to_string();
+        if let Ok(left) = TurnDiffFile::parse_json_bytes(left.as_bytes()) {
+            self.turns.insert(from.clone(), left);
+            self.rev += 1;
+        }
     }
 
     /// Whether this message is an aside of Skel's own, which looks like the model's words.
@@ -753,6 +787,16 @@ impl Feed {
             return;
         }
         let failed = failure(&call.tool, finish);
+        let took = match (&call.tool, finish) {
+            (_, Finish::Ran { millis, .. }) => millis / 1000,
+            (Tool::Other { .. }, Finish::Done(_)) => {
+                u64::try_from(self.now - call.began).unwrap_or_default() / 1000
+            }
+            _ => 0,
+        };
+        if took > 0 {
+            self.took.insert(id.into(), took);
+        }
         match finish {
             Finish::Ran { code, output, .. } => {
                 let metadata = json!({"exit": code, "status": "exited"});
@@ -927,15 +971,16 @@ impl Feed {
         }
         // The view draws the card of the changed files when it hears of the turn's end.
         let changed = std::mem::take(&mut self.changed);
+        let id = self.id("end");
         if let Some(from) = self.from.take()
             && !changed.is_empty()
         {
             let files = files(&changed).to_string();
             if let Ok(files) = TurnDiffFile::parse_json_bytes(files.as_bytes()) {
-                self.turns.insert(from, files);
+                self.turns.insert(from.clone(), files);
             }
+            self.made.insert(id.clone(), (from, changed));
         }
-        let id = self.id("end");
         match end {
             End::Done => {
                 self.end_step(None);
@@ -1134,6 +1179,39 @@ fn unmistaken(why: &str) -> String {
         }
     }
     out
+}
+
+/// The turn that a row of a card is about, as `session-view` names such rows: the first one of a turn
+/// by the turn alone, and the others with their number.
+fn turn_of(row: &str) -> Option<&str> {
+    match row.strip_prefix("file-turn-diff-") {
+        Some(own) => own.rsplit_once('-').map(|(turn, _)| turn),
+        None => row.strip_prefix("tool-turn-diff-"),
+    }
+}
+
+/// The places of the changes that made the file that is called so at their end, in their order.
+fn history(made: &[Change], file: &str) -> Vec<usize> {
+    let called = |path: &Path| printable(&path.to_string_lossy());
+    let mut name = file.to_owned();
+    let mut own = vec![];
+    for (at, change) in made.iter().enumerate().rev() {
+        let before = called(&change.path);
+        if change
+            .moved_to
+            .as_deref()
+            .map_or_else(|| before.clone(), called)
+            == name
+        {
+            own.push(at);
+            name = before;
+        } else if before == name {
+            // The file that had this name then has another one now.
+            break;
+        }
+    }
+    own.reverse();
+    own
 }
 
 /// The changes as the view takes them, each of which has lines to draw.

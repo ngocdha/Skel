@@ -71,13 +71,30 @@ pub fn over(app: &App, p: &Pal) -> El {
         .on_escape(App::toggle_side)
         .child(behind)
         .child(
-            list(app, p)
+            list(app, p, false)
                 .w(SIDE)
                 .pin(Some(0.0), Some(0.0), None, Some(0.0)),
         )
 }
 
-pub fn list(app: &App, p: &Pal) -> El {
+/// How much of the list's own ground lies over the glass, so that its words can be read over anything.
+pub fn coat(dark: bool) -> f32 {
+    if dark { 0.6 } else { 0.35 }
+}
+
+/// How far its quiet words go towards the plain ones there.
+pub const FIRMER: f32 = 0.6;
+
+/// The list, over what is behind the window if there is `glass`.
+pub fn list(app: &App, p: &Pal, glass: bool) -> El {
+    let firm = |ink: Color| ink.mix(p.text, FIRMER);
+    let over_glass = Pal {
+        muted: firm(p.muted),
+        icon_muted: firm(p.icon_muted),
+        icon_faint: firm(p.icon_faint),
+        ..*p
+    };
+    let p = if glass { &over_glass } else { p };
     let line = [0.0, 0.0, 1.0, 0.0];
     let head = parts::top_row(app, p, true)
         .key("side-head")
@@ -139,13 +156,30 @@ pub fn list(app: &App, p: &Pal) -> El {
         .child(settings_button(p))
         .child(spacer())
         .child(parts::quiet_button(p, "keys-button", "? keys".into()).on_press(App::ask_keys));
-    col()
+    let ground = p.bg_deep.alpha(coat(p.dark));
+    // The one that a Mac has for its lists. It does not go flat while another window has the keys.
+    let glassy = |own: El| {
+        let kind = rune::MacVisualEffectMaterial::Sidebar;
+        let kind = rune::MaterialParams::new().macos_material(kind);
+        own.system_material_with(rune::SystemMaterial::Popover, kind)
+    };
+    let own = col()
         .key("side")
         .role("navigation")
         .label("Sessions")
-        .h_full()
-        .fill(p.bg_deep)
-        .border_sides([0.0, 1.0, 0.0, 0.0], p.border_muted)
+        .h_full();
+    let own = match glass {
+        false => own.fill(p.bg_deep),
+        // There the glass takes the place of the fill, which is for when it cannot be drawn.
+        true if cfg!(target_os = "macos") => glassy(own.fill(p.bg_deep)).child(
+            el().key("side-coat")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .fill(ground)
+                .a11y_hidden(),
+        ),
+        true => glassy(own.fill(ground)),
+    };
+    own.border_sides([0.0, 1.0, 0.0, 0.0], p.border_muted)
         .child(head)
         .child(above)
         .children(filter(app, p))

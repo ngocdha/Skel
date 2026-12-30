@@ -1029,6 +1029,82 @@ def apart(p):
     p.quits(lambda: p.keys("cmd+q"))
 
 
+def undo(p):
+    """What a turn did to a file is undone, unless the file changed since. And what the foot tells."""
+    p.server.script = [
+        run("sleep 1.2; echo slow", "call_1"),
+        {"patch": PATCH, "call_id": "call_2"},
+        "Both are done.",
+        "I see.",
+    ]
+    for own in (["add", "-A"], ["commit", "-qm", "first"]):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *own]
+        subprocess.run(git, cwd=p.cwd, env=p.env, check=True)
+    p.open()
+    p.start()
+    p.say("change both")
+    p.sees("2 Changed files")
+    p.gone(text="Working")
+    named = {own["label"]: own["key"] for own in p.shown(role="button")}
+    first, second = (named[f"Undo what this turn did to {name}"] for name in ("a.txt", "b.txt"))
+    p.keys("cmd+o")
+    p.sees("1s")
+    p.pictures("undo")
+    p.tap(first)
+    p.there("undo-yes")
+    p.picture("undo-question")
+    p.keys("Enter")
+    p.gone(key="undo-yes")
+    require((p.cwd / "a.txt").read_text() == "two\n", "Enter alone undid it")
+    p.tap(first)
+    p.tap("undo-yes")
+    p.until(lambda: (p.cwd / "a.txt").read_text() == "one\n", "the file as it was")
+    p.sees("Undid what that turn did to a.txt")
+    require(p.made("b.txt"), "the other file is gone too")
+    # Somebody goes on with the other one, which stays as they left it.
+    (p.cwd / "b.txt").write_text("mine\n")
+    second = {own["label"]: own["key"] for own in p.shown(role="button")}["Undo what this turn did to b.txt"]
+    p.tap(second)
+    p.tap("undo-yes")
+    p.sees("b.txt changed since")
+    require((p.cwd / "b.txt").read_text() == "mine\n", "it wrote over what somebody did")
+    p.picture("undo-done")
+    p.tap("context")
+    p.sees("Last turn")
+    p.picture("context")
+    p.keys("Escape")
+    p.tap("branch-button")
+    p.there("changes-panel")
+    p.keys("cmd+d")
+    p.gone(key="changes-panel")
+    # The model goes on by what the files have.
+    p.say("and now")
+    p.sees("I see.")
+    p.quits(lambda: p.keys("cmd+q"))
+
+
+def glass(p):
+    """The list lets what is behind the window through, but for a system that asks for a plain ground."""
+    # The display of a test on Linux may have no blur.
+    mac = sys.platform == "darwin"
+    p.open()
+    p.there("side")
+    if mac:
+        p.there("side-coat")
+        side = [own for own in p.w("tree")["tree"]["elements"] if own["path"].endswith("/side")]
+        require(side and not side[0].get("materialFallback"), f"the system draws no glass: {side}")
+    p.pictures("glass")
+    for name in ("increaseContrast", "reduceTransparency"):
+        p.w("window.appearance", **{name: True})
+        p.gone(key="side-coat")
+        if name == "increaseContrast":
+            p.pictures("contrast")
+        p.w("window.appearance", **{name: False})
+        if mac:
+            p.there("side-coat")
+    p.quits(lambda: p.keys("cmd+q"))
+
+
 def ended(p):
     """SIGTERM ends the window in order."""
     p.server.script = [run(WAIT.format("cmd"), "call_1")]
@@ -1647,6 +1723,8 @@ CASES = {
     "folders": folders,
     "providers": providers,
     "apart": apart,
+    "undo": undo,
+    "glass": glass,
     "ended": ended,
     "failures": failures,
     "themes": themes,

@@ -17,7 +17,6 @@ use rune::KeyEvent;
 use rune::Tx;
 use rune::col;
 use rune::el;
-use rune::icon;
 use rune::row;
 use rune::spacer;
 use rune::text;
@@ -33,6 +32,7 @@ use session_view::tools::Call;
 use session_view::tools::output;
 use session_view::tools::output_len;
 use skel_events::attention::short;
+use skel_events::clock;
 use skel_events::one_row;
 
 use super::changes;
@@ -312,19 +312,7 @@ fn body(app: &App, p: &Pal, tab: &BesideTab) -> El {
 
 /// A small button in a row of the transcript, which opens beside the session what the row is about.
 fn opens(p: &Pal, key: String, label: String, does: impl Fn(&mut App, &mut Tx) + 'static) -> El {
-    el().key(key)
-        .role("button")
-        .label(label)
-        .help("Open beside the session")
-        .size(24.0, 24.0)
-        .radius(6.0)
-        .center()
-        .focusable(true)
-        .focus_default(p)
-        .hover(p.hover)
-        .press(p.pressed)
-        .on_press(does)
-        .child(icon(&icons::LAYOUT_RIGHT, 16.0).color(p.icon_muted))
+    parts::small_icon(p, key, label, &icons::LAYOUT_RIGHT, does).help("Open beside the session")
 }
 
 /// The same for a file. There is none for one outside of the session's folder, which is not opened.
@@ -342,7 +330,7 @@ fn opens_file(app: &App, p: &Pal, key: &str, path: &str, lines: Option<Lines>) -
 
 /// The button in the row of a call: for a file that was read, and for what a command prints. It is
 /// seen with the pointer on the row, as the others there.
-pub fn opens_call(app: &App, p: &Pal, call: &Call) -> Option<El> {
+fn opens_call(app: &App, p: &Pal, call: &Call) -> Option<El> {
     let own = call.summary();
     let button = if call.name == "read" {
         // Of one that failed there is nothing to see, and an image is no text.
@@ -369,8 +357,42 @@ pub fn opens_call(app: &App, p: &Pal, call: &Call) -> Option<El> {
     Some(button.group_opacity(0.0, 1.0))
 }
 
-/// The button in the row of a file that was changed.
-pub fn opens_changed(app: &App, p: &Pal, file: ChangedFile, row: &str) -> Option<El> {
-    let (ChangedFile::Edit { path, .. } | ChangedFile::Turn(path)) = file;
-    opens_file(app, p, row, &path, None)
+/// What is at the end of the row of a call: how long it took, from a second on, and its button. How it
+/// failed and what it changed is there already.
+pub fn of_call(app: &App, p: &Pal, call: &Call) -> Option<El> {
+    let opens = opens_call(app, p, call);
+    let took = app.talk.as_ref()?.feed.took(call.id);
+    let Some(took) = took else { return opens };
+    let words = text(clock(took))
+        .key(format!("took-{}", call.id))
+        .font(style::UI_SMALL)
+        .color(p.muted);
+    Some(row().gap(6.0).center_y().children(opens).child(words))
+}
+
+/// The buttons in the row of a file that was changed. What a turn did to it can be undone where the
+/// engine can tell how it stands, which is what it compares.
+pub fn of_changed(app: &App, p: &Pal, file: ChangedFile, row: &str) -> Option<El> {
+    let (path, whole) = match file {
+        ChangedFile::Edit { path, .. } => (path, false),
+        ChangedFile::Turn(path) => (path, true),
+    };
+    let opens = opens_file(app, p, row, &path, None)?;
+    let talk = app.talk.as_ref()?;
+    let compared = talk.compared.as_ref();
+    if !whole || compared.is_none_or(|own| own.fault.is_some()) {
+        return Some(opens);
+    }
+    let name = words::name(Path::new(&path));
+    let own = row.to_owned();
+    let undo = parts::small_icon(
+        p,
+        format!("undo-{row}"),
+        format!("Undo what this turn did to {name}"),
+        &icons::OUTLINE_UNDO,
+        move |app: &mut App, tx: &mut Tx| app.ask_undo(&own, &path, tx),
+    );
+    // There is room for one, so this one lies over the end of a long name.
+    let undo = undo.help("Undo").fill(p.bg_base);
+    Some(rune::row().gap(6.0).center_y().child(undo).child(opens))
 }

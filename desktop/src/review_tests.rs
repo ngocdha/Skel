@@ -1440,6 +1440,7 @@ fn the_row_under_the_message_says_how_the_branch_stands() {
         let own = |path: &str| {
             let at = path
                 .find(&part)
+                .or_else(|| path.find(&format!("/place/#0/branch-button/{key}")))
                 .or_else(|| path.find(&format!("/place/{key}")));
             at.is_some()
         };

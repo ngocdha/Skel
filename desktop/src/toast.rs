@@ -49,9 +49,10 @@ impl App {
 const LOW: f32 = 48.0;
 const NARROW: f32 = 600.0;
 
-/// None while a question waits: nothing may lie over that.
+/// None while a question waits or a menu is open: nothing may lie over those.
 pub fn view(app: &App, p: &Pal) -> Option<El> {
     let asked = app.talk.as_ref().is_some_and(|own| own.front().is_some());
+    let asked = asked || app.popup.is_open();
     let own = (!asked).then(|| toast::view(app, p)).flatten()?;
     // They keep clear of the message box by themselves in a narrow window alone.
     let top = rune::memo::layout_with("composer", |own| own[1]);

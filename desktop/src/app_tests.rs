@@ -2965,3 +2965,6 @@ fn a_light_goes_round_the_message_box_only_while_skel_works() {
     w.waits(0.5);
     assert!(!w.has("light"), "nothing runs");
 }
+
+#[path = "polish_tests.rs"]
+mod polish;

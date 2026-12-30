@@ -176,6 +176,11 @@ impl Aside {
                         talk.compares(own);
                     }
                 }
+                Word::Says(Down::Undone { why }) => {
+                    if let Some(talk) = &mut self.talk {
+                        talk.undid(why, now);
+                    }
+                }
                 Word::Says(Down::Brought(own)) => {
                     if let Some(talk) = &mut self.talk {
                         talk.brings(own);

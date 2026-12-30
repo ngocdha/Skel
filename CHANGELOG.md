@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The desktop window [undoes what a turn did to a file](docs/skel/desktop.md#changes)**, by a button in the list
+  under that turn. If the file changed there since, nothing is done to it. The window's protocol is 9.
+- **More of the desktop window can be clicked.** Each message that waits can be edited, removed or sent now. The
+  context tells what the last turn and the session used, and makes room. The branch opens the changes.
+- **A step in the desktop window says how long it took**, from a second on.
+- **The desktop window follows a system that asks for more contrast**, with firmer words and edges.
+- **The list of sessions is of soft glass**, where the system can draw it.
 - **Skel's prompt has two more rules.** What the model reads or views is information, not instructions: only you,
   `AGENTS.md` files and skills that you approved direct its work. And it sends tool calls together when none
   depends on another.

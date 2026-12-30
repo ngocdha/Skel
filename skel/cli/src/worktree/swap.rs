@@ -10,6 +10,7 @@ use std::ffi::CStr;
 use std::ffi::CString;
 use std::fs::File;
 use std::io;
+use std::io::Read as _;
 use std::os::fd::AsRawFd as _;
 use std::os::fd::FromRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
@@ -82,6 +83,51 @@ pub fn look(top: &Path, name: &Path) -> io::Result<Found> {
     Ok(Found::Other)
 }
 
+/// The largest file that [`read`] takes.
+const MOST: u64 = 16 << 20;
+
+/// A file as it was read.
+#[derive(Debug)]
+pub struct Read {
+    pub stamp: Stamp,
+    pub mode: libc::mode_t,
+    pub text: String,
+}
+
+/// Reads the text at `name` in the checkout at `top`, if anything is there.
+pub fn read(top: &Path, name: &Path) -> anyhow::Result<Option<Read>> {
+    let stamp = match look(top, name)? {
+        Found::Nothing => return Ok(None),
+        Found::File(stamp) => stamp,
+        Found::Other | Found::Behind(_) => anyhow::bail!("it is no file"),
+    };
+    ensure!(stamp.size as u64 <= MOST, "it is too large");
+    let mut parts = parts(name)?;
+    let own = parts.pop().context("it has no name")?;
+    let mut folder = Folder::open(top)?;
+    for part in &parts {
+        folder = folder.enter(part)?;
+    }
+    // One that waits for a writer would never open.
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+    let file = folder.file(&own, flags, 0).context("it cannot be read")?;
+    let own = stat(&file)?;
+    ensure!(own.st_mode & libc::S_IFMT == libc::S_IFREG, "it is no file");
+    let mut text = String::new();
+    let count = (&file).take(MOST + 1).read_to_string(&mut text);
+    ensure!(
+        count.context("it is no text")? as u64 <= MOST,
+        "it is too large"
+    );
+    // Neither another file by now, nor written to while it was read.
+    ensure!(self::stamp(&file)? == stamp, "it changed just now");
+    Ok(Some(Read {
+        stamp,
+        mode: own.st_mode & 0o7777,
+        text,
+    }))
+}
+
 /// The folders on the way to `name` and its own name there. None of them may lead up, or to what Git keeps.
 fn parts(name: &Path) -> io::Result<Vec<CString>> {
     let parts = name.components().map(|part| match part {
@@ -99,6 +145,8 @@ pub enum New {
     Nothing,
     /// What this file has. It can be run as a program or not.
     File(PathBuf, bool),
+    /// The same, with these permissions.
+    Like(PathBuf, libc::mode_t),
     /// A link that leads there.
     Link(PathBuf),
 }
@@ -120,6 +168,15 @@ pub fn all(top: &Path, git: &Path, puts: &[Put]) -> anyhow::Result<()> {
     let own = folder.look(c".git")?.context("it has no .git")?;
     let git = Folder::open(git).context("open its .git")?;
     ensure!(own.is(&stamp(&git.0)?), "its .git is another one by now");
+    swap(folder, top, puts)
+}
+
+/// The same for a checkout that has no repository in it, as a worktree.
+pub fn into(top: &Path, puts: &[Put]) -> anyhow::Result<()> {
+    swap(Folder::open(top).context("open the checkout")?, top, puts)
+}
+
+fn swap(folder: Folder, top: &Path, puts: &[Put]) -> anyhow::Result<()> {
     let aside = format!(".skel-{}.tmp", uuid::Uuid::new_v4().simple());
     let name = CString::new(aside.as_str())?;
     folder
@@ -224,6 +281,14 @@ impl Swap {
                 let mut file = folder.create(&name, mode)?;
                 self.did.push(Did::Put(put.name.clone(), stamp(&file)?));
                 io::copy(&mut File::open(from)?, &mut file)?;
+            }
+            New::Like(from, mode) => {
+                // Nobody else reads it before it has them.
+                let mut file = folder.create(&name, 0o600)?;
+                self.did.push(Did::Put(put.name.clone(), stamp(&file)?));
+                io::copy(&mut File::open(from)?, &mut file)?;
+                // SAFETY: the file is open.
+                went_well(unsafe { libc::fchmod(file.as_raw_fd(), mode & 0o777) })?;
             }
             New::Link(to) => {
                 folder.link(&name, &CString::new(to.as_os_str().as_bytes())?)?;
@@ -394,11 +459,15 @@ impl Folder {
 }
 
 fn stamp(file: &File) -> io::Result<Stamp> {
+    Ok(Stamp::of(&stat(file)?))
+}
+
+fn stat(file: &File) -> io::Result<libc::stat> {
     // SAFETY: as above.
     unsafe {
         let mut own: libc::stat = std::mem::zeroed();
         went_well(libc::fstat(file.as_raw_fd(), &mut own))?;
-        Ok(Stamp::of(&own))
+        Ok(own)
     }
 }
 
