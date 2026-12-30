@@ -35,7 +35,9 @@ if sys.platform == "darwin":
     # Apple's only finds the real one and starts it. On a machine that is new that takes long the
     # first time, longer than a server may take when several cases begin with it at once.
     find = [PYTHON, "-c", "import json, signal, socket, sys; print(sys.executable)"]
-    PYTHON = str(Path(subprocess.check_output(find, text=True).strip()).resolve())
+    # Its name there, and not where that leads: a program with its arguments may have 200 characters,
+    # and inside Xcode the whole path takes half of them.
+    PYTHON = subprocess.check_output(find, text=True).strip()
 LOG = "SKEL_FAKE_MCP_LOG"
 OWN = ["exec_command", "wait_command", "checkpoint", "apply_patch", "read"]
 
