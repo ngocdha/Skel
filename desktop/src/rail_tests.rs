@@ -71,3 +71,26 @@ fn a_bookmark_comes_back_with_its_message() {
         "of two that say the same it is that one"
     );
 }
+
+#[test]
+fn the_view_follows_new_output_or_stays_where_it_is() {
+    let mut own = Window::opened((1100.0, 500.0), session());
+    let long = |from: usize| -> String { (from..from + 40).map(|at| format!("Line {at}.\n\n")).collect() };
+    turn(&mut own, "one", &long(0));
+    own.waits(1.0);
+    let name = own.rt.state.talk.as_ref().unwrap().feed.name().to_owned();
+    let at_end = |own: &Window| own.rt.state.view.ends.at_end(&name);
+    turn(&mut own, "two", &long(40));
+    own.waits(1.0);
+    assert!(at_end(&own));
+    own.rt.update(|app, tx| app.set_follow(false, tx));
+    turn(&mut own, "three", &long(80));
+    own.waits(1.0);
+    assert!(!at_end(&own));
+    own.rt.update(|app, tx| app.set_follow(true, tx));
+    own.waits(1.0);
+    assert!(at_end(&own));
+    turn(&mut own, "four", &long(120));
+    own.waits(1.0);
+    assert!(at_end(&own));
+}

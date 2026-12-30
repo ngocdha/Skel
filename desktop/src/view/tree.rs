@@ -67,6 +67,12 @@ fn one(p: &Pal, at: usize, own: &Row, marked: bool) -> El {
         Some(false) => &icons::CHEVRON_RIGHT,
         None => file_icons::file(&name),
     };
+    let glyph = icon(glyph, 14.0).a11y_hidden();
+    // The icons of files have colours of their own.
+    let glyph = match own.open {
+        Some(_) => glyph.color(p.icon_muted),
+        None => glyph,
+    };
     let ink = if own.open.is_some() { p.text } else { p.muted };
     let line = row()
         .key(row_key(at))
@@ -89,7 +95,7 @@ fn one(p: &Pal, at: usize, own: &Row, marked: bool) -> El {
         })
         .hover(p.hover)
         .on_press(move |app: &mut App, tx: &mut Tx| app.take_row(&path, tx))
-        .child(icon(glyph, 14.0).a11y_hidden())
+        .child(glyph)
         .child(text(name).font(style::UI).color(ink).truncate());
     match own.open {
         Some(open) => line.expanded(open),

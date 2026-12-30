@@ -31,7 +31,7 @@ pub fn page(app: &App, p: &Pal) -> El {
     });
     let all = ALL.iter().enumerate();
     let all = all.map(|(at, own)| one(app, p, at, own));
-    let page = col().w_full().gap(4.0).child(quiet(p, what));
+    let page = col().w_full().gap(4.0).child(quiet(p, what).pb(6.0));
     page.children(reset).children(all)
 }
 

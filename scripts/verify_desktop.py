@@ -1583,6 +1583,107 @@ def beside(p):
     p.gone(key="changes-panel")
 
 
+def extras(p):
+    """Pastes, messages that wait, the rail, kept prompts, the tree of files, and keys of one's own."""
+    (p.cwd / ".gitignore").write_text("hidden/\n")
+    for name in ("src/deep/a.rs", "src/b.rs", "hidden/c.rs"):
+        (p.cwd / name).parent.mkdir(parents=True, exist_ok=True)
+        (p.cwd / name).write_text(f"// {name}\n")
+    slow = threading.Event()
+    p.server.script = [
+        "First.", "Second.", (200, coming(3, "An answer that takes its time.", wait=slow)),
+        "Fourth.", run("echo x > one.txt", "call_1", **ESCALATED), "Done.",
+    ]
+    p.open()
+    p.start()
+    long = "".join(f"line {at} of what was pasted\n" for at in range(40))
+    html = 'See <a href="https://example.com/a">the page</a>.'
+    paste = lambda **own: p.w("input", paced=True, events=[{"t": 0, "paste": own}])
+    p.tap("prompt")
+    p.keys("text:Why?")
+    paste(text=long)
+    p.there("chip-1")
+    paste(text=long[:900])
+    p.there("chip-2")
+    p.pictures("chips")
+    p.tap("chip-1")
+    p.there("chip-save")
+    p.picture("chip-open")
+    p.keys("Escape")
+    p.gone(key="chip-save")
+    p.tap("chip-drop-2")
+    p.gone(key="chip-2")
+    p.keys("Enter")
+    p.sees("First.")
+    said = p.sent("message")[-1]["content"][0]["text"]
+    require(said == f"Why?\n\n{long.strip()}", f"the message was {said!r}")
+    paste(text="See the page.", html=html)
+    p.until(lambda: p.written() == "See [the page](https://example.com/a).", "the link")
+    p.keys("Enter")
+    p.sees("Second.")
+    p.gone(text="Working")
+    p.say("third")
+    p.sees("An answer that takes")
+    for words in ("one that waits", "another one", "the last one"):
+        p.say(words)
+    p.there("held-2")
+    p.picture("held", rest=False)
+    # Of several the model may read some with the next request. One comes with its own.
+    for at in ("2", "1"):
+        p.tap(f"held-remove-{at}")
+        p.gone(key=f"held-{at}")
+    slow.set()
+    p.sees("Fourth.")
+    p.gone(text="Working")
+    p.there("rail")
+    p.keys("text:/bookmark", "Enter")
+    p.pictures("rail")
+    p.keys("cmd+k", "text:page")
+    p.sees("Messages in this session")
+    p.picture("palette-messages")
+    p.keys("Escape")
+    p.gone(key="palette-input")
+    p.tap("prompt")
+    p.keys("text:Look at it twice", "cmd+k", "text:under a name", "Enter")
+    p.there("prompt-name")
+    p.keys("text:twice")
+    p.picture("prompt-name")
+    p.keys("Enter")
+    p.gone(key="prompt-name")
+    p.keys("cmd+a", "Backspace", "text:/tw")
+    p.sees("Look at it twice")
+    p.picture("prompt-offered")
+    p.keys("cmd+a", "Backspace", "text:/files", "Enter")
+    p.there("tree-0")
+    require(not p.shown(text="hidden"), "a folder that Git ignores is there")
+    p.tap("tree-0")
+    p.sees("deep")
+    p.pictures("tree")
+    p.tap("tree-2")
+    p.there("beside-outside")
+    p.pictures("tree-file")
+    p.keys("cmd+d", "cmd+d")
+    p.say("go on")
+    p.there("ask-sandbox")
+    p.pictures("sandbox")
+    p.tap("answer-2")
+    p.settings("Keys")
+    p.picture("keys")
+    p.tap("key-change-1")
+    p.keys("cmd+n")
+    p.there("key-refused")
+    p.picture("keys-refused")
+    p.keys("cmd+shift+b")
+    p.until(lambda: p.kept("keys") == {"Sessions": "mod+shift+b"}, "the keys to be kept")
+    p.tap("settings-Prompts")
+    p.sees("/twice")
+    p.picture("prompts")
+    p.tap("settings-General")
+    p.reach("set-width/segment2")
+    p.until(lambda: p.kept("width") == "Wide", "the width to be kept")
+    p.picture("comfort")
+
+
 def keyboard(p):
     """One whole task by keys alone: a session, an approval, its change with a comment, and out."""
     patch = PATCH.replace("+new", "+new\n+newer")
@@ -1704,6 +1805,7 @@ CASES = {
     "comments": comments,
     "answers": answers,
     "beside": beside,
+    "extras": extras,
     "keyboard": keyboard,
     "alerted": alerted,
     "approvals": approvals,

@@ -182,7 +182,7 @@ fn the_person_chooses_a_key_in_the_settings() {
     let at = keys::FIND;
     own.rt.update(move |app, tx| app.ask_key(at, tx));
     own.waits(0.05);
-    chord(&mut own, Key::Text("n".into()), false);
+    chord(&mut own, Key::Command('n'), false);
     assert!(own.has("key-refused"), "a new session has it");
     assert_eq!(own.rt.state.asks_key, Some(at));
     chord(&mut own, Key::Text("f".into()), true);

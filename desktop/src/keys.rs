@@ -121,6 +121,8 @@ pub fn pressed(ev: &KeyEvent, tx: &Tx) -> Option<Chord> {
             let first = tx.key_base().or_else(|| text.chars().next())?;
             ChordKey::Char(first)
         }
+        // A letter with Control or Command.
+        Key::Command(own) => ChordKey::Char(tx.key_base().unwrap_or(*own)),
         Key::Enter => ChordKey::Enter,
         Key::Tab => ChordKey::Tab,
         Key::Backspace => ChordKey::Backspace,
@@ -139,7 +141,7 @@ pub fn pressed(ev: &KeyEvent, tx: &Tx) -> Option<Chord> {
     let mac = KeyPlatform::current() == KeyPlatform::Mac;
     let mods = [
         (
-            ev.mods.ctrl && !mac || ev.mods.cmd && mac,
+            ev.mods.cmd || ev.mods.ctrl && !mac,
             ChordMod::Primary,
         ),
         (ev.mods.ctrl && mac, ChordMod::Ctrl),
