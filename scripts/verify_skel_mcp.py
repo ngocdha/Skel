@@ -833,7 +833,7 @@ def elsewhere(start):
 def told(start):
     """The person reads why a server is not there, and that one is waited for."""
     breaks = Server(start, "breaks", words=("breaks",))
-    slow = Server(start, "slow", words=("hangs",), tools=("echo", "loud"))
+    slow = Server(start, "slow", words=("hangs", "held"), tools=("echo", "loud"))
     idle = Server(start, "idle", tools=())
     for server in (breaks, slow, idle):
         server.approve()
@@ -842,6 +842,7 @@ def told(start):
     session.until(wraps("No key was given. Look for one."), wraps("The model is offered none of its tools"))
     session.say("go")
     session.until("Waiting for the MCP server slow")
+    Path(f"{slow.log}.go").touch()
     session.until(wraps("MCP server slow is ready and speaks MCP 2025-11-25"), timeout=20)
     # What a tool says of itself would go into each request.
     session.until(wraps("the tool loud of the MCP server slow is left out"))

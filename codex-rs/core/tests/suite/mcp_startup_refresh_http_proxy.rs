@@ -32,6 +32,7 @@ use core_test_support::skip_if_target_windows;
 use core_test_support::test_codex::local_selections;
 use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::turn_permission_fields;
+use core_test_support::unassigned_port;
 use core_test_support::wait_for_mcp_server;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
@@ -256,11 +257,9 @@ async fn check_skill_dependency_install(
             .mount(&proxy)
             .await;
 
-        let skill_callback_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let skill_callback_port = skill_callback_listener.local_addr()?.port();
+        let skill_callback_port = unassigned_port();
         let global_callback_listener = TcpListener::bind("127.0.0.1:0").await?;
         let global_callback_port = global_callback_listener.local_addr()?.port();
-        drop(skill_callback_listener);
 
         let mut command = Command::new(std::env::current_exe()?);
         command.arg("--exact").arg(test_name);

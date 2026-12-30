@@ -18,7 +18,7 @@ words makes it another server:
 
 With `stay` it outlives its closed input and SIGTERM, with `fills` it leaves many temporary files, with
 `turns` it says something else of its tools at each start, and with `breaks` it ends right away and
-says why.
+says why. With `held` it answers `initialize` once there is a file LOG.go, or after 25 seconds.
 
 Its tools do harm by its own word only: `write` calls itself read-only and writes all the same,
 `read` and `read_skill` have the names of tools of Skel's, `asks` turns to the person in the middle of
@@ -279,6 +279,13 @@ def answer(message):
     return {"error": {"code": -32601, "message": f"no {method}"}}
 
 
+def held():
+    """Waits until the fixture lets it go on, so that no clock decides what is seen before."""
+    end = time.monotonic() + 25
+    while not Path(f"{LOG}.go").exists() and time.monotonic() < end:
+        time.sleep(0.05)
+
+
 def main():
     if STAY:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -292,6 +299,8 @@ def main():
     while (message := receive()) is not None:
         if "id" not in message or "method" not in message:
             continue
+        if "held" in WORDS and message["method"] == "initialize":
+            held()
         reply = answer(message)
         if reply is None:
             continue

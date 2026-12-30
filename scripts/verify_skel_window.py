@@ -154,6 +154,20 @@ class Engine:
             if message[0] == kind and test(message[1]):
                 return message[1]
 
+    def ran(self, timeout=20):
+        """What the command of a turn printed, once both are over. The command ends last if something
+        that it started lives on for a moment."""
+        deadline = time.monotonic() + timeout
+        output, ended = None, False
+        while output is None or not ended:
+            message = self.next(max(0.1, deadline - time.monotonic()))
+            require(message, f"the engine left before the end: {self.seen[-6:]} {self.stderr()}")
+            kind, own = message
+            if kind == "finished" and "ran" in own["finish"]:
+                output = own["finish"]["ran"]["output"]
+            ended = ended or kind == "turn_ended"
+        return output
+
     def pump(self, seconds):
         """Takes what comes in the meantime."""
         end = time.monotonic() + seconds
@@ -459,9 +473,8 @@ def brings(start):
     require(apart["into"] == str(work) and apart["branch"] == "main", apart)
     require("nothing new" in apart["blocked"] and apart["files"] == 0, apart)
     e.do({"say": "go"})
-    finish = e.until("finished")["finish"]["ran"]["output"]
+    finish = e.ran()
     require("SEEN" not in finish and "KEPT" in finish, finish)
-    e.until("turn_ended")
     before = kept()
     told = compared()
     names = [str(Path(own["path"]).relative_to(e.cwd)) for own in told["changes"]]
@@ -699,8 +712,7 @@ def forged(start):
         own = start([run(shlex.join(forge), "call_1", yield_time_ms=20000), "Done."])
         ask = (own.open(), own.until("ask"))[1]
         own.do({"say": "go on"})
-        finish = own.until("finished")["finish"]["ran"]["output"]
-        own.until("turn_ended")
+        finish = own.ran()
         require("got panel" not in finish, f"a command loaded a panel: {finish}")
         require(not approved(home), f"it approved one: {finish}")
         # The person still can.

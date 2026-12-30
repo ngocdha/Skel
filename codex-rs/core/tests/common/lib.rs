@@ -43,6 +43,7 @@ pub mod hooks;
 pub mod oauth;
 #[cfg(target_os = "linux")]
 mod offline;
+mod ports;
 pub mod process;
 pub mod responses;
 pub mod runtime_auth;
@@ -53,6 +54,7 @@ mod test_environment;
 pub mod tracing;
 pub mod workers;
 
+pub use ports::unassigned_port;
 pub(crate) use test_environment::TestEnvironment;
 pub use test_environment::TestTargetOs;
 pub use test_environment::is_remote_test_environment;
