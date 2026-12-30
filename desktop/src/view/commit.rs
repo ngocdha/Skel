@@ -235,7 +235,9 @@ fn form(app: &App, p: &Pal, talk: &Talk, own: &Uncommitted, all: El) -> El {
         Some(author) => format!("By {}", one_row(author)),
         None => "Git does not know who you are: set user.name and user.email".into(),
     };
-    let notes = own.notes.iter().map(|own| printable(own));
+    let hides = "Changes in white space alone are hidden and committed too";
+    let hides = talk.review.narrow.no_space.then(|| hides.to_owned());
+    let notes = own.notes.iter().map(|own| printable(own)).chain(hides);
     let notes: Vec<String> = std::iter::once(who).chain(notes).collect();
     let notes = small(notes.join(". ") + ".", p.muted).key("commit-notes");
     all = all.child(notes.wrap_anywhere().w_full());

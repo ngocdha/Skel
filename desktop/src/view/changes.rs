@@ -182,7 +182,7 @@ fn head(p: &Pal, review: &Review) -> El {
 fn narrow_button(p: &Pal, review: &Review) -> El {
     let on = review.narrow.is_on();
     let words = match review.narrow.kind {
-        Kind::All if on => "Some",
+        Kind::All if on => "Filtered",
         Kind::All => "Filter",
         Kind::New => "New",
         Kind::Changed => "Changed",

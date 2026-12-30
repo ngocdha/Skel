@@ -66,11 +66,15 @@ impl Talk {
         own.uncommitted.as_deref()
     }
 
-    /// Whether this file goes into the commit. Those that differ since the session began do by
-    /// themselves, and what was there before does not.
+    /// Whether this file goes into the commit. Those that the changes show do by themselves. What was
+    /// there before the session does not, nor what a filter hides.
     pub fn commits(&self, own: &Loose) -> bool {
+        let narrowed = self.review.narrowed.as_ref();
         let shown = self.compared.as_ref().is_some_and(|all| {
-            all.changes.iter().any(|one| one.path == own.path) || all.untold.contains(&own.path)
+            let changes = narrowed.map_or(&all.changes, |own| &own.changes);
+            let name = || crate::changes::near_name(&own.path, &self.session.cwd);
+            changes.iter().any(|one| one.path == own.path)
+                || all.untold.contains(&own.path) && self.review.narrow.has_untold(&name())
         });
         shown != self.review.commit.flipped.contains(&own.path)
     }

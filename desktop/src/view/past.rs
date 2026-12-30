@@ -47,6 +47,8 @@ use crate::words;
 
 /// The most messages that are listed, the last ones.
 const MOST: usize = 200;
+/// The width under which the names of the models have no room beside their numbers.
+const NARROW: f32 = 640.0;
 /// The most lines that say what does not go back.
 const SAID: usize = 12;
 
@@ -355,7 +357,7 @@ pub fn usage(app: &App, p: &Pal) -> El {
         Some(Known::Failed(why)) => {
             own.child(small(printable(why), p.danger).wrap_anywhere().w_full())
         }
-        Some(Known::Is(all)) => own.children(spent(p, all)),
+        Some(Known::Is(all)) => own.children(spent(p, all, app.width.get() < NARROW)),
     }
 }
 
@@ -380,7 +382,7 @@ fn sum(rows: &[&Spent], of: fn(&Spent) -> u64) -> u64 {
     rows.iter().map(|own| of(own)).sum()
 }
 
-fn spent(p: &Pal, all: &Spending) -> Vec<El> {
+fn spent(p: &Pal, all: &Spending, narrow: bool) -> Vec<El> {
     if all.rows.is_empty() {
         return vec![quiet(p, "No session was used in this time.").role("status")];
     }
@@ -408,8 +410,14 @@ fn spent(p: &Pal, all: &Spending) -> Vec<El> {
     let by_day = days.into_iter().rev();
     let by_day: Vec<(String, Vec<&Spent>)> = by_day.map(|(day, own)| (one_row(day), own)).collect();
     let whole = vec![("All".to_owned(), rows)];
-    out.push(table(p, "usage-models", "Model", &by_model, &whole));
-    out.push(table(p, "usage-by-day", "Day", &by_day, &[]));
+    out.push(table(
+        p,
+        "usage-models",
+        ("Model", narrow),
+        &by_model,
+        &whole,
+    ));
+    out.push(table(p, "usage-by-day", ("Day", narrow), &by_day, &[]));
     if all.cut {
         let words = "Not every session could be read in time, so this is less than all.";
         out.push(small(words, p.warning).role("status").wrap().w_full());
@@ -421,12 +429,12 @@ fn spent(p: &Pal, all: &Spending) -> Vec<El> {
 fn table(
     p: &Pal,
     key: &'static str,
-    first: &'static str,
+    (first, narrow): (&'static str, bool),
     rows: &[(String, Vec<&Spent>)],
     last: &[(String, Vec<&Spent>)],
 ) -> El {
     let cell = |words: String, ink: Color| {
-        let own = row().w(64.0).shrink_by(0.0).justify_end();
+        let own = row().w(56.0).shrink_by(0.0).justify_end();
         own.child(small(words, ink))
     };
     let heads = ["Requests", "Input", "Cached", "Output", "Cost"];
@@ -458,11 +466,17 @@ fn table(
         );
         let share = (input + output) as f32 / most.max(1) as f32;
         let named = text(name.to_owned()).font(style::UI).color(p.text);
+        let named = named.truncate();
+        // In a narrow window the numbers have a line of their own.
+        let (above, beside) = match narrow {
+            true => (Some(row().w_full().child(named)), spacer()),
+            false => (None, named.grow(1.0).shrink().min_w(0.0)),
+        };
         let line = row()
             .w_full()
             .gap(6.0)
             .center_y()
-            .child(named.truncate().grow(1.0).shrink().min_w(0.0))
+            .child(beside)
             .child(cell(requests.to_string(), p.text))
             .child(cell(words::tokens(input), p.text))
             .child(cell(words::tokens(cached), p.muted))
@@ -485,6 +499,7 @@ fn table(
             .py(6.0)
             .gap(5.0)
             .border_sides([1.0, 0.0, 0.0, 0.0], p.border_muted)
+            .children(above)
             .child(line)
             .children(track)
     };

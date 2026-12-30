@@ -378,6 +378,9 @@ impl App {
         let Some((words, send)) = self.past.begins.take_if(|_| forks) else {
             return;
         };
+        // Its first message is that of the other one, so it is called after the one that it began at.
+        let line = words.lines().find(|own| !own.trim().is_empty());
+        self.name = line.map(|own| skel_events::one_row(own.trim()));
         self.edit = TextEdit::new(&words);
         self.edit.focused = true;
         if send {
@@ -434,7 +437,7 @@ impl App {
         };
         let name = format!("skel-{}.md", talk.session.thread_id);
         let file = words::folder(&talk.session.cwd, self.home_folder.as_deref());
-        self.past.export = TextEdit::new(&format!("{}/{name}", file.trim_end_matches('/')));
+        self.past.export = TextEdit::new(format!("{}/{name}", file.trim_end_matches('/')));
         self.past.exports = Some(talk.session.thread_id.clone());
         self.past.not_written = None;
         self.past.writes = false;
