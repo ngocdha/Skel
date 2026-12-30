@@ -10,7 +10,9 @@ import base64
 import fcntl
 import json
 import os
+import pty
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -419,6 +421,40 @@ def together(far):
 
 
 @over_ssh
+def late(far):
+    """A lost connection whose Skel starts only after the person left opens the session no more."""
+    s = far.go(["One."])
+    s.say("first")
+    s.until("One.", OVER)
+    s.forget()
+    far.drop()
+    s.until(LOST)
+    s.until("╱ first", "One.", READY)
+    s.leave()
+    gone(far.session)
+    same_session(far, 2)
+    first = far.calls()[0]
+    master, slave = pty.openpty()
+    env = {"HOME": str(far.root), "PATH": far.settings["path"], "TERM": "xterm-256color", **far.settings["env"]}
+    streams = {name: slave for name in ("stdin", "stdout", "stderr")}
+    shell = [far.settings["shell"], "-c", first]
+    lost = subprocess.Popen(shell, env=env, cwd=far.root, start_new_session=True, **streams)
+    os.close(slave)
+    shown, end = b"", time.monotonic() + 15
+    try:
+        while lost.poll() is None and time.monotonic() < end:
+            if select.select([master], [], [], 0.05)[0]:
+                shown += os.read(master, 65536)
+        require(lost.poll() not in (None, 0), f"it has the session: {shown[-300:]!r}")
+    finally:
+        os.close(master)
+        if lost.poll() is None:
+            os.killpg(lost.pid, signal.SIGKILL)
+        lost.wait()
+    gone(far.session)
+
+
+@over_ssh
 def unfinished(far):
     """A worktree that was left half made is named, with what to do about it."""
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost"]
@@ -801,6 +837,7 @@ CASES = {
         copies,
         latest,
         together,
+        late,
         unfinished,
         moved,
         refused,

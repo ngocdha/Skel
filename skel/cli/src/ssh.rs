@@ -24,6 +24,7 @@ use anyhow::Context;
 use anyhow::bail;
 use anyhow::ensure;
 use codex_core_api::ThreadId;
+use skel_tui::Visitor;
 use tokio::process::Command;
 use uuid::Uuid;
 
@@ -719,7 +720,8 @@ pub fn chosen(
     }
 }
 
-/// The file that says that this visitor was let in to a session, whichever process had it.
+/// The file that says that this visitor was let in to a session, whichever process had it, and with
+/// which of their connections last.
 fn let_in(home: &Path, visitor: &str) -> Option<PathBuf> {
     // The name comes over a socket.
     let visitor = Uuid::parse_str(visitor).ok()?;
@@ -731,12 +733,21 @@ pub fn was_let_in(home: &Path, visitor: &str) -> bool {
     let_in(home, visitor).is_some_and(|path| path.exists())
 }
 
+/// Whether a later connection of the visitor was let in already. This one was lost then, and nobody
+/// is at its other end: it would open the session again after the person left it.
+pub fn came_too_late(home: &Path, visitor: &Visitor) -> bool {
+    // An earlier Skel wrote no number.
+    let last = let_in(home, &visitor.name).and_then(|path| std::fs::read_to_string(path).ok());
+    let last = last.and_then(|text| text.parse::<u32>().ok());
+    last.is_some_and(|last| visitor.visit < last)
+}
+
 /// Remembers that the visitor was let in, for the processes that have the session later.
-pub fn remember_let_in(home: &Path, visitor: &str) {
-    if let Some(path) = let_in(home, visitor) {
+pub fn remember_let_in(home: &Path, visitor: &Visitor) {
+    if let Some(path) = let_in(home, &visitor.name) {
         forget_visits(&home.join("detached"));
         // Without it they could take the session a second time, which is no reason to keep them out.
-        let _ = std::fs::write(path, "");
+        let _ = std::fs::write(path, visitor.visit.to_string());
     }
 }
 
