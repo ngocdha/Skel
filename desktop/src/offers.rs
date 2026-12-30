@@ -10,23 +10,34 @@ use super::*;
 use crate::deeds;
 use crate::deeds::Deed;
 use crate::names::Names;
+use crate::prompts::use_skill;
+use crate::rail;
+use crate::rail::Stop;
 
 /// The most that the palette lists.
 const FOUND: usize = 50;
 /// The most saved sessions there before anything is written.
 const RECENT: usize = 6;
+/// The most messages of the session in front.
+const MESSAGES: usize = 12;
 
 /// One thing that the message box offers.
 #[derive(Clone)]
 pub enum Offer {
     Deed(&'static Deed),
     File(String),
+    /// A message that the person kept, by its name, and how it begins.
+    Prompt(String, String),
+    /// A skill that they approved, and what it says of itself.
+    Skill(String, String),
 }
 
 /// One thing that the palette found.
 #[derive(Clone)]
 pub enum Found {
     Session(Opened),
+    /// A message of the session in front.
+    Message(Stop),
     Deed(&'static Deed),
     Saved(Listed),
 }
@@ -59,7 +70,7 @@ fn mention(edit: &TextEdit) -> Option<(usize, &str)> {
 /// The command that is being written: all there is, from a `/` on.
 fn typed(edit: &TextEdit) -> Option<&str> {
     let name = edit.text.strip_prefix('/')?;
-    let plain = |c: char| c.is_ascii_alphabetic() || c == '-';
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
     name.chars().all(plain).then_some(name)
 }
 
@@ -78,7 +89,14 @@ impl App {
         };
         let all = deeds::ALL.iter();
         let all = all.filter(|own| !own.name.is_empty() && own.name.starts_with(typed));
-        all.filter(|own| (own.can)(self)).map(Offer::Deed).collect()
+        let mut all: Vec<_> = all.filter(|own| (own.can)(self)).map(Offer::Deed).collect();
+        let fits = |own: &&(String, String)| own.0.starts_with(typed);
+        let kept = self.prompts.all().iter().filter(fits);
+        all.extend(kept.map(|(name, text)| Offer::Prompt(name.clone(), rail::preview(text))));
+        let skills = self.talk.iter().flat_map(|own| &own.session.skills);
+        let skills = skills.filter(fits);
+        all.extend(skills.map(|(name, says)| Offer::Skill(name.clone(), says.clone())));
+        all
     }
 
     /// The name of the list that is open.
@@ -191,6 +209,12 @@ impl App {
                 self.edit.set_selection(0, self.edit.text.len());
                 self.edit.insert(&typed);
             }
+            Some(Offer::Prompt(name, _)) => {
+                if let Some(text) = self.prompts.get(&name).map(str::to_owned) {
+                    self.insert_words(&text, tx);
+                }
+            }
+            Some(Offer::Skill(name, _)) => self.insert_words(&use_skill(&name), tx),
             None => {}
         }
         self.offered = 0;
@@ -201,7 +225,19 @@ impl App {
     pub(super) fn command(&mut self, command: &str, text: &str, tx: &mut Tx) {
         let shown = one_row(command);
         let alone = text.trim() == command;
-        let why = match deeds::named(command.trim_start_matches('/')) {
+        let name = command.trim_start_matches('/');
+        // The list was closed, or another one is the first in it. Nothing is sent before it was seen.
+        if alone && deeds::named(name).is_none() {
+            let has = |own: &&(String, String)| own.0 == name;
+            let skills = self.talk.iter().flat_map(|own| &own.session.skills);
+            let skill = skills.clone().find(has).map(|(name, _)| use_skill(name));
+            let words = self.prompts.get(name).map(str::to_owned).or(skill);
+            if let Some(words) = words {
+                self.insert_words(&words, tx);
+                return tx.instant();
+            }
+        }
+        let why = match deeds::named(name) {
             Some(own) if alone && (own.can)(self) => {
                 let focused = self.edit.focused;
                 self.edit = TextEdit::new("");
@@ -254,6 +290,14 @@ impl App {
                 all.push(Found::Session(own));
             }
         }
+        // Without a word only the bookmarks, which are few.
+        let wanted = |own: &&Stop| match words.is_empty() {
+            true => own.marked,
+            false => has(&[&own.words]),
+        };
+        let stops = self.railed();
+        let stops = stops.iter().filter(wanted).cloned();
+        all.extend(stops.take(MESSAGES).map(Found::Message));
         for own in &deeds::ALL {
             if (own.can)(self) && has(&[own.words, own.name]) {
                 all.push(Found::Deed(own));
@@ -310,6 +354,7 @@ impl App {
         self.uncover(tx);
         match own {
             Found::Session(own) => self.bring(&own.id, tx),
+            Found::Message(own) => self.jump(own.row, &own.words, tx),
             Found::Deed(own) => (own.does)(self, tx),
             Found::Saved(own) => self.resume(own, tx),
         }

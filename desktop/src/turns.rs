@@ -174,10 +174,46 @@ impl App {
             tx.scroll_to_bottom_instant(view);
             return tx.announce("The end of the session", LiveRegion::Polite);
         };
-        tx.scroll_key_to(row.clone(), 0.0);
         let words = self.first_line(&row).unwrap_or_default();
         let said = format!("Message {} of {of}: {words}", at + 1);
         tx.announce(said, LiveRegion::Polite);
+        self.stop_at(session, row, tx);
+    }
+
+    /// Goes to the message that begins in this row.
+    pub fn jump(&mut self, row: String, words: &str, tx: &mut Tx) {
+        let Some(session) = self.talk.as_ref().map(|talk| talk.feed.name().to_owned()) else {
+            return;
+        };
+        self.come_to_session(tx);
+        tx.announce(words.to_owned(), LiveRegion::Polite);
+        self.stop_at(session, row, tx);
+        tx.instant();
+    }
+
+    /// The message that the person went to last, if the view is still there.
+    pub fn went_to(&self) -> Option<String> {
+        let session = self.talk.as_ref()?.feed.name();
+        let own = self
+            .turns
+            .at
+            .as_ref()
+            .filter(|own| own.session == session)?;
+        let now = self.top_of(session, &own.row);
+        let stays = match (own.top, now) {
+            (Some(top), Some(now)) => (now - top).abs() < NEAR,
+            _ => own.frames <= DRAWN,
+        };
+        let row = own.row.as_str();
+        let id = row.strip_prefix("u-").or_else(|| {
+            let own = row.strip_prefix("t-")?;
+            own.rsplit_once('-').map(|(id, _)| id)
+        });
+        id.filter(|_| stays).map(str::to_owned)
+    }
+
+    fn stop_at(&mut self, session: String, row: String, tx: &mut Tx) {
+        tx.scroll_key_to(row.clone(), 0.0);
         let until = self.clock + MARKED;
         tx.wake_at(until);
         self.turns.at = Some(Stop {

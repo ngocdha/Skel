@@ -34,6 +34,8 @@ use crate::app::Tab;
 use crate::app::asked;
 use crate::app::found_key;
 use crate::app::offer_key;
+use crate::keys::ALL;
+use crate::keys::PALETTE as PALETTE_KEY;
 use crate::words;
 
 /// The most of the window that the list takes.
@@ -90,6 +92,12 @@ pub fn over_the_box(app: &App, p: &Pal, cx: &Cx<App>) -> Option<El> {
                 let cut = whole.rfind('/').map_or(0, |at| at + 1);
                 (path[cut..].to_owned(), path[..cut].to_owned(), vec![])
             }
+            Offer::Prompt(name, words) => (format!("/{name}"), words.clone(), vec![]),
+            Offer::Skill(name, says) => (
+                format!("/{name}"),
+                format!("Skill: {}", one_row(says)),
+                vec![],
+            ),
         };
         let label = format!("{first} {second}");
         let own = line(p, offer_key(at), label, at == marked)
@@ -368,7 +376,7 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let all = app.found();
     let field = style::field(&app.palette, style::UI)
         .key(PALETTE)
-        .label("Find a command or a session")
+        .label("Find a command, a message or a session")
         .role("combobox")
         .single_line()
         .w_full()
@@ -376,7 +384,7 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .py(12.0)
         .px(14.0)
         .color(p.text)
-        .placeholder("Find a command or a session", p.faint)
+        .placeholder("Find a command, a message or a session", p.faint)
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)
         .on_edit(|app: &mut App| &mut app.palette)
@@ -411,6 +419,17 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                     word.to_owned(),
                     mark(p, own),
                 )
+            }
+            Found::Message(own) => {
+                let what = match (own.own, own.marked) {
+                    (true, true) => "Bookmarked",
+                    (true, false) => "",
+                    (false, _) => "Bookmarked answer",
+                };
+                let end = text(what).font(style::UI_SMALL).color(p.muted);
+                let none = String::new();
+                let group = "Messages in this session";
+                (group, own.words.clone(), none, what.to_owned(), Some(end))
             }
             Found::Deed(own) => {
                 let caps = own.caps();
@@ -450,13 +469,26 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .min_h(0.0)
         .shrink();
     let list = scroller("palette-list").build::<App>(p, port, rows);
+    // The keys that work now, and no others.
+    let closes = ALL[PALETTE_KEY].written();
+    let hint = match (all.is_empty(), app.palette.text.is_empty()) {
+        (true, _) => format!("esc or {closes} closes"),
+        (_, true) => {
+            format!("write to find more · ↑ ↓ mark · enter does it · esc or {closes} closes")
+        }
+        _ => format!("↑ ↓ mark · enter does it · esc or {closes} closes"),
+    };
+    let hint = text(hint).key("palette-hint").font(style::UI_SMALL);
+    let hint = hint.color(p.muted).truncate();
     let card = dialog_card(p, DialogKind::List)
         .key("palette")
         .label("Commands and sessions")
         .modal_tx(true, App::close_palette)
         .child(field)
         .child(rune::hairline(p.border_muted).w_full())
-        .child(list);
+        .child(list)
+        .child(rune::hairline(p.border_muted).w_full())
+        .child(row().w_full().px(14.0).py(8.0).child(hint));
     let window = dialog_window(cx, 1.0);
     sized_modal(
         "palette",

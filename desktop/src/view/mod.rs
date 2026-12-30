@@ -12,11 +12,17 @@ mod light;
 mod offers;
 mod panel;
 pub mod parts;
+mod pasted;
+mod prompts;
 mod providers;
+pub mod rail;
 pub mod right;
 mod settings;
+mod shortcuts;
 mod side;
+mod tree;
 
+pub use pasted::chips;
 #[cfg(test)]
 pub use side::FIRMER;
 #[cfg(test)]
@@ -80,6 +86,7 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     app.width.set(cx.window_size().0);
     app.height.set(cx.window_size().1);
     style::set_narrow(!app.wide());
+    style::set_content_w(app.prefs.width.content());
     let p = &pal(app.dark(cx.system_dark()));
     let main = match &app.stage {
         Stage::Home => home::form(app, p, cx),
@@ -150,7 +157,9 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
         false => {
             session_view::diagram::prepare(app);
             let t = Some(talk.feed.transcript());
-            session_view::timeline_area(app, p, &id, t, vec![], None)
+            let own = session_view::timeline_area(app, p, &id, t, vec![], None);
+            let place = col().key(rail::PLACE).w_full().grow(1.0).min_h(0.0);
+            place.child(own).children(rail::over(app, p))
         }
     };
     let width = session_view::style::dock_w();
@@ -159,6 +168,7 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
     foot = foot.children(footer::reading(p, talk));
     foot = foot.children(footer::runs(app, p));
     foot = foot.children(footer::waiting(app, p, talk));
+    foot = foot.children(pasted::refused(app, p));
     foot = foot.children(answers::over_the_box(app, p, cx));
     if app.shows_keys() && app.stage == Stage::Live {
         foot = foot.child(keys::over_the_box(p, width, cx));

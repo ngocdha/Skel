@@ -25,6 +25,7 @@ use skel_events::one_row;
 use crate::answers::Marks;
 use crate::answers::Passage;
 use crate::answers::REMARK;
+use crate::answers::answer_of;
 use crate::answers::under as answered;
 use crate::app::App;
 use crate::app::Stage;
@@ -188,9 +189,15 @@ pub fn under(app: &App, p: &Pal, info: &MessageFooterInfo<'_>) -> Vec<El> {
     // At the end of the line that has that button at its beginning. The line is so far below the top
     // of its row, and how much is under it differs from turn to turn.
     let down = if at.code { 22.0 } else { 8.0 };
-    let own = super::parts::quiet_button(p, "comment-answer", "Comment".into())
+    let flag = answer_of(&talk.feed, &of).and_then(|own| super::rail::button(app, p, &own));
+    let comment = super::parts::quiet_button(p, "comment-answer", "Comment".into())
         .label("Comment on this answer")
-        .on_press(move |app: &mut App, tx: &mut Tx| app.comment_answer(&of, tx))
+        .on_press(move |app: &mut App, tx: &mut Tx| app.comment_answer(&of, tx));
+    let own = row()
+        .key("under-answer")
+        .center_y()
+        .children(flag)
+        .child(comment)
         .anchored(at.row, Side::Top, Align::End, -(FOOT + down))
         .anchored_flip(false)
         .anchored_flip_align(false)

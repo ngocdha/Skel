@@ -24,16 +24,21 @@ use rune_kit::ButtonVariant;
 
 use crate::app::App;
 use crate::app::KEYS;
-use crate::keys::TOLD;
+use crate::keys::told;
 
 /// The width from which they are in two columns.
 const WIDE: f32 = 600.0;
 
-fn one(p: &Pal, (keys, does): &(&str, &str)) -> El {
+fn one(p: &Pal, (keys, does): &(String, &str)) -> El {
     row()
         .w_full()
         .gap(10.0)
-        .child(text(*keys).font(style::UI_SMALL).color(p.text).w(84.0))
+        .child(
+            text(keys.clone())
+                .font(style::UI_SMALL)
+                .color(p.text)
+                .w(84.0),
+        )
         .child(
             text(*does)
                 .font(style::UI_SMALL)
@@ -45,20 +50,21 @@ fn one(p: &Pal, (keys, does): &(&str, &str)) -> El {
         )
 }
 
-fn column(p: &Pal, keys: &[(&str, &str)]) -> El {
+fn column(p: &Pal, keys: &[(String, &str)]) -> El {
     let own = col().grow(1.0).flex_basis(0.0).min_w(0.0).gap(4.0);
     own.children(keys.iter().map(|own| one(p, own)))
 }
 
 /// In a window with little room they scroll.
 fn table(p: &Pal, width: f32, most: f32) -> El {
+    let told = told();
     let all = match width >= WIDE {
         true => {
-            let (left, right) = TOLD.split_at(TOLD.len() / 2);
+            let (left, right) = told.split_at(told.len() / 2);
             let both = row().w_full().gap(24.0).items_start();
             both.child(column(p, left)).child(column(p, right))
         }
-        false => col().w_full().child(column(p, &TOLD)),
+        false => col().w_full().child(column(p, &told)),
     };
     let port = col().w_full().max_h(most).min_h(0.0);
     scroller(KEYS).build::<App>(p, port, all)

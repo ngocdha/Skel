@@ -137,7 +137,9 @@ fn top(app: &App, p: &Pal) -> El {
         bar = bar.children(side::needed(app, p));
         let waits = app.talk.as_ref().is_some_and(|own| own.front().is_some());
         bar = bar.children(waits.then(|| {
-            let own = parts::quiet_button(p, "beside-asked", "▲ Skel needs you".into());
+            let long = app.asked_for();
+            let long = long.map_or(String::new(), |own| format!(" · {own}"));
+            let own = parts::quiet_button(p, "beside-asked", format!("▲ Skel needs you{long}"));
             own.fill(p.pressed).on_press(App::show_question)
         }));
     }
@@ -181,6 +183,7 @@ fn tabs(app: &App, p: &Pal) -> El {
                 (file_icons::file(&name), title, path)
             }
             Holds::Output(own) => (&icons::CONSOLE, name.clone(), own.what.clone()),
+            Holds::Tree(_) => (&icons::FILETREE, name.clone(), super::tree::ABOUT.into()),
         };
         TabItem::new(tab.number.to_string(), title)
             .icon(glyph)
@@ -228,10 +231,16 @@ fn about(p: &Pal, tab: &BesideTab) -> Vec<El> {
             let shown = own.fault.is_none() && own.text.line_count() > 0;
             let wrap = shown.then(|| wrap.shrink_by(0.0).on_press(App::toggle_wrap));
             let path = named(one_row(&own.path.to_string_lossy()));
+            let outside = shown.then(|| {
+                let own = parts::quiet_button(p, "beside-outside", "Open in your editor".into());
+                own.shrink_by(0.0).on_press(App::open_outside)
+            });
             let mut all = vec![path, spacer()];
+            all.extend(outside);
             all.extend(wrap);
             all
         }
+        Holds::Tree(_) => vec![named(super::tree::ABOUT.into())],
         Holds::Output(own) => {
             let (how, ink) = match own.how.as_deref() {
                 None => ("running", p.info),
@@ -290,6 +299,7 @@ fn body(app: &App, p: &Pal, tab: &BesideTab) -> El {
                 .build(app, &ground),
             )
         }
+        Holds::Tree(_) => super::tree::body(app, p, own),
         Holds::Output(print) => {
             let log = LogView::new(move |app: &App| app.print(number))
                 .style(session_view::style::TOOL_CODE)

@@ -322,6 +322,7 @@ impl Feed {
             | Event::Withdrawn { .. }
             | Event::Effort(_)
             | Event::Permissions(_)
+            | Event::Skills(_)
             | Event::Error { .. }
             | Event::Quit => {}
         }

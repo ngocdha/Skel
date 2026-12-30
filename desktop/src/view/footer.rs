@@ -10,7 +10,11 @@ use opencode_ui::popup::Menu;
 use opencode_ui::popup::MenuButton as _;
 use opencode_ui::style;
 use rune::Color;
+use rune::Cursor;
+use rune::Drag;
 use rune::El;
+use rune::Key;
+use rune::KeyEvent;
 use rune::Tx;
 use rune::col;
 use rune::row;
@@ -29,9 +33,10 @@ use super::parts;
 use crate::app::App;
 use crate::app::Next;
 use crate::app::Stage;
+use crate::app::held_key;
 use crate::keys::ALL;
 use crate::keys::CHANGES;
-use crate::keys::shortcut;
+use crate::keys::READ_ONLY;
 use crate::talk::Talk;
 use crate::words;
 use rune_kit::ProgressCircle;
@@ -134,21 +139,41 @@ pub fn waiting(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
         let gone = small("Remove", &icons::XMARK_SMALL, App::drop_held).help("Remove");
         let send = small("Send", &icons::ARROW_UP, App::send_held);
         let send = send.help("Send now, which cuts the answer off");
+        let grip = (talk.held.len() > 1).then(|| grip(p, at, own, &name));
         let own = line(format!("held-{at}"), own, "waits for the answer");
         // While room is made nothing is read.
-        let own = own.child(spacer()).child(edit).child(gone);
+        let own = own.child(spacer()).children(grip).child(edit).child(gone);
         own.children(talk.reads().then_some(send))
     });
     let all = col().key("waiting").w_full().px(4.0).gap(4.0);
     Some(all.children(told).children(held))
 }
 
+/// What a message that waits is moved by: the arrows, or the pointer.
+fn grip(p: &Pal, at: usize, own: &str, name: &str) -> El {
+    let (key, text) = (held_key(at), own.to_owned());
+    let glyph = &icons::CHEVRON_GRABBER_VERTICAL;
+    let label = format!("Move: {name}. Up and down arrows");
+    parts::small_icon(p, key, label, glyph, |_, _| {})
+        .help("Drag it, or press ↑ ↓")
+        .cursor(Cursor::Grab)
+        .on_drag(move |app: &mut App, drag: &mut Drag, tx: &mut Tx| app.drag_held(at, drag, tx))
+        .on_key(move |app: &mut App, ev: &KeyEvent, tx: &mut Tx| {
+            let down = ev.key == Key::Down;
+            let moves = ev.mods == rune::Mods::NONE && (down || ev.key == Key::Up);
+            if moves {
+                app.move_held(at, &text, down, tx);
+            }
+            moves
+        })
+}
+
 /// What Skel may do, in the words of the terminal. What takes a guard away stands out.
 pub fn may(session: &Session) -> Vec<(String, bool)> {
     // A guard that the person put on, and how it comes off.
     if session.read_only {
-        let words = concat!("read-only · ", shortcut!("shift+r"), " turns it off");
-        return vec![(words.into(), false)];
+        let keys = ALL[READ_ONLY].written();
+        return vec![(format!("read-only · {keys} turns it off"), false)];
     }
     let bare = session.sandbox == "danger-full-access";
     let mut said = vec![(terms::writes(&session.sandbox, &session.approvals).0, bare)];
@@ -572,8 +597,10 @@ pub fn more(p: &Pal) -> El {
         let said = app.has_own_messages();
         let menu = Menu::new("Session")
             .item(Item::new("changes", "Changes"))
+            .item(Item::new("files", "Files of the folder"))
             .item(Item::new("before", "Your previous message").enabled(said))
             .item(Item::new("after", "Your next message").enabled(said))
+            .item(Item::new("follow", "Follow new output").checked(!app.stays))
             .item(Item::new("compact", "Make room in the context").enabled(idle))
             .separator()
             .item(Item::new("answer", "Copy the last answer").enabled(answered))
@@ -583,6 +610,8 @@ pub fn more(p: &Pal) -> El {
         popup::open(app, menu, "more-button", tx, |app: &mut App, id, tx| {
             match id {
                 Some("changes") => app.toggle_changes(tx),
+                Some("files") => app.open_tree(tx),
+                Some("follow") => app.toggle_follow(tx),
                 Some("before") => app.go_before(tx),
                 Some("after") => app.go_after(tx),
                 Some("compact") => app.compact(tx),

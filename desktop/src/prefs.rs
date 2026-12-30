@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
 
+use opencode_ui::style::Width;
 use serde_json::Value;
 use serde_json::json;
 
@@ -55,6 +56,14 @@ pub struct Prefs {
     pub picks: BTreeMap<String, Picked>,
     /// The models that the person starred, each with its profile.
     pub starred: Vec<(String, String)>,
+    /// What is said while an answer is written cuts it off, and does not wait for it.
+    pub cuts: bool,
+    /// The font of code, where it is not the one that comes with the window.
+    pub font: Option<String>,
+    /// How wide the session is written.
+    pub width: Width,
+    /// The keys that the person chose, by the name of the shortcut.
+    pub keys: BTreeMap<String, String>,
     /// How much of the room beside the list of sessions the right side takes, in thousandths.
     pub share: u16,
 }
@@ -85,9 +94,32 @@ impl Default for Prefs {
             spelling: false,
             picks: BTreeMap::new(),
             starred: vec![],
+            cuts: false,
+            font: None,
+            width: Width::default(),
+            keys: BTreeMap::new(),
             share: SHARE,
         }
     }
+}
+
+/// The widths of the session, and what they are called.
+pub const WIDTHS: [(Width, &str); 3] = [
+    (Width::Focused, "Narrow"),
+    (Width::Comfortable, "Normal"),
+    (Width::Wide, "Wide"),
+];
+
+/// Whether a font can be called so. The name goes into a list with commas.
+pub fn is_font(name: &str) -> bool {
+    let plain = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '+');
+    !name.trim().is_empty() && name.len() <= 100 && name.chars().all(plain)
+}
+
+fn texts(own: &Value) -> BTreeMap<String, String> {
+    let all = own.as_object().into_iter().flatten();
+    all.filter_map(|(name, own)| Some((name.clone(), own.as_str()?.to_owned())))
+        .collect()
 }
 
 /// The file, by the variables that say where such files go.
@@ -137,6 +169,16 @@ impl Prefs {
             spelling: own["spelling"] == true,
             picks: picks(&own["models"]),
             starred: starred(&own["starred"]),
+            cuts: own["follow_up"] == "now",
+            font: own["code_font"]
+                .as_str()
+                .filter(|own| is_font(own))
+                .map(str::to_owned),
+            width: WIDTHS
+                .iter()
+                .find(|(_, name)| own["width"] == *name)
+                .map_or_else(Width::default, |(own, _)| *own),
+            keys: texts(&own["keys"]),
             share: match own["right_side"].as_u64() {
                 Some(own) if SHARES.contains(&own) => own as u16,
                 _ => SHARE,
@@ -167,6 +209,10 @@ impl Prefs {
                 (name.clone(), json!({"model": own.model, "effort": own.effort}))
             }).collect::<serde_json::Map<_, _>>(),
             "starred": self.starred,
+            "follow_up": if self.cuts { "now" } else { "wait" },
+            "code_font": self.font,
+            "width": WIDTHS.iter().find(|(own, _)| *own == self.width).map(|(_, name)| name),
+            "keys": self.keys,
             "right_side": self.share,
         });
         if let Some(folder) = file.parent() {
@@ -210,6 +256,10 @@ mod tests {
                     },
                 )]),
                 starred: vec![("p".into(), "a/b".into())],
+                cuts: zoom == 80,
+                font: (zoom == 100).then(|| "Fira Code".into()),
+                width: WIDTHS[usize::from(zoom / 80 % 3)].0,
+                keys: BTreeMap::from([("Find".into(), "mod+shift+f".into())]),
                 share: 300 + zoom,
             };
             own.save(Some(&path));
@@ -229,6 +279,7 @@ mod tests {
             "{",
             "[]",
             "{\"look\":3,\"zoom\":\"2\",\"folder\":\"here\",\"profile\":[],\"panels_off\":[1]}",
+            "{\"width\":\"9\",\"keys\":[1],\"code_font\":\"a, b\",\"follow_up\":true}",
             "{\"right_side\":0}",
             "{\"right_side\":1000}",
             "{\"right_side\":-1}",

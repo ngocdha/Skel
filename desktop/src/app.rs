@@ -25,10 +25,12 @@ use opencode_ui::prompt_history::PromptHistory;
 use opencode_ui::prompt_history::arrow_up;
 use opencode_ui::toast::StatusToast;
 use rune::ColorScheme;
+use rune::Drag;
 use rune::El;
 use rune::Key;
 use rune::KeyEvent;
 use rune::LiveRegion;
+use rune::Phase;
 use rune::SelectionChange;
 use rune::TextEdit;
 use rune::TextHighlight;
@@ -87,9 +89,12 @@ use crate::notes::Notes;
 use crate::panel;
 use crate::panel::Panel;
 use crate::panel::State;
+use crate::pasted::Pasted;
 use crate::prefs::Look;
 use crate::prefs::Prefs;
 use crate::program::Program;
+use crate::prompts;
+use crate::prompts::Prompts;
 use crate::seen;
 use crate::seen::Seen;
 use crate::talk::Act;
@@ -121,6 +126,7 @@ pub use beside::Holds;
 use beside::Named;
 pub use beside::Right;
 pub use beside::STRIP;
+pub use beside::TREE;
 pub use beside::Tab as BesideTab;
 pub use folders::FOLDERS;
 pub use folders::Place;
@@ -179,6 +185,10 @@ pub enum Dialog {
     Undo(String, String),
     /// What the keys do.
     Keys,
+    /// Something that was pasted, by its number.
+    Pasted(u64),
+    /// The name that a message is kept under.
+    KeepPrompt,
     /// Every action and session, by what is written.
     Palette,
     /// The folder of a new session.
@@ -194,16 +204,26 @@ pub enum Dialog {
 pub enum Tab {
     #[default]
     General,
+    Keys,
+    Prompts,
     Providers,
     About,
 }
 
 impl Tab {
-    pub const ALL: [Self; 3] = [Self::General, Self::Providers, Self::About];
+    pub const ALL: [Self; 5] = [
+        Self::General,
+        Self::Keys,
+        Self::Prompts,
+        Self::Providers,
+        Self::About,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Keys => "Keys",
+            Self::Prompts => "Prompts",
             Self::Providers => "Providers",
             Self::About => "About",
         }
@@ -260,6 +280,25 @@ pub struct App {
     pub view: ViewState,
     pub popup: Popup<App>,
     pub edit: TextEdit,
+    /// What was pasted beside the words there.
+    pub pasted: Pasted,
+    /// The messages that are kept under a name. The name of a new one, why it was not taken, and the one
+    /// that is about to be removed.
+    pub prompts: Prompts,
+    pub prompt_name: TextEdit,
+    pub no_prompt: Option<String>,
+    pub drops_prompt: Option<String>,
+    /// The message that is dragged among those that wait: where it is now, and what it says.
+    pub dragged: Option<(usize, String)>,
+    /// The font that code is drawn in now.
+    pub(crate) font: Option<String>,
+    /// The shortcut that the next keys are for, and why the last ones were not taken.
+    pub asks_key: Option<usize>,
+    pub no_key: Option<(usize, String)>,
+    /// The view of a session stays where it is while more is written.
+    pub stays: bool,
+    /// The bookmarks of every session.
+    pub(crate) kept_marks: Seen,
     history: PromptHistory<String>,
     drafts: Drafts,
     /// What the person has seen of the changes, in every session.
@@ -338,7 +377,7 @@ pub struct App {
     /// The place of the mark in what `/` or `@` offers.
     pub offered: usize,
     /// The person closed that list.
-    offers_closed: bool,
+    pub(crate) offers_closed: bool,
     /// What is written where every action and session is found, and the place of the mark there.
     pub palette: TextEdit,
     pub palette_at: usize,
@@ -412,6 +451,11 @@ impl App {
         let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
         let prefs_file = crate::prefs::file(config, home_folder.as_deref());
         let prefs = Prefs::load(prefs_file.as_deref());
+        keys::adopt(&prefs.keys);
+        let seen_file = seen::file(
+            std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
+            home_folder.as_deref(),
+        );
         let steps = prefs.steps;
         let folder = folder.or_else(|| last_folder(&prefs, home_folder.as_deref()));
         let folder = folder.map(|own| words::folder(&own, home_folder.as_deref()));
@@ -431,10 +475,22 @@ impl App {
                 std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
                 home_folder.as_deref(),
             )),
-            seen: Seen::new(seen::file(
-                std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
-                home_folder.as_deref(),
-            )),
+            pasted: Pasted::default(),
+            prompts: Prompts::load(prompts::file(prefs_file.as_deref())),
+            prompt_name: TextEdit::new(""),
+            no_prompt: None,
+            drops_prompt: None,
+            dragged: None,
+            font: None,
+            asks_key: None,
+            no_key: None,
+            stays: false,
+            kept_marks: Seen::new(
+                seen_file
+                    .as_ref()
+                    .map(|own| own.with_file_name("skel-desktop-bookmarks.json")),
+            ),
+            seen: Seen::new(seen_file),
             form: Form {
                 folder: TextEdit::new(folder.unwrap_or_default()),
                 profile: prefs.profile.clone(),
@@ -599,6 +655,25 @@ impl App {
             Look::System => system,
             Look::Light => false,
             Look::Dark => true,
+        }
+    }
+
+    /// How long the question in front waits, in words, from a minute on.
+    pub fn asked_for(&self) -> Option<String> {
+        let since = self.talk.as_ref()?.cards.front()?.since;
+        let minutes = self.now_ms.saturating_sub(since) / 60_000;
+        (minutes > 0).then(|| match minutes {
+            1..60 => format!("{minutes} min"),
+            _ => format!("{} h {} min", minutes / 60, minutes % 60),
+        })
+    }
+
+    /// Draws that anew when it is a minute more.
+    fn count_wait(&self, tx: &mut Tx) {
+        let card = self.talk.as_ref().and_then(|talk| talk.cards.front());
+        if let Some(card) = card {
+            let over = self.now_ms.saturating_sub(card.since).rem_euclid(60_000);
+            tx.wake_at(self.clock + (60_000 - over) as f64 / 1000.0);
         }
     }
 
@@ -843,6 +918,9 @@ impl App {
         self.key_for = None;
         self.writes = None;
         self.not_added = None;
+        self.asks_key = None;
+        self.no_key = None;
+        self.drops_prompt = None;
         match self.stage {
             Stage::Live => self.give_back_keys(tx),
             _ => self.arrives = true,
@@ -1156,7 +1234,8 @@ impl App {
             // It counts for this session alone.
             self.form.confirmed = None;
             // What is in the message box is what the session begins with.
-            self.begins = self.form.resume.is_none() && !self.edit.text.trim().is_empty();
+            let begun = !self.pasted.whole(&self.edit.text).is_empty();
+            self.begins = self.form.resume.is_none() && begun;
             let effort = self.form.effort.as_ref().and_then(|_| self.chosen_effort());
             self.first_effort = effort.filter(|_| self.form.resume.is_none());
             self.turn_to(Next::Open(open), tx);
@@ -1320,7 +1399,11 @@ impl App {
     /// new session in the same folder has it, in this window alone: what the profile lets Skel keep
     /// is not known yet.
     fn keep_first(&mut self) {
-        if self.talk.is_some() || self.edit.text.trim().is_empty() {
+        if self.talk.is_some() {
+            return;
+        }
+        self.unfold_pasted();
+        if self.edit.text.trim().is_empty() {
             return;
         }
         let folder = words::typed(&self.form.folder.text, self.home_folder.as_deref());
@@ -1336,6 +1419,7 @@ impl App {
         let Some(name) = self.draft_name() else {
             return;
         };
+        self.unfold_pasted();
         if let Some(notes) = self.take_notes() {
             self.give_back(&notes);
         }
@@ -1378,7 +1462,9 @@ impl App {
         if self.talk.is_some() {
             self.keep_draft();
             self.edit = TextEdit::new("");
+            self.pasted = Pasted::default();
         }
+        self.dragged = None;
         self.tell(None);
         self.watch = Watch::default();
         self.panels.clear();
@@ -1422,14 +1508,15 @@ impl App {
 
     // ---- the session -----------------------------------------------------------------------
 
-    /// Asks something of the session that is open, and of no other.
-    fn send(&self, request: Request) {
-        if let (Some(engine), Some(talk)) = (&self.engine, &self.talk) {
-            engine.say(Up::Do {
-                run: talk.run.clone(),
-                request,
-            });
-        }
+    /// Asks something of the session that is open, and of no other. Whether there was somebody to ask.
+    fn send(&self, request: Request) -> bool {
+        let (Some(engine), Some(talk)) = (&self.engine, &self.talk) else {
+            return false;
+        };
+        engine.say(Up::Do {
+            run: talk.run.clone(),
+            request,
+        })
     }
 
     /// Asks what differs in the folder since the session began. The answer is in `Talk::compared`.
@@ -1443,7 +1530,7 @@ impl App {
     fn act(&mut self, acts: Vec<Act>, tx: &mut Tx) {
         for act in acts {
             match act {
-                Act::Send(request) => self.send(request),
+                Act::Send(request) => drop(self.send(request)),
                 Act::GiveBack(texts) => self.give_back(&texts.join("\n\n")),
                 Act::Asked => self.asked(tx),
                 Act::Fold(cards) => self.fold(&cards),
@@ -1489,7 +1576,7 @@ impl App {
                 // so that none is left on an answer to the question before. A number that is
                 // written into the filter or a comment is no answer either, and neither is Enter on
                 // a changed line or a session.
-                let writes = !self.edit.text.is_empty() || self.edit.is_composing();
+                let writes = self.has_draft() || self.edit.is_composing();
                 if comments && !self.comments() {
                     // The comment is kept. What they write on goes where it is no answer.
                     self.write(tx);
@@ -1569,7 +1656,7 @@ impl App {
         match self.talk.as_ref().and_then(Talk::front) {
             _ if self.over() => self.enter_beside(tx),
             _ if self.goes_on_with_remark() => self.write_remark(tx),
-            Some(_) if self.edit.text.is_empty() => {
+            Some(_) if !self.has_draft() => {
                 self.edit.focused = false;
                 tx.focus_when_shown(CARD, true);
             }
@@ -1697,6 +1784,7 @@ impl App {
                         self.say(tx);
                     }
                     self.begin_changes();
+                    self.begin_bookmarks();
                     // The one before it is free by now.
                     self.look();
                 }
@@ -1789,6 +1877,10 @@ impl App {
             engine.leave();
         }
         self.panels.clear();
+        if self.pasted.lose_pictures() {
+            let why = "The pictures that were not sent went with the session.";
+            self.pasted.refused = Some(why.into());
+        }
         let now = self.now_ms;
         let acts = self.talk.as_mut().map(|talk| talk.lost(now));
         self.act(acts.unwrap_or_default(), tx);
@@ -1824,15 +1916,19 @@ impl App {
 
     /// No, and what the person wrote.
     pub fn refuse(&mut self, tx: &mut Tx) {
-        let why = std::mem::replace(&mut self.why, TextEdit::new(""));
         let card = self.talk.as_ref().and_then(|talk| talk.cards.front());
         if let Some(card) = card {
-            let requests = card.refuse(&why.text);
-            self.took(Took::Answers(requests), tx);
+            let requests = card.refuse(&self.why.text);
+            let why = std::mem::replace(&mut self.why, TextEdit::new(""));
+            // It is there still if the no could not be sent.
+            if !self.took(Took::Answers(requests), tx) {
+                self.why = why;
+            }
         }
     }
 
-    fn took(&mut self, took: Took, tx: &mut Tx) {
+    /// Does what came of the question. Whether an answer went out.
+    fn took(&mut self, took: Took, tx: &mut Tx) -> bool {
         match took {
             Took::Nothing => {}
             Took::Moved => tx.instant(),
@@ -1842,16 +1938,28 @@ impl App {
                 tx.instant();
             }
             Took::Answers(requests) => {
+                let mut sent = true;
+                for request in requests {
+                    sent = sent && self.send(request);
+                }
+                tx.instant();
+                if !sent {
+                    // The question stays, and nobody is told that it was answered.
+                    if let Some(card) = self.talk.as_mut().and_then(|own| own.cards.front_mut()) {
+                        card.unsent = true;
+                    }
+                    let why = "The answer could not be sent";
+                    tx.announce(why.to_owned(), LiveRegion::Assertive);
+                    return false;
+                }
                 if let Some(talk) = &mut self.talk {
                     talk.answered();
                 }
-                for request in requests {
-                    self.send(request);
-                }
                 self.asked(tx);
-                tx.instant();
+                return true;
             }
         }
+        false
     }
 
     /// A key while a question is in front and nobody writes. Whether it was for the question.
@@ -1861,6 +1969,7 @@ impl App {
         }
         let now = self.clock;
         let says_no = self.escape_says_no();
+        let drafted = self.has_draft();
         let Some(talk) = &mut self.talk else {
             return false;
         };
@@ -1882,7 +1991,7 @@ impl App {
         // What Enter and a digit are meant for is sure only while the card has the keys, and while
         // no draft waits, unless the person moved the mark.
         let own = tx.focused() == Some(CARD);
-        let waits = !self.edit.text.is_empty() && !card.moved;
+        let waits = drafted && !card.moved;
         let key = match &ev.key {
             _ if !bare => return false,
             Key::Up => card::Key::Up,
@@ -1942,13 +2051,19 @@ impl App {
     }
 
     pub fn say(&mut self, tx: &mut Tx) {
-        let text = self.edit.text.trim().to_owned();
+        self.say_so(self.prefs.cuts, tx);
+    }
+
+    /// Sends the message. While an answer is written it waits for that, unless it `cuts`.
+    fn say_so(&mut self, cuts: bool, tx: &mut Tx) {
+        let written = self.edit.text.trim().to_owned();
+        let text = self.pasted.whole(&written);
         if text.is_empty() || self.stage != Stage::Live || self.leaving || self.shows_keys() {
             return;
         }
-        if let Some(command) = words::command(&text) {
+        if let Some(command) = words::command(&written) {
             let command = command.to_owned();
-            return self.command(&command, &text, tx);
+            return self.command(&command, &written, tx);
         }
         self.no_command = None;
         self.too_long = is_too_long(&text);
@@ -1956,11 +2071,17 @@ impl App {
             tx.instant();
             return;
         }
-        self.history.add(Entry::of(&self.edit), false);
+        let entry = match self.pasted.is_empty() {
+            true => Entry::of(&self.edit),
+            // A picture is gone with its session, and what is kept is for all of them.
+            false => Entry::of(&TextEdit::new(self.pasted.words(&written))),
+        };
+        self.history.add(entry, false);
+        self.pasted = Pasted::default();
         let focused = self.edit.focused;
         self.edit = TextEdit::new("");
         self.edit.focused = focused;
-        self.said(text, tx);
+        self.said(text, cuts, tx);
     }
 
     /// Sends the comments on the changes and on answers, as one message.
@@ -1979,7 +2100,7 @@ impl App {
             return;
         }
         self.history.add(Entry::of(&TextEdit::new(&text)), false);
-        self.said(text, tx);
+        self.said(text, self.prefs.cuts, tx);
         // The button that did it is gone.
         self.give_back_keys(tx);
     }
@@ -2031,8 +2152,8 @@ impl App {
         }
     }
 
-    fn said(&mut self, text: String, tx: &mut Tx) {
-        let acts = self.talk.as_mut().map(|talk| talk.say(text));
+    fn said(&mut self, text: String, cuts: bool, tx: &mut Tx) {
+        let acts = self.talk.as_mut().map(|talk| talk.say(text, cuts));
         self.act(acts.unwrap_or_default(), tx);
         let name = self.talk.as_ref().map(|talk| talk.feed.name().to_owned());
         self.turns = Turns::default();
@@ -2091,6 +2212,46 @@ impl App {
         let acts = self.talk.as_mut().map(|talk| talk.send_held(at, text));
         self.act(acts.unwrap_or_default(), tx);
         self.give_back_keys(tx);
+        tx.instant();
+    }
+
+    /// Moves a message that waits up or down among the others, by key.
+    pub fn move_held(&mut self, at: usize, text: &str, down: bool, tx: &mut Tx) {
+        let to = if down {
+            Some(at + 1)
+        } else {
+            at.checked_sub(1)
+        };
+        let talk = self.talk.as_mut();
+        if let (Some(to), Some(talk)) = (to, talk)
+            && talk.move_held(at, to, text)
+        {
+            tx.focus_when_shown(held_key(to), true);
+            let said = format!("Place {} of {}", to + 1, talk.held.len());
+            tx.announce(said, LiveRegion::Polite);
+        }
+        tx.instant();
+    }
+
+    /// The same by pointer: it goes along with it, a row at a time.
+    pub fn drag_held(&mut self, at: usize, drag: &mut Drag, tx: &mut Tx) {
+        let Some(talk) = &mut self.talk else { return };
+        match drag.phase {
+            Phase::Down => {
+                self.dragged = talk.held.get(at).map(|text| (at, text.clone()));
+            }
+            Phase::Move => {
+                if let Some((now, text)) = &mut self.dragged {
+                    let last = talk.held.len().saturating_sub(1);
+                    let to = at as f32 + (drag.dy / HELD).round();
+                    let to = (to.max(0.0) as usize).min(last);
+                    if talk.move_held(*now, to, text) {
+                        *now = to;
+                    }
+                }
+            }
+            Phase::Up => self.dragged = None,
+        }
         tx.instant();
     }
 
@@ -2191,7 +2352,7 @@ impl App {
         tx.instant();
     }
 
-    fn save_prefs(&self) {
+    pub(crate) fn save_prefs(&self) {
         self.prefs.save(self.prefs_file.as_deref());
     }
 
@@ -2279,6 +2440,14 @@ pub fn request_key(run: &Run, id: u64) -> String {
     format!("ask-request-{}-{id}", run.0)
 }
 
+/// What moves the message at this place among those that wait.
+pub fn held_key(at: usize) -> String {
+    format!("held-move-{at}")
+}
+
+/// How far it is from one of them to the next, in points.
+pub const HELD: f32 = 28.0;
+
 /// The keys of elements that others look for.
 pub const FILTER: &str = "filter/input";
 pub const KEYS: &str = "keys-table";
@@ -2353,6 +2522,10 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     app.settle_filter(tx);
     changed |= app.poll_turns(before, tx);
     changed |= app.poll_remarks();
+    changed |= app.poll_bookmarks();
+    app.poll_follow(tx);
+    app.poll_font(tx);
+    app.count_wait(tx);
     changed |= app.count_down(tx);
     changed |= app.wait_for_command(tx);
     // A question that something lay over is read once more when that is gone.
@@ -2387,6 +2560,9 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
 
 pub fn on_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if opencode_ui::popup::key(app, ev, tx) {
+        return true;
+    }
+    if app.takes_key(ev, tx) {
         return true;
     }
     if app.dialog == Some(Dialog::Settings) && keys::ALL[keys::SETTINGS].matches(ev, tx) {
@@ -2484,9 +2660,9 @@ pub fn on_quit_request(app: &mut App, why: rune::QuitReason, tx: &mut Tx) -> run
 /// The engines save their sessions and stop what they run before this process is gone.
 pub fn on_quit(app: &mut App, done: rune::QuitCleanup, _: &mut Tx) {
     app.quit();
-    let seen = app.seen.clone();
+    let (seen, marks) = (app.seen.clone(), app.kept_marks.clone());
     std::thread::spawn(move || {
-        while engine::running() > 0 || seen.is_writing() {
+        while engine::running() > 0 || seen.is_writing() || marks.is_writing() {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         done.finish();
@@ -2605,14 +2781,23 @@ impl session_view::TimelineHost for App {
     fn message_footer(&self, p: &Pal, info: &MessageFooterInfo<'_>) -> Vec<El> {
         crate::view::answers::under(self, p, info)
     }
-    /// The view asks for footers once this is not zero. What is in one goes by its own turn.
+    /// The view asks for footers once this is not zero. What is in one goes by its own turn, and by the
+    /// bookmarks.
     fn message_footer_version(&self) -> u64 {
-        1
+        let talk = self.talk.as_ref();
+        1 + talk.map_or(0, |talk| talk.bookmarks.rev())
+    }
+    fn user_actions(&self, p: &Pal, _: &str, id: &str) -> Option<El> {
+        crate::view::rail::button(self, p, id)
+    }
+    fn user_actions_version(&self, _: &str, id: &str) -> u64 {
+        let talk = self.talk.as_ref();
+        talk.map_or(0, |talk| 1 + u64::from(talk.bookmarks.has(id)))
     }
     fn content_width(&self) -> f32 {
         let sides = if self.wide() { 48.0 } else { 32.0 };
         let room = crate::view::middle(self) - sides;
-        session_view::style::CONTENT_W.min(room).max(240.0)
+        self.prefs.width.content().min(room).max(240.0)
     }
     /// A fenced `ui` block is the model's code, and stays that.
     fn code_block_lang(&self, _: &str) -> bool {
@@ -2720,6 +2905,12 @@ impl ComposerHost for App {
     fn composer_accepts_images(&self) -> bool {
         false
     }
+    fn composer_has_extra_payload(&self) -> bool {
+        !self.pasted.is_empty()
+    }
+    fn composer_before_editor(&self, p: &Pal) -> Option<El> {
+        crate::view::chips(self, p)
+    }
     fn composer_active_popup(&self) -> Option<&'static str> {
         self.offers_list()
     }
@@ -2740,6 +2931,16 @@ impl ComposerHost for App {
             return false;
         }
         if self.offers_key(ev, tx) || self.shortcut(ev, tx) || self.page_keys(ev, tx) {
+            return true;
+        }
+        let own = matches!(keys::pressed(ev, tx), Some(own) if keys::is_other_way(&own));
+        if own {
+            if !tx.key_repeat() {
+                match self.stage {
+                    Stage::Home => self.open_form(tx),
+                    _ => self.say_so(!self.prefs.cuts, tx),
+                }
+            }
             return true;
         }
         // Without a message the session begins all the same. The box sends nothing that is empty.
@@ -2765,7 +2966,7 @@ impl ComposerHost for App {
         if let Some(up) = arrow_up(ev) {
             // The last message that was not told yet comes back first.
             if up
-                && self.edit.text.is_empty()
+                && !self.has_draft()
                 && let Some(text) = self.talk.as_mut().and_then(Talk::take_back)
             {
                 self.give_back(&text);

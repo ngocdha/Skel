@@ -26,7 +26,8 @@ use crate::app::Review;
 use crate::card::Card;
 use crate::feed::Feed;
 use crate::feed::FileCard;
-use crate::keys::shortcut;
+use crate::keys;
+use crate::rail::Bookmarks;
 use crate::words;
 
 /// What the window has to do.
@@ -75,6 +76,8 @@ pub struct Talk {
     unseen: Option<Attention>,
     /// Background commands that were asked to stop.
     pub stopping: Vec<String>,
+    /// The messages that the person bookmarked.
+    pub bookmarks: Bookmarks,
     /// Warnings of the start that are not in the transcript yet.
     pub notes: Vec<String>,
     /// The last answer that is whole.
@@ -120,6 +123,7 @@ impl Talk {
             retry: None,
             unseen: None,
             stopping: vec![],
+            bookmarks: Bookmarks::default(),
             notes: vec![],
             answer: None,
         };
@@ -196,14 +200,27 @@ impl Talk {
         self.unseen.take().is_some()
     }
 
-    /// The person says something.
-    pub fn say(&mut self, text: String) -> Vec<Act> {
+    /// The person says something. If it `cuts`, it does not wait for an answer to be whole.
+    pub fn say(&mut self, text: String, cuts: bool) -> Vec<Act> {
         // An answer would be cut off by it, and while room is made nothing is read.
-        if self.turn.is_some_and(|turn| turn.writes || turn.compacts) {
+        if self
+            .turn
+            .is_some_and(|turn| turn.writes && !cuts || turn.compacts)
+        {
             self.held.push(text);
             return vec![];
         }
         self.tell(text)
+    }
+
+    /// Moves the message at this place among those that wait, if that is still what it says.
+    pub fn move_held(&mut self, from: usize, to: usize, text: &str) -> bool {
+        let fits = to < self.held.len() && from != to;
+        let own = fits && self.take_held(from, text);
+        if own {
+            self.held.insert(to, text.to_owned());
+        }
+        own
     }
 
     /// The person wants older context replaced now.
@@ -302,7 +319,7 @@ impl Talk {
         if !beside
             && !matches!(
                 event,
-                Event::Usage(_) | Event::Note(_) | Event::Preview(Piece::Over)
+                Event::Usage(_) | Event::Note(_) | Event::Skills(_) | Event::Preview(Piece::Over)
             )
         {
             self.retry = None;
@@ -360,22 +377,22 @@ impl Talk {
             // once, in the terminal's words.
             Event::Permissions(may) => {
                 let said = match (self.session.read_only, may.read_only) {
-                    (false, true) => Some(concat!(
-                        "Read-only from here on: commands change no file and reach no network, ",
-                        "and nothing is asked. ",
-                        shortcut!("shift+r"),
-                        " turns it off."
+                    (false, true) => Some(format!(
+                        "Read-only from here on: commands change no file and reach no network, \
+                         and nothing is asked. {} turns it off.",
+                        keys::ALL[keys::READ_ONLY].written()
                     )),
-                    (true, false) => {
-                        Some("Read-only is off: the session may do what its profile says again.")
-                    }
+                    (true, false) => Some(
+                        "Read-only is off: the session may do what its profile says again.".into(),
+                    ),
                     _ => None,
                 };
                 self.session.may(may.clone());
                 if let Some(said) = said {
-                    self.feed.take(&Event::Note(said.into()), now);
+                    self.feed.take(&Event::Note(said), now);
                 }
             }
+            Event::Skills(skills) => self.session.skills.clone_from(skills),
             Event::Ask(ask) => {
                 let at = ask.place(self.cards.iter().map(|card| &card.ask));
                 if at == 0 {
@@ -383,7 +400,8 @@ impl Talk {
                     self.cards.iter_mut().for_each(Card::unseen);
                     acts.push(Act::Asked);
                 }
-                let card = Card::new(ask.clone(), &self.session.cwd);
+                let mut card = Card::new(ask.clone(), &self.session.cwd);
+                card.since = now;
                 self.cards.insert(at, card);
             }
             Event::Withdrawn { id } => {
@@ -427,7 +445,11 @@ impl Talk {
         match event {
             Event::Preview(Piece::Reading(reading)) => turn.reading = Some(*reading),
             // These come beside it.
-            Event::Usage(_) | Event::Note(_) | Event::Effort(_) | Event::Permissions(_) => {}
+            Event::Usage(_)
+            | Event::Note(_)
+            | Event::Effort(_)
+            | Event::Skills(_)
+            | Event::Permissions(_) => {}
             _ => turn.reading = None,
         }
         turn.doing = match event {
@@ -445,6 +467,7 @@ impl Talk {
             | Event::Output { .. }
             | Event::Effort(_)
             | Event::Permissions(_)
+            | Event::Skills(_)
             | Event::Retrying(_) => turn.doing,
             _ => None,
         };

@@ -775,6 +775,8 @@ impl App {
                 self.give_back_unsent(&unsent);
             }
             Event::Note(text) => self.note(text),
+            // Only the window offers them by name.
+            Event::Skills(_) => {}
             Event::Warning(text) => self.warned(text),
             // The rule over the composer says it, and from when on.
             Event::Effort(effort) => {

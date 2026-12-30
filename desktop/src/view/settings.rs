@@ -4,6 +4,7 @@
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::palette::kit;
+use opencode_ui::popup::MenuButton as _;
 use opencode_ui::scroller::scroller;
 use opencode_ui::style;
 use opencode_ui::widgets::BODY;
@@ -28,10 +29,14 @@ use rune_kit::SegmentedControl;
 
 use super::home::quiet;
 use super::parts;
+use super::prompts;
 use super::providers;
+use super::shortcuts;
 use crate::app::App;
 use crate::app::Tab;
+use crate::keys::shortcut;
 use crate::prefs::Look;
+use crate::prefs::WIDTHS;
 
 /// The width from which the names of the pages stand beside them.
 const BESIDE: f32 = 640.0;
@@ -79,6 +84,8 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         ));
     let page = match app.tab {
         Tab::General => general(app, p),
+        Tab::Keys => shortcuts::page(app, p),
+        Tab::Prompts => prompts::page(app, p),
         Tab::Providers => providers::page(app, p),
         Tab::About => about(app, p),
     };
@@ -127,7 +134,7 @@ fn name(app: &App, p: &Pal, own: Tab, beside: bool) -> El {
 }
 
 /// One choice: what it is called, what it does, and where it is made. In a narrow window that is below.
-fn choice(app: &App, p: &Pal, name: &'static str, what: &str, own: El) -> El {
+pub fn choice(app: &App, p: &Pal, name: &'static str, what: &str, own: El) -> El {
     let words = col()
         .grow(1.0)
         .shrink()
@@ -224,6 +231,29 @@ fn general(app: &App, p: &Pal) -> El {
         usize::from(app.prefs.spelling),
         |app, at, tx| app.set_spelling(at == 1, tx),
     );
+    let follow = pick(
+        p,
+        "set-follow-up",
+        &["Wait", "Send now"],
+        usize::from(app.prefs.cuts),
+        |app, at, tx| app.set_cuts(at == 1, tx),
+    );
+    let widths = WIDTHS.map(|(_, name)| name);
+    let width = WIDTHS.iter().position(|(own, _)| *own == app.prefs.width);
+    let width = pick(
+        p,
+        "set-width",
+        &widths,
+        width.unwrap_or(1),
+        |app, at, tx| {
+            app.set_width(WIDTHS[at.min(2)].0, tx);
+        },
+    );
+    let font = app.prefs.font.clone();
+    let font = font.unwrap_or_else(|| "The window's own".into());
+    let font = parts::choice_button(p, "set-font", "Font of code", font)
+        .expanded(app.popup.open_at("set-font"))
+        .menu_button("set-font", App::pick_font);
     let keys = button("Show", ButtonVariant::Neutral)
         .on_press(|app: &mut App, tx: &mut Tx| {
             app.close_settings(tx);
@@ -253,6 +283,31 @@ fn general(app: &App, p: &Pal) -> El {
             minimal,
         ),
         choice(app, p, "Size", "How large the whole window is drawn.", size),
+        choice(
+            app,
+            p,
+            "Width of the text",
+            "The widest that a session is written. A narrow window has less.",
+            width,
+        ),
+        choice(
+            app,
+            p,
+            "Font of code",
+            "One of those on this system whose letters are all of one width.",
+            font,
+        ),
+        choice(
+            app,
+            p,
+            "Messages while Skel answers",
+            &format!(
+                "They wait until the answer is whole, or are sent at once and may cut it off. {} \
+                 does the other one.",
+                shortcut!("enter")
+            ),
+            follow,
+        ),
         choice(
             app,
             p,
