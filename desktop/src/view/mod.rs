@@ -4,6 +4,7 @@
 pub mod answers;
 pub mod card;
 mod changes;
+mod commit;
 mod dialog;
 pub mod footer;
 mod home;
@@ -16,6 +17,7 @@ mod panel;
 pub mod parts;
 mod pasted;
 mod prompts;
+mod past;
 mod providers;
 pub mod rail;
 pub mod right;
@@ -26,6 +28,9 @@ mod tree;
 mod tidy;
 
 pub use pasted::chips;
+mod side_chat;
+
+pub use past::under as rewind_under;
 #[cfg(test)]
 pub use side::FIRMER;
 #[cfg(test)]

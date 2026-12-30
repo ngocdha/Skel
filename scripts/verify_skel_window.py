@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import verify_skel_tui as tui
 from verify_skel_tui import ESCALATED, alive, call, require, run
 
-HELLO = {"hello": {"window": 9, "version": "test"}}
+HELLO = {"hello": {"window": 10, "version": "test"}}
 DEEPSEEK = {"service": "deepseek", "name": None, "url": None, "model": None, "chat": True, "key": False}
 # The window takes these on a thread of its own, and what it starts inherits that they are blocked.
 BLOCKED = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
@@ -437,6 +437,153 @@ def compares(start):
     again.do("quit")
     require(again.rest()[-1][0] == "over", again.seen[-3:])
     again.ends(0)
+
+
+def goes_back(start):
+    """A session goes on from before a turn, in a new session, and the old one stays whole. The files
+    go back by a look that names what cannot."""
+    patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+two\n*** End Patch"
+    e = start([
+        "First answer.",
+        call("apply_patch", {"patch": patch}, "call_1"),
+        run("touch made", "call_2"),
+        "Second answer.",
+    ])
+    (e.cwd / "a.txt").write_text("one\n")
+    repository(e)
+    e.say({"find": {"words": "first question"}})
+    require(e.until("saying")["sessions"] == [], "it found what nobody said yet")
+    session = e.open()
+    for words in ("The first question", "The second question"):
+        e.do({"say": words})
+        e.until("turn_ended")
+    require((e.cwd / "a.txt").read_text() == "two\n", "nothing was patched")
+    e.say({"points": {"run": e.run}})
+    points = e.until("points")
+    require([own["said"] for own in points] == ["The first question", "The second question"], points)
+    second = points[1]
+    require((second["files"], second["commands"]) == (1, 1), second)
+
+    # It says first what stays, and a yes to another look is none.
+    e.say({"back": {"run": e.run, "turn": second["turn"]}})
+    back = e.until("back")
+    require(back["files"] == ["a.txt"] and back["commands"] == ["touch made"], back)
+    require(any(own.startswith("made changed since") for own in back["stays"]), back["stays"])
+    restore = {"run": e.run, "turn": second["turn"], "digest": "other"}
+    e.say({"restore": restore})
+    require(e.until("restored")["why"], "a yes to something else counted")
+    e.say({"restore": restore | {"digest": back["digest"]}})
+    require(e.until("restored")["why"] is None, "the files did not go back")
+    require((e.cwd / "a.txt").read_text() == "one\n" and (e.cwd / "made").exists(), "other files went")
+
+    # The new session has the first turn and nothing of the second, while the old one is still open.
+    before = len(e.server.requests)
+    other = start(["Another answer."])
+    other.cwd = e.cwd
+    fork = {"session": session["thread_id"], "before": second["turn"]}
+    forked = other.open(fork=fork)
+    require(forked["thread_id"] != session["thread_id"], "it is the same session")
+    said = [next(iter(own.values())) for own in forked["earlier"]]
+    require(said == ["The first question", "First answer."], said)
+    other.do({"say": "Another second question"})
+    other.until("turn_ended")
+    sent = json.dumps(other.server.requests[-1]["input"])
+    require("First answer." in sent and "Another second question" in sent, "it lost the first turn")
+    require("The second question" not in sent and "call_1" not in sent, "it has the second turn")
+    require(len(e.server.requests) == before or e.server is other.server, "the old one went on")
+    other.do("quit")
+    other.ends(0)
+
+    # One beside it takes all that is over, and writes nothing.
+    beside = start([run("touch beside", "call_9"), "Beside."])
+    beside.cwd = e.cwd
+    own = beside.open(fork={"session": session["thread_id"], "before": None}, aside=True)
+    require(own["read_only"] and own["earlier"] == [] and own["file"] is None, own)
+    beside.do({"say": "What was that?"})
+    beside.until("turn_ended")
+    require("Second answer." in json.dumps(beside.server.requests[-1]["input"]), "it knows nothing")
+    require(not (e.cwd / "beside").exists(), "it wrote a file")
+    beside.do("quit")
+    beside.ends(0)
+
+    # From before the first turn there is nothing to take along.
+    anew = start(["Anew."])
+    anew.cwd = e.cwd
+    own = anew.open(fork={"session": session["thread_id"], "before": points[0]["turn"]})
+    require(own["earlier"] == [], own["earlier"])
+    anew.do({"say": "Begin again"})
+    anew.until("turn_ended")
+    require("first question" not in json.dumps(anew.server.requests[-1]["input"]), "it kept a turn")
+    anew.do("quit")
+    anew.ends(0)
+    e.do({"say": "go on"})
+    e.until("turn_ended")
+    e.do("quit")
+    e.ends(0)
+
+    # The new one is resumed like any other.
+    again = start(["Resumed."])
+    again.cwd = e.cwd
+    own = again.open(resume=forked["thread_id"])
+    require(len(own["earlier"]) == 4, own["earlier"])
+    again.do({"say": "And then?"})
+    again.until("turn_ended")
+    again.do("quit")
+    again.ends(0)
+
+    # What they said and used is found on the disk, and what came along is counted once.
+    last = start([])
+    last.say({"find": {"words": "another SECOND question"}})
+    found = last.until("saying")
+    require([own["id"] for own, _ in found["sessions"]] == [forked["thread_id"]], found)
+    last.say({"spend": {"days": 7}})
+    spent = last.until("spending")
+    require(spent["sessions"] == 3 and not spent["cut"], spent)
+    count = sum(row["requests"] for row in spent["rows"])
+    require(count == 8, f"{count} requests: {spent}")
+    out = last.root / "said.md"
+    last.say({"export": {"session": forked["thread_id"], "file": str(out)}})
+    require(last.until("exported")["why"] is None, "nothing was written")
+    text = out.read_text()
+    require("## You\n\nAnother second question\n\n## Skel\n\nAnother answer." in text, text)
+    last.say({"export": {"session": forked["thread_id"], "file": str(out)}})
+    require("already" in last.until("exported")["why"], "it wrote over a file")
+    last.leave()
+    last.ends(0)
+
+
+def commits(start):
+    """What is committed is what was shown, on the branch that was shown."""
+    e = start([])
+    (e.cwd / "a.txt").write_text("one\n")
+    repository(e)
+    git(e, "config", "user.name", "Ada")
+    git(e, "config", "user.email", "ada@localhost")
+    e.open()
+    (e.cwd / "a.txt").write_text("two\n")
+
+    def shown():
+        e.say({"compare": {"run": e.run}})
+        return e.until("compared")["uncommitted"]
+
+    own = shown()
+    require(own["branch"] == "main" and len(own["files"]) == 1 and not own["blocked"], own)
+    wanted = {"branch": "main", "head": own["head"], "fresh": "topic", "message": "Two",
+              "files": own["files"]}
+    (e.cwd / "a.txt").write_text("three\n")
+    e.say({"commit": {"run": e.run, "commit": wanted}})
+    require("another version" in e.until("committed")["refused"]["why"], "it took what nobody saw")
+    e.say({"commit": {"run": e.run, "commit": wanted | {"files": shown()["files"]}}})
+    done = e.until("committed")["done"]
+    require(done["branch"] == "topic" and done["note"] is None, done)
+    require(git(e, "log", "-1", "--format=%an %s", "topic") == "Ada Two\n", "another commit")
+    own = shown()
+    require(own["files"] == [] and own["branches"] == ["main"], own)
+    e.say({"switch": {"run": e.run, "head": own["head"], "branch": "main"}})
+    require(e.until("committed")["switched"]["files"] == 1, "it went nowhere")
+    require((e.cwd / "a.txt").read_text() == "one\n", "the files are of the other branch")
+    e.do("quit")
+    e.ends(0)
 
 
 def brings(start):
@@ -1045,6 +1192,8 @@ CASES = {
     "picks": picks,
     "compares": compares,
     "brings": brings,
+    "goes_back": goes_back,
+    "commits": commits,
     "keys": keys,
     "project": project,
     "turn": turn,

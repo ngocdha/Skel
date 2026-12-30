@@ -59,7 +59,7 @@ const fn own(
 }
 
 /// Those that are used most come first.
-pub static ALL: [Deed; 39] = [
+pub static ALL: [Deed; 45] = [
     own(
         "next",
         "Go to the session that needs you",
@@ -74,6 +74,48 @@ pub static ALL: [Deed; 39] = [
         Some(keys::CHANGES),
         |app| app.talk.is_some(),
         App::toggle_changes,
+    ),
+    own(
+        "commit",
+        "Commit the changes",
+        None,
+        App::can_commit,
+        App::go_commit,
+    ),
+    own(
+        "rewind",
+        "Go back to before an earlier message",
+        None,
+        App::can_rewind,
+        App::rewind,
+    ),
+    own(
+        "again",
+        "Have the last message answered once more",
+        None,
+        App::can_rewind,
+        App::answer_again,
+    ),
+    own(
+        "aside",
+        "Ask something beside the session",
+        None,
+        App::can_ask_beside,
+        App::ask_beside,
+    ),
+    own(
+        "export",
+        "Write the conversation to a file",
+        None,
+        App::can_export,
+        App::ask_export,
+    ),
+    own(
+        "",
+        "What the sessions used",
+        None,
+        |_| true,
+        |app, tx| app.open_settings(Tab::Usage, tx),
     ),
     own(
         "wide",

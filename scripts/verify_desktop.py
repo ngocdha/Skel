@@ -1590,6 +1590,147 @@ def comments(p):
         require(part in said, f"{part!r} is not in {said!r}")
 
 
+def commits(p):
+    """The changes are narrowed, and some of them are committed as they were shown."""
+    p.server.script = [{"patch": PATCH, "call_id": "call_1"}, run("printf ' one\\n' > c.txt", "call_2"), "Done."]
+    (p.cwd / "c.txt").write_text("one\n")
+    for own in (["add", "-A"], ["commit", "-qm", "first"], ["branch", "other"],
+                ["config", "user.name", "Ada"], ["config", "user.email", "ada@localhost"]):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *own]
+        subprocess.run(git, cwd=p.cwd, env=p.env, check=True)
+
+    def git(*words):
+        return subprocess.check_output(["git", *words], cwd=p.cwd, env=p.env, text=True).strip()
+
+    p.open()
+    p.start()
+    p.say("change them")
+    p.sees("Done.")
+    p.gone(text="Working")
+    p.keys("cmd+d")
+    p.sees("0 of 3 seen")
+    p.pictures("commit-closed")
+    p.tap("changes-narrow")
+    p.picture("changes-narrow-menu")
+    p.w.tap([own["path"] for own in p.shown(text="Hide white-space changes")][0])
+    p.sees("1 file differs in white space alone")
+    p.picture("changes-narrowed")
+    p.tap("commit-open")
+    p.has_keys("commit-message")
+    p.keys("text:Say two")
+    # What the filter hides is not chosen by itself.
+    p.sees("Commit 2 files")
+    p.pictures("commit-form")
+    p.tap("commit-yes")
+    p.sees("committed on")
+    p.picture("commit-done")
+    require(git("log", "-1", "--format=%an %s") == "Ada Say two", git("log", "-3"))
+    p.tap("commit-place")
+    p.picture("commit-branches")
+    p.keys("End", "Enter")
+    p.until(lambda: git("branch", "--show-current") == "other", "the other branch")
+    p.picture("commit-other")
+    p.quits(lambda: p.keys("cmd+q"))
+
+
+def goes_back(p):
+    """Back to before a message with its files, an answer once more, a side chat, and what is read
+    from the saved sessions."""
+    p.server.script = ["The loop never ran.", {"patch": PATCH, "call_id": "call_1"}, run("echo x > made.txt", "call_2"),
+                       "Changed both.", "Another way.", "Since **per_week** is empty.", "Once more."]
+    for own in (["add", "-A"], ["commit", "-qm", "first"]):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *own]
+        subprocess.run(git, cwd=p.cwd, env=p.env, check=True)
+    p.open()
+    p.start()
+    p.say("why does it not run")
+    p.sees("The loop never ran.")
+    p.gone(text="Working")
+    p.say("change both files")
+    p.sees("Changed both.")
+    p.gone(text="Working")
+    row = [own for own in p.shown(text="change both files") if "/timeline/" in own["path"]][0]["rect"]
+    p.w("input", events=[{"t": 0, "type": "move", "x": row[0] + 9, "y": row[1] + 9}])
+    p.there("rewind-here")
+    p.picture("rewind-offered")
+    p.keys("text:/rewind", "Enter")
+    p.sees("What commands and tools changed")
+    p.sees("As they were before it")
+    p.picture("rewind")
+    p.w("window.resize", width=480, height=760)
+    p.picture("rewind-narrow")
+    p.w("window.resize", width=1100, height=760)
+    time.sleep(0.8)
+    p.tap("rewind-both")
+    p.until(lambda: (p.cwd / "a.txt").read_text() == "one\n", "the file as it was")
+    p.until(lambda: p.written() == "change both files", "the words in the message box")
+    require(p.made("made.txt"), "it took what a command made")
+    p.picture("rewind-after")
+    # The old session is still there, and the new one goes on from the first answer.
+    p.keys("cmd+a", "text:do it another way", "Enter")
+    p.sees("Another way.")
+    p.gone(text="Working")
+    sent = json.dumps(p.server.requests[-1]["input"])
+    require("The loop never ran." in sent and "Changed both." not in sent, "it has another past")
+
+    # A side chat about some words, of which the session hears nothing.
+    [words] = [own for own in p.shown(text="Another way.") if "/timeline/" in own["path"]]
+    x, y, _, down = words["rect"]
+    drag = {"t": 0, "type": "drag", "x": x + 200, "y": y + down / 2, "dx": -200, "dy": 0}
+    p.w("input", paced=True, events=[drag])
+    p.there("ask-selection")
+    p.picture("side-selection")
+    p.tap("ask-selection")
+    p.has_keys("side-ask")
+    p.picture("side-empty")
+    p.keys("text:Why is that?", "Enter")
+    p.sees("is empty.")
+    p.gone(text="Working")
+    sent = p.sent("message")[-1]["content"][0]["text"]
+    require(sent == "> Another way.\n\nWhy is that?", f"it was asked {sent!r}")
+    p.pictures("side-chat")
+    p.keys("cmd+w")
+    p.there("end-chat-yes")
+    p.picture("side-end")
+    p.tap("end-chat-yes")
+    p.gone(key="side-chat")
+
+    # The last answer once more, without a question since it did nothing but talk.
+    p.tap("prompt")
+    p.keys("text:/again", "Enter")
+    p.sees("Once more.")
+    p.gone(text="Working")
+    require("Why is that?" not in json.dumps(p.server.requests[-1]["input"]), "the side chat got in")
+
+    p.tap("context")
+    p.picture("context-speed")
+    p.keys("Escape")
+    p.settings("Usage")
+    p.there("usage-models")
+    p.picture("usage")
+    p.w("window.resize", width=480, height=760)
+    p.picture("usage-narrow")
+    p.w("window.resize", width=1100, height=760)
+    p.keys("Escape")
+    p.gone(key="settings-close")
+    p.keys("cmd+k")
+    p.there("palette-input")
+    p.keys("text:loop never")
+    p.picture("search-offered")
+    p.keys("Enter")
+    p.sees("They say it")
+    p.picture("search-found")
+    p.keys("Escape")
+    p.gone(key="palette")
+    p.tap("prompt")
+    p.keys("text:/export", "Enter")
+    p.there("export-file")
+    p.picture("export")
+    p.tap("export-yes")
+    p.until(lambda: list(p.cwd.glob("skel-*.md")), "the file")
+    p.quits(lambda: p.keys("cmd+q"))
+
+
 def answers(p):
     """Comments on answers go to the model as one message, and two keys go through what was said."""
     lines = "\n\n".join(f"Line {at}." for at in range(60))
@@ -1950,6 +2091,8 @@ CASES = {
     "providers": providers,
     "apart": apart,
     "undo": undo,
+    "commits": commits,
+    "goes_back": goes_back,
     "glass": glass,
     "ended": ended,
     "failures": failures,

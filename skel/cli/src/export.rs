@@ -5,6 +5,7 @@
 //! the commit it began at, whoever changed it. The record has each patch that the session applied
 //! with `apply_patch`, with the lines it was applied at, and nothing of what commands changed.
 
+mod markdown;
 mod recorded;
 mod redact;
 
@@ -33,7 +34,7 @@ pub struct Options {
     thread_id: ThreadId,
     /// All that differs in the session's folder since the commit it began at, as a patch for
     /// `git apply`. Without that commit, the patches on the session's record.
-    #[arg(long, required_unless_present = "trace", conflicts_with = "trace")]
+    #[arg(long, required_unless_present_any = ["trace", "markdown"], conflicts_with = "trace")]
     patch: bool,
     /// Take the patches that the session itself applied, and nothing that commands changed.
     #[arg(long, requires = "patch", conflicts_with = "trace")]
@@ -42,6 +43,10 @@ pub struct Options {
     /// your user and this machine. Read it before you send it: the conversation is in it.
     #[arg(long)]
     trace: bool,
+    /// The whole conversation as Markdown: what you and the model said, with the commands and the
+    /// files that were edited. Nothing is taken out of it.
+    #[arg(long, conflicts_with_all = ["patch", "trace"])]
+    markdown: bool,
     /// Write to FILE, which must not exist yet, instead of stdout.
     #[arg(long, value_name = "FILE")]
     out: Option<PathBuf>,
@@ -61,17 +66,11 @@ pub async fn run(home: &AbsolutePathBuf, options: &Options) -> anyhow::Result<()
     let (file, meta) = find(home, options.thread_id).await?;
     let text = match options.trace {
         true => trace(home, &file, &meta).await?,
+        false if options.markdown => markdown::read(&file, &meta).await?.into_bytes(),
         false => patch(&file, &meta, options.recorded).await?,
     };
     match &options.out {
-        Some(out) => {
-            let mut new = std::fs::OpenOptions::new();
-            new.write(true).create_new(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
-            let write = || new.open(out)?.write_all(&text);
-            write().with_context(|| format!("write {}", out.display()))
-        }
+        Some(out) => save(out, &text),
         None => {
             let mut stdout = std::io::stdout();
             // A model wrote some of it. A program that reads it gets it as it is.
@@ -88,6 +87,30 @@ pub async fn run(home: &AbsolutePathBuf, options: &Options) -> anyhow::Result<()
             }
         }
     }
+}
+
+/// Writes a new file for the person alone.
+fn save(out: &Path, text: &[u8]) -> anyhow::Result<()> {
+    let mut new = std::fs::OpenOptions::new();
+    new.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+    let write = || new.open(out)?.write_all(text);
+    write().with_context(|| format!("write {}", out.display()))
+}
+
+/// The conversation of `session` as Markdown in a new file, for the desktop window.
+#[cfg(unix)]
+pub async fn conversation(home: &Path, session: &str, out: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(out.is_absolute(), "Name the file from / or ~");
+    anyhow::ensure!(
+        out.symlink_metadata().is_err(),
+        "{} is there already. Name another file",
+        out.display()
+    );
+    let thread = ThreadId::from_string(session).context("the window named no session")?;
+    let (file, meta) = find(home, thread).await?;
+    save(out, markdown::read(&file, &meta).await?.as_bytes())
 }
 
 /// The file of the session and what it says of it.

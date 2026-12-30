@@ -18,6 +18,7 @@ mod kept;
 mod keys;
 mod names;
 mod news;
+mod narrow;
 mod notes;
 mod output;
 mod panel;

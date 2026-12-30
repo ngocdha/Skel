@@ -29,11 +29,14 @@ use codex_protocol::protocol::ExecCommandSource;
 use codex_protocol::protocol::ExecCommandStatus;
 use codex_protocol::protocol::FileChange;
 use codex_protocol::protocol::PatchApplyStatus;
+use codex_protocol::protocol::RateLimitSnapshot;
 use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::TokenUsageInfo;
 use codex_protocol::request_permissions::RequestPermissionsEvent;
 use codex_protocol::turn_input::NotSubmittedReason;
 use serde_json::Value;
+use skel_events::past::Limit;
+use skel_events::past::Limits;
 use skel_tui::Ask;
 use skel_tui::Cause;
 use skel_tui::Change;
@@ -680,6 +683,9 @@ impl Bridge {
             EventMsg::TokenCount(e) => {
                 if let Some(info) = &e.info {
                     self.show(Event::Usage(tokens(info)));
+                }
+                if let Some(limits) = e.rate_limits.as_ref().and_then(limits) {
+                    self.show(Event::Limits(limits));
                 }
             }
             EventMsg::ItemStarted(e) => {
@@ -1357,7 +1363,7 @@ fn read_finish(text: &str) -> Finish {
 
 /// A command as the model wrote it: the script of a shell call, else its words
 /// quoted where a shell would need it.
-fn command_text(command: &[String]) -> String {
+pub fn command_text(command: &[String]) -> String {
     if let [shell, flag, script] = command {
         let name = shell.rsplit('/').next().unwrap_or_default();
         if matches!(name, "sh" | "bash" | "zsh") && matches!(flag.as_str(), "-c" | "-lc") {
@@ -1375,7 +1381,7 @@ fn command_text(command: &[String]) -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
-fn changes(changes: &HashMap<std::path::PathBuf, FileChange>) -> Vec<Change> {
+pub fn changes(changes: &HashMap<std::path::PathBuf, FileChange>) -> Vec<Change> {
     let mut changes: Vec<Change> = changes
         .iter()
         .map(|(path, change)| {
@@ -1523,6 +1529,19 @@ fn file_rule(rule: &Value) -> Option<String> {
         _ => return None,
     };
     Some(format!("{may} {place}"))
+}
+
+/// How much of the plan is used, where the server said that.
+fn limits(own: &RateLimitSnapshot) -> Option<Limits> {
+    let limits = [&own.primary, &own.secondary].into_iter().flatten();
+    let limits = limits.map(|own| Limit {
+        minutes: own.window_minutes.and_then(|own| own.try_into().ok()),
+        // A number that is no share of anything counts as nothing.
+        used: own.used_percent.clamp(0.0, 999.0) as u32,
+        resets: own.resets_at.and_then(|own| own.try_into().ok()),
+    });
+    let limits: Vec<Limit> = limits.collect();
+    (!limits.is_empty()).then_some(Limits(limits))
 }
 
 pub(super) fn tokens(info: &TokenUsageInfo) -> Usage {

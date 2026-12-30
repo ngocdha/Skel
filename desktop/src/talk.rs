@@ -20,6 +20,7 @@ use skel_events::Session;
 use skel_events::Tool;
 use skel_events::Usage;
 use skel_events::attention::Attention;
+use skel_events::past::Limits;
 use skel_events::window::Brought;
 use skel_events::window::Compared;
 use skel_events::window::Run;
@@ -89,6 +90,12 @@ pub struct Talk {
     pub answer: Option<String>,
     /// What came in it while the person looked elsewhere.
     pub news: News,
+    /// How much of the person's plan is used, once an answer said that.
+    pub limits: Option<Limits>,
+    /// How many tokens a second the last answer came with.
+    pub speed: Option<u64>,
+    /// When the answer that is being written began, in milliseconds.
+    writes_since: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -135,6 +142,9 @@ impl Talk {
             notes: vec![],
             answer: None,
             news: News::default(),
+            limits: None,
+            speed: None,
+            writes_since: None,
         };
         talk.answer = talk
             .session
@@ -345,10 +355,18 @@ impl Talk {
                     | Event::Parts(_)
                     | Event::Note(_)
                     | Event::Skills(_)
+                    | Event::Limits(_)
                     | Event::Preview(Piece::Over)
             )
         {
             self.retry = None;
+        }
+        match &event {
+            Event::Preview(Piece::Sent) | Event::TurnEnded { .. } => self.writes_since = None,
+            Event::Preview(Piece::Thinking(_) | Piece::Text(_) | Piece::Call(_)) => {
+                self.writes_since.get_or_insert(now);
+            }
+            _ => {}
         }
         match &event {
             Event::TurnStarted | Event::CompactStarted => {
@@ -360,6 +378,7 @@ impl Talk {
                 turn.started = true;
                 self.unseen = None;
                 self.brought = None;
+                self.review.commit.said = None;
             }
             Event::Preview(Piece::Text(text)) => {
                 if let Some(turn) = &mut self.turn {
@@ -395,8 +414,13 @@ impl Talk {
                 self.unwait(text);
                 acts.push(Act::GiveBack(vec![text.clone()]));
             }
-            Event::Usage(usage) => self.usage = *usage,
             Event::Parts(parts) => self.parts = Some(*parts),
+            Event::Usage(usage) => {
+                let wrote = usage.output.saturating_sub(self.usage.output);
+                self.timed(wrote, now);
+                self.usage = *usage;
+            }
+            Event::Limits(limits) => self.limits = Some(limits.clone()),
             Event::Effort(effort) => {
                 self.effort = Some(effort.clone()).filter(|effort| !effort.is_empty());
             }
@@ -471,6 +495,17 @@ impl Talk {
         acts
     }
 
+    /// An answer of so many tokens is over. One that came at once says nothing of how fast they come.
+    fn timed(&mut self, wrote: u64, now: i64) {
+        const FEWEST: u64 = 20;
+        const SHORTEST: u64 = 500;
+        let took = self.writes_since.take();
+        let took = took.and_then(|since| u64::try_from(now.saturating_sub(since)).ok());
+        if let Some(took) = took.filter(|took| *took >= SHORTEST && wrote >= FEWEST) {
+            self.speed = Some(wrote * 1000 / took);
+        }
+    }
+
     fn does(&mut self, event: &Event) {
         let Some(turn) = &mut self.turn else { return };
         match event {
@@ -481,6 +516,7 @@ impl Talk {
             | Event::Effort(_)
             | Event::Skills(_)
             | Event::Parts(_)
+            | Event::Limits(_)
             | Event::Permissions(_) => {}
             _ => turn.reading = None,
         }
@@ -496,6 +532,7 @@ impl Talk {
             // These say nothing of what the model does.
             Event::Usage(_)
             | Event::Parts(_)
+            | Event::Limits(_)
             | Event::Note(_)
             | Event::Output { .. }
             | Event::Effort(_)

@@ -88,6 +88,7 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         Tab::Prompts => prompts::page(app, p),
         Tab::Providers => providers::page(app, p),
         Tab::Archived => super::tidy::archived(app, p),
+        Tab::Usage => super::past::usage(app, p),
         Tab::About => about(app, p),
     };
     let port = col().w_full().grow(1.0).min_h(0.0);

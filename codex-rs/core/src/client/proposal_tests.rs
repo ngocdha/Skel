@@ -36,6 +36,7 @@ fn done(text: &str, calls: Vec<ModelProposalCall>) -> ModelProposalEvent {
         text: text.into(),
         calls,
         usage: None,
+        rate_limits: None,
     })
 }
 

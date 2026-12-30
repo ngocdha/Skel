@@ -40,6 +40,10 @@ pub enum Found {
     Message(Stop),
     Deed(&'static Deed),
     Saved(Listed),
+    /// To look for these words in what was said in every saved session.
+    Search(String),
+    /// A session that says them, and where.
+    Said(Listed, String),
 }
 
 /// The element of the offer at this place.
@@ -317,7 +321,22 @@ impl App {
             all.extend(saved.take(most).cloned().map(Found::Saved));
         }
         all.truncate(FOUND);
+        match self.said_in() {
+            Some(Known::Is(own)) => {
+                let here = |id: &str| self.open_sessions().iter().any(|own| own.id == id);
+                let own = own.sessions.iter();
+                let own = own.filter(|(own, _)| self.opens(own) || here(&own.id));
+                all.extend(own.cloned().map(|(own, around)| Found::Said(own, around)));
+            }
+            Some(_) => {}
+            None => all.extend(self.searchable().map(|own| Found::Search(own.into()))),
+        }
         all
+    }
+
+    fn is_front(&self, id: &str) -> bool {
+        let talk = self.talk.as_ref();
+        talk.is_some_and(|talk| talk.session.thread_id == id)
     }
 
     /// The place of the mark among them.
@@ -355,13 +374,18 @@ impl App {
         let Some(own) = self.found().into_iter().nth(at) else {
             return;
         };
+        if let Found::Search(words) = &own {
+            return self.find_sessions(words, tx);
+        }
         self.close_palette(tx);
         self.uncover(tx);
         match own {
             Found::Session(own) => self.bring(&own.id, tx),
             Found::Message(own) => self.jump(own.row, &own.words, tx),
             Found::Deed(own) => (own.does)(self, tx),
-            Found::Saved(own) => self.resume(own, tx),
+            Found::Said(own, _) if self.is_front(&own.id) => {}
+            Found::Saved(own) | Found::Said(own, _) => self.resume(own, tx),
+            Found::Search(_) => {}
         }
     }
 }

@@ -26,6 +26,7 @@ use super::side::sign;
 use crate::app::App;
 use crate::app::FOLDERS;
 use crate::app::Found;
+use crate::app::Known;
 use crate::app::MODELS;
 use crate::app::Offer;
 use crate::app::PALETTE;
@@ -400,7 +401,7 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         false => field.active_descendant(found_key(marked)),
     };
     let mut rows = col().w_full().padding(6.0).gap(2.0);
-    if all.is_empty() {
+    if all.is_empty() && app.said_in().is_none() {
         let none = text("Nothing has these words").role("status");
         let none = none.font(style::UI).color(p.muted);
         rows = rows.child(row().px(8.0).min_h(28.0).center_y().child(none));
@@ -444,6 +445,22 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                 let place = folder(app, &own.folder);
                 ("Saved sessions", name, place, ago, Some(end))
             }
+            Found::Search(words) => {
+                let name = format!("Search what was said for “{}”", one_row(words));
+                let none = String::new;
+                ("In every session", name, none(), none(), None)
+            }
+            Found::Said(own, around) => {
+                let ago = words::ago(own.used, now);
+                let end = text(ago.clone()).font(style::UI_SMALL).color(p.muted);
+                (
+                    "They say it",
+                    one_row(around.trim()),
+                    asked(own),
+                    ago,
+                    Some(end),
+                )
+            }
         };
         if group != before {
             let head = text(group).font(style::UI_SMALL).color(p.faint);
@@ -462,6 +479,26 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .children(end);
         rows = rows.child(own);
     }
+    let said_so = match app.said_in() {
+        Some(Known::Asked) => Some("Looking through the sessions".to_owned()),
+        Some(Known::Failed(why)) => Some(skel_events::printable(why)),
+        Some(Known::Is(own)) if own.sessions.is_empty() && own.cut => {
+            Some("The search took too long. More words can find fewer.".into())
+        }
+        Some(Known::Is(own)) if own.sessions.is_empty() => {
+            Some("No saved session says that".into())
+        }
+        Some(Known::Is(own)) if own.cut => Some("There can be more than these".into()),
+        _ => None,
+    };
+    rows = rows.children(said_so.map(|own| {
+        let own = text(own).key("said-in").role("status").font(style::UI);
+        row()
+            .px(8.0)
+            .min_h(28.0)
+            .center_y()
+            .child(own.color(p.muted))
+    }));
     let port = col()
         .role("listbox")
         .label("Commands and sessions")

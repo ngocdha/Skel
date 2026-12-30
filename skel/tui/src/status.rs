@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 use std::time::Instant;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use crate::app::App;
 use crate::cells;
@@ -134,6 +136,22 @@ impl App {
             "used",
             format!("{input} in{cached} · {output} out{thought}"),
         );
+        let limits = self.limits.iter().flat_map(|own| &own.0);
+        let unix = SystemTime::now().duration_since(UNIX_EPOCH);
+        let unix = unix.unwrap_or_default().as_secs();
+        for (nth, limit) in limits.enumerate() {
+            let left = limit.left(unix).map(|left| format!(" · new in {left}"));
+            let name = if nth == 0 { "plan" } else { "" };
+            at.say(
+                name,
+                format!(
+                    "{} · {}% used{}",
+                    limit.name(),
+                    limit.used,
+                    left.unwrap_or_default()
+                ),
+            );
+        }
         let behind: Vec<String> = self
             .calls
             .iter()

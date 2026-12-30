@@ -333,6 +333,7 @@ impl Feed {
             | Event::CompactStarted
             | Event::Usage(_)
             | Event::Parts(_)
+            | Event::Limits(_)
             | Event::Ask(_)
             | Event::Withdrawn { .. }
             | Event::Effort(_)

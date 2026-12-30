@@ -690,7 +690,7 @@ def launch(cli, server, cwd, env, case, resume=None):
             len(requests) == 2
             # A server of the user's own is told of the patch tool as a function.
             and requests[1]["input"][-1]["type"]
-            == ("function_call_output" if cli.own else "custom_tool_call_output")
+            == ("function_call_output" if cli.kind == "skel" else "custom_tool_call_output")
             and kinds.count("patch.finished") == 1,
             "protocol",
             "direct patch did not run once",

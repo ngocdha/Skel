@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **The desktop window [commits](docs/skel/desktop.md#changes) what you tick**, exactly as it was shown, on this branch
+  or a new one. It runs no hook, signs nothing and does not push. Changes have a filter, and white space can be left out.
+- **Go back** to before an earlier message, with the conversation, the files or both, and have an answer written
+  again. The old session stays whole.
+- **A side chat** about words of an answer, which only reads and is not saved.
+- **An overview of the session** in the window: running commands with their output, what Skel may do, and what fills
+  the context. A line shows what is new since you looked.
+- **Sessions can be renamed, pinned, archived and deleted**, searched by what was said, and exported as Markdown.
+- **Plan limits and usage.** The window shows how much of a ChatGPT or Claude plan is used, and requests, tokens and
+  cost by model and day.
+- **The window's message box** takes pictures, folds long pastes, keeps prompts under a name, and sorts messages that
+  wait. Ctrl+Enter sends the other way. Your own keys, a code font and the width of the text are in the settings.
+- **A file tree, bookmarks and a rail of your messages** in the window. Two open windows no longer undo each other's
+  settings. The window's protocol is 10.
 - **The patch tool reaches a model on `llama-server`.** The server drops tools that are no function, so the model
   was never told of it. It is now [sent as one](docs/skel/routes.md#what-a-server-of-your-own-is-sent), with two
   examples: Qwen3-4B then wrote 48 of 48 simple patches that apply, and 12 of 48 without them.

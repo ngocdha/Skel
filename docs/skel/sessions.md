@@ -167,7 +167,7 @@ sets its own `TERM` get notifications. The others get the bell.
 ```sh
 skel sessions [list] [--all] [--most N] [--find TEXT]
 skel sessions prune [--older-than DAYS] [--all] [--branches] [--apply]
-skel sessions export ID (--patch [--recorded] | --trace) [--out FILE]
+skel sessions export ID (--patch [--recorded] | --trace | --markdown) [--out FILE]
 ```
 
 **`list`** shows the sessions of this folder, or of every folder with `--all`.
@@ -202,6 +202,8 @@ The exit status is not 0 if something could not be removed.
   not in it. If one of them moved lines that a later patch changed, a hunk can
   land in the wrong place: `git apply --check -v` names those with an offset. A
   "new" file that replaced one of yours is refused where yours is still there.
+
+**`export --markdown`** writes the whole conversation, to read or to share. Nothing is taken out of it.
 
 **`export --trace`** writes the session's record as JSON lines for a bug report.
 Keys that Skel recognizes, your home, the session's folder, your user name and the

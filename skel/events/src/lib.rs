@@ -3,10 +3,12 @@
 //! desktop window takes them as lines of JSON, by the protocol in [`window`].
 
 pub mod attention;
+pub mod commit;
 pub mod files;
 pub mod git;
 mod lossy;
 pub mod palette;
+pub mod past;
 mod printable;
 pub mod terms;
 pub mod window;
@@ -350,6 +352,8 @@ pub enum Event {
     /// What the context holds now. It comes before the usage that it belongs to, and before the failure
     /// of a request that did not fit.
     Parts(Parts),
+    /// How much of the person's plan is used, where the answer came with that.
+    Limits(past::Limits),
     Compacting,
     Compacted {
         how: Compacted,

@@ -34,10 +34,14 @@ use sha2::Sha256;
 use crate::terminal::complain;
 
 #[cfg(unix)]
+pub mod back;
+#[cfg(unix)]
 mod bring;
 #[cfg(unix)]
 pub mod brought;
 pub mod changes;
+#[cfg(unix)]
+mod commit;
 #[cfg(unix)]
 mod files;
 #[cfg(unix)]

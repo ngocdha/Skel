@@ -46,6 +46,8 @@ const HIGH: f32 = 98.0;
 const FOOT: f32 = 24.0;
 /// The button beside what is selected, and what it keeps clear of.
 const BUTTON: [f32; 2] = [92.0, 28.0];
+/// The one beside that, which asks about it in a side chat.
+const ASK: f32 = 104.0;
 const GAP: f32 = 6.0;
 
 /// The points that a question leaves to the comment that is being written on an answer.
@@ -223,7 +225,9 @@ pub fn beside_selection(app: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     let selected = app.passage().filter(|_| !app.covered())?;
     let name = app.talk.as_ref()?.feed.name();
     let [left, top, width, height] = cx.window_layout(&format!("scroll-{name}"))?;
-    let [wide, high] = BUTTON;
+    let [comment, high] = BUTTON;
+    let asks = app.can_ask_beside();
+    let wide = if asks { comment + ASK + GAP } else { comment };
     let lines = cx.selection_rects();
     let seen = |own: &&[f32; 4]| own[1] + own[3] > top && own[1] < top + height;
     let lines: Vec<_> = lines.iter().filter(seen).collect();
@@ -247,9 +251,20 @@ pub fn beside_selection(app: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         .key("comment-selection")
         .label("Comment on what is selected")
         .help_keys(ALL[COMMENT].caps())
-        .size(wide, high)
+        .size(comment, high)
         // The selection stays, and with it the place that the button is at.
         .keeps_text_selection()
         .elevate(p.floating);
-    Some(own.absolute(x, y))
+    let ask = asks.then(|| {
+        button("Ask beside", ButtonVariant::Neutral)
+            .on_press(App::ask_beside)
+            .build(&kit(p))
+            .key("ask-selection")
+            .label("Ask about what is selected in a side chat")
+            .size(ASK, high)
+            .keeps_text_selection()
+            .elevate(p.floating)
+    });
+    let both = row().gap(GAP).child(own).children(ask);
+    Some(both.absolute(x, y))
 }

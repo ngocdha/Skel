@@ -406,6 +406,15 @@ pub fn context_menu(app: &mut App, tx: &mut Tx) {
     if talk.usage.input + talk.usage.output > 0 {
         menu = menu.group(format!("Session: {}", used(&talk.usage)));
     }
+    if let Some(speed) = talk.speed {
+        menu = menu.group(format!("Last answer: {speed} tokens a second"));
+    }
+    let now = u64::try_from(app.now_ms / 1000).unwrap_or_default();
+    for own in talk.limits.iter().flat_map(|own| &own.0) {
+        let left = own.left(now).map(|left| format!(", new in {left}"));
+        let (name, left) = (own.name(), left.unwrap_or_default());
+        menu = menu.group(format!("Plan, {name}: {}% used{left}", own.used));
+    }
     let idle = app.stage == Stage::Live && !talk.running();
     let room = Item::new("compact", "Make room now").enabled(idle);
     let menu = menu.item(room);

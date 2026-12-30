@@ -186,6 +186,7 @@ fn tabs(app: &App, p: &Pal) -> El {
             Holds::Output(own) => (&icons::CONSOLE, name.clone(), own.what.clone()),
             Holds::Tree(_) => (&icons::FILETREE, name.clone(), super::tree::ABOUT.into()),
             Holds::Overview(_) => (&icons::BULLET_LIST, name.clone(), name.clone()),
+            Holds::Chat(_) => (&icons::COMMENT, name.clone(), "Side chat".into()),
         };
         TabItem::new(tab.number.to_string(), title)
             .icon(glyph)
@@ -267,10 +268,14 @@ fn about(p: &Pal, tab: &BesideTab) -> Vec<El> {
                 copy.shrink_by(0.0).on_press(App::copy_diagnostics),
             ]
         }
+        Holds::Chat(own) => super::side_chat::about(p, own),
     }
 }
 
 fn body(app: &App, p: &Pal, tab: &BesideTab) -> El {
+    if let Holds::Chat(own) = &tab.holds {
+        return super::side_chat::view(app, p, own, format!("{}-lines", tab.key()));
+    }
     let number = tab.number;
     let own = col()
         .key(BODY)
@@ -333,6 +338,7 @@ fn body(app: &App, p: &Pal, tab: &BesideTab) -> El {
             let own = own.label("Overview");
             own.child(overview::body(app, p, tab.scrolls()))
         }
+        Holds::Chat(_) => own,
     }
 }
 

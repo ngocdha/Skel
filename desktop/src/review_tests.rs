@@ -132,7 +132,7 @@ impl Window {
         talk.review.sheet.progress()
     }
 
-    fn sees(&mut self, name: &'static str) {
+    pub fn sees(&mut self, name: &'static str) {
         self.rt.update(move |app, tx| {
             app.see(name, tx);
         });
@@ -920,6 +920,8 @@ fn the_list_of_files_works_by_key() {
     });
     w.rt.update(|_, tx| tx.focus("changes-list", true));
     w.waits(0.1);
+    w.key(Key::Tab);
+    assert_eq!(w.focused(), "input", "the filter comes before them");
     w.key(Key::Tab);
     assert!(w.shows(FILES) && w.reads("enter shows it"));
     let at = |w: &Window| {
