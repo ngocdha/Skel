@@ -816,6 +816,11 @@ pub struct SkelToml {
     pub mcp_unattended: Option<Vec<String>>,
     /// How a server of your own picks the words of an answer.
     pub sampling: Option<SkelSampling>,
+    /// What commands may see that is kept from them otherwise, since it can hold a secret:
+    /// variables by name, such as `GH_TOKEN`, and files or folders by path, such as `~/.aws`.
+    pub commands_may_see: Option<Vec<String>>,
+    /// Keep the computer from going to sleep by itself while a turn runs. Defaults to true.
+    pub keep_awake: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]

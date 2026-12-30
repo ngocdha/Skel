@@ -506,6 +506,10 @@ pub struct ExecCommandToolOutput {
     /// Under `skel_tools`, the file holding this result's whole output when
     /// the model's copy is cut. The cut marker names it.
     pub full_output_path: Option<String>,
+    /// What the exit code means, where it would mislead.
+    pub exit_note: Option<&'static str>,
+    /// The session ID under which the same command runs already.
+    pub twin: Option<i32>,
 }
 
 /// Replaces the bare `Output:` line when a command exited 0 and printed nothing.
@@ -814,7 +818,9 @@ impl ExecCommandToolOutput {
         sections.push(format!("Wall time: {wall_time_seconds:.4} seconds"));
 
         if let Some(exit_code) = self.exit_code {
-            sections.push(format!("Process exited with code {exit_code}"));
+            let note = self.exit_note.map(|note| format!(" ({note})"));
+            let note = note.unwrap_or_default();
+            sections.push(format!("Process exited with code {exit_code}{note}"));
         }
 
         if let Some(process_id) = &self.process_id {
@@ -825,7 +831,14 @@ impl ExecCommandToolOutput {
                     "Background processes still running with session ID {process_id}"
                 ));
             } else {
-                sections.push(format!("Process running with session ID {process_id}"));
+                let twin = self.twin.map(|twin| {
+                    format!(
+                        ". The same command runs already with session ID {twin}: stop one of them, \
+                         unless you need both"
+                    )
+                });
+                let twin = twin.unwrap_or_default();
+                sections.push(format!("Process running with session ID {process_id}{twin}"));
             }
         }
 

@@ -339,6 +339,8 @@ async fn spawn_process_with_stdin_mode(
     // Open the pidfd before the wait task can reap the leader.
     #[cfg(unix)]
     let leader = crate::process_group::LeaderPidfd::open(process_group_id);
+    #[cfg(unix)]
+    crate::process_group::end_first(process_group_id);
     // Without one the command runs as before, and only outlives a killed parent.
     #[cfg(target_os = "macos")]
     let death_watch = crate::death_watch::DeathWatch::start(process_group_id).ok();

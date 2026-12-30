@@ -17,11 +17,13 @@ use seccompiler::apply_filter;
 use std::collections::BTreeMap;
 use test_case::test_case;
 
+const KEYRING: [libc::c_long; 3] = [libc::SYS_request_key, libc::SYS_keyctl, libc::SYS_add_key];
+
 #[test_case(NetworkSeccompMode::Restricted, libc::EPERM; "restricted")]
 #[test_case(NetworkSeccompMode::ProxyRouted(ProxyRouting::Explicit), libc::EPERM; "explicit_proxy")]
 #[test_case(NetworkSeccompMode::ProxyRouted(ProxyRouting::TransparentTcp), libc::EPERM; "transparent_tcp")]
 #[test_case(NetworkSeccompMode::VmSocketRestricted, libc::ENOSYS; "vm_socket_only")]
-fn request_key_respects_network_policy(mode: NetworkSeccompMode, expected_errno: i32) {
+fn the_keyring_respects_network_policy(mode: NetworkSeccompMode, expected_errno: i32) {
     // Filters apply only to this thread, leaving the test runner unrestricted.
     std::thread::spawn(move || {
         set_no_new_privs().expect("set no_new_privs");
@@ -30,7 +32,7 @@ fn request_key_respects_network_policy(mode: NetworkSeccompMode, expected_errno:
         // errno also prevents inherited EPERM filters from hiding regressions:
         // the most recently installed matching ERRNO filter takes precedence.
         let baseline: BpfProgram = SeccompFilter::new(
-            BTreeMap::from([(libc::SYS_request_key, vec![])]),
+            BTreeMap::from(KEYRING.map(|call| (call, vec![]))),
             SeccompAction::Allow,
             SeccompAction::Errno(libc::ENOSYS as u32),
             std::env::consts::ARCH
@@ -42,11 +44,13 @@ fn request_key_respects_network_policy(mode: NetworkSeccompMode, expected_errno:
         .expect("compile baseline filter");
         apply_filter(&baseline).expect("install baseline filter");
 
-        let request_key_result = || {
-            // Null pointers also keep the probe harmless if it reaches the kernel.
+        let results = || {
+            KEYRING.map(|call| {
+            // Null pointers also keep the probe harmless if it reaches the kernel. They make
+            // keyctl ask for the ID of keyring 0, which there is none of.
             let result = unsafe {
                 libc::syscall(
-                    libc::SYS_request_key,
+                    call,
                     std::ptr::null::<libc::c_char>(),
                     std::ptr::null::<libc::c_char>(),
                     std::ptr::null::<libc::c_char>(),
@@ -54,14 +58,15 @@ fn request_key_respects_network_policy(mode: NetworkSeccompMode, expected_errno:
                 )
             };
             (result, std::io::Error::last_os_error().raw_os_error())
+            })
         };
-        assert_eq!(request_key_result(), (-1, Some(libc::ENOSYS)));
+        assert_eq!(results(), [(-1, Some(libc::ENOSYS)); 3]);
 
         install_network_seccomp_filter_on_current_thread(
             mode, /*managed_network*/ None, /*allow_unix_sockets*/ false,
         )
         .expect("install network filter");
-        assert_eq!(request_key_result(), (-1, Some(expected_errno)));
+        assert_eq!(results(), [(-1, Some(expected_errno)); 3]);
     })
     .join()
     .expect("seccomp probe thread");

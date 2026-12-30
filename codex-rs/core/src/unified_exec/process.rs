@@ -160,6 +160,9 @@ pub(crate) struct UnifiedExecProcess {
     /// Set before a graceful stop sends its first signal, so a stop cut short
     /// still keeps the group from being detached.
     stop_requested: AtomicBool,
+    /// How many programs the system had stopped for want of memory as this one began. Not known for
+    /// one on another machine.
+    memory_before: Option<u64>,
     // The shell may still need to replay this file after process startup returns.
     pub(crate) _shell_snapshot: Option<Arc<ShellSnapshotFile>>,
 }
@@ -180,6 +183,9 @@ impl UnifiedExecProcess {
         sandbox_type: Option<SandboxType>,
         drain_policy: OutputDrainPolicy,
     ) -> Self {
+        let memory_before = matches!(process_handle, ProcessHandle::Local(_))
+            .then(super::exit_note::stopped_for_memory)
+            .flatten();
         let output = OutputHandles {
             output_buffer: Arc::new(Mutex::new(OutputBuffers::default())),
             output_notify: Arc::new(Notify::new()),
@@ -210,6 +216,7 @@ impl UnifiedExecProcess {
             retain_background: AtomicBool::new(false),
             background_reported: AtomicBool::new(false),
             stop_requested: AtomicBool::new(false),
+            memory_before,
             _shell_snapshot: None,
         }
     }
@@ -273,6 +280,11 @@ impl UnifiedExecProcess {
     pub(super) async fn wait_for_exit(&self) {
         let mut state = self.state_rx.clone();
         let _ = state.wait_for(|state| state.has_exited).await;
+    }
+
+    /// What the exit code of `command`, which this is, means where it would mislead.
+    pub(super) fn exit_note(&self, command: &str, code: i32) -> Option<&'static str> {
+        super::exit_note::exit_note(command, code, self.memory_before)
     }
 
     pub(super) fn exit_code(&self) -> Option<i32> {

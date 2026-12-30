@@ -4,6 +4,7 @@
 mod bridge;
 #[cfg(test)]
 mod model;
+mod stood;
 
 use std::io::IsTerminal;
 use std::path::Path;
@@ -56,6 +57,7 @@ use tokio::time::MissedTickBehavior;
 use self::bridge::Bridge;
 use self::bridge::Step;
 use self::bridge::tokens;
+use crate::awake::Awake;
 use crate::budget::Budget;
 use crate::config::Settings;
 use crate::counters::Counters;
@@ -606,6 +608,7 @@ async fn run(
     looks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut alerts = vec![];
     let mut rested = false;
+    let mut awake = Awake::new(own.awake);
     // The question of a session that was cut off is there before anything comes.
     let mut begun = perform(&mut bridge, thread, &ui, &chosen, (&mode, &folder)).await;
     // Those about extensions come after it. No turn waits for them.
@@ -704,6 +707,7 @@ async fn run(
                 told
             }
         };
+        awake.keep(bridge.running() && !bridge.asks());
         if bridge.unsure() {
             bridge.still_run(&still_run(thread).await);
         }

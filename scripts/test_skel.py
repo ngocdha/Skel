@@ -452,6 +452,15 @@ def build(suite, cargo, target, *features):
     return shutil.copy2(built[-1], target)
 
 
+def keep_from_models():
+    """See that no test can reach a model that somebody pays for, whatever a mistake in it asks for.
+
+    The keys that this shell has go. Core's own tests set those that they need, and none is real."""
+    ends = ("_API_KEY", "_AUTH_TOKEN", "_OAUTH_TOKEN", "_ACCESS_TOKEN")
+    for name in [name for name in os.environ if name.endswith(ends)]:
+        del os.environ[name]
+
+
 def fixtures(suite, binary, claude_binary, at_once):
     """Run the fixture scripts, `at_once` of them side by side. Each has its own folders and ports.
     They come from one queue, so that no side is left with all the slow ones."""
@@ -522,6 +531,7 @@ def main():
     # Git's settings from whoever started this, such as an editor's terminal, reach
     # past the tests' own and can forbid the bare repositories that some of them make.
     os.environ.pop("GIT_CONFIG_PARAMETERS", None)
+    keep_from_models()
     part, _, parts = args.part.partition("/")
     if not (part.isdecimal() and parts.isdecimal() and 1 <= int(part) <= int(parts)):
         parser.error("--part takes a part and the number of parts, such as 1/2")
@@ -551,6 +561,8 @@ def main():
             # It takes no time and needs no build, so it comes first.
             links = [sys.executable, ROOT / "scripts/check_links.py"]
             suite.run("check_links.py", links, cwd=ROOT)
+            workflows = [sys.executable, ROOT / "scripts/check_workflows.py"]
+            suite.run("check_workflows.py", workflows, cwd=ROOT)
             # The fixture build cannot start the real Claude CLI. Build it first
             # so the target directory is left with the ordinary binary.
             claude = build(suite, cargo, Path(tmp) / "skel-claude", "claude-fixtures")

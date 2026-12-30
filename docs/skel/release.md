@@ -245,8 +245,8 @@ Nothing below needs this repository's CI or its maintainer.
   needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny), and CI runs it. Before a license
   joins the list, look at which crate brings it: prefer an exception for that crate, and add no
   copyleft. It sees crates only.
-- **Known advisories.** CI does not check these, as a new one would block changes that have nothing
-  to do with it. With cargo-deny installed, `(cd codex-rs && cargo deny check advisories)` checks the lock
+- **Known advisories.** CI looks at these [once a week](../../.github/workflows/advisories.yml) and blocks
+  nothing with it, as a new one would stop changes that have nothing to do with it. With cargo-deny installed, `(cd codex-rs && cargo deny check advisories)` checks the lock
   file against the RustSec database. [deny.toml](../../codex-rs/deny.toml)
   lists each accepted advisory with its reason. That list came from stock
   Codex and still names crates Skel has deleted.

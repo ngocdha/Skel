@@ -1,6 +1,7 @@
 //! `skel doctor`: whether what a session needs is in order, looked at without starting one. Nothing
 //! is sent to a model, no key is sent anywhere, and a hosted service is not contacted at all.
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
 
@@ -69,6 +70,7 @@ pub async fn run(home: &AbsolutePathBuf, only: Option<ProfileV2Name>) -> anyhow:
         lines.push(ok("keys: none in a settings file"));
     }
     lines.extend(keys.into_iter().map(warning));
+    lines.extend(variables(std::env::vars_os()));
 
     match std::io::stdout().write_all(shown(&lines, &Secrets::of(home)).as_bytes()) {
         // `skel doctor | head`
@@ -97,6 +99,19 @@ fn shown(lines: &[Line], secrets: &Secrets) -> String {
         (failed, warnings) => format!("\nFailed: {failed}. Warnings: {warnings}.\n"),
     });
     text
+}
+
+/// The variables that commands do not get, for someone whose command misses one.
+fn variables(there: impl Iterator<Item = (OsString, OsString)>) -> Option<Line> {
+    let names = there.filter_map(|(name, _)| name.into_string().ok());
+    let mut names: Vec<String> = names.filter(|name| config::is_secret_name(name)).collect();
+    names.sort();
+    (!names.is_empty()).then(|| {
+        ok(format!(
+            "variables: commands do not see {}, unless commands_may_see under [skel] names them",
+            names.join(", ")
+        ))
+    })
 }
 
 /// The home itself. Whoever can write there chooses where the next session sends code.

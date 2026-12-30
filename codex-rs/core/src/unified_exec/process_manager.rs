@@ -1017,6 +1017,12 @@ impl UnifiedExecProcessManager {
             (None, exit_code)
         };
 
+        let twin = match response_process_id {
+            Some(own) if exit_code.is_none() && skel_tools_enabled(context) => {
+                self.twin_of(own).await
+            }
+            _ => None,
+        };
         let response = ExecCommandToolOutput {
             event_call_id: context.call_id.clone(),
             chunk_id,
@@ -1038,9 +1044,29 @@ impl UnifiedExecProcessManager {
             skel_tools: skel_tools_enabled(context),
             complete_output: true,
             full_output_path: None,
+            exit_note: exit_code
+                .filter(|_| skel_tools_enabled(context))
+                .and_then(|code| process.exit_note(&prepared.hook_command, code)),
+            twin,
         };
 
         Ok(response)
+    }
+
+    /// Another process that runs the command of `own` in the same folder. A model forgets a server that
+    /// it started, and then a second one fails for want of its port, or works on old code.
+    async fn twin_of(&self, own: i32) -> Option<i32> {
+        let store = self.process_store.lock().await;
+        let entry = store.processes.get(&own)?;
+        let same = |other: &&ProcessEntry| {
+            other.process_id != own
+                && other.hook_command == entry.hook_command
+                && other.cwd == entry.cwd
+                && other.environment_id == entry.environment_id
+                && !other.process.has_exited()
+        };
+        let twin = store.processes.values().find(same)?;
+        Some(twin.process_id)
     }
 
     #[tracing::instrument(
@@ -1317,6 +1343,11 @@ impl UnifiedExecProcessManager {
             process_id,
             exit_code,
             original_token_count: Some(original_token_count),
+            exit_note: exit_code
+                .filter(|_| skel_tools_enabled(context))
+                .and_then(|code| process.exit_note(&hook_command, code)),
+            // It was told when the command began.
+            twin: None,
             hook_command: Some(hook_command),
             tool_cwd,
             skel_tools: skel_tools_enabled(context),

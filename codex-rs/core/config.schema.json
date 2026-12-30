@@ -5572,6 +5572,13 @@
           "description": "Let sandboxed commands use Unix sockets. They can then reach programs outside the sandbox, and some of those start others for whoever asks. Defaults to false.",
           "type": "boolean"
         },
+        "commands_may_see": {
+          "description": "What commands may see that is kept from them otherwise, since it can hold a secret: variables by name, such as `GH_TOKEN`, and files or folders by path, such as `~/.aws`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "default_profile": {
           "description": "The profile of a run that names none. Read from `config.toml` in Skel's home alone.",
           "type": "string"
@@ -5581,6 +5588,10 @@
           "format": "uint",
           "minimum": 0,
           "type": "integer"
+        },
+        "keep_awake": {
+          "description": "Keep the computer from going to sleep by itself while a turn runs. Defaults to true.",
+          "type": "boolean"
         },
         "max_requests": {
           "description": "The most requests a run may send to the model. `--max-requests` takes its place.",

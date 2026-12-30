@@ -19,6 +19,8 @@ mod tests;
 pub(crate) struct AppliedPatch {
     pub(crate) original_contents: String,
     pub(crate) new_contents: String,
+    /// What whoever wrote the patch should look at, though it applied.
+    pub(crate) notes: Vec<String>,
 }
 
 /// Return *only* the new file contents (joined into a single `String`) after
@@ -48,24 +50,27 @@ pub(crate) async fn derive_new_contents_from_chunks(
     let original_lines = source_file.line_texts();
     let unmarked = source_file.unmarked_chunks(chunks);
     let chunks = unmarked.as_deref().unwrap_or(chunks);
-    let replacements = compute_replacements(&original_lines, &path_text, chunks)?;
+    let (replacements, notes) = compute_replacements(&original_lines, &path_text, chunks)?;
     source_file.apply_replacements(&replacements);
     let new_contents = source_file.into_contents();
     Ok(AppliedPatch {
         original_contents,
         new_contents,
+        notes,
     })
 }
 
 /// Compute a list of replacements needed to transform `original_lines` into the
 /// new lines, given the patch `chunks`. Each replacement is returned as
-/// `(start_index, old_len, new_lines)`.
+/// `(start_index, old_len, new_lines)`. Beside them is a note for each chunk that could have been
+/// meant for another place too.
 fn compute_replacements(
     original_lines: &[String],
     path: &str,
     chunks: &[UpdateFileChunk],
-) -> std::result::Result<Vec<Replacement>, ApplyPatchError> {
+) -> std::result::Result<(Vec<Replacement>, Vec<String>), ApplyPatchError> {
     let mut replacements: Vec<Replacement> = Vec::new();
+    let mut notes = Vec::new();
     let mut line_index: usize = 0;
 
     for chunk in chunks {
@@ -180,6 +185,23 @@ fn compute_replacements(
                 ));
             }
             line_index = start_idx + pattern.len();
+            // Without a header the first place that fits is taken, which is a guess if there are more.
+            if chunk.change_context.is_none()
+                && !chunk.is_end_of_file
+                && let Some(other) = seek_sequence::seek_sequence(
+                    original_lines,
+                    pattern,
+                    line_index,
+                    /*eof*/ false,
+                )
+            {
+                notes.push(format!(
+                    "the change at {} of {path} also fits {}. If that was meant, undo this one and add \
+                     more lines around it, or a header after @@",
+                    mismatch::place(start_idx, pattern.len()),
+                    mismatch::place(other, pattern.len()),
+                ));
+            }
         } else {
             let hint = mismatch::hint(
                 original_lines,
@@ -197,7 +219,7 @@ fn compute_replacements(
 
     replacements.sort_by_key(|(index, _, _)| *index);
 
-    Ok(replacements)
+    Ok((replacements, notes))
 }
 
 /// Intended result of a file update for apply_patch.
@@ -227,6 +249,7 @@ pub async fn unified_diff_from_chunks_with_context(
     let AppliedPatch {
         original_contents,
         new_contents,
+        ..
     } = derive_new_contents_from_chunks(path, chunks, fs, /*follow_symlinks*/ true, sandbox)
         .await?;
     let text_diff = TextDiff::from_lines(&original_contents, &new_contents);

@@ -50,6 +50,27 @@ fn keys_of_every_kind_are_taken_out() {
             "\n",
         ),
         ("", format!("-----BEGIN RSA PRIVATE KEY-----\n{tail}"), ""),
+        // Short ones, where something says that it is one.
+        ("psql --password ", "x1".to_string(), " -h db"),
+        ("run --db-password=", "x1".to_string(), " now"),
+        ("run --api-key '", "x1".to_string(), "' now"),
+        ("PGPASSWORD=", "x1".to_string(), " psql"),
+        ("{\"password\": \"", "x1".to_string(), "\"}"),
+        ("curl -s -u me:", "x1".to_string(), " https://example.com"),
+        ("curl --user 'me:", "x1".to_string(), "' https://example.com"),
+        ("mysql -u me -p", "x1".to_string(), " db"),
+        ("sshpass -p ", "x1".to_string(), " ssh me@example.com"),
+        (
+            "https://b.example.com/f?X-Amz-Expires=60&X-Amz-Signature=",
+            "ab12".to_string(),
+            "&x=1",
+        ),
+        (
+            "https://a.example.net/f?sv=2&sig=",
+            "a%2Fb%3D".to_string(),
+            " end",
+        ),
+        ("id ", format!("ASIA{}", "ABCDEFGH23456789"), "."),
     ] {
         let said = redactor.text(&format!("{before}{key}{after}"));
         assert_eq!(said, format!("{before}{SECRET}{after}"), "{key}");
@@ -59,7 +80,9 @@ fn keys_of_every_kind_are_taken_out() {
 #[test]
 fn ordinary_words_stay() {
     let text = "none of the tokens: 12000, a task-list-of-some-long-name and max_tokens = 4096; \
-                see https://example.com:8080/a@b, git@example.com, /usr/share and boxes for ngocanh";
+                see https://example.com:8080/a@b, git@example.com, /usr/share and boxes for ngocanh; \
+                run --token-file /run/t --max-tokens 5 -u me, cp -p a b, password: String and \
+                https://example.com/list?page=2&sort=signature, curl -u https://example.com";
     assert_eq!(redactor().text(text), text);
 }
 

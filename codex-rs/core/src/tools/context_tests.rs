@@ -433,6 +433,8 @@ fn exec_command_tool_output_formats_truncated_response() {
         skel_tools: false,
         complete_output: true,
         full_output_path: None,
+        exit_note: None,
+        twin: None,
     };
     assert_eq!(
         output.log_output(),
@@ -492,6 +494,8 @@ fn exec_command_tool_output_reserves_metadata_budget_and_preserves_policy_units(
             skel_tools: false,
             complete_output: true,
             full_output_path: None,
+            exit_note: None,
+            twin: None,
         }
         .to_response_item("call-42", &payload);
 
@@ -541,6 +545,8 @@ fn exec_command_tool_output_preserves_omission_metadata_when_truncated() {
         skel_tools: false,
         complete_output: true,
         full_output_path: None,
+        exit_note: None,
+        twin: None,
     };
     let expected_header = "Chunk ID: abc123\nWall time: 1.2500 seconds\nProcess exited with code 0\nOriginal token count: 42000\nOutput:\n";
     assert_eq!(
@@ -589,6 +595,8 @@ fn skel_exec_output(
         skel_tools,
         complete_output: true,
         full_output_path: None,
+        exit_note: None,
+        twin: None,
     }
 }
 
@@ -874,6 +882,8 @@ fn saved_output_case(text: &str, skel_tools: bool) -> ExecCommandToolOutput {
         skel_tools,
         complete_output: true,
         full_output_path: None,
+        exit_note: None,
+        twin: None,
     }
 }
 

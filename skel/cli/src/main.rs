@@ -1,4 +1,5 @@
 mod alert;
+mod awake;
 mod budget;
 mod chatgpt;
 mod claude;
@@ -1090,6 +1091,9 @@ async fn session(
         budget.began_with(&usage.total_token_usage);
     }
     let _saved_output_guard = SavedOutputGuard::new(codex_home.clone(), thread_id);
+    // The interface knows when a turn runs. Without one there is nothing else to do.
+    let mut awake = awake::Awake::new(settings.awake && !interface);
+    awake.keep(batch);
     let mut host = match host {
         true => Some(detach::Host::new(&codex_home, &thread_id, provider)?),
         false => None,

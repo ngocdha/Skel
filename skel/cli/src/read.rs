@@ -393,6 +393,12 @@ async fn read_file(
         .read_to_end(&mut head)
         .await
         .map_err(read_error)?;
+    if head.starts_with(b"%PDF-") {
+        return Err(RespondToModel(format!(
+            "read: {name} is a PDF. Run `pdftotext -layout FILE -` with exec_command for its text, if \
+             that program is there"
+        )));
+    }
     if !is_image(&head) {
         return text_output(Cursor::new(head).chain(input), args, name, budget).await;
     }

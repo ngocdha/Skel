@@ -132,10 +132,37 @@ jobs:
           path: ${{ runner.temp }}/build-report-${{ matrix.target }}.json
           if-no-files-found: error
 
+  # The runner that built it has libraries and settings that a new computer has not.
+  try:
+    name: On a bare Linux
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: skel-x86_64-unknown-linux-gnu
+          path: dist
+      - name: Unpack it in Debian without anything else, and start it
+        env:
+          # debian:stable-slim
+          IMAGE: debian@sha256:09afc6087a444deec19abd798c3329eb75ced50e45e37455e4fe638ef4bc84db
+        run: |
+          docker run --rm --network none -v "$PWD/dist:/dist:ro" "$IMAGE" sh -euc '
+            mkdir /opt/skel
+            tar -xzf /dist/skel-*-x86_64-unknown-linux-gnu.tar.gz -C /opt/skel --strip-components=1
+            skel=$(find /opt/skel -type f -name skel -perm -u+x)
+            "$skel" --version
+            # It has no profile yet and says so. Anything else is a fault.
+            said=$("$skel" doctor || true)
+            echo "$said"
+            echo "$said" | grep -q "profiles: none yet"
+          '
+
   # Everything a release holds, also in a rehearsal.
   collect:
     name: Checksums
-    needs: build
+    needs: [build, try]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

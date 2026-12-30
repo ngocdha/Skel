@@ -57,6 +57,17 @@ pub fn set_parent_death_signal(_parent_pid: i32) -> io::Result<()> {
     Ok(())
 }
 
+/// Has the kernel end this command, and what it starts, before anything else once memory runs out:
+/// a build that takes too much must not cost the user their desktop. Raising the mark needs no
+/// right. What the command started before this keeps its own, which is why it comes at once.
+#[cfg(target_os = "linux")]
+pub(crate) fn end_first(pid: u32) {
+    let _ = std::fs::write(format!("/proc/{pid}/oom_score_adj"), "1000");
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) fn end_first(_pid: u32) {}
+
 #[cfg(unix)]
 /// Detach from the controlling TTY by starting a new session.
 pub fn detach_from_tty() -> io::Result<()> {

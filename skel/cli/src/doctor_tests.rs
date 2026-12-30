@@ -222,3 +222,17 @@ fn a_check_is_one_line_and_the_last_one_counts_them() {
     assert!(!text.contains('\u{1b}'), "{text}");
     assert_eq!(rows[4], "Failed: 1. Warnings: 1.");
 }
+
+#[test]
+fn it_names_the_variables_that_commands_do_not_get_and_no_value() {
+    let of = |names: &[&str]| {
+        let own: Vec<_> = names.iter().map(|name| (name.into(), "planted".into())).collect();
+        variables(own.into_iter())
+    };
+    assert_eq!(of(&["PATH", "HOME"]), None);
+    let Some(Line(Mark::Ok, text)) = of(&["PATH", "NPM_TOKEN", "GH_TOKEN"]) else {
+        panic!("a line");
+    };
+    assert!(text.contains("GH_TOKEN, NPM_TOKEN,"), "{text}");
+    assert!(!text.contains("planted") && !text.contains("PATH"), "{text}");
+}

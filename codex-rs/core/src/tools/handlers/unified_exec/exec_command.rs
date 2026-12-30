@@ -293,6 +293,8 @@ impl ExecCommandHandler {
                     skel_tools: false,
                     complete_output: true,
                     full_output_path: None,
+                    exit_note: None,
+                    twin: None,
                 },
             }));
         }
@@ -401,6 +403,8 @@ impl ExecCommandHandler {
                         .enabled(Feature::SkelTools),
                     complete_output: true,
                     full_output_path: None,
+                    exit_note: None,
+                    twin: None,
                 }))
             }
             Err(err) => {

@@ -11,6 +11,19 @@
   the answer in a small one.
 - **A reply that repeats itself without end is stopped**, a tool call written as text is answered once and never
   run, and thoughts that a server leaves in the answer are shown as thoughts.
+- **Commands no longer see [secrets](docs/skel/README.md#secrets)**: variables such as `GH_TOKEN`, logins such as
+  `~/.ssh` and `~/.aws`, and the kernel's keyring. Whoever needs one in the sandbox names it in
+  `commands_may_see`. Until now only the keys of models were kept.
+- **A card tells where the words of a command stand**, if the model read them in a file, a page or an output. That can
+  be a sign that the text, and not you, wants the command.
+- **`skel sessions export --trace` takes out more**: `--password X`, `curl -u`, short passwords, signed addresses and
+  the keys of AWS that last for a while.
+- **When memory runs out, a command goes first** and not your desktop, and the model learns why.
+- **The computer stays awake while a turn runs**, but not while Skel waits for you. `keep_awake = false` under
+  `[skel]` turns it off.
+- **Results say [what misleads a model otherwise](docs/skel/tools.md#what-a-result-says-beside-the-output)**: that a
+  search found nothing, the first error in output that was cut, another place that a patch fits, and a second copy of
+  a running command.
 - **Clearer words** for llama.cpp's errors about memory slots and tool calls. A model that makes up a tool's name
   reads which tools there are.
 - **The desktop window [undoes what a turn did to a file](docs/skel/desktop.md#changes)**, by a button in the list

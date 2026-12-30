@@ -276,3 +276,27 @@ g
 "#
     );
 }
+
+#[test]
+fn a_change_that_fits_two_places_is_told_with_both() {
+    let lines: Vec<String> = ["a() {", "  return 1", "}", "b() {", "  return 1", "}"]
+        .map(str::to_owned)
+        .to_vec();
+    let chunk = |context: Option<&str>, old: &[&str]| UpdateFileChunk {
+        change_context: context.map(str::to_owned),
+        old_lines: old.iter().map(ToString::to_string).collect(),
+        new_lines: vec!["  return 2".into()],
+        is_end_of_file: false,
+        context_line_indices: vec![],
+    };
+    let notes = |chunk| compute_replacements(&lines, "f", &[chunk]).unwrap().1;
+    let own = notes(chunk(None, &["  return 1"]));
+    assert_eq!(own.len(), 1);
+    assert!(
+        own[0].starts_with("the change at line 2 of f also fits line 5."),
+        "{own:?}"
+    );
+    // The place is clear by a header, or by the lines around it.
+    assert!(notes(chunk(Some("a() {"), &["  return 1"])).is_empty());
+    assert!(notes(chunk(None, &["b() {", "  return 1"])).is_empty());
+}

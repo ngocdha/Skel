@@ -10,13 +10,15 @@ Run the offline checks that cover Skel from the repository root with
 python3 scripts/test_skel.py
 ```
 
-It [checks the links](../../scripts/check_links.py) in these documents, builds Skel, runs the
+It [checks the links](../../scripts/check_links.py) in these documents and
+[the rules of the workflows](../../scripts/check_workflows.py), builds Skel, runs the
 fixture scripts below, then tests the changed crates
 and the Core library. `just test-skel` does the same. Later checks still run
 after a failure, and the exit code is 1 if any failed. Use `--fixtures`,
 `--crates` or `--core` for one part, `--rust` for the last two, or
 `--binary "$agent"` to check an existing build with the fixtures. For the CLI's own
-tests alone, run `(cd codex-rs && cargo test --locked -p skel)`. `--at-once 2` runs
+tests alone, run `(cd codex-rs && cargo test --locked -p skel)`. The keys and tokens in your shell are kept
+from all of it, so that no mistake in a test reaches a model that you pay for. `--at-once 2` runs
 two fixture scripts side by side and shows the words of each once it is over. No check
 contacts a model or an account. Cargo may download locked crates unless you pass
 `--offline`. On an M4 Mac it takes about 15 minutes, mostly compilation and the
