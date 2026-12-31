@@ -50,6 +50,8 @@ const ASKS: [&str; 4] = ["never", "on-failure", "on-request", "untrusted"];
 /// resume: a process of the pinned version takes over the history, which is Skel's own, and what
 /// answers is checked at its start and with every answer.
 pub const CLAUDE_CODE: &str = "Claude Code version";
+/// The hosts that commands with a network can reach, where the person lists them.
+const SITES: &str = "sites";
 /// How the address of every Claude Code session begins. No other route has this scheme.
 const CLAUDE_CODE_SCHEME: &str = "claude-code://";
 /// The window that every unlisted model had while version 1 was written.
@@ -145,6 +147,8 @@ fn parts(
         cached.and_then(CodexAuth::get_chatgpt_user_id),
     ))?);
     let sockets = crate::config::allows_unix_sockets(config)?;
+    let sites = crate::network::sites(config)?;
+    let sites = sites.map(|sites| (SITES.to_string(), sites.join(" ")));
     Ok([
         ("project trust", trust),
         (APPROVALS, approvals),
@@ -156,7 +160,31 @@ fn parts(
         (PLACE, environment.unwrap_or(NOWHERE).into()),
     ]
     .map(|(name, value)| (name.to_string(), value))
-    .into())
+    .into_iter()
+    .chain(sites)
+    .collect())
+}
+
+/// The sites that commands can reach now and could not when the session of `saved` began, for the
+/// person to know.
+pub fn more_sites(saved: &SessionRoute, now: &SessionRoute) -> Option<String> {
+    let sites = |route: &'_ SessionRoute| {
+        let own = route.policy.as_ref()?.parts.get(SITES)?;
+        Some(
+            own.split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let (before, now) = (sites(saved)?, sites(now)?);
+    let had = |site: &String| {
+        before.iter().any(|own| {
+            let below = own.strip_prefix('*');
+            own == site || below.is_some_and(|below| site.ends_with(below))
+        })
+    };
+    let more: Vec<String> = now.into_iter().filter(|site| !had(site)).collect();
+    (!more.is_empty()).then(|| more.join(", "))
 }
 
 /// Whether the approval policy `now` certainly asks the person more than `before` did, both as a
@@ -266,9 +294,16 @@ pub fn resumes(
                 differ.push("sandbox, which may be less strict".into());
             }
             let names: BTreeSet<&String> = before.parts.keys().chain(now.parts.keys()).collect();
+            let online = now.sandbox.network_sandbox_policy().is_enabled();
             for name in names.into_iter().filter(|name| *name != CLAUDE_CODE) {
                 match (before.parts.get(name), now.parts.get(name)) {
                     (before, now) if before == now => {}
+                    // The person may list others, or begin to list them. See [`more_sites`].
+                    (Some(before), None) if name == SITES && online => {
+                        let before = if before.is_empty() { NOWHERE } else { before };
+                        differ.push(changed(name, before, "every site", ""));
+                    }
+                    _ if name == SITES => {}
                     (Some(before), Some(now)) if name == APPROVALS && asks_more(before, now) => {}
                     (Some(before), Some(now)) if name == APPROVALS => {
                         let less = ", which may ask you less often";
@@ -496,6 +531,7 @@ mod tests {
     use super::claude_code;
     use super::earlier;
     use super::identity;
+    use super::more_sites;
     use super::policy_digest;
     use super::resumes;
     use codex_core::config::ConfigBuilder;
@@ -671,6 +707,113 @@ mod tests {
             assert_eq!((&alone, &alone_earlier), (&beside, &beside_earlier));
             assert_eq!(resumes(&alone, &beside, &[]), Ok(()));
             assert_eq!(resumes(&beside, &alone, &[]), Ok(()));
+        }
+        Ok(())
+    }
+
+    /// Commands of a resumed session reach no more than they did, or the person is told.
+    #[tokio::test]
+    async fn a_session_keeps_to_the_sites_it_began_with() -> anyhow::Result<()> {
+        use codex_core_api::AbsolutePathBuf;
+        use codex_core_api::Arg0DispatchPaths;
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let route_of = async |sandbox: &str, network: bool, sites: &str| {
+            std::fs::write(
+                home.join("test.config.toml"),
+                format!(
+                    "model = 'fixture'\nmodel_provider = 'own'\nsandbox_mode = '{sandbox}'\n\
+                     [model_providers.own]\nname = 'own'\nbase_url = 'http://127.0.0.1:8080/v1'\n\
+                     [sandbox_workspace_write]\nnetwork_access = {network}\n[skel]\n{sites}"
+                ),
+            )?;
+            let paths = Arg0DispatchPaths::default();
+            let profile = "test".parse()?;
+            let config = Box::pin(crate::config::load(
+                home.clone(),
+                profile,
+                paths,
+                true,
+                None,
+            ))
+            .await?;
+            let auth = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("synthetic"));
+            let startup = build_startup_models(
+                &config,
+                Arc::clone(&auth),
+                "fixture".into(),
+                Arc::new(ModelCatalogSettings::default()),
+            );
+            let info = startup
+                .models_manager()
+                .get_model_info("fixture", &config.to_models_manager_config())
+                .await;
+            anyhow::Ok(identity(&config, &"test".parse()?, &info, &auth, None)?)
+        };
+        let write = "workspace-write";
+        let all = route_of(write, true, "").await?;
+        let none = route_of(write, true, "sites = []").await?;
+        let one = route_of(write, true, "sites = ['b.example', 'A.example']").await?;
+        let same = route_of(
+            write,
+            true,
+            "sites = ['a.example', 'b.example', 'b.example']",
+        )
+        .await?;
+        let more = route_of(
+            write,
+            true,
+            "sites = ['a.example', 'c.example', '*.d.example']",
+        )
+        .await?;
+        let below = route_of(write, true, "sites = ['a.example', 'x.d.example']").await?;
+        let offline = route_of(write, false, "").await?;
+        let listed_offline = route_of(write, false, "sites = ['a.example']").await?;
+        let sandbox = |route: &SessionRoute| route.policy.as_ref().map(|own| own.sandbox.clone());
+        assert_eq!(sandbox(&all), sandbox(&one));
+
+        // Without the list everything is open.
+        assert_eq!(
+            resumes(&one, &all, &[]).unwrap_err(),
+            "a session can only be resumed with the settings it started with. Changed: sites (was \
+             a.example b.example, now every site). Restore them, or start a new session"
+        );
+        assert!(
+            resumes(&none, &all, &[])
+                .unwrap_err()
+                .contains("sites (was none, now every site)")
+        );
+        // A list, whatever is on it, and no network at all are what the person set since.
+        for (saved, now) in [
+            (&one, &same),
+            (&one, &more),
+            (&one, &none),
+            (&one, &offline),
+            (&one, &listed_offline),
+            (&all, &one),
+            (&all, &all),
+        ] {
+            assert_eq!(resumes(saved, now, &[]), Ok(()));
+        }
+        // A list that did nothing for want of a network is none on record.
+        assert_eq!(offline.policy, listed_offline.policy);
+
+        assert_eq!(
+            more_sites(&one, &more).as_deref(),
+            Some("*.d.example, c.example")
+        );
+        assert_eq!(
+            more_sites(&none, &one).as_deref(),
+            Some("a.example, b.example")
+        );
+        for (saved, now) in [
+            (&one, &same),
+            (&more, &below),
+            (&one, &none),
+            (&all, &one),
+            (&one, &offline),
+        ] {
+            assert_eq!(more_sites(saved, now), None);
         }
         Ok(())
     }

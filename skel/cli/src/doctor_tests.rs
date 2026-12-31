@@ -151,6 +151,47 @@ async fn a_setting_that_skel_does_not_have_fails() {
     assert!(text.contains("modle"), "{text}");
 }
 
+/// What a session refuses under `[skel]` and `[responses]`, as far as the files alone tell.
+#[tokio::test]
+async fn a_value_that_a_session_refuses_fails() {
+    for (more, why) in [
+        (
+            "[skel.sampling]\ntemperature = 3.0",
+            "skel.sampling.temperature takes a number from 0 to 2",
+        ),
+        ("[responses]\ntemperature = 3.0", "responses.temperature"),
+        (
+            "[responses]\ntemperature = 0.5\n[skel.sampling]\ntemperature = 0.5",
+            "in both [skel.sampling] and [responses]",
+        ),
+        ("[skel]\nmax_spend = 2.0", "needs the model's price"),
+        ("[skel]\nmax_requests = 0", "a limit of 0"),
+        ("[skel]\nsites = ['*']", "would allow every site"),
+        (
+            "[skel]\nsites = ['https://example.com']",
+            "is not a host name",
+        ),
+        ("[skel]\ncommands_may_see = ['~/.aws/config']", "in ~/.aws"),
+        (
+            "[skel]\ncommands_may_see = ['OPENAI_API_KEY']",
+            "holds a provider's API key",
+        ),
+    ] {
+        let home = home(&[("a.config.toml", &profile("http://127.0.0.1:9/v1", more))]);
+        let [Line(mark, text)] = settings(&home.at).await.0.try_into().unwrap();
+        assert_eq!(mark, Mark::Failed, "{more}: {text}");
+        assert!(
+            text.starts_with("a.config.toml: ") && text.contains(why),
+            "{more}: {text}"
+        );
+    }
+    let good = "[skel]\nmax_spend = 2.0\nsites = ['*.example.com']\n\
+                commands_may_see = ['GH_TOKEN', '~/.aws']\n\
+                [skel.price]\ninput = 1.0\noutput = 2.0\n[skel.sampling]\ntemperature = 0.5";
+    let home = home(&[("a.config.toml", &profile("http://127.0.0.1:9/v1", good))]);
+    assert_eq!(settings(&home.at).await.0, [ok("a.config.toml")]);
+}
+
 #[tokio::test]
 async fn a_key_that_another_profile_sends_elsewhere_fails() {
     let own = profile("http://127.0.0.1:9/v1", "env_key = 'SHARED_KEY'\n");

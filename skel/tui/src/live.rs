@@ -457,6 +457,13 @@ fn hints(app: &App) -> &'static [&'static str] {
     if app.makes_room() && !app.composer.is_empty() {
         return &["enter queue until this is done", "enter queue"];
     }
+    // Up brings a copy of what the turn has yet to read, and takes nothing back.
+    if app.composer.walks() && app.told.iter().any(|told| *told == app.composer.text()) {
+        return &[
+            "Skel already has this · enter send again",
+            "enter send again",
+        ];
+    }
     match (app.turn.is_some(), app.composer.is_empty()) {
         // An answer that is being written is not cut off for it.
         (true, false) if app.writing_answer() => &[

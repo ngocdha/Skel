@@ -211,6 +211,7 @@ fn one_key_allows_nothing_out_of_the_sandbox_or_to_the_network() {
         ("", false),
         ("'variable A', 'tool a'", false),
         ("'network'", true),
+        ("'network api.example.com'", true),
         ("'unsandboxed'", true),
     ] {
         let about = format!("may = ['run ./a.sh', {more}]\n");

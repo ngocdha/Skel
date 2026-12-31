@@ -81,9 +81,9 @@ pub(crate) enum Picked {
 }
 
 /// The facts that say which guard a yes takes away: that a command leaves the sandbox or runs in a
-/// wider one, and what is allowed beyond it, for a command or for the turn. After a crash it is what is
-/// not known.
-const GUARDS: [&str; 4] = ["runs", "also allows", "allows", "outcome"];
+/// wider one, that a change is to a file outside the folder, and what is allowed beyond the sandbox,
+/// for a command or for the turn. After a crash it is what is not known.
+const GUARDS: [&str; 5] = ["runs", "writes", "also allows", "allows", "outcome"];
 
 /// Whether a yes to `ask` takes a guard away. Such a card marks no yes as it opens, and what it
 /// says of the guard stands out.

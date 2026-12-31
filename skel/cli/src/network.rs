@@ -67,6 +67,22 @@ pub(crate) async fn apply(config: &mut Config) -> anyhow::Result<()> {
         .context("[skel] sites")
 }
 
+/// The hosts that commands of the session can reach at the most, sorted. `None` where nothing limits
+/// them: no list, no network that a list could limit, or no sandbox that Skel makes.
+pub(crate) fn sites(config: &Config) -> anyhow::Result<Option<Vec<String>>> {
+    let profile = config.permissions.effective_permission_profile();
+    if !matches!(&profile, PermissionProfile::Managed { network, .. } if network.is_enabled()) {
+        return Ok(None);
+    }
+    let own = crate::config::own_settings(config)?.sites;
+    let mut sites = own.as_deref().map(checked).transpose()?;
+    if let Some(sites) = &mut sites {
+        sites.sort();
+        sites.dedup();
+    }
+    Ok(sites)
+}
+
 /// The hosts as the proxy takes them.
 pub(crate) fn checked(sites: &[String]) -> anyhow::Result<Vec<String>> {
     let checked = sites.iter().map(|own| {

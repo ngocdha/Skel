@@ -33,7 +33,7 @@ pub enum Choice {
 pub const CHOICES: [Choice; 4] = [Choice::Yes, Choice::No, Choice::Instead, Choice::Lasting];
 
 /// The facts that say which guard a yes takes away.
-const GUARDS: [&str; 4] = ["runs", "also allows", "allows", "outcome"];
+const GUARDS: [&str; 5] = ["runs", "writes", "also allows", "allows", "outcome"];
 
 /// Whether a fact with this name has to stand out.
 pub fn guards(name: &str) -> bool {

@@ -473,7 +473,8 @@ pub fn switch(work: &Work, head: &str, branch: &str) -> anyhow::Result<Committed
         some(&way)
     );
     let puts = bring::stage(&wanted, &taken, own)?;
-    swap::all(&top, &own.common, &puts).context("The checkout was not switched")?;
+    swap::all(&top, &own.common, &puts)
+        .map_err(|why| swap::unless_lost(why, "The checkout was not switched"))?;
     let told = format!("checkout: moving to {branch}");
     let files: Vec<_> = wanted
         .iter()

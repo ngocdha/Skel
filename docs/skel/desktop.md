@@ -253,7 +253,7 @@ press an arrow key before you answer.
 
 Esc says no, unless something else is open or you are writing a comment or a filter. The number 4 is there
 only where a yes can last for the session. For an [extension](extensions.md#approve-it) that may leave the
-sandbox or use the whole network, a number only selects the answer, and Enter gives it.
+sandbox or use the network, a number only selects the answer, and Enter gives it.
 
 An approval in another session waits. No key or click answers it before you have gone there and it has been on
 the screen for half a second.

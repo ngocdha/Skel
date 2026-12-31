@@ -231,6 +231,34 @@ fn a_turn_from_the_prompt_to_its_tally() {
 }
 
 #[test]
+fn a_copy_of_what_the_turn_has_yet_to_read_says_so() {
+    let has = "Skel already has this · enter send again";
+    let mut person = Person::new();
+    person.enter("one");
+    person.enter("two");
+    assert!(!person.draw().contains(has));
+    person.hit(KeyCode::Up);
+    assert_eq!(person.app.composer.text(), "two");
+    assert!(person.draw().contains(has));
+    // The one before it was read, and changed words are new ones.
+    person.hit(KeyCode::Up);
+    assert!(!person.draw().contains(has));
+    person.hit(KeyCode::Down);
+    person.hit(KeyCode::Char('!'));
+    assert!(!person.draw().contains(has));
+    person.hit(KeyCode::Backspace);
+    // Nothing is held back: the same words twice are two messages.
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [say("one"), say("two"), say("two")]);
+    // Once it was read, a copy is one of an earlier message like any other.
+    for text in ["one", "two", "two"] {
+        person.tell(Event::Heard(text.into()));
+    }
+    person.hit(KeyCode::Up);
+    assert!(!person.draw().contains(has));
+}
+
+#[test]
 fn words_for_a_running_turn_wait_until_it_reads_them() {
     let mut person = Person::new();
     person.enter("one");

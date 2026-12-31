@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -63,10 +64,11 @@ class Site(BaseHTTPRequestHandler):
         self.wfile.write(b"the site")
 
 
-def ran(binary, command, more, *options, gh=f"echo {TOKEN}", startup=""):
-    """What the model reads of `command`, and all that the session wrote anywhere."""
+@contextmanager
+def at_home(binary, gh=f"echo {TOKEN}", startup=""):
+    """A Skel home of its own. Gives a function that runs Skel there with a profile, and its files."""
     with listener(Model) as server, tempfile.TemporaryDirectory() as temp:
-        server.requests, server.script, server.context = [], [command], 32768
+        server.requests, server.context = [], 32768
         root = Path(temp).resolve()
         env = fixture_env(root)
         tools = root / "tools"
@@ -79,24 +81,36 @@ def ran(binary, command, more, *options, gh=f"echo {TOKEN}", startup=""):
             del env[name]
         for name in (".bash_profile", ".bashrc", ".profile"):
             (Path(env["HOME"]) / name).write_text(startup)
-        (root / "home/own.config.toml").write_text(
-            'model = "small"\nmodel_provider = "own"\nmodel_context_window = 32768\n'
-            'sandbox_mode = "workspace-write"\napproval_policy = "never"\n'
-            '[model_providers.own]\nname = "own"\nrequest_max_retries = 0\n'
-            f'base_url = "http://127.0.0.1:{server.server_port}/v1"\nwire_api = "responses"\n{more}'
-        )
-        run = subprocess.run(
-            [binary, "--profile", "own", *options, "--json", "exec", "Go."],
-            cwd=root / "work",
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
+
+        def skel(more, script, *words):
+            server.script = script
+            server.requests.clear()
+            (root / "home/own.config.toml").write_text(
+                'model = "small"\nmodel_provider = "own"\nmodel_context_window = 32768\n'
+                'sandbox_mode = "workspace-write"\napproval_policy = "never"\n'
+                '[model_providers.own]\nname = "own"\nrequest_max_retries = 0\n'
+                f'base_url = "http://127.0.0.1:{server.server_port}/v1"\nwire_api = "responses"\n{more}'
+            )
+            return subprocess.run(
+                [binary, "--profile", "own", "--json", *words],
+                cwd=root / "work",
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+
+        yield skel, server, root / "home"
+
+
+def ran(binary, command, more, *options, **own):
+    """What the model reads of `command`, and all that the session wrote anywhere."""
+    with at_home(binary, **own) as (skel, server, home):
+        run = skel(more, [command], *options, "exec", "Go.")
         require(len(server.requests) == 2, f"{len(server.requests)} requests: {run.stderr[-900:]}")
         outputs = [own for own in server.requests[1]["input"] if own["type"] == "function_call_output"]
-        saved = [own.read_bytes() for own in (root / "home").rglob("*") if own.is_file()]
+        saved = [own.read_bytes() for own in home.rglob("*") if own.is_file()]
         wrote = json.dumps(server.requests).encode() + run.stdout.encode() + run.stderr.encode()
         return outputs[0]["output"], run.stderr, b"".join([wrote, *saved])
 
@@ -174,7 +188,35 @@ def all_sites(binary):
         web.shutdown()
 
 
-CASES = [lent, no_network, no_login, sites, all_sites]
+def resumed(binary):
+    """A session does not resume with more of the network than it had, unless the person listed more."""
+    listed = '[skel]\nsites = ["a.example", "b.example"]\n'
+    more = '[skel]\nsites = ["a.example", "b.example", "c.example"]\n'
+    with at_home(binary) as (skel, server, _):
+
+        def begins(settings):
+            run = skel(settings, [], "exec", "Go.")
+            require(run.returncode == 0, run.stderr)
+            return json.loads(run.stdout.splitlines()[0])["data"]["thread_id"]
+
+        thread = begins(NETWORK + listed)
+        gone = skel(NETWORK, [], "resume", thread, "Again.")
+        require(gone.returncode == 2 and not server.requests, f"{gone.returncode}: {gone.stderr}")
+        require("sites (was a.example b.example, now every site)" in gone.stderr, gone.stderr)
+        grown = skel(NETWORK + more, [], "resume", thread, "Again.")
+        require(grown.returncode == 0 and len(server.requests) == 1, grown.stderr)
+        require("can now also reach c.example" in grown.stderr, grown.stderr)
+        for settings in (NETWORK + listed, OWN):
+            same = skel(settings, [], "resume", thread, "Again.")
+            require(same.returncode == 0 and "can now also reach" not in same.stderr, same.stderr)
+        # One that began without a list goes on with one, and without.
+        thread = begins(NETWORK)
+        for settings in (NETWORK + listed, NETWORK):
+            run = skel(settings, [], "resume", thread, "Again.")
+            require(run.returncode == 0, run.stderr)
+
+
+CASES = [lent, no_network, no_login, sites, all_sites, resumed]
 
 
 def main():

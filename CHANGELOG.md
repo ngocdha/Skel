@@ -6,6 +6,21 @@
   [a page of its own](docs/skel/sandbox.md), and [Settings](docs/config.md) lists what can be set. Buttons, hints and
   errors use the usual words, such as "Compact now" and "Rewind". Flags, settings, JSON records and exit codes are the
   same, but a script that searches the text on stderr may have to change.
+- **A change to a file outside the folder opens on "No"**, as a command outside the sandbox does, in both interfaces.
+  Skel's own settings are such files. Until now Enter allowed it.
+- **An MCP server that asks for `network HOST` needs Enter** after the digit, like one that asks for the whole network.
+- **A session keeps to its [`sites`](docs/skel/sandbox.md#sites).** Skel refuses to resume it once the list is gone, and
+  names the sites that were added since. Until now such a session silently got the whole network back.
+- **`skel doctor` finds values that a session refuses**: under `[skel]`, `[skel.sampling]` and `[skel.price]`, and the
+  temperature. `skel init` does too.
+- **Options that did nothing are refused**: `--read-only` with a command that writes by itself, such as
+  `skel sessions prune --apply`, which deleted all the same, `skel sessions --most 0`, and
+  `--recorded` with `--atif` or `--markdown`.
+- **Skel no longer says that nothing was applied** if it could not put all files back after a failure. It says where
+  their previous content is.
+- **A failed apply keeps what you wrote meanwhile.** If you wrote a file anew right after Skel did, and a later file
+  then failed, Skel could take yours for its own and delete it.
+- **When Up shows a copy of a message that Skel has yet to read**, the terminal interface says so: Enter sends it again.
 - **Chat Completions returns the model's thinking** with its answer, in the field that the server used, as DeepSeek
   wants it. Until now its next request after a tool call was refused. Core edits: `client/chat.rs`, `client/markers.rs`
   and `codex-api`.

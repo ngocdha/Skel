@@ -183,6 +183,25 @@ pub fn into(top: &Path, puts: &[Put]) -> anyhow::Result<()> {
     )
 }
 
+/// Not all could be put back after a failure, and where the rest is.
+#[derive(Debug)]
+struct Lost(String);
+
+impl std::fmt::Display for Lost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Adds `nothing`, that nothing was done, to why [`all`] or [`into`] failed. That is so unless not all
+/// could be put back, which the failure then says itself.
+pub fn unless_lost(why: anyhow::Error, nothing: &'static str) -> anyhow::Error {
+    match why.is::<Lost>() {
+        true => why,
+        false => why.context(nothing),
+    }
+}
+
 fn swap(folder: Folder, top: &Path, puts: &[Put]) -> anyhow::Result<()> {
     let aside = format!(".skel-{}.tmp", uuid::Uuid::new_v4().simple());
     let name = CString::new(aside.as_str())?;
@@ -210,11 +229,11 @@ fn swap(folder: Folder, top: &Path, puts: &[Put]) -> anyhow::Result<()> {
             .map(|own| one_row(&own.to_string_lossy()))
             .collect();
         return done.with_context(|| {
-            format!(
+            Lost(format!(
                 "not everything could be restored. The previous content of {} is in {}",
                 lost.join(", "),
                 top.join(&aside).display()
-            )
+            ))
         });
     }
     done
@@ -228,8 +247,8 @@ enum Did {
     Removed(PathBuf, libc::mode_t),
     /// A file was moved aside, to this name there.
     Moved(PathBuf, CString),
-    /// This was put there.
-    Put(PathBuf, Stamp),
+    /// This was put there, and is whole or still being written.
+    Put(PathBuf, Stamp, bool),
 }
 
 struct Swap {
@@ -286,22 +305,35 @@ impl Swap {
             New::File(from, runs) => {
                 let mode = if *runs { 0o777 } else { 0o666 };
                 let mut file = folder.create(&name, mode)?;
-                self.did.push(Did::Put(put.name.clone(), stamp(&file)?));
+                self.did
+                    .push(Did::Put(put.name.clone(), stamp(&file)?, false));
                 io::copy(&mut File::open(from)?, &mut file)?;
+                self.wrote(&file)?;
             }
             New::Like(from, mode) => {
                 // Nobody else reads it before it has them.
                 let mut file = folder.create(&name, 0o600)?;
-                self.did.push(Did::Put(put.name.clone(), stamp(&file)?));
+                self.did
+                    .push(Did::Put(put.name.clone(), stamp(&file)?, false));
                 io::copy(&mut File::open(from)?, &mut file)?;
                 // SAFETY: the file is open.
                 went_well(unsafe { libc::fchmod(file.as_raw_fd(), mode & 0o777) })?;
+                self.wrote(&file)?;
             }
             New::Link(to) => {
                 folder.link(&name, &CString::new(to.as_os_str().as_bytes())?)?;
                 let own = folder.look(&name)?.context("it no longer exists")?;
-                self.did.push(Did::Put(put.name.clone(), own));
+                self.did.push(Did::Put(put.name.clone(), own, true));
             }
+        }
+        Ok(())
+    }
+
+    /// The `file` that was put last is whole now. By this it is known from one that somebody writes
+    /// there since, which can be the same file, or have the number that this one had.
+    fn wrote(&mut self, file: &File) -> io::Result<()> {
+        if let Some(Did::Put(_, own, whole)) = self.did.last_mut() {
+            (*own, *whole) = (stamp(file)?, true);
         }
         Ok(())
     }
@@ -356,7 +388,7 @@ impl Swap {
         for did in std::mem::take(&mut self.did).into_iter().rev() {
             let path = match &did {
                 Did::Made(path) | Did::Removed(path, _) => path,
-                Did::Moved(path, _) | Did::Put(path, _) => path,
+                Did::Moved(path, _) | Did::Put(path, ..) => path,
             };
             let reached = self.reach(path, false);
             match (did, reached) {
@@ -366,12 +398,10 @@ impl Swap {
                 (Did::Removed(_, mode), Ok((folder, name))) => {
                     let _ = folder.make(&name, mode);
                 }
-                (Did::Put(_, own), Ok((folder, name))) => {
-                    // Unless somebody put another one there since.
-                    if folder
-                        .look(&name)
-                        .is_ok_and(|now| now.is_some_and(|now| now.is(&own)))
-                    {
+                (Did::Put(_, own, whole), Ok((folder, name))) => {
+                    // Unless somebody wrote it or put another one there since.
+                    let ours = |now: Stamp| if whole { now == own } else { now.is(&own) };
+                    if folder.look(&name).is_ok_and(|now| now.is_some_and(ours)) {
                         let _ = folder.remove(&name, 0);
                     }
                 }

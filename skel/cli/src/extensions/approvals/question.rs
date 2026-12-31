@@ -667,7 +667,8 @@ impl Proposal {
         let (now, before) = (&self.extension, self.before.as_ref());
         let what = format!("the {} {}", now.kind().called(), now.name());
         let mut rights = now.rights().iter();
-        let wide = rights.any(|own| matches!(own, Right::Unsandboxed | Right::Network));
+        let wide =
+            rights.any(|own| matches!(own, Right::Unsandboxed | Right::Network | Right::Site(_)));
         let rows = rows(before, now);
 
         // Comparing comes first: what counts is how much there is to read, not how long a file is.

@@ -20,6 +20,7 @@ use codex_config::TomlValue;
 use codex_config::config_toml::ConfigToml;
 use codex_config::config_toml::ResponseProcessMode;
 use codex_config::config_toml::SkelPrice;
+use codex_config::config_toml::SkelSampling;
 use codex_config::config_toml::SkelTheme;
 use codex_config::config_toml::SkelToml;
 use codex_core::config::ConfigBuilder;
@@ -258,7 +259,7 @@ fn logins(user: &Path, may: &[PathBuf]) -> Vec<PathBuf> {
 /// Returns what these let commands read of [`LOGINS`].
 fn keep_secrets(config: &mut Config, user: Option<&Path>) -> anyhow::Result<Vec<PathBuf>> {
     let may = own_settings(config)?.commands_may_see.unwrap_or_default();
-    let mut names: Vec<String> = vec![];
+    let (names, may) = may_see(&may, &config.codex_home, user)?;
     // Whoever works in one of these folders has the files there at hand anyway.
     let cwd = config.cwd.as_path();
     let mut paths: Vec<PathBuf> = user.map_or(vec![], |user| {
@@ -271,6 +272,28 @@ fn keep_secrets(config: &mut Config, user: Option<&Path>) -> anyhow::Result<Vec<
         let own = LOGINS.iter().filter(works_in);
         own.map(|name| user.join(name)).collect()
     });
+    paths.extend(may);
+    let there = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
+    let asked = crate::extensions::Extensions::of(&config.codex_home).variables();
+    let exclude = hidden_names(there, &asked, &names);
+    let shell = &mut config.permissions.shell_environment_policy;
+    // One that the user gives commands on purpose, by its value, is theirs.
+    let given = |name: &str| shell.r#set.keys().any(|own| own.eq_ignore_ascii_case(name));
+    let exclude: Vec<String> = exclude.into_iter().filter(|name| !given(name)).collect();
+    // These come last, as the keys of other profiles do: see `recorded_excludes`.
+    let exclude = exclude.iter();
+    let exclude = exclude.map(|name| EnvironmentVariablePattern::new_case_insensitive(name));
+    shell.exclude.extend(exclude);
+    Ok(paths)
+}
+
+/// The variables and the paths that `commands_may_see` names, for the home folder `user`.
+fn may_see(
+    may: &[String],
+    home: &Path,
+    user: Option<&Path>,
+) -> anyhow::Result<(Vec<String>, Vec<PathBuf>)> {
+    let (mut names, mut paths) = (vec![], vec![]);
     for own in may {
         let own = own.trim();
         let inside = match (own, own.strip_prefix("~/"), user) {
@@ -307,7 +330,7 @@ fn keep_secrets(config: &mut Config, user: Option<&Path>) -> anyhow::Result<Vec<
                     "[skel] commands_may_see: {own:?} is neither the name of a variable nor a path that starts with ~/ or /"
                 );
                 let kept = CREDENTIALS.iter().map(ToString::to_string);
-                let mut kept = kept.chain(named_keys(&config.codex_home));
+                let mut kept = kept.chain(named_keys(home));
                 ensure!(
                     !kept.any(|kept| kept.eq_ignore_ascii_case(own)),
                     "[skel] commands_may_see: {own} holds a provider's API key, which commands never get"
@@ -320,18 +343,7 @@ fn keep_secrets(config: &mut Config, user: Option<&Path>) -> anyhow::Result<Vec<
         user.is_none_or(|user| !paths.iter().any(|path| user.starts_with(path))),
         "[skel] commands_may_see: name single files or folders, not your whole home folder"
     );
-    let there = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
-    let asked = crate::extensions::Extensions::of(&config.codex_home).variables();
-    let exclude = hidden_names(there, &asked, &names);
-    let shell = &mut config.permissions.shell_environment_policy;
-    // One that the user gives commands on purpose, by its value, is theirs.
-    let given = |name: &str| shell.r#set.keys().any(|own| own.eq_ignore_ascii_case(name));
-    let exclude: Vec<String> = exclude.into_iter().filter(|name| !given(name)).collect();
-    // These come last, as the keys of other profiles do: see `recorded_excludes`.
-    let exclude = exclude.iter();
-    let exclude = exclude.map(|name| EnvironmentVariablePattern::new_case_insensitive(name));
-    shell.exclude.extend(exclude);
-    Ok(paths)
+    Ok((names, paths))
 }
 
 /// What commands do not get of the variables that are `there`, by name, and of others that a shell or
@@ -577,7 +589,7 @@ pub(crate) fn network_policy(
 }
 
 /// Resolve a path that may not exist yet through its nearest existing ancestor.
-fn resolve_missing(path: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) fn resolve_missing(path: &Path) -> anyhow::Result<PathBuf> {
     for ancestor in path.ancestors() {
         let mut resolved = match ancestor.canonicalize() {
             Ok(resolved) => resolved,
@@ -1743,8 +1755,28 @@ fn sample(config: &mut Config) -> anyhow::Result<()> {
     let Some(own) = own_settings(config)?.sampling else {
         return Ok(());
     };
+    let provider = &config.model_provider;
+    let (options, temperature) = sampling(
+        &own,
+        provider.is_self_hosted(),
+        provider.wire_api,
+        config.responses_temperature,
+    )?;
+    config.responses_temperature = temperature;
+    config.server_options = options;
+    Ok(())
+}
+
+/// What `own` puts into the requests over `wire`, and the temperature of Responses, which the profile
+/// can also have set by itself.
+fn sampling(
+    own: &SkelSampling,
+    self_hosted: bool,
+    wire: WireApi,
+    temperature: Option<f64>,
+) -> anyhow::Result<(codex_api::ServerOptions, Option<f64>)> {
     ensure!(
-        config.model_provider.is_self_hosted(),
+        self_hosted,
         "[skel.sampling] works only with a server on this machine or your network. Remove it from a profile for a hosted service"
     );
     let within = |name: &str, value: Option<f64>, least: f64, most: f64| {
@@ -1767,16 +1799,15 @@ fn sample(config: &mut Config) -> anyhow::Result<()> {
             .map(|enable_thinking| codex_api::TemplateOptions { enable_thinking }),
         return_progress: false,
     };
-    if config.model_provider.wire_api == WireApi::Responses {
-        let own = options.temperature.take();
-        ensure!(
-            own.is_none() || config.responses_temperature.is_none(),
-            "the temperature is set in both [skel.sampling] and [responses]. Remove one of them"
-        );
-        config.responses_temperature = config.responses_temperature.or(own);
+    if wire != WireApi::Responses {
+        return Ok((options, temperature));
     }
-    config.server_options = options;
-    Ok(())
+    let own = options.temperature.take();
+    ensure!(
+        own.is_none() || temperature.is_none(),
+        "the temperature is set in both [skel.sampling] and [responses]. Remove one of them"
+    );
+    Ok((options, temperature.or(own)))
 }
 
 /// What the person should know if their own server runs the model with another context than the
@@ -2121,6 +2152,14 @@ pub(crate) fn recorded_excludes(config: &Config) -> &[EnvironmentVariablePattern
 /// The settings of `profile` as its files say them, without a project's and without the checks of a
 /// session's start.
 pub async fn peek(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Result<ConfigToml> {
+    Ok(peek_with(home, profile).await?.0)
+}
+
+/// The same, with `[skel]` of the user's own files.
+async fn peek_with(
+    home: &AbsolutePathBuf,
+    profile: &ProfileV2Name,
+) -> anyhow::Result<(ConfigToml, SkelToml)> {
     let options = ConfigLoadOptions {
         loader_overrides: LoaderOverrides {
             user_config_path: Some(resolve_profile_v2_config_path(home, profile)),
@@ -2132,7 +2171,8 @@ pub async fn peek(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Re
         ..Default::default()
     };
     let loaded = load_config_toml_with_layer_stack(home, None, vec![], options).await?;
-    Ok(loaded.config_toml)
+    let own = skel_table(loaded.config_layer_stack.effective_user_config().as_ref())?;
+    Ok((loaded.config_toml, own))
 }
 
 /// `default_profile` under `[skel]` in the `config.toml` of `home`: the profile of a run that names
@@ -2173,7 +2213,7 @@ pub struct Checked {
 /// no login.
 pub async fn check(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Result<Checked> {
     has_profile(home, profile)?;
-    let settings = peek(home, profile).await?;
+    let (settings, own) = peek_with(home, profile).await?;
     let id = settings.model_provider.as_deref().context(NO_PROVIDER)?;
     ensure!(
         settings
@@ -2188,11 +2228,39 @@ pub async fn check(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::R
         Some(provider) => check_key_owner(home, id, provider, route)?,
         None => None,
     };
+    let self_hosted = matches!(route, Route::Device(_) | Route::Network(_));
+    check_values(&settings, &own, self_hosted, home)?;
     Ok(Checked {
-        self_hosted: matches!(route, Route::Device(_) | Route::Network(_)),
+        self_hosted,
         shared_key,
         settings,
     })
+}
+
+/// Checks the values of `settings` and of `own`, the user's `[skel]`, that a start would refuse.
+fn check_values(
+    settings: &ConfigToml,
+    own: &SkelToml,
+    self_hosted: bool,
+    home: &Path,
+) -> anyhow::Result<()> {
+    let temperature = settings.responses.as_ref().and_then(|own| own.temperature);
+    ensure!(
+        temperature.is_none_or(|own| (0.0..=2.0).contains(&own)),
+        "responses.temperature takes a number from 0 to 2"
+    );
+    if let Some(sampled) = &own.sampling {
+        let wire = own_provider(settings).map_or(WireApi::Responses, |own| own.wire_api);
+        sampling(sampled, self_hosted, wire, temperature)?;
+    }
+    let (asked, price) = limits(own);
+    crate::budget::Budget::new(asked, price)?;
+    if let Some(sites) = &own.sites {
+        crate::network::checked(sites)?;
+    }
+    let may = own.commands_may_see.as_deref().unwrap_or_default();
+    may_see(may, home, dirs::home_dir().as_deref())?;
+    Ok(())
 }
 
 /// The provider of `profile`, before anything is started for it.
@@ -2302,13 +2370,16 @@ fn skel_table(user: Option<&codex_config::TomlValue>) -> anyhow::Result<SkelToml
 pub(crate) fn ceilings(
     config: &Config,
 ) -> anyhow::Result<(crate::budget::Asked, Option<SkelPrice>)> {
-    let own = own_settings(config)?;
+    Ok(limits(&own_settings(config)?))
+}
+
+fn limits(own: &SkelToml) -> (crate::budget::Asked, Option<SkelPrice>) {
     let asked = crate::budget::Asked {
         requests: own.max_requests,
         tokens: own.max_tokens,
         spend: own.max_spend,
     };
-    Ok((asked, own.price))
+    (asked, own.price)
 }
 
 /// The tools of MCP servers, as `SERVER/TOOL`, that the user's own files let a run call where nobody

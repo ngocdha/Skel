@@ -70,14 +70,14 @@ rule first, or drop the change.
 7. **A key means one thing.** Arrows select, Enter takes, Esc leaves the innermost thing. A letter is always
    text: it never approves or stops anything, and it never gets lost. A number answers only an approval and
    means the same on each one, so the yes that lasts is always the fourth. For an extension that may leave the
-   sandbox or use the whole network, a number only selects and Enter answers. Only a bare key counts: Enter or
-   a number with Ctrl or Alt answers nothing, because Esc and the key after it can arrive as one.
+   sandbox or use the network, a number only selects and Enter answers. Only a bare key counts: Enter or a
+   number with Ctrl or Alt answers nothing, because Esc and the key after it can arrive as one.
 
    While a draft waits, the approval shows it, and Enter and the numbers answer nothing until an arrow key was
    pressed. Esc still says no, and Ctrl+C says no and stops. An approval that would remove a safeguard opens
    with "No" selected and names the safeguard in brick: a command that leaves the sandbox or runs in a wider
-   one, a request for more permissions, a question after a crash. All others open with "Yes", including a
-   change to a file outside the project.
+   one, a change to a file outside the folder, a request for more permissions, a question after a crash. All
+   others open with "Yes".
 
    Enter also never costs you what you were reading: a message sent while an answer is being written waits
    until the answer is complete. Messages are read in the order they were sent, and Up takes back the last one
