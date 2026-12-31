@@ -148,7 +148,7 @@ fn the_files_elsewhere_are_what_runs_and_what_is_named() {
     let own = [disk.own.join("self")];
     disk.program(&own[0], "#!./self\n");
     let why = disk.place().elsewhere(&["./self".into()]).unwrap_err();
-    assert!(why.to_string().contains("a script of a script"));
+    assert!(why.to_string().contains("too many other scripts"));
 
     // Where a server starts the first one in PATH counts.
     disk.program(&disk.other.join("more/node"), "y");
@@ -173,7 +173,7 @@ fn the_files_elsewhere_are_what_runs_and_what_is_named() {
     std::fs::remove_file(disk.other.join("bin/node")).unwrap();
     let gone = first.join("node");
     let said = news(&was_named, &Files::new());
-    assert_eq!(said, Some(format!("{} is gone", gone.display())));
+    assert_eq!(said, Some(format!("{} was removed", gone.display())));
     disk.program(&disk.other.join("more/node"), "z");
     let node = disk.other.join("more/node");
     assert_eq!(
@@ -216,12 +216,12 @@ fn a_file_elsewhere_is_known_by_what_is_in_it() {
     let large = disk.other.join("large");
     File::create(&large).unwrap().set_len(600 << 20).unwrap();
     let has = format!(
-        "{} has 600 MB, and more than 512 is too much",
+        "{} has 600 MB, and Skel compares at most 512 MB",
         large.display()
     );
     assert!(why(&large).starts_with(&has), "{}", why(&large));
     std::fs::remove_file(&tool).unwrap();
-    assert_eq!(news(), format!("{} is gone", tool.display()));
+    assert_eq!(news(), format!("{} was removed", tool.display()));
     // What it leads to counts.
     symlink(&same, &tool).unwrap();
     assert_eq!(news(), format!("{} changed", tool.display()));
@@ -337,6 +337,6 @@ fn an_interpreter_gets_a_script_and_no_code() {
         "/usr/bin/php8.3 -r x",
     ] {
         let why = of(line).unwrap_err().to_string();
-        assert!(why.contains("script of the extension"), "{line}: {why}");
+        assert!(why.contains("script in the extension"), "{line}: {why}");
     }
 }

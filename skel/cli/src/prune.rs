@@ -43,16 +43,16 @@ const AT_ONCE: usize = 50;
 
 #[derive(Debug, clap::Args, PartialEq, Eq)]
 pub struct Options {
-    /// Remove sessions that were last used more than DAYS ago.
+    /// Remove sessions last used more than DAYS days ago.
     #[arg(long, value_name = "DAYS", default_value_t = 30)]
     older_than: u32,
-    /// Those of every folder, not only of this one.
+    /// Remove the old sessions of every folder, not only of this one.
     #[arg(long)]
     all: bool,
-    /// Delete the branch of each worktree that goes too, if it is merged.
+    /// Also delete the branch of each removed worktree, if it is merged.
     #[arg(long)]
     branches: bool,
-    /// Remove them. Without this nothing changes.
+    /// Remove what is listed. Without this option, nothing changes.
     #[arg(long)]
     apply: bool,
 }
@@ -64,7 +64,7 @@ pub async fn run(home: &AbsolutePathBuf, folder: &Path, options: &Options) -> an
         _ => {}
     }
     let failed = report.failed.len();
-    ensure!(failed == 0, "{failed} of these could not be removed");
+    ensure!(failed == 0, "could not remove {failed} of these");
     Ok(())
 }
 
@@ -104,8 +104,8 @@ impl Report {
         });
         let gone: Vec<String> = gone.collect();
         let (went, stay) = match applied {
-            true => ("Removed", "Left"),
-            false => ("Would remove", "Would leave"),
+            true => ("Removed", "Kept"),
+            false => ("Would remove", "Would keep"),
         };
         part(went, &gone);
         part("Could not remove", &self.failed);
@@ -114,9 +114,9 @@ impl Report {
         out.push_str(&match (gone.len(), applied) {
             (0, true) => "Nothing was removed\n".to_string(),
             (0, false) => "Nothing to remove\n".to_string(),
-            (count, true) => format!("Removed {count}, {total} in all\n"),
+            (count, true) => format!("Removed {count}, {total} in total\n"),
             (count, false) => {
-                format!("{count} to remove, {total} in all. Nothing has changed yet: add --apply\n")
+                format!("{count} to remove, {total} in total. Nothing has been removed yet: to do it, add --apply\n")
             }
         });
         for hint in &self.hints {
@@ -173,7 +173,9 @@ async fn prune(home: &AbsolutePathBuf, folder: &Path, options: &Options) -> anyh
     old.retain(|one| {
         let runs = runs(&one.thread_id) || held(&root, &one.thread_id);
         if runs {
-            report.left.push(format!("{}: it runs now", named(one)));
+            report
+                .left
+                .push(format!("{}: it seems to be running", named(one)));
         }
         !runs
     });
@@ -182,9 +184,7 @@ async fn prune(home: &AbsolutePathBuf, folder: &Path, options: &Options) -> anyh
         Some(name) => {
             let count = old.len();
             let why = format!("{name} in the Skel home is a link to another place");
-            report
-                .left
-                .push(format!("old sessions, {count} of them: {why}"));
+            report.left.push(format!("old sessions ({count}): {why}"));
             HashSet::new()
         }
         None if options.apply => delete(home, &root, &old, &beside, &mut report).await,
@@ -196,7 +196,9 @@ async fn prune(home: &AbsolutePathBuf, folder: &Path, options: &Options) -> anyh
     let saved = match saved(&root).await {
         Ok(saved) => saved,
         Err(err) => {
-            report.failed.push(format!("what is left behind: {err:#}"));
+            report
+                .failed
+                .push(format!("files of ended sessions: {err:#}"));
             return Ok(report);
         }
     };
@@ -212,14 +214,16 @@ async fn prune(home: &AbsolutePathBuf, folder: &Path, options: &Options) -> anyh
             Some(folder) => used.push(folder.clone()),
             None => {
                 let file = own.file.display();
-                unknown = Some(format!("{file} does not say which folder its session has"));
+                unknown = Some(format!("{file} does not say which folder its session uses"));
             }
         }
     }
     let locks = root.join(SAVED_OUTPUT);
     if locks.is_symlink() || locks.exists() && !is_folder(&locks) {
         let locks = locks.display();
-        unknown = Some(format!("{locks} is no folder, so nothing says what runs"));
+        unknown = Some(format!(
+            "{locks} is not a folder, so Skel cannot tell which sessions are running"
+        ));
     }
     // A session in which nothing was said yet is in no file.
     let mut open = outputs(&root);
@@ -230,7 +234,7 @@ async fn prune(home: &AbsolutePathBuf, folder: &Path, options: &Options) -> anyh
         .find(|own| !known.contains(own) && !answers(own))
     {
         unknown = Some(format!(
-            "session {thread} runs, and nothing says yet which folder it has"
+            "session {thread} is running, and has not saved its folder yet"
         ));
     }
     worktrees(
@@ -264,7 +268,10 @@ pub(crate) async fn one(home: &AbsolutePathBuf, session: StoredThread) -> anyhow
         .collect();
     match went.contains(&id) {
         true if why.is_empty() => Ok(()),
-        true => anyhow::bail!("It is deleted, but something is left: {}", why.join("; ")),
+        true => anyhow::bail!(
+            "The session was deleted, but some of its files were not: {}",
+            why.join("; ")
+        ),
         false => anyhow::bail!("{}", why.join("; ")),
     }
 }
@@ -350,7 +357,7 @@ fn outputs(root: &Path) -> Vec<ThreadId> {
 fn remove(file: &Path) -> anyhow::Result<()> {
     ensure!(
         file.parent().is_some_and(is_folder),
-        "its folder is a link by now"
+        "its folder has been replaced by a link"
     );
     match std::fs::remove_file(file) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
@@ -382,7 +389,7 @@ async fn would_delete(
     if let Err(err) = store.preflight_delete_threads(&ids, true).await {
         report
             .left
-            .push(format!("one or more of these sessions: {err}"));
+            .push(format!("some of these sessions have to stay: {err}"));
     }
     ids.into_iter().collect()
 }
@@ -402,7 +409,7 @@ async fn delete(
         Ok(db) => db,
         Err(err) => {
             let count = old.len();
-            let why = format!("old sessions, {count} of them: cannot open their database: {err:#}");
+            let why = format!("old sessions ({count}): could not open their database: {err:#}");
             report.failed.push(why);
             return went;
         }
@@ -419,7 +426,7 @@ async fn delete(
                 match acquire_skel_output_lock(root, &one.thread_id) {
                     Some(lock) => locks.push((one, whole(root, one, beside), lock)),
                     None => report.left.push(format!(
-                        "{}: it runs now, or skel-output is not a private folder",
+                        "{}: it seems to be running, or skel-output is not a private folder",
                         named(one)
                     )),
                 }
@@ -538,14 +545,17 @@ fn leftovers(
             false => (!held(root, &thread)).then_some(None),
         };
         let Some(_lock) = lock else {
-            let why = "it runs now, or skel-output is not a private folder";
+            let why = "it seems to be running, or skel-output is not a private folder";
             report
                 .left
-                .push(format!("what is beside session {thread}: {why}"));
+                .push(format!("files of session {thread}: {why}"));
             continue;
         };
         for file in files {
-            let what = format!("left by a session with no record: {}", file.display());
+            let what = format!(
+                "file of a session that no longer exists: {}",
+                file.display()
+            );
             let (size, done) = (size(&file), if apply { remove(&file) } else { Ok(()) });
             report.took(what, size, done);
         }
@@ -560,7 +570,7 @@ fn leftovers(
         let done = || {
             // Letting go of the lock removes its file.
             let lock = acquire_skel_output_lock(root, &thread);
-            let _lock = lock.context("cannot take its lock")?;
+            let _lock = lock.context("could not take its lock")?;
             Ok(remove_skel_output_dir(root, &thread)?)
         };
         report.took(what, size, if apply { done() } else { Ok(()) });
@@ -568,7 +578,7 @@ fn leftovers(
     #[cfg(unix)]
     if is_folder(&root.join("detached")) {
         for file in crate::ssh::old_visits(&root.join("detached")) {
-            let what = format!("left by a visitor long ago: {}", file.display());
+            let what = format!("record of an old SSH connection: {}", file.display());
             let (size, done) = (size(&file), if apply { remove(&file) } else { Ok(()) });
             report.took(what, size, done);
         }
@@ -584,7 +594,9 @@ fn leftovers(
                 report.took(what, 0, done);
             }
         }
-        Err(err) => report.failed.push(format!("the sockets: {err:#}")),
+        Err(err) => report
+            .failed
+            .push(format!("sockets of ended sessions: {err:#}")),
     }
 }
 
@@ -599,7 +611,7 @@ fn worktrees(
     report: &mut Report,
 ) {
     let folders = spare::folders(root).unwrap_or_else(|err| {
-        report.failed.push(format!("the worktrees: {err:#}"));
+        report.failed.push(format!("unused worktrees: {err:#}"));
         vec![]
     });
     let here = std::env::current_dir().and_then(|here| here.canonicalize());
@@ -610,7 +622,7 @@ fn worktrees(
             own.starts_with(&folder) || own.canonicalize().is_ok_and(|own| own.starts_with(&folder))
         };
         let why = if used.iter().any(within) {
-            Some("a session has its folder there")
+            Some("a session uses it")
         } else if here.as_ref().is_ok_and(within) {
             Some("you are in it")
         } else {
@@ -631,14 +643,11 @@ fn worktrees(
     let gone = spare::missing(root, near).unwrap_or_else(|err| {
         report
             .failed
-            .push(format!("the worktrees of this repository: {err:#}"));
+            .push(format!("missing worktrees of this repository: {err:#}"));
         vec![]
     });
     for (folder, spare) in gone {
-        let what = format!(
-            "Git's entry for a worktree that is gone, {}",
-            folder.display()
-        );
+        let what = format!("Git's entry for the missing worktree {}", folder.display());
         match spare {
             Ok(spare) => drop(take(what, 0, spare, options.apply, report)),
             Err(why) => report.left.push(format!("{what}: {why:#}")),
@@ -653,8 +662,8 @@ fn worktrees(
         if !options.branches {
             let on = skel_tui::quoted(&repository.to_string());
             report.hints.push(match options.apply {
-                true => format!("Its branch stays. If it is merged, this deletes it: git -C {on} branch -d {quoted}"),
-                false => format!("The {what} stays. With --branches it goes too if it is merged"),
+                true => format!("The branch {branch} stays. If it is merged, you can delete it: git -C {on} branch -d {quoted}"),
+                false => format!("The {what} stays. To delete it too if it is merged, add --branches"),
             });
         } else if !options.apply {
             report.gone.push((format!("{what}, if it is merged"), 0));
@@ -664,7 +673,7 @@ fn worktrees(
                     let again = format!("git branch {quoted} {commit}");
                     report
                         .gone
-                        .push((format!("{what}. This makes it again: {again}"), 0));
+                        .push((format!("{what}. To recreate it: {again}"), 0));
                 }
                 Err(why) => report.left.push(format!("{what}: {why:#}")),
             }
@@ -686,8 +695,8 @@ fn take(
 ) -> Option<(String, Spare)> {
     let what = match spare.ignored {
         0 => what,
-        1 => format!("{what}, with one thing in it that Git ignores"),
-        count => format!("{what}, with {count} things in it that Git ignores"),
+        1 => format!("{what}, with 1 file or folder that Git ignores"),
+        count => format!("{what}, with {count} files or folders that Git ignores"),
     };
     let done = if apply { spare.remove() } else { Ok(()) };
     let gone = done.is_ok();

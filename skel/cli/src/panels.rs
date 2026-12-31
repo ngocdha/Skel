@@ -131,7 +131,8 @@ impl Panels {
         for own in std::mem::take(&mut self.loaded) {
             let panel = own.name().to_string();
             if !self.extensions.holds(&own) {
-                let why = format!("the panel {panel} is gone: your yes to it no longer counts");
+                let why =
+                    format!("the panel {panel} was removed, because its approval no longer counts");
                 told.extend([Down::Revoked { panel }, Down::Event(Event::Warning(why))]);
                 continue;
             }
@@ -180,7 +181,7 @@ pub(crate) fn lock(panels: &Mutex<Panels>) -> MutexGuard<'_, Panels> {
 
 fn not_loaded(name: &str, why: &anyhow::Error) -> String {
     let why = one_row(&format!("{why:#}"));
-    format!("the panel {name} is not loaded: {why}")
+    format!("could not load the panel {name}: {why}")
 }
 
 #[cfg(test)]

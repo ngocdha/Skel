@@ -96,7 +96,7 @@ fn what_cannot_be_chosen_says_what_to_do() {
         (
             vec![has(BASE, &[model("a", None, None)]), locked],
             Some("b"),
-            "no server here has b",
+            "could not find b on any server",
         ),
     ] {
         let error = refused(&found, wanted);

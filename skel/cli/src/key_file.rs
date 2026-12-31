@@ -15,12 +15,12 @@ const MOST: usize = 4096;
 /// No error says anything of the key.
 pub fn save(home: &Path, name: &str, key: &str) -> Result<()> {
     let key = key.trim();
-    ensure!(!key.is_empty(), "There is no key");
-    ensure!(key.len() <= MOST, "This is too long for a key");
+    ensure!(!key.is_empty(), "Enter a key");
+    ensure!(key.len() <= MOST, "This is too long to be a key");
     ensure!(
         key.bytes()
             .all(|own| own.is_ascii_graphic() && own != b'\''),
-        "A key has no spaces, quotes or letters with accents. Copy it once more"
+        "A key cannot contain spaces, quotes or accented letters. Copy it again"
     );
     let mut letters = name.bytes();
     let first = letters.next();
@@ -28,13 +28,17 @@ pub fn save(home: &Path, name: &str, key: &str) -> Result<()> {
         first.is_some_and(|own| own.is_ascii_alphabetic() || own == b'_')
             && letters.all(|own| own.is_ascii_alphanumeric() || own == b'_')
             && !name.to_ascii_uppercase().starts_with("CODEX_"),
-        "The profile's env_key is no name that .env can have"
+        "The profile's env_key is not a name that .env can hold"
     );
     let path = home.join(".env");
-    let by_hand = || format!("Put {name}=... into {} yourself", path.display());
+    let by_hand = || format!("Add {name}=... to {} yourself", path.display());
     let old = match path.symlink_metadata() {
         Ok(meta) => {
-            ensure!(meta.is_file(), "It is a link or no file. {}", by_hand());
+            ensure!(
+                meta.is_file(),
+                "It is a link, or not a regular file. {}",
+                by_hand()
+            );
             std::fs::read_to_string(&path).with_context(by_hand)?
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),

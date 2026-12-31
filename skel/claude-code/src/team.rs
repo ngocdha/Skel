@@ -87,6 +87,8 @@ fn seat(status: &Value) -> Result<Seat> {
 }
 
 const POLICY: &str = "cc-plugin-sec-default@builtin";
+/// What the person reads where Claude Code keeps its login in another place.
+pub const OTHER_FOLDER: &str = "CLAUDE_CONFIG_DIR is set, but Skel uses only the login in Claude Code's usual folder, ~/.claude. Unset it, then try again";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Policy {
@@ -190,8 +192,8 @@ impl std::fmt::Display for Missing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Claude Code {VERSION} is not installed: there is no program {}. Install that version. \
-             A later one may stay beside it",
+            "Claude Code {VERSION} is not installed: could not find {}. Run `claude install {VERSION}`. \
+             A newer version can stay beside it, but Claude Code may delete old versions when it updates",
             self.0.display()
         )
     }
@@ -219,14 +221,17 @@ fn signed_in(mut cmd: Command, stop: &AtomicBool, most: std::time::Duration) -> 
     let mut child = cmd.spawn()?;
     let why = loop {
         if let Some(status) = child.try_wait()? {
-            ensure!(status.success(), "Claude Code did not sign you in");
+            ensure!(
+                status.success(),
+                "Claude Code could not sign you in. To see why, run `claude auth login` in a terminal"
+            );
             return Ok(());
         }
         if stop.load(std::sync::atomic::Ordering::SeqCst) {
-            break "The sign-in was given up";
+            break "The sign-in was cancelled";
         }
         if std::time::Instant::now() > end {
-            break "The sign-in took too long";
+            break "The sign-in took longer than ten minutes. Try again";
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     };
@@ -251,10 +256,7 @@ impl Team {
     pub fn new() -> Result<Self> {
         // The CLI starts with an environment of its own, so a provider's key or a proxy in this
         // one never reaches it. Neither would another place for its login.
-        ensure!(
-            env::var_os("CLAUDE_CONFIG_DIR").is_none(),
-            "another Claude folder"
-        );
+        ensure!(env::var_os("CLAUDE_CONFIG_DIR").is_none(), OTHER_FOLDER);
         let home =
             PathBuf::from(env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("missing home"))?);
         Ok(Self {
@@ -520,11 +522,14 @@ mod tests {
         };
         assert_eq!(run("exit 0", false, 9000), Ok(()));
         let failed = run("exit 1", false, 9000);
-        assert_eq!(failed, Err("Claude Code did not sign you in".into()));
+        let why =
+            "Claude Code could not sign you in. To see why, run `claude auth login` in a terminal";
+        assert_eq!(failed, Err(why.into()));
         let given_up = run("exec sleep 60", true, 9000);
-        assert_eq!(given_up, Err("The sign-in was given up".into()));
+        assert_eq!(given_up, Err("The sign-in was cancelled".into()));
         let late = run("exec sleep 60", false, 200);
-        assert_eq!(late, Err("The sign-in took too long".into()));
+        let why = "The sign-in took longer than ten minutes. Try again";
+        assert_eq!(late, Err(why.into()));
     }
 
     #[test]

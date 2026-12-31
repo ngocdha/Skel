@@ -15,8 +15,8 @@ use codex_claude_code::session::TOO_LONG;
 use codex_claude_code::session::UNREAD;
 use codex_claude_code::session::WRONG;
 use codex_claude_code::team::Missing;
+use codex_claude_code::team::OTHER_FOLDER;
 use codex_claude_code::team::Team;
-#[cfg(unix)]
 use codex_claude_code::team::Unfit;
 use codex_extension_api::ModelProposal;
 use codex_extension_api::ModelProposalCall;
@@ -82,7 +82,7 @@ fn label(value: Option<&str>) -> anyhow::Result<Option<&'static str>> {
 fn team() -> anyhow::Result<Team> {
     ensure!(
         std::env::var_os("SKEL_FIXTURE_CASE").is_none(),
-        "use a fixture build for offline tests"
+        "offline tests need a build with --features claude-fixtures"
     );
     Team::new()
 }
@@ -94,7 +94,8 @@ fn team() -> anyhow::Result<Team> {
         let port = std::env::var("SKEL_FIXTURE_PORT")?.parse()?;
         return Ok(Team::loopback(cli.into(), port));
     }
-    let case = std::env::var("SKEL_FIXTURE_CASE").context("offline Claude fixture build")?;
+    let case =
+        std::env::var("SKEL_FIXTURE_CASE").context("this build is only for offline tests")?;
     Ok(Team::fixture(&format!("skel_{case}")))
 }
 
@@ -103,7 +104,7 @@ impl Adapter {
         let label = label(std::env::var(LABEL).ok().as_deref())?;
         let mut team = team()?;
         team.session_command(project, label, 0, &AtomicBool::new(false))
-            .context("Claude Code preflight failed. Check the login and its plan")?;
+            .map_err(|error| anyhow::anyhow!(explain(&error)))?;
         let (org, email, policy) = team.identity().context("missing Claude identity")?;
         let digest = Sha256::digest(serde_json::to_vec(&(
             org,
@@ -131,9 +132,9 @@ impl Adapter {
 
 /// How to sign in, which only the person does.
 const LOGIN: &str = "claude auth login";
-const CREDITS_ON: &str = "Claude Code says that usage credits are on for this account. Nothing was sent. Turn them off in Claude's settings under Usage, or on a Team plan under Organization settings, Usage";
-const NO_PLAN: &str = "Claude Code is not logged in to a Claude plan any more. Nothing was sent. Check `claude auth status`";
-const REJECTED: &str = "Claude Code login was rejected or revoked. Run `claude auth login`";
+const CREDITS_ON: &str = "Claude Code says that usage credits are on for this account. Nothing was sent. Turn them off on claude.ai under Settings > Usage, or on a Team or Enterprise plan under Organization settings > Usage. It can take a while until Claude Code notices";
+const NO_PLAN: &str = "Claude Code is no longer signed in to a Claude plan. Nothing was sent. Run `claude auth login` to sign in again";
+const REJECTED: &str = "Anthropic rejected Claude Code's login, or does not allow this request. Run `claude auth login` to sign in again";
 
 /// The checks that a session begins with, for someone who has none yet. No model is asked. Whether
 /// usage credits are off is only known for sure once a session asks, right before its first
@@ -163,8 +164,9 @@ fn unfit(err: &anyhow::Error) -> Standing {
     if err.is::<Missing>() {
         return Standing::NotInstalled {
             why: format!(
-                "Skel works with Claude Code {} and never runs another version. A later one may \
-                 stay beside it",
+                "Skel works only with Claude Code {}, and could not find it. A newer version can stay \
+                 beside it, but Claude Code may delete old versions when it updates. If you do \
+                 not have Claude Code at all, install that first",
                 protocol::VERSION
             ),
             command: format!("claude install {}", protocol::VERSION),
@@ -328,12 +330,12 @@ fn limit_reached(limit: &Limit, now: u64) -> String {
         None => String::new(),
     };
     format!(
-        "Claude's {window}usage limit is reached, and usage credits are off, so nothing more was sent.{wait} Resume after that"
+        "Claude's {window}usage limit is reached, so Anthropic refused the request.{wait} Continue after the reset"
     )
 }
 
-/// Why a step failed, for the person. The reasons are fixed words from the
-/// adapter, and none holds anything that Claude Code or the account sent.
+/// Why a step or a start failed, for the person. The reasons are fixed words from
+/// the adapter, and none holds anything that Claude Code or the account sent.
 fn explain(error: &anyhow::Error) -> String {
     let version = protocol::VERSION;
     if let Some(limit) = error.downcast_ref::<Limit>() {
@@ -343,52 +345,66 @@ fn explain(error: &anyhow::Error) -> String {
     if let Some(missing) = error.downcast_ref::<Missing>() {
         return missing.to_string();
     }
+    if let Some(unfit) = error.downcast_ref::<Unfit>() {
+        return match unfit {
+            Unfit::SignedOut => "Claude Code is signed out. Run `claude auth login` to sign in",
+            Unfit::WrongAccount => {
+                "Claude Code is signed in without a Claude plan, or it uses an API key. Check `claude auth status`, and sign in to your plan with `claude auth login`"
+            }
+            Unfit::CreditsOn => CREDITS_ON,
+        }
+        .to_owned();
+    }
     let reason = error.to_string();
     match reason.as_str() {
         BILLING => {
-            "Claude Code quota or billing check failed. Verify included usage before resuming"
+            "Skel could not confirm that your Claude plan paid for the last request, so it ran nothing from the answer. Usage credits may have been charged. Before you continue, check in your Claude account that they are off"
         }
         CREDITS => CREDITS_ON,
         UNREAD => {
-            "Claude Code could not read this account's usage page, or it says something that Skel does not know. Skel sends nothing without it after a billing failure. Nothing was sent. Run `claude`, type /usage, then send the message again"
+            "Claude Code could not read your account's usage page, or the page has a value that Skel does not know. Nothing was sent. After a billing problem, or with such a value, Skel waits until the page says that usage credits are off. Run `claude` and type /usage, then try again"
         }
         PLAN => NO_PLAN,
         ALONE => {
-            "Claude called a tool that does not exist, or with arguments that are not JSON, and Claude Code answered it before Skel could check what paid. The turn was stopped. Send the message again"
+            "Claude called a tool that does not exist, or sent arguments that are not JSON. Claude Code answered it by itself and sent another request before Skel could check what paid, so Skel stopped the turn. Try again"
         }
         OVERLOADED => {
-            "The Claude API is overloaded or failed on its side. Nothing ran. Send the message again in a moment"
+            "The Claude API is overloaded or had an error, so there is no answer. Try again in a moment"
         }
         TOO_LONG => {
-            "The conversation is too long for the model. Run /compact, then send the message again"
+            "The conversation is too long for the model. Run /compact, then try again"
         }
         WRONG => {
-            "Claude sent calls with wrong arguments three times in a row. The turn was stopped. Send the message again, or say what the call should be"
+            "Claude sent tool calls with wrong arguments three times in a row, so Skel stopped the turn. Try again, or tell Claude what the call should be"
         }
-        "Team account changed" => "Claude Code account changed",
+        "Team account changed" => {
+            "This session started with another Claude account. Sign in to that one again with `claude auth login`, or start a new session"
+        }
         "login rejected" => REJECTED,
         "expected first-party Claude login without key or extra usage"
         | "missing account identity"
         | "unexpected key source" => {
-            "Claude Code is not logged in to a Claude plan with usage credits off and no API key. Check `claude auth status`"
+            "Claude Code has to be signed in to a Claude plan, with usage credits off and without an API key. Check `claude auth status`"
         }
-        "another Claude folder" => {
-            "CLAUDE_CONFIG_DIR is set, and Skel uses only the login in ~/.claude. Unset it for this run"
+        OTHER_FOLDER => OTHER_FOLDER,
+        "timed out" => {
+            "Claude Code did not respond in time, or did not say what paid for its answer. Nothing from that answer was run. Try again"
         }
-        "timed out" => "Claude Code timed out",
         "interrupted" => "Claude Code was stopped",
-        "answer cut off or refused" => "Claude Code's answer was cut off or refused",
-        "empty answer" => "Claude answered with nothing. Send the message again",
+        "answer cut off or refused" => {
+            "Claude's answer was cut off, or Claude refused to answer. Try again, or ask in another way"
+        }
+        "empty answer" => "Claude sent an empty answer. Try again",
         "Claude Code stopped" => {
-            "Claude Code ended, or sent an event that was cut off or too large. Send the message again"
+            "Claude Code ended unexpectedly, or sent data that was cut off or too large. Try again"
         }
         "identity mismatch" | "unexpected Claude version" => {
             return format!(
-                "Claude Code is not version {version}, or another model answered than the one asked for. Install that version and check the model in the profile"
+                "Claude Code is not version {version}, or another model answered than the one you chose. Run `claude install {version}`, and check the model in the profile"
             );
         }
         "independent activity" | "unexpected compaction" => {
-            "Claude Code retried, compacted or started work of its own. Skel does those itself, so the turn was stopped. Send the message again"
+            "Claude Code retried, compacted or started work of its own, which only Skel may do. Skel stopped the turn. Try again"
         }
         "unexpected capabilities"
         | "plugin preflight mismatch"
@@ -397,14 +413,14 @@ fn explain(error: &anyhow::Error) -> String {
         | "unexpected managed policy inventory"
         | "incomplete managed policy inventory"
         | "unexpected managed policy cost or trailing inventory" => {
-            "Claude Code offers tools, plugins or servers other than Skel's. Check the plugins and the managed policy of this seat"
+            "Claude Code has a plugin, tool or server that Skel does not allow. Check `claude plugin list`, and your organization's managed settings"
         }
         "repeated call" | "too many calls" | "output limit" => {
-            "Claude's answer repeated a call, or was too large. The turn was stopped. Send the message again"
+            "Claude's answer repeated a tool call or was too large, so Skel stopped the turn. Try again"
         }
         _ => {
             return format!(
-                "Claude Code check failed: {reason}. Verify the login, policy and response format before resuming"
+                "Claude Code failed one of Skel's checks: {reason}. Check the model in the profile, the login with `claude auth status`, and that Claude Code {version} is still installed"
             );
         }
     }
@@ -444,7 +460,7 @@ impl ModelRequestContributor for Adapter {
                         _ => ModelProposalError::Failed(explain(&error)),
                     }),
                 Err(_) => Err(ModelProposalError::Failed(
-                    "Claude Code session unavailable".into(),
+                    "The connection to Claude Code failed. Leave and resume the session".into(),
                 )),
             };
             let _ = tx.send(result.map(ModelProposalEvent::Done));
@@ -514,7 +530,7 @@ mod tests {
         let said = |limit: Limit| limit_reached(&limit, 1_000_000);
         assert_eq!(
             said(limit(Some("five_hour"), Some(1_000_000 + 2 * 3600 + 61))),
-            "Claude's five-hour usage limit is reached, and usage credits are off, so nothing more was sent. It resets in 2 h 2 min. Resume after that"
+            "Claude's five-hour usage limit is reached, so Anthropic refused the request. It resets in 2 h 2 min. Continue after the reset"
         );
         assert!(said(limit(Some("seven_day"), Some(1_000_000 + 7200))).contains("in 2 h."));
         assert!(said(limit(Some("seven_day_opus"), Some(1_000_030))).contains("in 1 min."));
@@ -527,7 +543,7 @@ mod tests {
         ] {
             assert_eq!(
                 said(limit(Some("other"), resets_at)),
-                "Claude's usage limit is reached, and usage credits are off, so nothing more was sent. Resume after that"
+                "Claude's usage limit is reached, so Anthropic refused the request. Continue after the reset"
             );
         }
         let error = anyhow::Error::new(limit(None, None));
@@ -541,20 +557,28 @@ mod tests {
             assert!(told(nothing).contains("Nothing was sent"), "{nothing}");
         }
         assert!(told(CREDITS).contains("are on") && told(UNREAD).contains("could not read"));
-        assert!(told(BILLING).contains("quota"));
+        assert!(told(BILLING).contains("may have been charged"));
         assert!(told(ALONE).contains("does not exist"));
         assert!(told(WRONG).contains("three times"));
         assert!(told("identity mismatch").contains(protocol::VERSION));
         let missing = Missing("/h/versions/2".into());
-        assert!(explain(&missing.into()).contains("no program /h/versions/2"));
+        assert!(explain(&missing.into()).contains("could not find /h/versions/2"));
         assert!(told("independent activity").contains("of its own"));
         assert!(told("Claude Code stopped").contains("ended"));
         assert!(told(OVERLOADED).contains("in a moment"));
         assert!(told(TOO_LONG).contains("/compact"));
         assert_eq!(
             told("bad event"),
-            "Claude Code check failed: bad event. Verify the login, policy and response format before resuming"
+            format!(
+                "Claude Code failed one of Skel's checks: bad event. Check the model in the profile, the login with `claude auth status`, and that Claude Code {} is still installed",
+                protocol::VERSION
+            )
         );
+        // What a start says of the account, which a session would not get as far as asking about.
+        let unfit = |why: Unfit| explain(&why.into());
+        assert!(unfit(Unfit::SignedOut).contains("claude auth login"));
+        assert!(unfit(Unfit::WrongAccount).contains("without a Claude plan"));
+        assert_eq!(unfit(Unfit::CreditsOn), CREDITS_ON);
     }
 
     #[cfg(unix)]

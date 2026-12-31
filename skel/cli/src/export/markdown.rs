@@ -17,7 +17,7 @@ use crate::tui;
 pub async fn read(file: &Path, meta: &SessionMetaLine) -> anyhow::Result<String> {
     let mut lines = codex_rollout::open_rollout_line_reader(file).await?;
     let mut out = format!(
-        "# Session {}\n\n- Folder: {}\n- Began: {}\n",
+        "# Session {}\n\n- Folder: {}\n- Started: {}\n",
         meta.meta.id,
         code(&meta.meta.cwd.to_string_lossy()),
         one_row(&meta.meta.timestamp)

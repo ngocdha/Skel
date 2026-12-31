@@ -141,11 +141,11 @@ impl Right {
             .any(|own| own.split(' ').next() == Some(name));
         ensure!(
             known,
-            "{ABOUT}: {text:?} is nothing that a {} can ask for. {}",
-            kind.word(),
+            "{ABOUT}: {text:?} is not a permission for {}s. {}",
+            kind.called(),
             match offered {
-                [] => "It asks for nothing".to_string(),
-                offered => format!("There is {}", offered.join(", ")),
+                [] => "They cannot ask for any".to_string(),
+                offered => format!("They can ask for {}", offered.join(", ")),
             }
         );
         // One of the extension's own can be called like these.
@@ -153,41 +153,41 @@ impl Right {
         let program = program.and_then(|own| own.rsplit('/').next());
         if let Some(program) = program.filter(|own| name == "run" && STARTERS.contains(own)) {
             bail!(
-                "{ABOUT}: {text:?}: {program} starts another program, which nobody would see to. Name \
-                 that one by its whole path"
+                "{ABOUT}: {text:?}: {program} starts another program, and Skel cannot check which one. \
+                 Name that program instead, by its whole path"
             );
         }
         let own = Self::of(name, value).with_context(|| match name {
             "run" => format!(
-                "{ABOUT}: {text:?} has to name a program by its whole path, or as ./FILE one of \
-                 the extension's own, and then its arguments, with one space between them. No shell \
-                 reads it, so there are no quotes. It has letters, digits and signs of ASCII alone, \
-                 no two dots in a row, and at most {LONGEST} characters in all"
+                "{ABOUT}: {text:?} is not a valid run line. Write the whole path of the program, or \
+                 ./FILE for a file of the extension, and then its arguments, with one space between \
+                 them. No shell reads the line, so quotes and backslashes are not allowed. Neither \
+                 are two dots in a row, characters other than ASCII, or more than {LONGEST} characters"
             ),
             "variable" => format!(
-                "{ABOUT}: {text:?} has to be the name of a variable: A-Z, a-z, 0-9 and _. No \
-                 extension gets the key of a model"
+                "{ABOUT}: {text:?} is not allowed. The name of a variable can only have A-Z, a-z, 0-9 \
+                 and _, and cannot start with a digit. No extension can have the API key of a model"
             ),
             "tool" => format!(
-                "{ABOUT}: {text:?} has to be the name that the server gives a tool: at most \
-                 {LONGEST_TOOL} of A-Z, a-z, 0-9, _, -, . and /"
+                "{ABOUT}: {text:?} is not the name of a tool. Write it as the server does, with at \
+                 most {LONGEST_TOOL} characters from A-Z, a-z, 0-9, _, -, . and /"
             ),
             "network" => format!(
-                "{ABOUT}: {text:?} has to name one host alone, such as api.example.com, or *.example.com \
-                 for all below it"
+                "{ABOUT}: {text:?} is not a host name. Write one host, such as api.example.com, or \
+                 *.example.com for all of its subdomains"
             ),
-            _ => format!("{ABOUT}: {text:?} takes nothing after it"),
+            _ => format!("{ABOUT}: {text:?} has extra words. Write only {name:?}"),
         })?;
         if let Self::Run(words) = &own {
             named::script(words).with_context(|| format!("{ABOUT}: {text:?}"))?;
             for own in words.iter().filter_map(|word| word.strip_prefix("./")) {
                 let there = files.keys().any(|path| is_in(path, own));
-                ensure!(there, "{ABOUT}: {text:?}: it has no file {own}");
+                ensure!(there, "{ABOUT}: {text:?}: the extension has no file {own}");
             }
             let program = words[0].strip_prefix("./").map(|own| files.get(own));
             ensure!(
                 program.is_none_or(|own| own.is_some_and(File::runs)),
-                "{ABOUT}: {text:?}: {} is no file that is marked as a program. Do that with chmod u+x",
+                "{ABOUT}: {text:?}: {} is not an executable file. Make it one with chmod u+x",
                 words[0]
             );
         }
@@ -315,11 +315,11 @@ impl About {
         ensure!(
             about.description.chars().count() <= LONGEST
                 && !about.description.chars().any(misleads),
-            "{ABOUT}: the description has to be one line of at most {LONGEST} characters that show"
+            "{ABOUT}: the description has to be one line of at most {LONGEST} visible characters"
         );
         ensure!(
             about.may.len() <= MOST_RIGHTS,
-            "{ABOUT}: more than {MOST_RIGHTS} rights"
+            "{ABOUT}: more than {MOST_RIGHTS} permissions"
         );
         Ok(about)
     }
@@ -401,11 +401,12 @@ impl Extension {
     pub(super) fn read(kind: Kind, name: &str, folder: &Path) -> anyhow::Result<Self> {
         ensure!(
             is_name(name),
-            "its name has to be 1 to 64 of a-z, 0-9, - and _, and begin with a letter or a digit"
+            "its name can only have a-z, 0-9, - and _, at most 64 of them, and has to start with a \
+             letter or a digit"
         );
         let own = folder.symlink_metadata()?;
         ensure!(!own.is_symlink(), "its folder is a link");
-        ensure!(own.is_dir(), "not a folder");
+        ensure!(own.is_dir(), "it is not a folder");
         let mut files = BTreeMap::new();
         let mut seen = BTreeSet::new();
         let mut left = MOST_BYTES;
@@ -425,19 +426,19 @@ impl Extension {
                 let path = format!("{at}{name}");
                 ensure!(
                     is_plain(name),
-                    "{path}: the name has characters that do not show or that mislead"
+                    "{path}: the name has invisible or misleading characters"
                 );
                 ensure!(
                     path.len() <= LONGEST_PATH,
-                    "a path longer than {LONGEST_PATH} bytes"
+                    "it has a path longer than {LONGEST_PATH} bytes"
                 );
                 ensure!(
                     seen.insert(folded(&path)),
-                    "{path}: another name there differs from it only in case or accents"
+                    "{path}: another name differs from this one only in case or accents"
                 );
                 ensure!(
                     seen.len() <= MOST_ENTRIES,
-                    "more than {MOST_ENTRIES} files and folders"
+                    "it has more than {MOST_ENTRIES} files and folders"
                 );
                 let kind = entry.file_type().with_context(|| path.clone())?;
                 if kind.is_dir() {
@@ -449,7 +450,7 @@ impl Extension {
                 files.insert(path, file);
             }
         }
-        ensure!(!files.is_empty(), "there is no file in it");
+        ensure!(!files.is_empty(), "it has no files");
         let own = Self {
             kind,
             name: name.to_string(),
@@ -487,8 +488,8 @@ impl Extension {
             // All that is in a folder of its own is approved.
             ensure!(
                 there.is_file() || there.is_dir() && !Path::new(script).is_absolute(),
-                "{ABOUT}: there is no file {script}. Name the script itself, with its ending, so that \
-                 Skel can tell when it changes"
+                "{ABOUT}: no such file: {script}. Write the full name of the script, with an ending \
+                 such as .js, so that Skel can tell when it changes"
             );
         }
         let place = named::Place {
@@ -518,7 +519,10 @@ impl Extension {
         let rights = rights.map(|text| Right::parse(text, kind, files));
         let rights = rights.collect::<anyhow::Result<BTreeSet<_>>>()?;
         let programs = rights.iter().filter(|own| matches!(own, Right::Run(_)));
-        ensure!(programs.count() <= 1, "{ABOUT}: it can start one program");
+        ensure!(
+            programs.count() <= 1,
+            "{ABOUT}: only one run line is allowed"
+        );
         Ok(rights)
     }
 
@@ -547,7 +551,7 @@ impl Extension {
     pub(super) fn script(&self) -> anyhow::Result<&str> {
         let mut names = self.files.keys();
         if let Some(other) = names.find(|own| ![ABOUT, SCRIPT].contains(&own.as_str())) {
-            bail!("{other}: a panel has {SCRIPT} and {ABOUT}, and no other file");
+            bail!("{other}: a panel can only have the files {SCRIPT} and {ABOUT}");
         }
         let script = self.files.get(SCRIPT);
         let script = script.with_context(|| format!("a panel needs the file {SCRIPT}"))?;
@@ -556,7 +560,9 @@ impl Extension {
         let text = text.filter(|own| short(own) && question::is_shown(script));
         text.with_context(|| {
             let most = question::MOST_SHOWN >> 10;
-            format!("{SCRIPT}: it has to be text of at most {most} KB, so that you see all of it")
+            format!(
+                "{SCRIPT}: it has to be text of at most {most} KB, so that you can see all of it"
+            )
         })
     }
 
@@ -724,22 +730,26 @@ fn read_file(path: &Path, left: u64) -> anyhow::Result<File> {
     let own = path.symlink_metadata()?;
     ensure!(
         !own.is_symlink(),
-        "a link, which can lead out of the folder. Put the file itself there"
+        "it is a link, which can lead out of the folder. Put the file itself there"
     );
-    ensure!(own.is_file(), "neither a file nor a folder");
+    ensure!(own.is_file(), "it is neither a file nor a folder");
     // From here on it is the open file that counts, whatever the name leads to by now.
     let file = open(path)?;
     let own = file.metadata()?;
-    ensure!(own.is_file(), "neither a file nor a folder");
+    ensure!(own.is_file(), "it is neither a file nor a folder");
     let mode = mode(&own)?;
     let most = MOST_FILE.min(left);
     let mut bytes = vec![];
     file.take(most + 1).read_to_end(&mut bytes)?;
     let size = bytes.len() as u64;
-    ensure!(size <= MOST_FILE, "larger than {} MB", MOST_FILE >> 20);
+    ensure!(
+        size <= MOST_FILE,
+        "it is larger than {} MB",
+        MOST_FILE >> 20
+    );
     ensure!(
         size <= left,
-        "with it the extension is larger than {} MB",
+        "with this file, the extension is larger than {} MB",
         MOST_BYTES >> 20
     );
     Ok(File { mode, bytes })
@@ -751,7 +761,7 @@ fn mode(own: &std::fs::Metadata) -> anyhow::Result<u32> {
     // By its other name it is a file of something else, such as a key.
     ensure!(
         own.nlink() == 1,
-        "a hard link: the file has another name elsewhere. Put a copy there"
+        "it is a hard link, so the file has another name elsewhere. Put a copy there"
     );
     let mode = own.mode() & 0o7777;
     ensure!(
@@ -761,7 +771,7 @@ fn mode(own: &std::fs::Metadata) -> anyhow::Result<u32> {
     // The group of a file is mostly the person alone. Whoever changes one only has it asked for again.
     ensure!(
         mode & 0o002 == 0,
-        "anyone on this machine can write to it, as its mode is {mode:o}. Take that away from the \
+        "everyone on this machine can write to it, as its mode is {mode:o}. Change that for the \
          whole folder with chmod -R o-w"
     );
     Ok(mode)

@@ -269,7 +269,7 @@ impl Extensions {
                 found.waiting.push(Waiting {
                     kind,
                     name: one_row(&name),
-                    why: "you approved it, and its folder is gone. Revoke it to forget that"
+                    why: "you approved it, but its folder is gone. Revoke it to clear the approval"
                         .to_string(),
                     asks: false,
                 });
@@ -289,7 +289,7 @@ impl Extensions {
             .context("it is no longer approved")?;
         ensure!(
             own.digest() == digest,
-            "you approved another version of it since this session began"
+            "you approved another version of it since this session started"
         );
         Ok(own)
     }
@@ -326,8 +326,11 @@ impl Extensions {
                     (why, Some(own.extension))
                 }
             },
-            Ok(None) => ("you have not approved it".into(), None),
-            Err(err) => (format!("what you approved cannot be used: {err:#}"), None),
+            Ok(None) => ("you have not approved it yet".into(), None),
+            Err(err) => (
+                format!("the approval you gave cannot be used: {err:#}"),
+                None,
+            ),
         };
         let proposal = Proposal {
             extension,
@@ -344,7 +347,7 @@ impl Extensions {
                 let keys = crate::config::named_keys(&self.home);
                 ensure!(
                     !keys.iter().any(|key| key.eq_ignore_ascii_case(name)),
-                    "{name} holds the key of a model, which no extension gets"
+                    "{name} holds the API key of a model, and no extension can have that"
                 );
             }
         }
@@ -362,7 +365,7 @@ impl Extensions {
     pub fn ask(&self, kind: Kind, name: &str) -> anyhow::Result<Ask> {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let (why, proposal) = match self.state(kind, name, &|| None) {
-            Ok(_) => bail!("{}/{name} is approved already", kind.word()),
+            Ok(_) => bail!("{}/{name} is already approved", kind.word()),
             Err(waiting) => waiting,
         };
         let proposal = proposal.with_context(|| one_row(&why))?;
@@ -377,10 +380,10 @@ impl Extensions {
     /// once, whatever comes of it.
     pub fn answer(&self, id: u64, digest: &str) -> anyhow::Result<Approved> {
         let asked = self.take(id);
-        let asked = asked.context("this question was answered already, or never asked")?;
+        let asked = asked.context("this question was already answered, or never asked")?;
         ensure!(
             asked.extension.digest() == digest,
-            "the yes is for another version than the one that was asked for"
+            "the answer is for another version than the question"
         );
         self.approve(&asked)
     }
@@ -403,7 +406,7 @@ impl Extensions {
         let digest = bundle::digest(&bytes);
         let copy = self.copy(&digest);
         if read_own(&copy, bundle::MOST_COPY, COPY).ok().as_ref() != Some(&bytes) {
-            replace(&copy, &bytes, COPY).context("save the approved copy")?;
+            replace(&copy, &bytes, COPY).context("could not save the approved copy")?;
         }
         let record = serde_json::to_vec(&Record {
             version: VERSION,
@@ -412,11 +415,12 @@ impl Extensions {
             name: name.to_string(),
             digest,
         })?;
-        replace(&self.record(kind, name), &record, RECORD).context("save the approval")?;
+        replace(&self.record(kind, name), &record, RECORD)
+            .context("could not save the approval")?;
         self.sweep();
         match self.saved(kind, name)? {
             Some(own) if own.extension == *extension => Ok(own),
-            _ => bail!("the approval was not kept"),
+            _ => bail!("the approval was not saved"),
         }
     }
 
@@ -431,7 +435,7 @@ impl Extensions {
         match std::fs::remove_file(&record) {
             Ok(()) => {}
             Err(err) if gone(&err) => return Ok(false),
-            Err(err) => return Err(err).context("remove the approval"),
+            Err(err) => return Err(err).context("could not remove the approval"),
         }
         sync_folder(&record)?;
         self.sweep();
@@ -503,7 +507,7 @@ impl Extensions {
         for name in names(&root, problems) {
             if Kind::of(&name).is_none() && root.join(&name).is_dir() {
                 problems.push(format!(
-                    "{SOURCES}/{name} is not looked at: an extension goes into {SOURCES}/panel, \
+                    "{SOURCES}/{name} is ignored: extensions go into {SOURCES}/panel, \
                      {SOURCES}/skill or {SOURCES}/mcp"
                 ));
             }
@@ -540,21 +544,22 @@ impl Extensions {
             return Ok(None);
         }
         self.guarded()?;
-        let bytes = read_own(&record, MOST_RECORD, RECORD).context("its record")?;
-        let own: Record = serde_json::from_slice(&bytes).context("its record is damaged")?;
+        let bytes = read_own(&record, MOST_RECORD, RECORD).context("the approval record")?;
+        let own: Record =
+            serde_json::from_slice(&bytes).context("the approval record is damaged")?;
         ensure!(
             own.version == VERSION,
-            "its record is of another version of Skel"
+            "the approval record is from another version of Skel"
         );
         ensure!(
             own.place == place(),
-            "the yes was given on another machine or by another user"
+            "it was given on another machine or by another user"
         );
         ensure!(
             own.kind == kind && own.name == name,
-            "its record is that of another extension"
+            "the approval record belongs to another extension"
         );
-        ensure!(is_digest(&own.digest), "its record is damaged");
+        ensure!(is_digest(&own.digest), "the approval record is damaged");
         Ok(Some(own.digest))
     }
 
@@ -569,10 +574,10 @@ impl Extensions {
             bundle::digest(&bytes) == digest,
             "the approved copy was changed"
         );
-        let extension = Extension::decode(&bytes).context("the approved copy cannot be read")?;
+        let extension = Extension::decode(&bytes).context("could not read the approved copy")?;
         ensure!(
             extension.kind() == kind && extension.name() == name,
-            "the approved copy is that of another extension"
+            "the approved copy belongs to another extension"
         );
         Ok(Some(Approved {
             extension,
@@ -620,7 +625,7 @@ impl Extensions {
         }
         let file = own
             .open(approvals.join("lock"))
-            .context("lock the approvals")?;
+            .context("could not lock the approvals")?;
         let until = Instant::now() + PATIENCE;
         loop {
             match file.try_lock() {
@@ -628,8 +633,12 @@ impl Extensions {
                 Err(TryLockError::WouldBlock) if Instant::now() < until => {
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                Err(TryLockError::WouldBlock) => bail!("another Skel is writing the approvals"),
-                Err(TryLockError::Error(err)) => return Err(err).context("lock the approvals"),
+                Err(TryLockError::WouldBlock) => {
+                    bail!("another Skel is saving an approval. Try again in a moment")
+                }
+                Err(TryLockError::Error(err)) => {
+                    return Err(err).context("could not lock the approvals");
+                }
             }
         }
     }
@@ -686,7 +695,7 @@ fn is_half_written(name: &std::ffi::OsStr) -> bool {
 fn names(folder: &Path, problems: &mut Vec<String>) -> Vec<String> {
     let shown = folder.display();
     if folder.is_symlink() {
-        problems.push(format!("{shown} is a link, and is not followed"));
+        problems.push(format!("{shown} is a link, so Skel ignores it"));
         return vec![];
     }
     let entries = match std::fs::read_dir(folder) {
@@ -720,7 +729,7 @@ fn read_own(path: &Path, most: u64, mode: u32) -> anyhow::Result<Vec<u8>> {
     #[cfg(unix)]
     ensure!(
         std::os::unix::fs::MetadataExt::nlink(&own) == 1,
-        "a hard link: it has another name elsewhere. Give it a name of its own"
+        "it is a hard link, so it could be changed under another name"
     );
     only_ours(&own, Some(mode))?;
     let mut bytes = vec![];
@@ -737,11 +746,11 @@ fn only_ours(own: &std::fs::Metadata, mode: Option<u32>) -> anyhow::Result<()> {
     let now = own.mode() & 0o7777;
     ensure!(
         now & 0o022 == 0,
-        "others on this machine can write to it. Take that away with chmod go-w"
+        "others on this machine can write to it. Change that with chmod go-w"
     );
     ensure!(
         mode.is_none_or(|mode| now == mode),
-        "its permission bits are not those that Skel gave it, so it was copied or changed"
+        "its mode is not the one that Skel set, so it was copied or changed"
     );
     Ok(())
 }

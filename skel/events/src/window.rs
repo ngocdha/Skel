@@ -65,7 +65,7 @@ impl Hello {
     pub fn refusal(&self) -> Option<String> {
         (self.window != WINDOW).then(|| {
             format!(
-                "skel and skel-desktop are not of the same version: one speaks window protocol {WINDOW}, the other ({}) {}. Install both from the same release",
+                "skel and skel-desktop are different versions: one uses window protocol {WINDOW}, the other ({}) {}. Install both from the same release",
                 crate::printable(&self.version),
                 self.window
             )

@@ -164,7 +164,7 @@ def asked(start):
     for title, key, told in (
         ("Load the skill deploy?", "1", "the skill deploy is on"),
         ("Load the skill note?", "2", None),
-        ("Load the MCP server a?", "1", "the MCP server a starts"),
+        ("Load the MCP server a?", "1", "MCP server a is starting"),
         ("Load the MCP server b?", "2", None),
     ):
         settle(session, title)
@@ -173,7 +173,7 @@ def asked(start):
             session.until(told)
     session.until(READY, wraps("MCP server a is ready and speaks MCP 2026-07-28"))
     session.say("go")
-    settle(session, "Use read_skill of the MCP server a?")
+    settle(session, "Use read_skill from the MCP server a?")
     session.key("1")
     session.until("Read skill deploy", "Done.", OVER, timeout=40)
     require("Load the MCP server c?" not in session.text, "it asked on after a no")
@@ -199,7 +199,7 @@ def asked(start):
     session.key("2")
     settle(session, "Load the MCP server b?")
     session.key("1")
-    session.until(wraps("the MCP server b is approved, for the sessions that begin after this"))
+    session.until(wraps("the MCP server b is approved, starting with the next session"))
     settle(session, "Load the MCP server c?")
     session.key("2")
     session.until(READY)
@@ -242,21 +242,27 @@ def answers(start):
         ]
     )
     session.until(READY, wraps("MCP server fake is ready and speaks MCP 2026-07-28"))
-    session.until(wraps("has no tool gone"), "It also has", "secret")
+    session.until(
+        wraps("has no tool gone"), wraps("Its extension.toml does not list"), "secret"
+    )
     session.say("go")
     # All that is sent is there, and nothing hides in it.
-    settle(session, "Use echo of the MCP server fake?")
+    settle(session, "Use echo from the MCP server fake?")
     require('"text": "one \\u{202e}tw\\u{200d}o"' in session.text, session.text[-900:])
     require(not fake.calls(), "it was called before the answer")
     session.key("1")
     settle(session, '"text": "again"')
-    require("4 Yes, for any call of echo of fake" in session.text, session.text[-900:])
+    require("4 Yes, for any use of echo from fake" in session.text, session.text[-900:])
     session.key("4")
-    session.until("First.", wraps("allowed until the session ends: any call of echo of fake"), OVER)
+    session.until(
+        "First.",
+        wraps("allowed until the session ends: any use of echo from fake"),
+        OVER,
+    )
     session.forget()
     session.say("more")
     # What the server calls a tool that only reads is asked about, after another one was allowed.
-    settle(session, "Use write of the MCP server fake?")
+    settle(session, "Use write from the MCP server fake?")
     require("Use echo" not in session.text, "it asked for what was allowed")
     session.key("2")
     session.until("you said no")
@@ -305,27 +311,27 @@ def changes(start):
     session = start(steps)
     session.until(READY, "MCP server fake is ready", "MCP server turns is ready")
     session.say("go")
-    settle(session, "Use echo of the MCP server fake?")
+    settle(session, "Use echo from the MCP server fake?")
     session.key("4")
-    settle(session, "Use dies of the MCP server fake?")
+    settle(session, "Use dies from the MCP server fake?")
     session.key("1")
     session.until(wraps("MCP server fake ended. It is started again"), "Same.", OVER)
     session.forget()
     session.say("the other")
-    settle(session, "Use echo of the MCP server turns?")
+    settle(session, "Use echo from the MCP server turns?")
     session.key("4")
-    settle(session, "Use dies of the MCP server turns?")
+    settle(session, "Use dies from the MCP server turns?")
     session.forget()
     session.key("1")
     session.until("MCP server turns ended")
     # It says something else of the tool now, so the yes to it is one to another tool.
-    settle(session, "Use echo of the MCP server turns?")
+    settle(session, "Use echo from the MCP server turns?")
     session.key("1")
     session.until("Other.", OVER)
     session.forget()
     session.say("until it is gone")
     for _ in range(3):
-        settle(session, "Use dies of the MCP server fake?")
+        settle(session, "Use dies from the MCP server fake?")
         session.forget()
         session.key("1")
     session.until(wraps("stays away now"), "Gone.", OVER)
@@ -361,15 +367,24 @@ def refused(start):
     servers = {
         "script": (f"{PYTHON} {script}", f"{script} leads to {script}"),
         "linked": (f"{PYTHON} {outside}/link.py", f"link.py leads to {script}"),
-        "option": (f"{PYTHON} ./server.py --config={work}/new.json", f"{work}/new.json, where"),
+        "option": (
+            f"{PYTHON} ./server.py --config={work}/new.json",
+            f"{work}/new.json, where",
+        ),
         "folder": (f"{PYTHON} ./server.py {work}", f"{work} leads to {work}"),
         "list": (f"{PYTHON} ./server.py --read={outside},{work}", f"{work}, where"),
-        "brackets": (f"{PYTHON} ./server.py [{outside}/a,{work}/b]", f"{work}/b, where"),
-        "percent": (f"{PYTHON} ./server.py file:{str(work).replace('/', '%2F')}", f"{work}, where"),
+        "brackets": (
+            f"{PYTHON} ./server.py [{outside}/a,{work}/b]",
+            f"{work}/b, where",
+        ),
+        "percent": (
+            f"{PYTHON} ./server.py file:{str(work).replace('/', '%2F')}",
+            f"{work}, where",
+        ),
         "home": (f"{PYTHON} ./server.py --at=$HOME/work/new", f"{work}/new, where"),
         "program": (f"{work}/bin/python3 ./server.py", "bin/python3 leads to"),
         "first": (f"{outside}/script", "own-python leads to"),
-        "gone": (f"{outside}/none", "there is no program"),
+        "gone": (f"{outside}/none", "could not find the program"),
         # These are what it should be.
         "found": (f"{outside}/found", None),
         "own": (f"{PYTHON} {outside}/tool.py", None),
@@ -394,11 +409,14 @@ def refused(start):
         if why:
             require(f"MCP server {name} did not start" in text, f"{name}: {text[-3000:]}")
             require(" ".join(why.split()) in text, f"{name}, {why}: {text[-6000:]}")
-    require("changed is not started: it changed since you approved it" in text, text[-3000:])
+    require(
+        "changed was not started: it changed since you approved it" in text,
+        text[-3000:],
+    )
     require("skel extensions approve mcp/changed" in text, text[-3000:])
-    require("waits is not started: you have not approved it" in text, text[-3000:])
-    require("code is not started: it cannot be approved" in text, text[-3000:])
-    require("Put it into a script of the extension" in text, text[-3000:])
+    require("waits was not started: you have not approved it yet" in text, text[-3000:])
+    require("code was not started: it cannot be approved" in text, text[-3000:])
+    require("Put the code into a script in the extension" in text, text[-3000:])
     require(offered(start) == sorted([*OWN, "mcp__found__echo", "mcp__own__echo"]), offered(start))
     session.leave()
     for name, server in [*own.items(), ("changed", changed)]:
@@ -423,7 +441,10 @@ def outside(start):
         own[name] = Server(start, name, tools=tools, may=("unsandboxed",), run=f"{PYTHON} {script}")
         shown = own[name].approve().split("Type yes")[0]
         text = flat(shown)
-        require(f"{script}, 1" in text and "When one changes, Skel asks again" in text, text[-2500:])
+        require(
+            f"{script}, 1" in text and "If one changes, Skel asks again" in text,
+            text[-2500:],
+        )
         # What matters most is right above the answer.
         rows = shown.splitlines()[-8:]
         require(any("outside the sandbox" in row for row in rows), rows)
@@ -431,7 +452,7 @@ def outside(start):
     # `uv` and `pnpm` give a file such a second name in the project, by which a command can change it at
     # any moment. So nothing starts it.
     os.link(apart / "linked.py", work / ".venv/linked.py")
-    second = f"MCP server linked is not started: it cannot be approved: {apart}/linked.py has a second name"
+    second = f"MCP server linked was not started: it cannot be approved: {apart}/linked.py has a second name"
     steps = [
         run(f"echo '# More.' >> .venv/linked.py; tail -n 1 {apart}/linked.py"),
         tool("write", "w1", "granted", path=f"{apart}/granted.py", text="# More."),
@@ -448,18 +469,26 @@ def outside(start):
 
     # The next session sees it too.
     _, told = execute(start, ["Done."], "exec")
-    changed = f"MCP server granted is not started: {apart}/granted.py changed since you approved it"
+    changed = f"MCP server granted was not started: {apart}/granted.py changed since you approved it"
     require(changed in told and second in told, told[-3000:])
     require(offered(start) == sorted([*OWN, *(f"mcp__same__{one}" for one in tools)]), offered(start))
     session = start(["Done."])
     settle(session, "Load the MCP server granted, which changed since you approved it?")
-    require(wraps("granted.py changed, and Skel cannot show how").search(session.text), session.text)
+    require(
+        wraps("granted.py changed, but Skel cannot show how").search(session.text),
+        session.text,
+    )
     # It leaves the sandbox, so a digit is only the mark.
     session.key("1")
     session.pump(0.8)
-    require("the MCP server granted starts" not in session.text, "one key let it out of the sandbox")
+    require(
+        "MCP server granted is starting" not in session.text,
+        "one key let it out of the sandbox",
+    )
     session.key("\r")
-    session.until("the MCP server granted starts", "MCP server granted is ready", READY)
+    session.until(
+        "MCP server granted is starting", "MCP server granted is ready", READY
+    )
     require("Load the MCP server linked" not in session.text, session.text[-900:])
     session.leave()
     starts = {name: len(server.events("start")) for name, server in own.items()}
@@ -605,7 +634,7 @@ def killed(start):
         session = start([tool("wait", "w1", server.name, **wait), "Never."])
         session.until(READY, "MCP server fake is ready", "MCP server bare is ready")
         session.say("go")
-        settle(session, f"Use wait of the MCP server {server.name}?")
+        settle(session, f"Use wait from the MCP server {server.name}?")
         # What a yes takes away is told, and Enter alone does not give it.
         risky = "outside the sandbox" in session.text
         require(risky == (server is bare), session.text[-900:])
@@ -628,8 +657,12 @@ def killed(start):
 
         thread = max(session.saved(), key=lambda path: path.stat().st_mtime).stem[-36:]
         again = start(["Looked."], arguments=("resume", thread))
-        again.until(wraps("This session ended while a tool of an MCP server ran. Go on?"))
-        again.until(f"mcp__{server.name}__wait", "began.txt", "unknown: it ran in whole")
+        again.until(
+            wraps("This session ended while an MCP tool was running. Continue it?")
+        )
+        again.until(
+            f"mcp__{server.name}__wait", "began.txt", "unknown: it may have finished"
+        )
         again.pump(0.8)
         again.key("1")
         again.until(READY, "MCP server fake is ready", "MCP server bare is ready")
@@ -661,7 +694,12 @@ def revoked(start):
         session.pump(6)
     session.forget()
     session.say("more")
-    session.until("MCP server fake ended", "did not start", wraps("it is no longer approved"), "None.")
+    session.until(
+        "MCP server fake ended",
+        "did not start",
+        wraps("is no longer approved"),
+        "None.",
+    )
     require(offered(start, -1) == sorted(OWN), offered(start, -1))
     session.leave()
     require(len(fake.events("start")) == 1, "it started again")
@@ -789,19 +827,23 @@ def unattended(start):
         profile.write_text(more + own)
         _, told = execute(start, steps, "exec")
         require(offered(start) == sorted(OWN), f"{more}: {offered(start)}")
-        require("nobody is asked about their calls here" in told and "tools: fake" in told, told)
+        require(
+            "nobody can be asked about their calls here" in told
+            and "tools: fake" in told,
+            told,
+        )
         require(not fake.events(), "it was started for nothing")
         names(start, "fake/echo", "fake/ecko")
         records, told = execute(start, steps, "exec")
-        require("`mcp_unattended` names fake/ecko, which no server" in told, told)
+        require("`mcp_unattended` names fake/ecko, but no server" in told, told)
         require(offered(start) == sorted([*OWN, "mcp__fake__echo"]), offered(start))
-        require("and not write, as nobody is asked here" in told, told)
+        require("It cannot use write, as nobody can be asked here" in told, told)
         got = results(start)
         require("said" in got["c1"] and "unsupported call" in got["c2"], got)
         # Nothing records the calls of such a run.
         _, told = execute(start, ["Done."], "exec", "--ephemeral")
         require(offered(start) == sorted(OWN), offered(start))
-        require("nothing would record its calls" in told, told)
+        require("because it keeps no record of their calls" in told, told)
         require(fake.calls() == [("echo", {"text": "said"})], fake.calls())
         fake.log.unlink()
         config = start.root / "home/config.toml"
@@ -830,7 +872,9 @@ def read_only(start):
     starts = len(fake.events("start"))
     require(starts == 1, f"the mode started it {starts} times")
     session = start(["Done."], arguments=("--read-only",))
-    session.until(READY, wraps("this session has no MCP servers, as it begins read-only"))
+    session.until(
+        READY, wraps("this session has no MCP servers, because it started read-only")
+    )
     session.say("go")
     session.until("Done.", OVER)
     require(offered(start) == reads, offered(start))
@@ -852,7 +896,10 @@ def elsewhere(start):
     )
     _, told = execute(start, [run("true"), "Done."], "exec")
     require(offered(start) == sorted(OWN), offered(start))
-    require("no MCP servers, as its commands and files are on another machine" in told, told)
+    require(
+        "no MCP servers, because its commands and files are on another machine" in told,
+        told,
+    )
     require(not fake.events(), "it was started")
 
 
@@ -865,7 +912,10 @@ def told(start):
         server.approve()
     session = start(["Done."])
     session.until(READY, "MCP server breaks did not start")
-    session.until(wraps("No key was given. Look for one."), wraps("The model is offered none of its tools"))
+    session.until(
+        wraps("No key was given. Look for one."),
+        wraps("The model may use none of its tools"),
+    )
     session.say("go")
     session.until("Waiting for the MCP server slow")
     Path(f"{slow.log}.go").touch()
@@ -906,7 +956,7 @@ def nothing(start):
     require("mcp_servers.old" in told and str(start.root / "home/extensions/mcp") in told, told)
     waits = Server(start, "waits")
     third, told = sent()
-    require("waits is not started: you have not approved it" in told, told)
+    require("waits was not started: you have not approved it yet" in told, told)
     require(first == second == third, "the requests differ")
     require(not log.exists() and not waits.events(), "one was started")
 
@@ -994,13 +1044,13 @@ def window(start):
         engine.pump(0.5)
         require(not other.events(), "an answer to a call loaded it")
         engine.allow(load)
-        engine.until("note", lambda own: own == "the MCP server other starts")
+        engine.until("note", lambda own: own == "MCP server other is starting")
         engine.do({"say": "go"})
         ask = engine.until("ask")
-        require(ask["title"] == "Use echo of the MCP server other?", ask)
+        require(ask["title"] == "Use echo from the MCP server other?", ask)
         engine.answer(ask["id"], True)
         ask = engine.until("ask")
-        require(ask["title"] == "Use echo of the MCP server fake?", ask)
+        require(ask["title"] == "Use echo from the MCP server fake?", ask)
         require(ask["subject"] == {"call": '{\n  "text": "1"\n}'}, ask)
         # The number of another question, and an answer about an extension with this one's.
         engine.answer(ask["id"] + 1, True)
@@ -1009,7 +1059,7 @@ def window(start):
         require(not fake.calls(), "another answer let the call through")
         engine.answer(ask["id"], True, lasting=True)
         ask = engine.until("ask")
-        require(ask["title"] == "Use write of the MCP server fake?", ask)
+        require(ask["title"] == "Use write from the MCP server fake?", ask)
         engine.answer(ask["id"], False, why="not there")
         engine.until("turn_ended")
         engine.do("quit")

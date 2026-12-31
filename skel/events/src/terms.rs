@@ -11,15 +11,15 @@ pub fn writes(sandbox: &str, approvals: &str) -> (String, String) {
     let (short, long) = match sandbox {
         // Every change is asked about, in this folder too.
         "workspace-write" if approvals == "untrusted" => {
-            ("edits this folder", "this folder, once you allow it")
+            ("edits this folder", "this folder, once you approve it")
         }
         "danger-full-access" if approvals == "untrusted" => {
-            ("full access", "anything you can, once you allow it")
+            ("full access", "anything you can, once you approve it")
         }
-        "read-only" => ("reads only", "nothing, it only reads"),
+        "read-only" => ("reads only", "nothing"),
         "workspace-write" => ("edits this folder", "this folder, without asking"),
         "danger-full-access" => ("full access", "anything you can, without asking"),
-        "external-sandbox" => ("sandboxed elsewhere", "what the sandbox around it allows"),
+        "external-sandbox" => ("sandboxed elsewhere", "whatever the outer sandbox allows"),
         own => return (one_row(own), one_row(own)),
     };
     (short.into(), long.into())
@@ -34,8 +34,8 @@ pub fn asks(approvals: &str, sandbox: &str) -> (String, String) {
             "asks if dangerous",
             "only before a command that looks dangerous",
         ),
-        "on-request" => ("asks for other approvals", "before it does more than that"),
-        "never" => ("never asks", "never; what is not allowed fails"),
+        "on-request" => ("asks for more access", "before it does more than that"),
+        "never" => ("never asks", "never; anything not allowed fails"),
         "untrusted" => ("asks before edits", "before each edit and most commands"),
         "granular" => ("asks for some things", "for some things only"),
         own => return (one_row(own), one_row(own)),
@@ -52,7 +52,7 @@ pub fn may_write(
 ) -> String {
     let folders = match &session.writable {
         None => return writes(&session.sandbox, &session.approvals).1,
-        Some(folders) if folders.is_empty() => return "nothing, it only reads".into(),
+        Some(folders) if folders.is_empty() => return "nothing".into(),
         Some(folders) => folders,
     };
     let passing = |path: &Path| {
@@ -67,10 +67,10 @@ pub fn may_write(
         .filter(|path| **path != session.cwd && !passing(path));
     said.extend(others.map(|path| shown(path)));
     if folders.iter().any(|path| passing(path)) {
-        said.push("temporary ones".into());
+        said.push("temporary folders".into());
     }
     let how = match session.approvals.as_str() {
-        "untrusted" => "once you allow it",
+        "untrusted" => "once you approve it",
         _ => "without asking",
     };
     format!("{}, {how}", said.join(", "))
@@ -81,11 +81,11 @@ pub fn may_write(
 pub fn network(on: bool, sockets: bool) -> (&'static str, bool) {
     match (on, sockets) {
         (true, true) => (
-            "on, with local sockets such as Docker's: a command can leave the sandbox",
+            "on, with local sockets such as Docker's, so a command can leave the sandbox",
             true,
         ),
         (true, false) => ("on for every command", true),
-        (false, true) => ("off, but local sockets are open", true),
+        (false, true) => ("off, but local sockets are allowed", true),
         (false, false) => ("off", false),
     }
 }
@@ -95,8 +95,8 @@ pub fn billed(session: &Session) -> &'static str {
     match (session.device, session.nearby, &session.confirms) {
         (true, ..) => "on this machine",
         (false, true, _) => nearby(session.plain).1,
-        (false, false, Some(_)) => "the plan's included usage, as you confirmed",
-        (false, false, None) => "may be charged",
+        (false, false, Some(_)) => "included in your plan, as you confirmed",
+        (false, false, None) => "may cost money",
     }
 }
 
@@ -144,10 +144,10 @@ mod tests {
         let all = ["/w", "/tmp", "/t", "/data"].map(Into::into).to_vec();
         assert_eq!(
             own(Some(all)),
-            "this folder, /data, temporary ones, once you allow it"
+            "this folder, /data, temporary folders, once you approve it"
         );
-        assert_eq!(own(Some(vec![])), "nothing, it only reads");
-        assert_eq!(own(None), "this folder, once you allow it");
+        assert_eq!(own(Some(vec![])), "nothing");
+        assert_eq!(own(None), "this folder, once you approve it");
     }
 
     #[test]
@@ -162,9 +162,6 @@ mod tests {
             asks("on-request", "external-sandbox").0,
             "asks if dangerous"
         );
-        assert_eq!(
-            asks("on-request", "read-only").0,
-            "asks for other approvals"
-        );
+        assert_eq!(asks("on-request", "read-only").0, "asks for more access");
     }
 }

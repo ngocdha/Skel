@@ -73,7 +73,7 @@ pub fn client() -> anyhow::Result<HttpClient> {
         .without_request_logging()
         .connect_timeout(CONNECT)
         .build_direct()
-        .context("prepare to ask the model servers")
+        .context("could not prepare a connection to the model servers")
 }
 
 /// Asks the server at `base`, which is the `base_url` of a profile, what it has.
@@ -93,14 +93,14 @@ pub async fn ask(client: &HttpClient, base: &str) -> Said {
         return Said::WantsKey;
     }
     if status.is_redirection() {
-        return Said::Strange("it redirects, which Skel does not follow".into());
+        return Said::Strange("it redirects, and Skel does not follow redirects".into());
     }
     if !status.is_success() {
         return Said::Strange(format!("HTTP {}", status.as_u16()));
     }
     let list = body(response).await;
     let Some(mut models) = list.as_ref().and_then(listed) else {
-        return Said::Strange("what came back is no list of models".into());
+        return Said::Strange("it returned something else".into());
     };
     // Each of these is one kind of server's own. The others answer that there is no such thing.
     let root = base.strip_suffix("/v1").unwrap_or(base);

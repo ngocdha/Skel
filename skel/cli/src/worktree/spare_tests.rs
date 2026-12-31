@@ -13,7 +13,7 @@ fn a_worktree_with_something_to_lose_stays() {
     let own = Repository::new();
     let folder = own.open("fix").unwrap();
     assert_eq!(folders(&own.home()).unwrap(), [folder.as_path()]);
-    let not_committed = "not committed";
+    let not_committed = "uncommitted changes";
 
     std::fs::write(folder.join("new"), "").unwrap();
     stays(&own, &folder, not_committed);
@@ -27,14 +27,14 @@ fn a_worktree_with_something_to_lose_stays() {
     stays(&own, &folder, not_committed);
     // Git would take it now, and the change with it.
     own.git_in(&folder, &["update-index", "--assume-unchanged", "a.txt"]);
-    stays(&own, &folder, "told not to look");
+    stays(&own, &folder, "set to ignore changes");
     own.git_in(&folder, &["update-index", "--no-assume-unchanged", "a.txt"]);
     own.git_in(&folder, &["checkout", "-q", "a.txt"]);
 
     own.git_in(&folder, &["checkout", "-q", "--detach"]);
     assert!(look(&own.home(), &folder).is_ok());
     own.git_in(&folder, &["commit", "-q", "--allow-empty", "-m", "lone"]);
-    stays(&own, &folder, "no branch has its commit");
+    stays(&own, &folder, "is on no local branch");
     // What was looked at before is no reason to remove it now: Git looks itself.
     std::fs::write(folder.join("late"), "").unwrap();
     let error = spare.remove().unwrap_err().to_string();
@@ -94,7 +94,7 @@ fn only_skels_own_place_is_looked_at() {
         other.to_str().unwrap(),
     ]);
     assert_eq!(folders(&own.home()).unwrap(), [""; 0].map(PathBuf::from));
-    stays(&own, &other, "not where Skel puts");
+    stays(&own, &other, "not where Skel creates worktrees");
 
     // Neither a link in the place nor the place itself as a link leads out of it.
     let folder = own.open("fix").unwrap();
@@ -106,9 +106,9 @@ fn only_skels_own_place_is_looked_at() {
         folders(&own.home()).unwrap(),
         [folder.clone(), mine.clone()]
     );
-    stays(&own, &mine, "Git finds no checkout");
+    stays(&own, &mine, "Git could not find its repository");
     own.git_in(&mine, &["init", "-q"]);
-    stays(&own, &mine, "not a worktree that its repository knows of");
+    stays(&own, &mine, "does not list it as a worktree");
     let aside = own.path().join("aside");
     std::fs::rename(own.worktrees(), &aside).unwrap();
     std::os::unix::fs::symlink(&aside, own.worktrees()).unwrap();

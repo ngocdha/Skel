@@ -26,32 +26,26 @@ pub(crate) const STAYS: Duration = Duration::from_secs(60);
 
 /// The commands `/` offers, each with what it does, those used most first.
 pub(crate) const COMMANDS: [(&str, &str); 11] = [
-    ("help", "all keys and commands"),
-    (
-        "status",
-        "what Skel may do, what it used and how to come back",
-    ),
-    ("effort", "how hard the model thinks"),
+    ("help", "show all keys and commands"),
+    ("status", "show permissions, usage and how to resume"),
+    ("effort", "set how hard the model thinks"),
     (
         "read-only",
-        "change nothing: no edits, no network, nothing asked (shift+tab)",
+        "no edits, network or approvals until you turn it off (shift+tab)",
     ),
     (
         "ps",
-        "commands in the background: see their output, or stop one",
+        "list background commands, see their output or stop one",
     ),
-    ("open", "show long output, thoughts and changes whole"),
+    ("open", "print folded output, thoughts and changes in full"),
     (
         "copy",
         "copy the last answer; /copy FILE writes it to a file",
     ),
-    (
-        "compact",
-        "make room: a summary replaces the older conversation",
-    ),
-    ("new", "leave this session and begin an empty one here"),
-    ("detach", "leave, and what runs goes on"),
-    ("quit", "leave; the session can be resumed"),
+    ("compact", "replace the older conversation with a summary"),
+    ("new", "leave this session and start an empty one here"),
+    ("detach", "leave the session running in the background"),
+    ("quit", "leave; you can resume the session"),
 ];
 
 /// How the terminal's side begins what it says of a file that it did not write.
@@ -61,7 +55,7 @@ pub(crate) const UNWRITTEN: &str = "not written: ";
 const ELSEWHERE: [(&[&str], &str); 9] = [
     (
         &["model", "profile", "config"],
-        "fixed while the session runs · /status shows it",
+        "cannot change during a session · see /status",
     ),
     (
         &[
@@ -72,26 +66,23 @@ const ELSEWHERE: [(&[&str], &str); 9] = [
             "plan",
             "readonly",
         ],
-        "/read-only stops every change · the rest is the profile's · /status shows it",
+        "use /read-only to block edits · the profile sets the rest · see /status",
     ),
     (
         &["resume", "sessions"],
-        "leave first · skel sessions lists what there is to resume",
+        "leave first, then run skel sessions to see what you can resume",
     ),
-    (&["tasks", "bashes", "jobs", "stop"], "that is /ps here"),
-    (&["usage", "context", "tokens"], "that is in /status"),
-    (
-        &["cost"],
-        "Skel knows no prices · /status counts the tokens",
-    ),
-    (&["think", "thinking", "reasoning"], "that is /effort here"),
+    (&["tasks", "bashes", "jobs", "stop"], "use /ps"),
+    (&["usage", "context", "tokens"], "see /status"),
+    (&["cost"], "Skel shows tokens, not cost · see /status"),
+    (&["think", "thinking", "reasoning"], "use /effort"),
     (
         &["verbose", "transcript", "expand"],
-        "that is ctrl+o · /open has older ones",
+        "use ctrl+o · /open lists older output",
     ),
     (
         &["diff", "undo", "rewind"],
-        "Skel has none · ctrl+z, then git · fg comes back",
+        "not in Skel · ctrl+z suspends it so you can use git, fg resumes it",
     ),
 ];
 
@@ -198,7 +189,7 @@ impl App {
             KeyCode::Char('l') if ctrl => return Some(Action::TurnPage),
             KeyCode::Char('r') if ctrl => {
                 if !self.composer.search_back() {
-                    self.refuse("no earlier message has these words".into(), now);
+                    self.refuse("no earlier message contains this".into(), now);
                 }
             }
             KeyCode::Up if !offers.is_empty() => {
@@ -236,10 +227,7 @@ impl App {
             KeyCode::Tab
                 if self.turn.is_some() && (self.typed_command().is_some() || self.keys_shown()) =>
             {
-                self.refuse(
-                    "enter runs a command · it is not kept for later".into(),
-                    now,
-                );
+                self.refuse("commands cannot be queued · enter runs it now".into(), now);
             }
             KeyCode::Tab if self.turn.is_some() && !self.composer.is_empty() => {
                 if let Some(text) = self.composer.send() {
@@ -346,7 +334,7 @@ impl App {
                 // Meant for Skel, so the model must not get it as a message.
                 (true, _) => {
                     self.composer.set(&text);
-                    self.refuse(format!("/{name} takes nothing after it"), now);
+                    self.refuse(format!("/{name} takes no arguments"), now);
                     return None;
                 }
                 // A path is a message; one short word that starts with `/` is a command mistyped.
@@ -356,7 +344,7 @@ impl App {
                         match self.elsewhere(name) {
                             Some(why) => why,
                             // With the word still there, a `/` more would make it a path.
-                            None => format!("esc, then / lists the commands · no /{name}"),
+                            None => format!("no command /{name} · press esc, then / to list them"),
                         },
                         now,
                     );
@@ -379,10 +367,10 @@ impl App {
         });
         let to = quoted.unwrap_or(named);
         let why = match self.last_answer() {
-            _ if to.is_empty() => "/copy FILE takes the name of a file",
+            _ if to.is_empty() => "/copy FILE needs a file name",
             // Nobody could tell it from another name.
             _ if to.chars().any(crate::printable::unprintable) => {
-                "that name has a character that does not show"
+                "that name contains an invisible character"
             }
             None => "no answer to write yet",
             Some(answer) => {
@@ -417,25 +405,25 @@ impl App {
             },
             "detach" => return self.detach(now),
             "compact" if self.turn.is_some() => {
-                self.refuse("Skel is working · esc stops it first".into(), now);
+                self.refuse("Skel is working · press esc to stop it first".into(), now);
             }
             "compact" if self.usage.context == 0 => {
-                self.refuse("nothing to make room for yet".into(), now);
+                self.refuse("nothing to compact yet".into(), now);
             }
             "compact" if self.compact_asked => {
-                self.refuse("Skel is about to make room already".into(), now);
+                self.refuse("Skel is already about to compact".into(), now);
             }
             "compact" => {
                 self.compact_asked = true;
                 self.outbox.push(Request::Compact);
             }
             "new" if !self.session.renews => {
-                self.refuse("leave and start skel again for a new session".into(), now);
+                self.refuse("for a new session, leave and start skel again".into(), now);
             }
             "new" if self.turn.is_some() => {
-                self.refuse("Skel is working · esc stops it first".into(), now);
+                self.refuse("Skel is working · press esc to stop it first".into(), now);
             }
-            "new" if !self.saved() => self.refuse("this one is still empty".into(), now),
+            "new" if !self.saved() => self.refuse("this session is still empty".into(), now),
             "new" => {
                 self.anew = true;
                 return Some(Action::Quit);
@@ -454,7 +442,7 @@ impl App {
     fn read_only(&mut self, now: Instant) {
         if self.turn.is_some() {
             self.refuse(
-                "read-only changes between turns · esc stops this one".into(),
+                "read-only changes only between turns · esc stops this turn".into(),
                 now,
             );
             return;
@@ -470,13 +458,13 @@ impl App {
         // said on a card must not name Enter, which would answer it.
         if !self.approvals.is_empty() {
             self.refuse(
-                "no ctrl+z over ssh · ctrl+q leaves, and this waits".into(),
+                "no ctrl+z over ssh · ctrl+q detaches, and this stays open".into(),
                 now,
             );
             return None;
         }
         self.refuse(
-            "with nothing typed: enter, then ~ ctrl+z suspends ssh".into(),
+            "to suspend ssh, clear the message, then press enter ~ ctrl+z".into(),
             now,
         );
         None
@@ -487,7 +475,7 @@ impl App {
             return Some(Action::Detach);
         }
         self.refuse(
-            "start it with --detachable to leave Skel working".into(),
+            "only a session started with --detachable can detach".into(),
             now,
         );
         None
@@ -578,18 +566,18 @@ impl App {
                 return None;
             }
             return Some(match self.files.known() {
-                true => "no file matches".into(),
-                false => "reading the files…".into(),
+                true => "no matching files".into(),
+                false => "reading files…".into(),
             });
         }
         let name = self.typed_command().filter(|_| self.offers().is_empty())?;
         match name.as_str() {
             // Enter says what is to be said of one that is not offered here.
             "clear" if !self.session.renews => {
-                Some("leave and start skel again for a new session".into())
+                Some("for a new session, leave and start skel again".into())
             }
-            "clear" => Some("that is /new here".into()),
-            "exit" => Some("that is /quit here".into()),
+            "clear" => Some("use /new".into()),
+            "exit" => Some("use /quit".into()),
             own if known(own) => None,
             own => Some(match self.elsewhere(own) {
                 Some(why) => why,
@@ -603,10 +591,10 @@ impl App {
         match (&self.session.via, name) {
             // The Skel over there has no shell to go back to.
             (Some(host), "diff" | "undo" | "rewind") => Some(format!(
-                "Skel has none · use git in another terminal on {host}"
+                "not in Skel · use git in another terminal on {host}"
             )),
             (Some(host), "resume" | "sessions") => Some(format!(
-                "leave first · skel --ssh {} sessions lists what there is",
+                "leave first, then run skel --ssh {} sessions",
                 crate::quoted(host)
             )),
             _ => elsewhere(name).map(str::to_string),

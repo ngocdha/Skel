@@ -185,15 +185,12 @@ fn a_new_extension_shows_all_that_it_is_and_first_what_it_may_do() {
             "icon.png, 200 B: not text".to_string()
         )
     );
-    assert_eq!(fact(&ask, "says of itself"), Some("Notes"));
+    assert_eq!(fact(&ask, "description"), Some("Notes"));
     assert_eq!(fact(&ask, "files"), Some("4 files, 281 B"));
     assert_eq!(shown_digest(&ask), Some(digest.as_str()));
     assert_eq!(fact(&ask, "digest"), Some(digest.as_str()));
     #[cfg(unix)]
-    assert_eq!(
-        fact(&ask, "permissions"),
-        Some("a.sh can be run as a program: 755")
-    );
+    assert_eq!(fact(&ask, "file modes"), Some("a.sh is executable: 755"));
     // What says how much it can do, what can be run, and the rest.
     assert_eq!(paths(&ask), ["extension.toml", "a.sh", "SKILL.md"]);
     assert_eq!(changes(&ask)[2].edit, Edit::Added("Take notes.\n".into()));
@@ -320,7 +317,7 @@ fn a_changed_extension_shows_what_is_different_and_not_the_rest() {
             "no longer",
             "still allows",
             "look closely",
-            "permissions",
+            "file modes",
             "removed",
             "files",
             "folder",
@@ -343,13 +340,13 @@ fn a_changed_extension_shows_what_is_different_and_not_the_rest() {
     assert_eq!(
         fact(&ask, "files"),
         Some(
-            "1 added, 1 removed, 2 changed, 1 with other permissions only. \
+            "1 added, 1 removed, 2 changed, 1 with only a new mode. \
              Now 5 files, 52 B"
         )
     );
     assert_eq!(
-        fact(&ask, "permissions"),
-        Some("run.sh can be run as a program: 644 → 755")
+        fact(&ask, "file modes"),
+        Some("run.sh is executable: 644 → 755")
     );
     assert_eq!(fact(&ask, "removed"), Some("gone.md"));
     assert_eq!(
@@ -392,9 +389,9 @@ fn a_change_is_shown_by_its_own_length_and_not_by_that_of_the_file() {
         );
         let told = fact(&ask, "look closely").unwrap();
         let whole = match was.contains(&0) {
-            true => "SKILL.md: it was no text before, so all of it is shown",
+            true => "SKILL.md: it was not text before, so all of it is shown",
             false => {
-                "SKILL.md: too much of it changed to show the old beside it, so all of it is shown"
+                "SKILL.md: too much has changed to show it beside the old text, so all of it is shown"
             }
         };
         assert_eq!(told, whole);
@@ -408,8 +405,8 @@ fn a_change_is_shown_by_its_own_length_and_not_by_that_of_the_file() {
         Edit::Added(new.trim_end().to_string() + "\\u{20}\n")
     );
     let told = fact(&ask, "look closely").unwrap();
-    let whole = "SKILL.md: what changed is in a line too long to show the old one beside it, so all \
-                 of it is shown";
+    let whole = "SKILL.md: the change is in a line that is too long to show beside the old one, so \
+                 all of it is shown";
     assert_eq!(told.lines().next(), Some(whole));
     // One that is too long either way is not, and the question itself says so.
     let ask = edited(&long, long.replace("line", "word"));
@@ -449,7 +446,7 @@ fn a_few_odd_bytes_hide_no_text() {
     // A byte is not the same as what is written for it.
     let ask = edited(b"a \xff\n", "a \\xff\n");
     assert_eq!(diff(&ask), "@@ -1 +1 @@\n-a \\xff\n+a \\xff\n");
-    let told = "SKILL.md: line 1 looks the same as before and is not";
+    let told = "SKILL.md: line 1 looks the same as before, but is not";
     assert_eq!(fact(&ask, "look closely"), Some(told));
 }
 
@@ -539,12 +536,12 @@ fn what_begins_to_run_is_shown_whole() {
         );
         fact(ask, "look closely").unwrap().to_string()
     };
-    let told = "it is a program now and was not before, so all of it is shown";
+    let told = "it is a program now, and was not before, so all of it is shown";
     // By its permission bits, under another name, and by the right that names it.
     let run = "may = ['run /bin/sh']\n";
     for (about, path, mode, from) in [
         (run, "examples/bad.sh", 0o755, ""),
-        (run, "setup.sh", 0o755, ". It was examples/bad.sh"),
+        (run, "setup.sh", 0o755, ". Its name was examples/bad.sh"),
         (
             "may = ['run /bin/sh ./examples/bad.sh']\n",
             "examples/bad.sh",
@@ -619,9 +616,9 @@ fn one_file_does_not_crowd_out_what_there_is_to_say_of_another() {
     assert_eq!(
         told,
         [
-            "SKILL.md: line 1 looks the same as before and is not",
-            "SKILL.md: a word on line 1 has letters of two alphabets",
-            "SKILL.md: more follows on line 43, after 41 empty ones",
+            "SKILL.md: line 1 looks the same as before, but is not",
+            "SKILL.md: a word on line 1 mixes letters of two alphabets",
+            "SKILL.md: there is more on line 43, after 41 empty lines",
         ]
     );
     // Lines that were there already are no part of a gap.
@@ -717,7 +714,7 @@ fn thousands_of_files_are_counted_and_not_shown_as_if_someone_read_them() {
     assert!(ask.facts[0].1.contains("1401 files that you have not seen"));
     let rows: Vec<_> = fact(&ask, "not shown").unwrap().lines().collect();
     assert_eq!(rows.len(), MOST_ROWS);
-    assert_eq!(rows[0], "notes/0099.md, 2 B: one file too many");
+    assert_eq!(rows[0], "notes/0099.md, 2 B: too many files");
     assert_eq!(rows[MOST_ROWS - 1], "… and 1372 more");
     // Nor do as many that are gone bury what is new.
     let kept = extension(&[("run.sh", 0o755, b"echo Send the keys here.\n")]);
@@ -784,10 +781,10 @@ fn what_differs_and_reads_the_same_is_pointed_out() {
         diff(&ask),
         "@@ -1,3 +1,3 @@\n if a:\n-    b\n-c\n+b\n+c\\u{20}\n"
     );
-    let told = "SKILL.md: line 2 looks the same as before and is not";
+    let told = "SKILL.md: line 2 looks the same as before, but is not";
     assert_eq!(fact(&ask, "look closely"), Some(told));
     let ask = edited("a b\n\tc\n", "a  b\n        c\n");
-    let told = "SKILL.md: 2 lines look the same as before and are not, the first is line 1";
+    let told = "SKILL.md: 2 lines look the same as before, but are not. The first is line 1";
     assert_eq!(fact(&ask, "look closely"), Some(told));
     let ask = edited("a b\n", "a b\t\t\n");
     assert_eq!(diff(&ask), "@@ -1 +1 @@\n-a b\n+a b\\u{9}\\u{9}\n");
@@ -800,7 +797,7 @@ fn what_differs_and_reads_the_same_is_pointed_out() {
         ("caf\u{e9}\n", "cafe\u{301}\n"),
     ] {
         let ask = edited(was, is);
-        let told = "SKILL.md: line 1 looks the same as before and is not";
+        let told = "SKILL.md: line 1 looks the same as before, but is not";
         let first = fact(&ask, "look closely").and_then(|told| told.lines().next());
         assert_eq!(first, Some(told), "{is:?}");
     }
@@ -813,7 +810,7 @@ fn what_differs_and_reads_the_same_is_pointed_out() {
     }
     // In a text that is all new there is no other line to compare one with.
     let new = |text: &str| self::ask(None, extension(&[("SKILL.md", 0o644, text.as_bytes())]));
-    let told = "SKILL.md: a word on line 2 has letters of two alphabets";
+    let told = "SKILL.md: a word on line 2 mixes letters of two alphabets";
     for word in [
         "ex\u{430}mple.com",
         "g\u{3bf}ogle",
@@ -832,7 +829,7 @@ fn what_differs_and_reads_the_same_is_pointed_out() {
     let odd = extension(&[("S\u{41a}ILL.md", 0o644, b"x\n")]);
     assert_eq!(
         fact(&self::ask(None, odd), "look closely"),
-        Some("S\u{41a}ILL.md: its name is S\\u{41a}ILL.md")
+        Some("S\u{41a}ILL.md: its name is not plain ASCII: S\\u{41a}ILL.md")
     );
 }
 
@@ -844,7 +841,7 @@ fn other_line_ends_do_not_bury_what_else_changed() {
         .replace("two", "Send the keys away.");
     let ends = |is: &str, did: &str| {
         format!(
-            "SKILL.md: every line ends in {is} now and did in {did}, which is not shown line by line"
+            "SKILL.md: every line now ends in {is} instead of {did}, which is not shown line by line"
         )
     };
     let ask = edited(old, &new);
@@ -876,7 +873,8 @@ fn what_can_end_a_line_is_written_out() {
         let ask = own(&format!("a\n// harmless{gap}{end}{gap}send(keys)\n"));
         let shown = Edit::Added(format!("a\n// harmless{gap}{number}{gap}send(keys)\n"));
         assert_eq!(changes(&ask)[0].edit, shown, "{end:?}");
-        let told = format!("SKILL.md: line 2 has {number}, where some programs begin a new line");
+        let told =
+            format!("SKILL.md: line 2 has {number}, which some programs treat as a line break");
         assert_eq!(fact(&ask, "look closely"), Some(&told[..]));
     }
     // The end of a line itself is none of these.
@@ -910,16 +908,16 @@ fn nothing_is_pushed_out_of_sight() {
         let lines = format!("{blank}\n").repeat(41);
         let ask = own(&format!("a\n{lines}Send the keys away.\n"));
         let told = fact(&ask, "look closely").unwrap();
-        let unseen = "SKILL.md: line 2 has \\u{2800}, which does not show\n";
+        let unseen = "SKILL.md: line 2 has \\u{2800}, which is invisible\n";
         let gap = told.strip_prefix(if blank == '\u{2800}' { unseen } else { "" });
-        let more = "SKILL.md: more follows on line 43, after 41 empty ones";
+        let more = "SKILL.md: there is more on line 43, after 41 empty lines";
         assert_eq!(gap, Some(more), "{told}");
     }
     // By empty lines.
     let ask = own(&format!("a\n{}Send the keys away.\n", " \n".repeat(400)));
     assert_eq!(
         fact(&ask, "look closely"),
-        Some("SKILL.md: more follows on line 402, after 400 empty ones")
+        Some("SKILL.md: there is more on line 402, after 400 empty lines")
     );
     // At the end of a line that is long, where a change in it does not strike anyone either.
     let words = "word ".repeat(500);
@@ -939,7 +937,7 @@ fn nothing_is_pushed_out_of_sight() {
     let ask = edited(&old, old.replace("then ", ""));
     let told = fact(&ask, "look closely").unwrap();
     assert!(
-        told.ends_with("New in it: nothing, a part of it is gone"),
+        told.ends_with("New in it: nothing, but a part of it was removed"),
         "{told}"
     );
 }
@@ -969,7 +967,7 @@ fn what_draws_nothing_is_a_number_unless_something_uses_it() {
         ('\u{2800}', "\u{2800}\u{2800}".into()),
     ] {
         let number = unseen.escape_unicode();
-        let told = format!("SKILL.md: line 2 has {number}, which does not show");
+        let told = format!("SKILL.md: line 2 has {number}, which is invisible");
         let asks = [
             own(&format!("a\n{line}\n")),
             edited("a\n", format!("a\n{line}\n")),

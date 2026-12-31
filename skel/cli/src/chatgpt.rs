@@ -29,7 +29,6 @@ use serde::Deserialize;
 use serde::Serialize;
 use uuid::Uuid;
 
-const SIGN_IN: &str = "Sign in with skel --profile chatgpt login";
 const ISSUER: &str = "https://auth.openai.com";
 pub(super) const RESOURCE: &str = "https://api.openai.com/v1";
 const DIRECT: &str = "chatgpt.tokens.use.direct";
@@ -46,20 +45,22 @@ const SESSION_TOKEN_RECHECK_MS: u64 = 5 * 60 * 1000;
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Continue with ChatGPT in your system browser.
+    /// Sign in with ChatGPT in your browser, to use your ChatGPT plan.
     Login {
-        /// Use a saved label or register a new account under this label.
-        #[arg(long, global = true)]
+        /// The label of the ChatGPT account, such as `work`. `login` adds an account under a new
+        /// label. Without this option, Skel takes the account in use, or `default`.
+        #[arg(long, global = true, value_name = "LABEL")]
         account: Option<String>,
-        /// Ask again for ChatGPT plan permission on a saved registration.
+        /// Ask again for permission to use the account's plan, for example after you declined it.
         #[arg(long)]
         consent: bool,
         #[command(subcommand)]
         action: Option<LoginAction>,
     },
-    /// Revoke the selected ChatGPT session and remove its local tokens.
+    /// Sign out of ChatGPT: remove the login from this machine, and ask OpenAI to end it.
     Logout {
-        #[arg(long)]
+        /// The label of the account to sign out. Without it, Skel takes the account in use.
+        #[arg(long, value_name = "LABEL")]
         account: Option<String>,
     },
     /// Print the access token for a running session, refreshing it when it is
@@ -73,9 +74,10 @@ pub enum Command {
 
 #[derive(Subcommand)]
 pub enum LoginAction {
-    /// Report saved account labels and local login status without network access.
+    /// List the saved accounts and show the state of the login, without contacting OpenAI.
     Status,
-    /// Verify plan permission with the public model catalog. Sends no prompt.
+    /// Ask OpenAI whether the login may use the plan, and list the account's models. Sends no
+    /// prompt. Always exits with 1, because Skel cannot check the spending controls.
     Verify,
 }
 
@@ -120,6 +122,31 @@ struct Store {
     data: Registrations,
 }
 
+/// The command that signs in to the account called `label`.
+fn login_command(label: &str) -> String {
+    let label = skel_tui::quoted(label);
+    format!("skel --profile chatgpt login --account {label}")
+}
+
+/// What to do where the account called `label` has to sign in, or do so again.
+fn sign_in_as(label: &str) -> String {
+    format!("Sign in with {}", login_command(label))
+}
+
+/// What is said of an account that has no login.
+fn signed_out(label: &str) -> String {
+    format!("not signed in to ChatGPT as {label}. {}", sign_in_as(label))
+}
+
+/// What is said of saved logins that Skel cannot use.
+fn damaged(path: &Path) -> String {
+    format!(
+        "could not read the saved ChatGPT logins. {} is damaged, or from another version of Skel. \
+         Move it away, then sign in again with skel --profile chatgpt login",
+        path.display()
+    )
+}
+
 fn label_ok(name: &str) -> bool {
     (1..=48).contains(&name.len())
         && name
@@ -153,13 +180,18 @@ impl Store {
             return Err(error.into());
         }
         let meta = dir.symlink_metadata()?;
-        ensure!(meta.is_dir(), "Unsafe ChatGPT directory");
+        ensure!(
+            meta.is_dir(),
+            "{} has to be a folder, not a link or a file",
+            dir.display()
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             ensure!(
                 meta.permissions().mode() & 0o077 == 0,
-                "Make chatgpt-auth private (0700)"
+                "other users can open {}. Run chmod 700 on it",
+                dir.display()
             );
         }
         let path = dir.join("siwc.json");
@@ -167,14 +199,23 @@ impl Store {
         for file in [&lock_path, &path] {
             match file.symlink_metadata() {
                 Ok(meta) => {
-                    ensure!(meta.is_file(), "Unsafe ChatGPT credential path");
+                    ensure!(
+                        meta.is_file(),
+                        "{} has to be a regular file, not a link",
+                        file.display()
+                    );
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::MetadataExt;
-                        ensure!(meta.nlink() == 1, "Linked ChatGPT credential file");
+                        ensure!(
+                            meta.nlink() == 1,
+                            "{} has a second name, a hard link. Remove one of the two",
+                            file.display()
+                        );
                         ensure!(
                             meta.mode() & 0o077 == 0,
-                            "Make ChatGPT credentials private (0600)"
+                            "other users can open {}. Run chmod 600 on it",
+                            file.display()
                         );
                     }
                 }
@@ -201,13 +242,13 @@ impl Store {
                 }
                 Err(error) => {
                     return Err(std::io::Error::from(error))
-                        .context("Another Skel login operation is in progress");
+                        .context("could not lock the ChatGPT login. Another Skel may be using it, for example for a sign-in in progress");
                 }
             }
         }
         let data: Registrations = if path.try_exists()? {
             serde_json::from_reader(fs::File::open(&path)?)
-                .map_err(|_| anyhow::anyhow!("Invalid Skel ChatGPT registration file"))?
+                .map_err(|_| anyhow::anyhow!(damaged(&path)))?
         } else {
             Registrations {
                 ext_agent_host_id: Uuid::new_v4().urn().to_string(),
@@ -227,7 +268,8 @@ impl Store {
                     && browser::issued(&a.client_id)
                     && (a.credentials.is_none()
                         || a.subject.as_ref().is_some_and(|s| !s.is_empty()))),
-            "Invalid ChatGPT registration"
+            "{}",
+            damaged(&path)
         );
         Ok(Self {
             _lock: lock,
@@ -237,23 +279,27 @@ impl Store {
     }
 
     fn save(&self) -> Result<()> {
-        let mut tmp =
-            tempfile::NamedTempFile::new_in(self.path.parent().context("Missing Skel home")?)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(
+            self.path.parent().context("could not find the Skel home")?,
+        )?;
         serde_json::to_writer(&mut tmp, &self.data)?;
         tmp.as_file().sync_all()?;
         tmp.persist(&self.path)
-            .context("Cannot save Skel ChatGPT credentials")?;
+            .context("could not save the ChatGPT login")?;
         Ok(())
     }
 
     fn register(&mut self, label: &str, client: &str) -> Result<()> {
         if let Some(existing) = self.data.accounts.get(label) {
-            ensure!(existing.client_id == client, "ChatGPT registration changed");
+            ensure!(
+                existing.client_id == client,
+                "ChatGPT signed you in with another registration than the one saved for {label}. Try again, or use another --account label"
+            );
             return Ok(());
         }
         ensure!(
             browser::issued(client) && !self.data.accounts.values().any(|a| a.client_id == client),
-            "Missing or duplicate ChatGPT registration"
+            "ChatGPT sent no registration that Skel can use for {label}. Try again"
         );
         // Keep this ID if the one-time code expires. Only activate after ID validation.
         self.data.accounts.insert(
@@ -281,19 +327,19 @@ impl Store {
             .accounts
             .get(label)
             .and_then(|a| a.credentials.as_ref())
-            .context(SIGN_IN)?;
+            .with_context(|| signed_out(label))?;
         let expiry = if creds.expires_at <= Utc::now().timestamp() {
-            "expired"
+            "expired (Skel renews it at the next start if it can)"
         } else {
-            "unexpired"
+            "valid"
         };
         let scope = if creds.direct() {
-            "granted"
+            "allowed"
         } else {
-            "disabled"
+            "not allowed, so sessions cannot start (to allow it, sign in with --consent)"
         };
         eprintln!(
-            "Skel login {label}, access token {expiry}, ChatGPT plan permission {scope}. Billing unverified. Manage Skel at https://chatgpt.com/settings/usage"
+            "Account {label}: access token {expiry}, plan use {scope}. Skel cannot check the spending controls: see https://chatgpt.com/settings/usage"
         );
         Ok(())
     }
@@ -317,20 +363,20 @@ async fn api(home: &codex_core_api::AbsolutePathBuf) -> Result<Api> {
     let config = bootstrap_auth_config(&home.join("chatgpt-auth"), &bootstrap)?;
     ensure!(
         config.is_login_method_allowed(ForcedLoginMethod::Chatgpt),
-        "ChatGPT login is disabled by the current policy"
+        "your settings, or a managed policy, do not allow signing in with ChatGPT"
     );
     ensure!(
         config.auth_credentials_store_mode == AuthCredentialsStoreMode::File,
-        "Skel ChatGPT requires file credential storage"
+        "a ChatGPT plan needs cli_auth_credentials_store = \"file\". Change it in config.toml in the Skel home"
     );
     ensure!(
         config.chatgpt_base_url.is_none() && bootstrap.config_toml.openai_base_url.is_none(),
-        "ChatGPT endpoint overrides are unsupported"
+        "a ChatGPT plan works only with OpenAI's own address. Remove chatgpt_base_url and openai_base_url from config.toml in the Skel home"
     );
     // The OSS registration binds a workspace but exposes no comparable workspace ID.
     ensure!(
         config.effective_chatgpt_workspaces().is_none(),
-        "Cannot verify a required workspace ID with open-source sign-in"
+        "your settings, or a managed policy, require a certain ChatGPT workspace, and Skel cannot tell which one a login belongs to"
     );
     let policy = super::config::network_policy(
         bootstrap
@@ -361,12 +407,12 @@ fn check_environment() -> Result<()> {
     ] {
         ensure!(
             std::env::var_os(name).is_none(),
-            "Unset {name} for ChatGPT login"
+            "{name} is set, so Skel does not use your ChatGPT plan. Unset it, and look for it in .env in the Skel home too"
         );
     }
     ensure!(
         !codex_login::is_workload_identity_selected(),
-        "Remove workload identity settings for ChatGPT login"
+        "variables for a workload identity are set, so Skel does not use your ChatGPT plan. Unset them"
     );
     Ok(())
 }
@@ -392,7 +438,8 @@ pub fn standing(home: &Path) -> Result<skel_events::window::Standing> {
     Ok(match account.and_then(|own| own.credentials.as_ref()) {
         None => Standing::SignedOut { login },
         Some(own) if !own.direct() => Standing::WrongAccount {
-            why: "This login may not use the ChatGPT plan".into(),
+            why: "You have not allowed Skel to use this account's ChatGPT plan. Sign in again to allow it"
+                .into(),
             login: format!("{login} --account {} --consent", skel_tui::quoted(&label)),
         },
         Some(own) if own.expires_at <= soon && own.refresh_token.is_none() => {
@@ -424,7 +471,7 @@ pub async fn sign_in(
     let attempt = browser::Attempt::new(&store.data.ext_agent_host_id, account, consent)?;
     let grant = tokio::task::spawn_blocking(move || attempt.wait_until(&stop))
         .await
-        .map_err(|_| anyhow::anyhow!("Browser sign-in interrupted"))??;
+        .map_err(|_| anyhow::anyhow!("The sign-in was interrupted. Try again"))??;
     api.exchange(&mut store, &label, grant).await
 }
 
@@ -438,13 +485,14 @@ pub async fn authorize(config: &mut codex_core_api::Config, label: &str) -> Resu
     ensure!(
         config.forced_login_method != Some(ForcedLoginMethod::Api)
             && config.forced_chatgpt_workspace_id.is_none(),
-        "ChatGPT cannot satisfy the selected login or workspace restriction"
+        "your settings require an API key or a certain ChatGPT workspace, so Skel cannot use a ChatGPT plan"
     );
     let home = &config.codex_home;
     let mut store = Store::open(home)?;
     ensure!(
         label_ok(label) && store.data.active.as_deref() == Some(label),
-        "ChatGPT verified account must match the active sign-in. {SIGN_IN}"
+        "the ChatGPT account {label} is not the one in use. To sign in to it, run {}. To see which one is in use, run skel --profile chatgpt login status",
+        login_command(label)
     );
     let models = api(home).await?.visible_models(&mut store, label).await?;
     ensure!(
@@ -452,13 +500,17 @@ pub async fn authorize(config: &mut codex_core_api::Config, label: &str) -> Resu
             .model
             .as_ref()
             .is_some_and(|model| models.contains(model)),
-        "Selected model is unavailable for this ChatGPT account. Check login verify"
+        "this ChatGPT account does not have the model {}. To list its models, run skel --profile chatgpt login verify",
+        config.model.as_deref().unwrap_or_default()
     );
     let account = &store.data.accounts[label];
-    ensure!(account.credentials.is_some(), "{SIGN_IN}");
+    ensure!(account.credentials.is_some(), "{}", signed_out(label));
     let digest = Sha256::digest(serde_json::to_vec(&(
         &account.client_id,
-        account.subject.as_deref().context(SIGN_IN)?,
+        account
+            .subject
+            .as_deref()
+            .with_context(|| signed_out(label))?,
         label,
     ))?);
     let provider = &mut config.model_provider;
@@ -467,11 +519,11 @@ pub async fn authorize(config: &mut codex_core_api::Config, label: &str) -> Resu
             && provider.is_stateless()
             && provider.base_url.as_deref() == Some(RESOURCE)
             && provider.env_key.is_none(),
-        "Unexpected ChatGPT route"
+        "[model_providers.chatgpt] has to be exactly as in docs/skel/chatgpt.config.toml in Skel's source"
     );
     ensure!(
         provider.experimental_bearer_token.is_none() && provider.auth.is_none(),
-        "Unexpected ChatGPT route"
+        "[model_providers.chatgpt] has to be exactly as in docs/skel/chatgpt.config.toml in Skel's source"
     );
     // The session gets its bearer from this executable rather than a fixed
     // token, so it can refresh it mid-session: before expiry on recheck, and
@@ -485,11 +537,11 @@ pub async fn authorize(config: &mut codex_core_api::Config, label: &str) -> Resu
     let exe = config
         .codex_self_exe
         .as_deref()
-        .context("Cannot locate the Skel executable for ChatGPT token refresh")?;
+        .context("could not find the skel program, which renews the ChatGPT login")?;
     provider.auth = Some(session_auth(exe, home, label)?);
-    provider
-        .validate()
-        .map_err(|error| anyhow::anyhow!("Unexpected ChatGPT route: {error}"))?;
+    provider.validate().map_err(|error| {
+        anyhow::anyhow!("the profile's ChatGPT provider cannot be used: {error}")
+    })?;
     config
         .model_providers
         .insert(config.model_provider_id.clone(), provider.clone());
@@ -506,11 +558,11 @@ fn session_auth(
 ) -> Result<ModelProviderAuthInfo> {
     ensure!(
         exe.is_absolute(),
-        "Cannot locate the Skel executable for ChatGPT token refresh"
+        "could not find the skel program, which renews the ChatGPT login"
     );
     let command = exe
         .to_str()
-        .context("The Skel executable path must be UTF-8")?
+        .context("the path of the skel program is not valid UTF-8")?
         .to_owned();
     Ok(ModelProviderAuthInfo {
         command,
@@ -534,10 +586,11 @@ async fn session_token(home: &codex_core_api::AbsolutePathBuf, label: &str) -> R
     let path = home.to_path_buf();
     let mut store = tokio::task::spawn_blocking(move || Store::open_waiting(&path, LOCK_WAIT))
         .await
-        .map_err(|_| anyhow::anyhow!("ChatGPT credential lock interrupted"))??;
+        .map_err(|_| anyhow::anyhow!("could not lock the ChatGPT login"))??;
     ensure!(
         label_ok(label) && store.data.active.as_deref() == Some(label),
-        "ChatGPT session account is no longer the active sign-in. {SIGN_IN}"
+        "this session uses the ChatGPT account {label}, but another account is in use now. To switch back, run {}",
+        login_command(label)
     );
     let token = api(home).await?.session_token(&mut store, label).await?;
     drop(store);
@@ -552,9 +605,11 @@ async fn session_token(home: &codex_core_api::AbsolutePathBuf, label: &str) -> R
 fn left_at_chatgpt(revoked: Option<bool>) -> Option<&'static str> {
     match revoked {
         Some(true) => None,
-        Some(false) => Some("Remote revocation unconfirmed. Disconnect Skel in ChatGPT Settings."),
+        Some(false) => Some(
+            "OpenAI did not confirm that the login has ended. Disconnect Skel in ChatGPT under Settings > Security and login.",
+        ),
         None => Some(
-            "Nothing was revoked at ChatGPT: the saved login has no refresh token. Disconnect Skel in ChatGPT Settings.",
+            "Skel could not end the login at OpenAI, because it has no refresh token. Disconnect Skel in ChatGPT under Settings > Security and login.",
         ),
     }
 }
@@ -571,7 +626,7 @@ pub async fn run(command: Command) -> Result<()> {
         .unwrap_or_else(|| "default".into());
     ensure!(
         label_ok(&label),
-        "Use a short account label with letters, digits, - or _"
+        "an account label has 1 to 48 letters, digits, - or _"
     );
     let Command::Login {
         action, consent, ..
@@ -583,7 +638,7 @@ pub async fn run(command: Command) -> Result<()> {
             .get_mut(&label)
             .and_then(|a| a.credentials.take())
         else {
-            eprintln!("No Skel open-source login for {label}");
+            eprintln!("Not signed in to ChatGPT as {label}");
             return Ok(());
         };
         let revoked = match creds.refresh_token {
@@ -597,7 +652,7 @@ pub async fn run(command: Command) -> Result<()> {
             None => None,
         };
         store.save()?;
-        eprintln!("Signed out of Skel locally for {label}");
+        eprintln!("Signed out: the ChatGPT login {label} is no longer on this machine");
         if let Some(left) = left_at_chatgpt(revoked) {
             eprintln!("{left}");
         }
@@ -606,7 +661,7 @@ pub async fn run(command: Command) -> Result<()> {
     check_environment()?;
     ensure!(
         !consent || action.is_none(),
-        "Use --consent only for interactive login"
+        "--consent works only with login itself, not with status or verify"
     );
     let api = api(&home).await?;
     match action {
@@ -615,20 +670,20 @@ pub async fn run(command: Command) -> Result<()> {
         None => {
             ensure!(
                 std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
-                "Run skel --profile chatgpt login in a terminal"
+                "run skel --profile chatgpt login in a terminal, not from a script"
             );
             let account = store.data.accounts.get(&label);
             ensure!(
                 !consent || account.is_some(),
-                "Use --consent on a saved registration"
+                "--consent is for an account that signed in before. Leave it out for {label}"
             );
             store.save()?;
             let attempt = browser::Attempt::new(&store.data.ext_agent_host_id, account, consent)?;
             let grant = tokio::task::spawn_blocking(move || attempt.wait())
                 .await
-                .map_err(|_| anyhow::anyhow!("Browser sign-in interrupted"))??;
+                .map_err(|_| anyhow::anyhow!("the sign-in was interrupted. Try again"))??;
             api.exchange(&mut store, &label, grant).await?;
-            eprintln!("Signed in with ChatGPT as Skel account {label}.");
+            eprintln!("Signed in with ChatGPT.");
             store.status(&label)
         }
     }

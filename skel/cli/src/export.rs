@@ -30,29 +30,30 @@ pub use recorded::whole;
 
 #[derive(Debug, clap::Args, PartialEq, Eq)]
 pub struct Options {
-    /// The session.
+    /// The session's ID.
     #[arg(value_parser = ThreadId::from_string)]
     thread_id: ThreadId,
-    /// All that differs in the session's folder since the commit it began at, as a patch for
-    /// `git apply`. Without that commit, the patches on the session's record.
+    /// Write the changes as a patch for `git apply`: everything that differs in the session's folder
+    /// since the commit it started at. Without that commit, the edits on the session's record.
     #[arg(long, required_unless_present_any = ["trace", "markdown", "atif"], conflicts_with = "trace")]
     patch: bool,
-    /// Take the patches that the session itself applied, and nothing that commands changed.
+    /// With --patch, take only the edits that Skel made itself, and nothing that commands changed.
     #[arg(long, requires = "patch", conflicts_with = "trace")]
     recorded: bool,
-    /// The session's record as JSON lines, without keys and without the names of your folders,
-    /// your user and this machine. Read it before you send it: the conversation is in it.
+    /// Write the session's record as JSON lines for a bug report. Skel removes the keys it
+    /// recognizes and the names of your folders, your user and this machine. The conversation stays,
+    /// so read the file before you send it.
     #[arg(long)]
     trace: bool,
-    /// The whole conversation as Markdown: what you and the model said, with the commands and the
-    /// files that were edited. Nothing is taken out of it.
+    /// Write what you and the model said as Markdown, with a line for each command and each edited
+    /// file. Keys and names are not removed.
     #[arg(long, conflicts_with_all = ["patch", "trace"])]
     markdown: bool,
-    /// Everything the model was told, thought, said and did, as a trajectory in ATIF for tools such
-    /// as Harbor. Nothing is taken out of it.
+    /// Write the instructions, messages, thoughts, calls and results as an ATIF trajectory, for
+    /// tools such as Harbor. Keys and names are not removed.
     #[arg(long, conflicts_with_all = ["patch", "trace", "markdown"])]
     atif: bool,
-    /// Write to FILE, which must not exist yet, instead of stdout.
+    /// Write to FILE instead of stdout. FILE must not exist yet.
     #[arg(long, value_name = "FILE")]
     out: Option<PathBuf>,
 }
@@ -66,7 +67,7 @@ pub async fn run(home: &AbsolutePathBuf, options: &Options) -> anyhow::Result<()
     if let Some(out) = &options.out
         && out.symlink_metadata().is_ok()
     {
-        bail!("{} is there already; name another file", out.display());
+        bail!("{} already exists; choose another name", out.display());
     }
     let (file, meta) = find(home, options.thread_id).await?;
     let text = match options.trace {
@@ -108,10 +109,10 @@ fn save(out: &Path, text: &[u8]) -> anyhow::Result<()> {
 /// The conversation of `session` as Markdown in a new file, for the desktop window.
 #[cfg(unix)]
 pub async fn conversation(home: &Path, session: &str, out: &Path) -> anyhow::Result<()> {
-    anyhow::ensure!(out.is_absolute(), "Name the file from / or ~");
+    anyhow::ensure!(out.is_absolute(), "Give a path that starts with / or ~");
     anyhow::ensure!(
         out.symlink_metadata().is_err(),
-        "{} is there already. Name another file",
+        "{} already exists. Choose another name",
         out.display()
     );
     let thread = ThreadId::from_string(session).context("the window named no session")?;
@@ -139,7 +140,7 @@ pub fn base(meta: &SessionMetaLine) -> anyhow::Result<&str> {
         "the session's files are on another machine"
     );
     let commit = commit(meta);
-    commit.context("the session did not begin at a commit")
+    commit.context("the session did not start at a commit")
 }
 
 fn commit(meta: &SessionMetaLine) -> Option<&str> {
@@ -170,19 +171,19 @@ async fn patch(file: &Path, meta: &SessionMetaLine, recorded: bool) -> anyhow::R
         match changes {
             Ok(changes) if changes.is_empty() => {
                 bail!(
-                    "nothing in {} differs from the commit the session began at",
+                    "nothing in {} has changed since the commit the session started at",
                     folder.display()
                 )
             }
             Ok(changes) => {
                 let head = head(&[
-                    "Source: Git. All that differs in the folder between the base commit and now,",
-                    "whoever changed it. Apply it at the top of a checkout of the base commit.",
+                    "Source: Git. Everything that differs in the folder between the base commit and now,",
+                    "no matter who changed it. Apply it at the top of a checkout of the base commit.",
                 ]);
                 return Ok([head.into_bytes(), changes].concat());
             }
             Err(why) => complain(&format!(
-                "Taking the patches on the session's record, without what commands changed: {why:#}"
+                "Using the edits on the session's record instead, without what commands changed: {why:#}"
             )),
         }
     }
@@ -192,16 +193,18 @@ async fn patch(file: &Path, meta: &SessionMetaLine, recorded: bool) -> anyhow::R
     let Recorded { patches, notes } = recorded::read(file, &top).await?;
     if patches.is_empty() {
         notes.iter().for_each(|note| complain(note));
-        bail!("the session's record has no patch to give back. What commands changed is not in it");
+        bail!(
+            "the session's record has no edits to export. It does not include what commands changed"
+        );
     }
     let top = format!(
         "Apply it in {}, or at the top of a copy of it.",
         top.display()
     );
     let mut source = vec![
-        "Source: the session's record. What the patches come to that it applied with apply_patch.",
+        "Source: the session's record. The result of all its edits with apply_patch.",
         &top,
-        "What commands changed is not here, so what builds on that may not apply.",
+        "What commands changed is not included, so edits that build on it may not apply.",
     ];
     source.extend(notes.iter().map(String::as_str));
     notes.iter().for_each(|note| complain(note));
@@ -226,12 +229,12 @@ async fn trace(home: &Path, file: &Path, meta: &SessionMetaLine) -> anyhow::Resu
     }
     if lost > 0 {
         complain(&format!(
-            "Left out what is not JSON on its record, lines: {lost}"
+            "Left out lines of the record that are not valid JSON: {lost}"
         ));
     }
     complain(
-        "Keys that Skel recognizes and the names of your folders, your user and this machine are \
-         out. The conversation is still in it, with prompts, code and command output: read it \
+        "Skel removed the keys it recognizes and the names of your folders, your user and this \
+         machine. The conversation is still there, with prompts, code and command output. Read it \
          before you send it to anyone.",
     );
     Ok(out.into_bytes())

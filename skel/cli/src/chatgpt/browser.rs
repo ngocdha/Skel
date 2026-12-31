@@ -61,12 +61,13 @@ pub(super) fn issued(id: &str) -> bool {
 
 impl Attempt {
     pub fn new(host_id: &str, account: Option<&Account>, consent: bool) -> Result<Self> {
-        let server = Server::http("127.0.0.1:0")
-            .map_err(|_| anyhow::anyhow!("Cannot bind ChatGPT callback"))?;
+        let server = Server::http("127.0.0.1:0").map_err(|_| {
+            anyhow::anyhow!("could not open a local port for the browser to return to")
+        })?;
         let host = server
             .server_addr()
             .to_ip()
-            .context("Invalid callback address")?
+            .context("could not open a local port for the browser to return to")?
             .to_string();
         let redirect = format!("http://{host}/auth/callback");
         let state = random();
@@ -116,10 +117,10 @@ impl Attempt {
     pub fn wait(self) -> Result<Grant> {
         let launch = format!("http://{}{}", self.host, self.start);
         eprintln!(
-            "Continue with ChatGPT in your browser. Review Skel’s plan access and credit settings."
+            "Continue in your browser, and allow Skel to use your ChatGPT plan. Then check at https://chatgpt.com/settings/usage that Skel cannot spend credits."
         );
         if webbrowser::open(&launch).is_err() {
-            eprintln!("Open this one-time link on this computer: {launch}");
+            eprintln!("Open this one-time link in a browser on this machine: {launch}");
         }
         self.receive(&AtomicBool::new(false))
     }
@@ -127,7 +128,7 @@ impl Attempt {
     /// As [`Self::wait`], for a person at a window, until `stop`. No terminal shows them a link.
     pub fn wait_until(self, stop: &AtomicBool) -> Result<Grant> {
         webbrowser::open(&format!("http://{}{}", self.host, self.start))
-            .context("Your browser did not open. Run skel --profile chatgpt login in a terminal")?;
+            .context("Could not open your browser. Run skel --profile chatgpt login in a terminal, which shows you a link")?;
         self.receive(stop)
     }
 
@@ -137,8 +138,8 @@ impl Attempt {
         loop {
             let remaining = deadline
                 .checked_duration_since(Instant::now())
-                .context("ChatGPT sign-in timed out")?;
-            ensure!(!stop.load(Ordering::SeqCst), "The sign-in was given up");
+                .context("ChatGPT sign-in took longer than ten minutes. Try again")?;
+            ensure!(!stop.load(Ordering::SeqCst), "The sign-in was cancelled");
             let Some(req) = self.server.recv_timeout(remaining.min(LOOKS))? else {
                 continue;
             };
@@ -153,7 +154,7 @@ impl Attempt {
             }
             let header = |key: &str, value: &str| {
                 Header::from_bytes(key.as_bytes(), value.as_bytes())
-                    .map_err(|_| anyhow::anyhow!("Cannot start browser sign-in"))
+                    .map_err(|_| anyhow::anyhow!("could not start the sign-in"))
             };
             let private = header("Cache-Control", "no-store")?;
             if !launched && req.url() == self.start {
@@ -175,9 +176,9 @@ impl Attempt {
                 continue;
             };
             let message = if result.is_ok() {
-                "Return to Skel to check sign-in. You may close this tab."
+                "Return to Skel to see whether the sign-in worked. You can close this tab."
             } else {
-                "Sign-in did not complete. Return to Skel."
+                "The sign-in did not work. Return to Skel to see why."
             };
             let _ = req.respond(
                 Response::from_string(message)
@@ -215,20 +216,25 @@ pub(super) fn callback(
     Some((|| {
         ensure!(
             values("error").is_empty(),
-            "ChatGPT authorization denied or cancelled"
+            "ChatGPT did not sign you in: the request was declined or cancelled. Try again"
         );
         let ids = values("client_id");
         let client = match (saved, ids.as_slice()) {
             (Some(id), []) => id,
             (Some(id), [returned]) if id == *returned => id,
             (None, [id]) if issued(id) => *id,
-            _ => bail!("Missing or changed ChatGPT registration"),
+            _ => {
+                bail!("ChatGPT's reply does not match the registration of this account. Try again")
+            }
         };
         let codes = values("code");
         let [code] = codes.as_slice() else {
-            bail!("Expected one authorization code")
+            bail!("ChatGPT's reply had no sign-in code. Try again")
         };
-        ensure!(!code.is_empty(), "Empty authorization code");
+        ensure!(
+            !code.is_empty(),
+            "ChatGPT's reply had no sign-in code. Try again"
+        );
         Ok((client.to_owned(), (*code).to_owned()))
     })())
 }
@@ -310,7 +316,7 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
         let given_up = handle.join().map_err(|_| anyhow::anyhow!("listener"))?;
         let why = given_up.err().context("it went on")?;
-        assert_eq!(why.to_string(), "The sign-in was given up");
+        assert_eq!(why.to_string(), "The sign-in was cancelled");
         Ok(())
     }
 

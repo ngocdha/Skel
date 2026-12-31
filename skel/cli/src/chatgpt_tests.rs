@@ -168,7 +168,9 @@ async fn exchange_refresh_catalog_and_revocation_use_only_registered_client() ->
             .err()
             .context("unverified spend")?;
         assert!(
-            error.to_string().contains("billing remains unverified"),
+            error
+                .to_string()
+                .contains("cannot check the spending controls"),
             "{error}"
         );
     }
@@ -215,7 +217,7 @@ fn sign_out_names_the_settings_unless_chatgpt_confirmed_it() {
     assert_ne!(unconfirmed, not_attempted);
     for left in [unconfirmed, not_attempted] {
         assert!(
-            left.contains("Disconnect Skel in ChatGPT Settings"),
+            left.contains("Disconnect Skel in ChatGPT under Settings"),
             "{left}"
         );
     }
@@ -258,7 +260,7 @@ async fn failed_exchange_keeps_registration_and_does_not_replace_account() -> Re
         .await
         .err()
         .context("missing scope")?;
-    assert!(error.to_string().contains("permission disabled"));
+    assert!(error.to_string().contains("have not allowed Skel"));
     assert_eq!(
         server.received_requests().await.context("requests")?.len(),
         6
@@ -322,11 +324,11 @@ async fn catalog_rejects_redirects_denial_and_quota_without_retry_or_fallback() 
     api.exchange(&mut store, "work", grant()).await?;
     let redirect = format!("{}/wrong", server.uri());
     for (status, expected) in [
-        (307, "unavailable"),
+        (307, "HTTP 307"),
         (401, "rejected"),
-        (403, "restricted"),
-        (429, "rate limited"),
-        (200, "Invalid"),
+        (403, "does not let"),
+        (429, "limiting your requests"),
+        (200, "could not read"),
     ] {
         Mock::given(method("GET"))
             .and(path("/v1/models"))

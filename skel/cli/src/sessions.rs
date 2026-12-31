@@ -39,13 +39,14 @@ use crate::prune;
 /// Which sessions to list.
 #[derive(Debug, clap::Args, PartialEq, Eq)]
 pub struct Which {
-    /// Those of every folder.
+    /// Show the sessions of every folder.
     #[arg(long)]
     pub all: bool,
-    /// At most this many.
+    /// Show at most COUNT sessions.
     #[arg(long, value_name = "COUNT", default_value_t = 20)]
     pub most: usize,
-    /// Only those in which you or the model said TEXT, in any case, each with the place.
+    /// Only show sessions in which you or the model wrote TEXT, in upper or lower case, with the
+    /// place.
     #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
     pub find: Option<String>,
 }
@@ -53,7 +54,7 @@ pub struct Which {
 /// What to do with the saved sessions. Without one they are listed.
 #[derive(Debug, clap::Subcommand, PartialEq, Eq)]
 pub enum Command {
-    /// List them, as without a command.
+    /// List the sessions. This is the default.
     List(#[command(flatten)] Which),
     #[command(flatten)]
     Here(Here),
@@ -62,10 +63,11 @@ pub enum Command {
 /// What is only done on the machine that has the sessions.
 #[derive(Debug, clap::Subcommand, PartialEq, Eq)]
 pub enum Here {
-    /// Remove old sessions, what ended ones left behind and the worktrees that none of them needs.
-    /// It only says what it would remove, until you add --apply.
+    /// Remove old sessions, files that ended sessions left behind, and worktrees that no session
+    /// needs. This only shows what it would remove, unless you add --apply.
     Prune(#[command(flatten)] prune::Options),
-    /// Write what a session changed as a patch, or its record for a bug report.
+    /// Export a session: its changes as a patch, the conversation as Markdown or ATIF, or its record
+    /// for a bug report.
     Export(#[command(flatten)] export::Options),
 }
 
@@ -454,7 +456,7 @@ async fn listed(
     if rows.iter().any(|row| row.runs == Some(Runs::Away)) {
         let on = via.map(|host| format!(" --ssh {}", skel_tui::quoted(host)));
         let on = on.unwrap_or_default();
-        hints.push(format!("skel{on} stop ID ends a running one"));
+        hints.push(format!("skel{on} stop ID ends a background session"));
     }
     // Nobody looked at the account for this list, so it says no such thing in their name.
     for (profile, provider) in listed {
@@ -466,7 +468,7 @@ async fn listed(
         needs.push(format!("{profile} also needs {option}"));
     }
     if folder.is_some() {
-        hints.push("--all shows other folders".into());
+        hints.push("--all includes other folders".into());
     }
     if more {
         hints.push(format!(
@@ -478,12 +480,12 @@ async fn listed(
     let said = words.map(|words| format!("\"{}\"", skel_events::one_row(words)));
     let said = said.unwrap_or_default();
     let say = match words {
-        Some(_) => format!(" that say {said}"),
+        Some(_) => format!(" that contain {said}"),
         None => String::new(),
     };
     let title = match &folder {
-        Some(folder) => format!("Sessions in {}{say}, the last used first", folder.display()),
-        None => format!("All sessions{say}, the last used first"),
+        Some(folder) => format!("Sessions in {}{say}, most recent first", folder.display()),
+        None => format!("All sessions{say}, most recent first"),
     };
     // Over SSH the far side has no terminal, but the person does.
     if via.is_some() {
@@ -492,11 +494,11 @@ async fn listed(
     let text = if !rows.is_empty() {
         skel_tui::sessions(&title, &rows, &needs, &hints)
     } else if words.is_some() && folder.is_some() {
-        format!("no saved session in this folder says {said}; --all looks in every folder\n")
+        format!("no saved session in this folder contains {said}; --all searches every folder\n")
     } else if words.is_some() {
-        format!("no saved session says {said}\n")
+        format!("no saved session contains {said}\n")
     } else if folder.is_some() {
-        "no saved session in this folder; --all shows those of every folder\n".into()
+        "no saved session in this folder; --all lists those of every folder\n".into()
     } else {
         "no saved session\n".into()
     };
@@ -507,7 +509,7 @@ async fn listed(
 pub fn wanted(words: Option<&str>) -> anyhow::Result<()> {
     anyhow::ensure!(
         words.is_none_or(|words| !words.trim().is_empty()),
-        "--find takes the words to look for"
+        "--find needs some text to look for"
     );
     Ok(())
 }

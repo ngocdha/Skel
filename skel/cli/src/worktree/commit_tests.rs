@@ -115,7 +115,7 @@ fn only_the_chosen_files_are_committed_as_they_were_shown() {
     );
     own.says(&["fsck", "--strict"]);
     // The same yes counts once.
-    own.refused(&wanted, "moved on");
+    own.refused(&wanted, "has moved since");
 }
 
 #[test]
@@ -125,11 +125,11 @@ fn a_file_that_changed_since_is_not_committed() {
     let seen = own.seen();
     let wanted = own.wants(&seen, &["a.txt"]);
     own.write("a.txt", "due\n");
-    own.refused(&wanted, "another version of a.txt");
+    own.refused(&wanted, "a.txt has changed since");
     own.write("a.txt", "uno\n");
     let file = own.folder.join("a.txt");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-    own.refused(&wanted, "another version of a.txt");
+    own.refused(&wanted, "a.txt has changed since");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
     for (message, files) in [(" \n", wanted.files.clone()), ("x", vec![])] {
         let wanted = Commit {
@@ -190,7 +190,7 @@ fn a_commit_runs_no_program_and_says_so() {
     own.write("a.txt", "uno\n");
     let seen = own.seen();
     assert!(
-        seen.notes[0].starts_with("Hooks do not run: pre-commit, post-commit."),
+        seen.notes[0].starts_with("These hooks do not run: pre-commit, post-commit."),
         "{:?}",
         seen.notes
     );
@@ -214,8 +214,13 @@ fn nothing_is_committed_in_the_middle_of_a_merge_or_by_nobody() {
     own.write("a.txt", "uno\n");
     let wanted = own.wants(&own.seen(), &["a.txt"]);
     std::fs::write(own.folder.join(".git/MERGE_HEAD"), &wanted.head).unwrap();
-    assert!(own.seen().blocked.unwrap().contains("a merge under way"));
-    own.refused(&wanted, "a merge under way");
+    assert!(
+        own.seen()
+            .blocked
+            .unwrap()
+            .contains("in the middle of a merge")
+    );
+    own.refused(&wanted, "in the middle of a merge");
     std::fs::remove_file(own.folder.join(".git/MERGE_HEAD")).unwrap();
     own.own.git(&["config", "--unset", "user.email"]);
     assert_eq!(own.seen().author, None);
@@ -223,7 +228,7 @@ fn nothing_is_committed_in_the_middle_of_a_merge_or_by_nobody() {
     own.own.git(&["config", "user.email", "ada@localhost"]);
     own.own.git(&["checkout", "-q", "--detach"]);
     let wanted = own.wants(&own.seen(), &["a.txt"]);
-    own.refused(&wanted, "on no branch");
+    own.refused(&wanted, "not on a branch");
 }
 
 #[test]
@@ -247,10 +252,10 @@ fn going_to_a_branch_keeps_what_is_not_committed() {
         assert!(said.contains(why), "{said}");
         assert_eq!(own.says(&["symbolic-ref", "--short", "HEAD"]), "main");
     };
-    no("nowhere", "no branch nowhere");
+    no("nowhere", "find the branch nowhere");
     // The branch has another one of this.
     own.write("a.txt", "mine\n");
-    no("other", "did not commit: a.txt");
+    no("other", "not committed: a.txt");
     own.write("a.txt", "one\n");
     // Git ignores it, so it is on no list.
     std::fs::write(own.folder.join(".git/info/exclude"), "more.txt\n").unwrap();

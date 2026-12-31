@@ -36,7 +36,7 @@ impl Taken {
     pub fn told(&self, home: &Path) -> Option<String> {
         let why = match &self.why {
             Why::Named => return None,
-            Why::Session(thread_id) => format!("session {thread_id} began with it"),
+            Why::Session(thread_id) => format!("session {thread_id} started with it"),
             Why::Default => format!("default_profile in {}", home.join("config.toml").display()),
             Why::Only => format!("the only one in {}", home.display()),
         };
@@ -83,7 +83,7 @@ pub fn choose(known: Known, home: &Path) -> anyhow::Result<Taken> {
             let why = Why::Session(thread_id);
             return Ok(Taken { profile, why });
         }
-        gone = format!(": session {thread_id} began with {name}, which has no file any more");
+        gone = format!(": session {thread_id} started with {name}, whose file no longer exists");
     }
     let config = home.join("config.toml");
     if let Some(name) = default {
@@ -100,7 +100,7 @@ pub fn choose(known: Known, home: &Path) -> anyhow::Result<Taken> {
     if let [profile] = there.as_slice() {
         ensure!(
             on_device,
-            "--profile {profile} is required{gone}. The only profile in {} is for a hosted service, which has to be named. To go without the option, set default_profile = \"{profile}\" under [skel] in {}",
+            "--profile {profile} is required{gone}. The only profile in {} uses a hosted service, which can cost money, so you have to name it. To leave the option out, set default_profile = \"{profile}\" under [skel] in {}",
             home.display(),
             config.display()
         );
@@ -110,7 +110,7 @@ pub fn choose(known: Known, home: &Path) -> anyhow::Result<Taken> {
     let hint = match there.is_empty() {
         true => String::new(),
         false => format!(
-            ". To go without the option, set default_profile under [skel] in {}",
+            ". To leave the option out, set default_profile under [skel] in {}",
             config.display()
         ),
     };
@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(taken.why, Why::Session(thread_id));
         assert_eq!(
             taken.told(Path::new(HOME)),
-            Some(format!("Profile b: session {thread_id} began with it"))
+            Some(format!("Profile b: session {thread_id} started with it"))
         );
     }
 
@@ -196,7 +196,7 @@ mod tests {
         assert_eq!(
             refused(unknown),
             format!(
-                "--profile NAME is required: session {thread_id} began with old, which has no file any more. There are: a, b. To go without the option, set default_profile under [skel] in {HOME}/config.toml"
+                "--profile NAME is required: session {thread_id} started with old, whose file no longer exists. There are: a, b. To leave the option out, set default_profile under [skel] in {HOME}/config.toml"
             )
         );
     }
@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(
             refused(two),
             format!(
-                "--profile NAME is required. There are: a, b. To go without the option, set default_profile under [skel] in {HOME}/config.toml"
+                "--profile NAME is required. There are: a, b. To leave the option out, set default_profile under [skel] in {HOME}/config.toml"
             )
         );
         let (none, _) = known(None, None, &[]);
@@ -251,7 +251,7 @@ mod tests {
     fn a_hosted_service_is_never_taken_for_being_the_only_one() {
         let ways = |name: &str| {
             format!(
-                "The only profile in {HOME} is for a hosted service, which has to be named. To go without the option, set default_profile = \"{name}\" under [skel] in {HOME}/config.toml"
+                "The only profile in {HOME} uses a hosted service, which can cost money, so you have to name it. To leave the option out, set default_profile = \"{name}\" under [skel] in {HOME}/config.toml"
             )
         };
         // The plans are hosted services too, whatever the command line says of their account.
@@ -274,7 +274,7 @@ mod tests {
         assert_eq!(
             refused(renamed),
             format!(
-                "--profile deepseek is required: session {thread_id} began with local, which has no file any more. {}",
+                "--profile deepseek is required: session {thread_id} started with local, whose file no longer exists. {}",
                 ways("deepseek")
             )
         );

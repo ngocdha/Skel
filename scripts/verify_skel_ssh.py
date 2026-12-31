@@ -178,7 +178,7 @@ def command(far):
     s.pump(0.3)
     s.forget()
     far.drop()
-    s.until(LOST, "Trying again in 0.5 s")
+    s.until(LOST, "Retrying in 0.5s")
     s.until("╱ run it", "│ printed", "It ran.", OVER)
     s.pump(0.3)
     require((far.work / "ran.txt").read_text() == "ran\n", "the command ran again")
@@ -261,7 +261,7 @@ def looks(far):
     s.forget()
     s.key("\x1a")
     s.until("no ctrl+z over ssh")
-    require("enter, then" not in s.text, f"{s.text[-400:]!r}")
+    require("press enter" not in s.text, f"{s.text[-400:]!r}")
     s.key("\x1b")
     s.until("Refused.", "you said no", OVER)
     require(not (far.work / "ran.txt").exists(), "it ran")
@@ -287,7 +287,7 @@ def copies(far):
     require(not any(path.exists() for path in here), "written somewhere else")
     s.forget()
     s.say("/copy out.md")
-    s.until("not written: ~/out.md on box is there already")
+    s.until("not written: ~/out.md on box already exists")
     # The command is back, to be given another name.
     s.say("\x7f" * len("out.md") + "more.md")
     s.until("wrote the last answer to ~/more.md on box")
@@ -322,7 +322,7 @@ def finished(far):
     s.until(LOST)
     gone(far.session)
     # The two logins that failed since the session was reached are tried again.
-    s.until("Permission denied", "Trying again in 2 s")
+    s.until("Permission denied", "Retrying in 2s")
     s.until("╱ a question", "The answer.", "resumed", READY)
     s.say("and more")
     s.until("More.")
@@ -346,10 +346,12 @@ def finished(far):
     alone = {"ready": False, "cd": False, "profile": None}
     s = far.go(["Once more."], "sessions", "--find", "the ANSWER", **alone)
     s.exit()
-    require('that say "the ANSWER"' in s.text and listed[0] in s.text, s.text[-600:])
+    require(
+        'that contain "the ANSWER"' in s.text and listed[0] in s.text, s.text[-600:]
+    )
     s = far.go(["Once more."], "sessions", "--find", "it's $HOME", **alone)
     s.exit()
-    require("no saved session says \"it's $HOME\"" in s.text, f"{s.text[-600:]!r}")
+    require('no saved session contains "it\'s $HOME"' in s.text, f"{s.text[-600:]!r}")
     # A Skel there from before --find refuses it, and this one says why.
     old = far.root / "old"
     old.mkdir()
@@ -360,7 +362,7 @@ def finished(far):
     path = f"{old}:/usr/bin:/bin"
     s = far.go(["Once more."], "sessions", "--find", "x", path=path, **alone)
     s.exit(2)
-    require("the Skel on box did not take --find" in s.text, f"{s.text[-600:]!r}")
+    require("the Skel on box did not accept --find" in s.text, f"{s.text[-600:]!r}")
 
 
 @over_ssh
@@ -505,7 +507,7 @@ def moved(far):
     s.exit(2)
     require("open in another terminal" in s.text, f"{s.text[-400:]!r}")
     require(
-        f"Come back: skel --ssh box --profile freehand resume {thread}" in s.text,
+        f"Resume: skel --ssh box --profile freehand resume {thread}" in s.text,
         s.text,
     )
     connection.close()
@@ -517,7 +519,7 @@ def refused(far):
     s = far.go(["Unused."], ready=False, refused=[1])
     s.exit(2)
     require("Permission denied" in s.text and LOST not in s.text, f"{s.text!r}")
-    require("no session was opened on box" in s.text, f"{s.text!r}")
+    require("could not open a session on box" in s.text, f"{s.text!r}")
     require(len(far.calls()) == 1, "a login that failed was tried again")
     # Also where ssh cannot say how far it got, and where it knows no such host.
     for settings, why in (
@@ -532,7 +534,7 @@ def refused(far):
     s = far.go(["Unused."], ready=False, path="/usr/bin:/bin")
     if shutil.which("skel", path="/usr/local/bin:/opt/homebrew/bin") is None:
         s.exit(127)
-        require("there is no skel on this machine" in s.text, f"{s.text!r}")
+        require("could not find skel on this machine" in s.text, f"{s.text!r}")
     else:
         s.close()
     log = far.root / "ssh.log"
@@ -551,9 +553,9 @@ def refused(far):
             cwd=far.here / "work",
         )
         s.exit(2)
-        require("is not the name of a host" in s.text, f"{host!r}: {s.text!r}")
+        require("is not a valid host name" in s.text, f"{host!r}: {s.text!r}")
     for arguments, why in (
-        (("exec", "hi"), "--ssh is for the terminal interface"),
+        (("exec", "hi"), "--ssh works only with the terminal interface"),
         (("resume", str(the_id()), "hi"), "type the prompt once"),
         (("--plain",), "--ssh needs the terminal interface"),
     ):
@@ -575,7 +577,7 @@ def ends(far):
     s.until("Working")
     s.key("\x11")
     s.exit()
-    require("End it:    skel --ssh box stop " in s.text, f"{s.text[-400:]!r}")
+    require("Stop:   skel --ssh box stop " in s.text, f"{s.text[-400:]!r}")
     thread, path = the_socket(far.session)
     s = far.go(["Unused."], "resume", thread)
     s.until("╱ wait")
@@ -594,7 +596,7 @@ def ends(far):
     s.until(LOST)
     s.proc.send_signal(signal.SIGINT)
     s.exit(130)
-    require("Come back: skel --ssh box --profile freehand resume " in s.text, s.text)
+    require("Resume: skel --ssh box --profile freehand resume " in s.text, s.text)
     require(sockets(far.session), "the session went too")
 
     # The command it printed ends the session.
@@ -752,7 +754,7 @@ def opening(far):
     locks = Path(far.env["SKEL_HOME"]) / "thread-writer-locks"
     with (locks / f"{thread}.lock").open("a") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
-        s.until("Waiting for the session")
+        s.until("Waiting for another process")
     s.until("╱ first", READY, timeout=8)
     s.leave()
     same_session(far)

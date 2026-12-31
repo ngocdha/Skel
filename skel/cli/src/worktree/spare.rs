@@ -64,43 +64,40 @@ fn inside(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
 pub fn look(home: &Path, folder: &Path) -> anyhow::Result<Spare> {
     let mut git = at(folder);
     let (Some(common), Some(top)) = (git.common()?, git.top()?) else {
-        anyhow::bail!("Git finds no checkout there: its repository may be gone or moved");
+        anyhow::bail!("Git could not find its repository, which may have been deleted or moved");
     };
     ensure!(
         top == folder && folder.join(".git").is_file() && git.belongs(&top, &common)?,
-        "it is not a worktree that its repository knows of"
+        "its repository does not list it as a worktree"
     );
     ensure!(
         is_placed(home, &common, folder)?,
-        "it is not where Skel puts the worktrees of its repository"
+        "it is not where Skel creates worktrees for its repository"
     );
     let hooks = programs(&git, CLEANS)?;
     git.settings.extend(hooks.iter().cloned());
 
     let listed = git
         .ask(&["ls-files", "-z", "--stage"])?
-        .context("Git cannot list its files")?;
+        .context("Git could not list its files")?;
     ensure!(
         !listed
             .split(|b| *b == 0)
             .any(|file| file.starts_with(b"160000 ")),
-        "it has submodules, with which Git removes no worktree"
+        "it has submodules, and Git does not remove such a worktree"
     );
     // The tag of a file that Git was told to take as unchanged is a small letter, and that of one
     // it was told to leave out of the checkout is `S`.
     let tagged = git
         .ask(&["ls-files", "-z", "-v"])?
-        .context("Git cannot list its files")?;
+        .context("Git could not list its files")?;
     let unseen = tagged.split(|b| *b == 0).any(|file| match file {
         [tag, b' ', name @ ..] if tag.is_ascii_lowercase() || *tag == b'S' => {
             folder.join(path(name)).symlink_metadata().is_ok()
         }
         _ => false,
     });
-    ensure!(
-        !unseen,
-        "Git was told not to look for changes in some of its files"
-    );
+    ensure!(!unseen, "Git is set to ignore changes in some of its files");
     let status = git
         .ask(&[
             "--no-optional-locks",
@@ -112,15 +109,12 @@ pub fn look(home: &Path, folder: &Path) -> anyhow::Result<Spare> {
             "--ignored=traditional",
             "--ignore-submodules=all",
         ])?
-        .context("Git cannot say whether it has changes")?;
+        .context("Git could not check it for changes")?;
     let (ignored, changed): (Vec<&[u8]>, Vec<&[u8]>) = status
         .split(|b| *b == 0)
         .filter(|file| !file.is_empty())
         .partition(|file| file.starts_with(b"!! "));
-    ensure!(
-        changed.is_empty(),
-        "it has changes or files that are not committed"
-    );
+    ensure!(changed.is_empty(), "it has uncommitted changes or files");
 
     let commit = git.ask(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
     let commit = commit.context("it has no commit yet")?;
@@ -138,7 +132,7 @@ pub fn look(home: &Path, folder: &Path) -> anyhow::Result<Spare> {
 }
 
 fn unreachable(commit: &str) -> String {
-    format!("no branch has its commit {commit}")
+    format!("its commit {commit} is on no local branch")
 }
 
 fn on_a_branch(git: &Git<'_>, commit: &str) -> anyhow::Result<bool> {

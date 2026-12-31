@@ -233,10 +233,7 @@ fn cut_after(mut rows: Vec<Line>, most: usize, width: usize) -> Vec<Line> {
     let Some(kept) = most.checked_sub(1) else {
         return vec![];
     };
-    let more = format!(
-        "  … {} more rows · the whole request is above",
-        rows.len() - kept
-    );
+    let more = format!("  … {} more rows · full request above", rows.len() - kept);
     rows.truncate(kept);
     rows.push(Line::styled(cut(&more, width), style::waiting()));
     rows
@@ -286,7 +283,7 @@ fn choices(ask: &Ask, at: usize, width: usize) -> Vec<(usize, Line)> {
         let choice = match choice {
             Choice::Yes => ask.yes().to_string(),
             Choice::No => ask.no().to_string(),
-            Choice::Instead => "No, and say what to do instead".to_string(),
+            Choice::Instead => "No, and tell Skel what to do instead".to_string(),
             Choice::Lasting => {
                 let what = ask.lasting.as_deref().unwrap_or_default();
                 format!("Yes, for {} until the session ends", one_row(what))
@@ -502,7 +499,7 @@ impl Approval {
             let draft = one_row(draft.trim());
             if !draft.is_empty() {
                 let room = width.saturating_sub(2);
-                let kept = " · kept for after";
+                let kept = " · kept as a draft";
                 let said = match room.saturating_sub(columns(kept)) {
                     0..8 => (cut_start(&draft, room), ""),
                     room => (cut_start(&draft, room), kept),
@@ -537,13 +534,16 @@ impl Approval {
         let over_draft = (self.typed || self.waits) && !self.saying;
         let hints: &[&str] = if self.saying {
             &[
-                "enter say no and send this · esc back",
+                "enter answer no and send this · esc back",
                 "enter send · esc back",
             ]
         } else if self.settling(now) {
-            &["keys answer in a moment", "in a moment"]
+            &["wait a moment to answer", "wait a moment"]
         } else if over_draft {
-            &["↑ ↓, then enter answers · esc no", "↑ ↓ to answer"]
+            &[
+                "press ↑ or ↓, then enter to answer · esc no",
+                "↑ ↓ to answer",
+            ]
         } else {
             &[
                 "enter choose · esc no · ctrl+c no, and stop",
@@ -629,10 +629,10 @@ mod tests {
     fn a_call_of_a_server_shows_all_that_is_sent_and_where_it_runs() {
         let ask = |facts: Vec<(String, String)>| Ask {
             id: 1,
-            title: "Use find of the MCP server docs?".into(),
+            title: "Use find from the MCP server docs?".into(),
             subject: Subject::Call("{\n  \"a\": \"b\u{202e}\\nc\"\n}".into()),
             facts,
-            lasting: Some("any call of find of docs".into()),
+            lasting: Some("any use of find from docs".into()),
         };
         let plain = ask(vec![]);
         let rows: Vec<_> = body(&plain, Path::new("/w"), 80)
@@ -647,10 +647,10 @@ mod tests {
             .iter()
             .map(|(_, row)| row.plain())
             .collect();
-        assert_eq!(offered[0], "› 1 Yes, this once");
+        assert_eq!(offered[0], "› 1 Yes, just this once");
         assert_eq!(
             offered[3],
-            "  4 Yes, for any call of find of docs until the session ends"
+            "  4 Yes, for any use of find from docs until the session ends"
         );
     }
 

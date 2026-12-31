@@ -100,7 +100,7 @@ pub fn listed(list: &[u8]) -> anyhow::Result<Vec<Differs>> {
                 name: path(name?),
             })
         });
-        found.push(own.context("Git lists the files in a way that Skel does not know")?);
+        found.push(own.context("Git listed the files in a format that Skel does not know")?);
     }
     Ok(found)
 }
@@ -147,7 +147,7 @@ impl Taken<'_> {
         let names = all.iter().map(|own| around + own.name.as_os_str().len());
         ensure!(
             names.sum::<usize>() <= MOST_NAMES,
-            "{} files differ, too many to show. Maybe a folder is missing in .gitignore",
+            "{} files differ, which is too many to show. Maybe a folder is missing from .gitignore",
             all.len()
         );
 
@@ -242,9 +242,7 @@ impl Taken<'_> {
             let (id, size) = (words.next(), words.nth(1));
             let size = size.and_then(|size| size.parse::<usize>().ok());
             if let (Some(id), Some(size)) = (id, size) {
-                let bytes = rest
-                    .get(..size)
-                    .context("Git did not print all of a file")?;
+                let bytes = rest.get(..size).context("Git did not print a whole file")?;
                 blobs.insert(id.to_string(), bytes.to_vec());
                 rest = rest.get(size + 1..).unwrap_or_default();
             }

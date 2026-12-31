@@ -142,7 +142,7 @@ fn what_names_no_branch_is_refused() {
         "@{-1}",
         "refs/heads/x",
     ] {
-        own.refused(name, "cannot name a branch");
+        own.refused(name, "is not a valid branch name");
     }
     assert!(!own.worktrees().exists());
     // The message depends on whether anything above the test's folder has a `.git`.
@@ -265,7 +265,7 @@ fn a_worktree_that_is_only_listed_is_refused() {
     let place = place(&own.home(), &own.work().join(".git"), "taken").unwrap();
     std::fs::create_dir_all(&place).unwrap();
     std::fs::write(place.join("mine"), "").unwrap();
-    own.refused("taken", "in the way");
+    own.refused("taken", "already exists");
     // As on a disk where file names have no case.
     own.git(&["config", "core.ignoreCase", "true"]);
     own.refused("Main", "called main here");

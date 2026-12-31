@@ -222,7 +222,7 @@ impl Run {
             step["step_id"] = json!(steps.len() + 1);
             steps.push(step);
         }
-        ensure!(!steps.is_empty(), "nothing was said in this session");
+        ensure!(!steps.is_empty(), "the session has no messages");
         let mut agent = json!({"name": "skel", "version": version});
         if let Some(model) = self.model {
             agent["model_name"] = model.into();

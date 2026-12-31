@@ -278,7 +278,7 @@ impl Sockets {
             {
                 return Ok(None);
             }
-            Err(err) => return Err(err).context(format!("reach session {thread}")),
+            Err(err) => return Err(err).context(format!("could not reach session {thread}")),
         };
         // macOS refuses it once the other side has closed, which the read then says.
         let _ = stream.set_read_timeout(Some(ANSWERS));
@@ -301,15 +301,15 @@ impl Sockets {
             {
                 return Ok(None);
             }
-            Err(err) => return Err(err).context(format!("session {thread} does not answer")),
+            Err(err) => return Err(err).context(format!("session {thread} is not responding")),
         };
         ensure!(
             reply.thread == thread.to_string(),
-            "another session answers for {thread}"
+            "another session answered for {thread}"
         );
         ensure!(
             reply.answer != Answer::Refused,
-            "session {thread} runs, but in another container than this command, or outside its \
+            "session {thread} is running, but this command is in another container or in a \
              sandbox"
         );
         // As above: most answers are the last word on their connection.
@@ -430,7 +430,7 @@ pub fn stale(home: &Path) -> anyhow::Result<Vec<(ThreadId, PathBuf)>> {
 pub fn remove_stale(home: &Path, thread: &ThreadId) -> anyhow::Result<()> {
     let sockets = Sockets::new(home)?;
     let _names = names(&sockets.folder).context("another process holds the folder")?;
-    ensure!(sockets.stale(thread), "a process listens at it by now");
+    ensure!(sockets.stale(thread), "a process is using it again");
     Ok(std::fs::remove_file(sockets.of(thread))?)
 }
 
@@ -486,15 +486,15 @@ pub async fn attach(home: &Path, thread: ThreadId, visit: Visit) -> anyhow::Resu
     match reply.answer {
         Answer::Welcome => {}
         Answer::Busy => bail!(
-            "session {thread} is open in another terminal; add --take-over after resume to move it here"
+            "session {thread} is open in another terminal; to move it here, add --take-over after resume"
         ),
         Answer::OtherProfile => bail!(
-            "session {thread} runs with --profile {}, not {profile}",
+            "session {thread} is running with --profile {}, not {profile}",
             reply.profile
         ),
         Answer::OtherWire | Answer::Ending | Answer::Runs | Answer::Refused => bail!(
-            "session {thread} runs in Skel {}, which this Skel {} cannot show. It goes on. Open it \
-             with that version, or end it with `skel stop {thread}` and resume it here",
+            "session {thread} is running in Skel {}, which this Skel {} cannot show. It keeps running. \
+             Open it with that version, or end it with `skel stop {thread}` and resume it here",
             reply.version,
             env!("CARGO_PKG_VERSION")
         ),
@@ -527,13 +527,13 @@ async fn show(
             return Err(stop.into_error());
         }
     };
-    match left.context("start the terminal interface")? {
+    match left.context("could not start the terminal interface")? {
         Left::Over { code: 0, .. } | Left::Detached => Ok(()),
         Left::Over { code, error } => Err(Exit { code, error }.into()),
         Left::Taken => bail!("the session is open in another terminal now"),
         Left::Vanished => bail!(
-            "the session's process ended without a word. What it said last is in {}. \
-             `skel resume` goes on from what it saved, and asks first if a command was running",
+            "the session's process ended unexpectedly. Its last output is in {}. `skel resume` \
+             continues from what was saved, and asks first if a command was cut off",
             log(home, thread).display()
         ),
     }
@@ -550,7 +550,7 @@ pub async fn stop(home: &Path, thread: Option<ThreadId>, folder: &Path) -> anyho
             None => here(&sockets, &folder)?,
         };
         let Some((stream, _)) = sockets.ask(&thread, Want::Stop)? else {
-            bail!("session {thread} does not run in the background");
+            bail!("session {thread} is not running in the background");
         };
         ended(&thread, stream)?;
         println!("Stopped session {thread}");
@@ -577,12 +577,14 @@ fn here(sockets: &Sockets, folder: &Path) -> anyhow::Result<ThreadId> {
     match found.as_slice() {
         [one] => Ok(*one),
         [] => {
-            bail!("no session of this folder runs in the background ({elsewhere} in other folders)")
+            bail!(
+                "no session of this folder is running in the background ({elsewhere} in other folders)"
+            )
         }
         more => {
             let ids: Vec<String> = more.iter().map(ToString::to_string).collect();
             bail!(
-                "name one of the sessions of this folder: {}",
+                "several sessions of this folder are running in the background; name one: {}",
                 ids.join(", ")
             )
         }
@@ -618,7 +620,9 @@ pub async fn launch(
             _ => Ok(()),
         });
     }
-    let mut child = host.spawn().context("start the session's own process")?;
+    let mut child = host
+        .spawn()
+        .context("could not start the session's own process")?;
     // Else this process would keep the other end open.
     drop(host);
     let first = tokio::task::spawn_blocking(move || match hear::<Ready>(&mut mine) {

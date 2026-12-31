@@ -31,7 +31,7 @@ pub fn server_words(message: &str) -> String {
         .as_ref()
         .and_then(|body| body.pointer("/error/message")?.as_str());
     match said.unwrap_or(message).trim() {
-        "" | "{}" => "the server refused the request and did not say why".into(),
+        "" | "{}" => "the server refused the request without giving a reason".into(),
         said => match explained(said) {
             Some(more) => format!("{said}. {more}"),
             None => said.to_string(),
@@ -41,40 +41,40 @@ pub fn server_words(message: &str) -> String {
 
 /// What to do about words of llama.cpp that say it only to whoever knows its insides.
 fn explained(said: &str) -> Option<&'static str> {
-    const CUT: &str = "The answer was cut off where the context or the server's limit for one answer \
-         ended. Make room with /compact, or give the server more";
+    const CUT: &str = "The answer was cut off because the context window is full or the server \
+         limits the length of an answer. Use /compact, or raise the server's limits";
     const WORDS: [(&str, &str); 8] = [
         ("reason: chat completions: length", CUT),
         ("reason: max_output_tokens", CUT),
         (
             "failed to find a memory slot",
-            "The server has no room left for this request. Start it with a larger --ctx-size, or \
-             with --parallel 1 so that one request has all of it",
+            "The server has no space left for this request. Start it with a larger --ctx-size, or \
+             with --parallel 1, so that one request can use all of it",
         ),
         (
             "context size has been exceeded",
-            "The answer did not fit in what the server has left. Start it with a larger --ctx-size, \
-             or make room with /compact",
+            "The answer did not fit into the server's context. Start the server with a larger \
+             --ctx-size, or use /compact",
         ),
         (
             "failed to parse tool call arguments",
-            "The model wrote a tool call that is no JSON. Try again. If it happens often, take a \
-             larger or less quantized model",
+            "The model wrote a tool call that is not valid JSON. Try again. If this happens often, \
+             use a larger or less quantized model",
         ),
         (
             "failed to parse input at pos",
-            "The server could not read how the model wrote its answer or tool call. Try again, or \
-             start the server with the chat template of this very model",
+            "The server could not read the format of the model's answer or tool call. Try again, or \
+             start the server with the chat template made for this model",
         ),
         (
             "does not match the expected",
-            "The server could not read how the model wrote its answer or tool call. Try again, or \
-             start the server with the chat template of this very model",
+            "The server could not read the format of the model's answer or tool call. Try again, or \
+             start the server with the chat template made for this model",
         ),
         (
             "failed to parse grammar",
-            "The server cannot limit the model to the arguments that a tool takes. An MCP server \
-             with an unusual schema can be the cause",
+            "The server could not work out which arguments a tool takes. An MCP server with an \
+             unusual schema can cause this",
         ),
     ];
     let said = said.to_lowercase();
@@ -188,7 +188,9 @@ mod tests {
         let slot = r#"{"error":{"message":"failed to find a memory slot for batch of size 512"}}"#;
         let cut = "Incomplete response returned, reason: Chat Completions: length";
         assert!(server_words(cut).contains("/compact"));
-        assert!(server_words(slot).starts_with("failed to find a memory slot for batch of size 512. The server has no room"));
-        assert!(server_words("{}").contains("did not say why"));
+        assert!(server_words(slot).starts_with(
+            "failed to find a memory slot for batch of size 512. The server has no space"
+        ));
+        assert!(server_words("{}").contains("without giving a reason"));
     }
 }

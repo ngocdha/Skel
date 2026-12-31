@@ -221,7 +221,7 @@ async fn the_list_says_what_was_looked_for_and_where_it_is_said() {
     assert_eq!(
         rows[0],
         format!(
-            "Sessions in {} that say \"LEDGER\", the last used first",
+            "Sessions in {} that contain \"LEDGER\", most recent first",
             work.display()
         )
     );
@@ -235,15 +235,15 @@ async fn the_list_says_what_was_looked_for_and_where_it_is_said() {
 
     assert_eq!(
         home.listed(Some("work"), "zebra").await.unwrap(),
-        "no saved session in this folder says \"zebra\"; --all looks in every folder\n"
+        "no saved session in this folder contains \"zebra\"; --all searches every folder\n"
     );
     assert_eq!(
         home.listed(None, "zebra").await.unwrap(),
-        "no saved session says \"zebra\"\n"
+        "no saved session contains \"zebra\"\n"
     );
     for nothing in ["", " \t"] {
         let refused = home.listed(Some("work"), nothing).await.unwrap_err();
-        assert_eq!(refused.to_string(), "--find takes the words to look for");
+        assert_eq!(refused.to_string(), "--find needs some text to look for");
     }
 }
 

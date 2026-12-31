@@ -1636,7 +1636,10 @@ def check_poll_resume(cli, server, root, env, cwd):
             require(
                 proc.returncode == 2
                 and not proc.stdout
-                and error in proc.stderr
+                and any(
+                    own in proc.stderr
+                    for own in ([error] if isinstance(error, str) else error)
+                )
                 and server.token not in proc.stderr
                 and OTHER not in proc.stderr
                 and len(server.attempts) == attempts,
@@ -1660,7 +1663,7 @@ def check_poll_resume(cli, server, root, env, cwd):
     belongs = f"session {thread} belongs to "
     run("Continue.", thread, (), belongs)
     run("Continue.", thread, ("--cd", cwd.parent), belongs)
-    run("Continue.", thread, ("--cd", cwd / "counter.py"), "must name a directory")
+    run("Continue.", thread, ("--cd", cwd / "counter.py"), "must name a folder")
     run("Continue.", thread, ("--cd", "missing"), "resolve --cd")
     (path,) = (root / "home/sessions").rglob("*.jsonl")
     route = json.loads(path.read_text().splitlines()[0])["payload"]["route"]
@@ -1676,7 +1679,8 @@ def check_poll_resume(cli, server, root, env, cwd):
         spoofed + 'env_key = "OPENAI_API_KEY"',
     ):
         override.write_text(text)
-        error = "configuration redirects"
+        # Skel refuses them, or the engine as it reads them.
+        error = ("would change the profile's", "redirects the selected provider")
         if server.remote and text.startswith(spoofed):
             error = "Built-in providers cannot be overridden"
         run("Continue.", thread, ("--cd", cwd), error)

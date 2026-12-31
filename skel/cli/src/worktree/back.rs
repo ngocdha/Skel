@@ -47,11 +47,11 @@ pub fn look(work: &Work, done: &Done) -> anyhow::Result<Back> {
     if others.len() > MOST {
         let more = others.len() - MOST;
         others.truncate(MOST);
-        stays.push(format!("{more} more files changed since"));
+        stays.push(format!("{more} more files have changed since"));
     }
     stays.extend(others.iter().map(|name| {
         format!(
-            "{} changed since, and Skel has no edit of its own for that",
+            "{} has changed since, and not by an edit of Skel's",
             one_row(&name.to_string_lossy())
         )
     }));
@@ -71,7 +71,7 @@ pub fn restore(work: &Work, done: &Done, wanted: &str) -> anyhow::Result<()> {
     let (plans, _) = plans(work, &done.changes);
     ensure!(
         digest(&plans) == wanted,
-        "the files changed since you looked at them. Look again"
+        "the files have changed since you looked at them. Look again"
     );
     let mut puts = vec![];
     let (mut rooms, mut top) = (vec![], None);

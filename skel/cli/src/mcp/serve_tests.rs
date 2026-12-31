@@ -109,7 +109,7 @@ fn no_word_may_lead_to_where_a_command_writes() {
     ] {
         let why = disk.refused(&word).unwrap_or_default();
         assert!(
-            why.contains(" leads to ") && why.contains("where commands of this session can write"),
+            why.contains(" leads to ") && why.contains("where this session's commands can write"),
             "{word}: {why}"
         );
     }
@@ -130,7 +130,7 @@ fn no_word_may_lead_to_where_a_command_writes() {
         );
     }
     let gone = disk.refused("./gone").unwrap();
-    assert!(gone.starts_with("there is no program "), "{gone}");
+    assert!(gone.starts_with("could not find the program "), "{gone}");
 }
 
 #[test]
@@ -156,12 +156,15 @@ fn what_a_script_and_env_name_is_looked_at_too() {
         ("#!/usr/bin/env link".into(), Some("leads to")),
         // Others look a program up in the same way.
         ("#!/bin/sh link".into(), Some("leads to")),
-        ("#!/usr/bin/env theirs".into(), Some("there is no theirs")),
+        (
+            "#!/usr/bin/env theirs".into(),
+            Some("could not find theirs"),
+        ),
         (
             format!("#!/usr/bin/env {project}/bin/theirs"),
             Some("leads to"),
         ),
-        ("#!./script".into(), Some("a script of a script")),
+        ("#!./script".into(), Some("too many other scripts")),
     ] {
         script(&line);
         let refused = disk.refused("./script");

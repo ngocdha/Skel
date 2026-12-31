@@ -47,7 +47,7 @@ fn a_server_says_what_it_speaks_and_which_of_its_tools_are_offered() {
     let speaks = "MCP server docs is ready and speaks MCP 2026-07-28";
     assert_eq!(
         ready(server(&["find", "read"], &[]), &["read", "find"]),
-        [format!("{speaks}. The model is offered find, read")]
+        [format!("{speaks}. The model may use find, read")]
     );
     // Which it has besides, which nobody can be asked about, and which are not there.
     assert_eq!(
@@ -57,10 +57,10 @@ fn a_server_says_what_it_speaks_and_which_of_its_tools_are_offered() {
         ),
         [
             format!(
-                "{speaks}. The model is offered find, and not write, as nobody is asked here. It \
-                 also has a\\u{{202e}} b, which its extension.toml does not name"
+                "{speaks}. The model may use find. It cannot use write, as nobody can be asked here. \
+                 Its extension.toml does not list a\\u{{202e}} b"
             ),
-            "warning: MCP server docs has no tool gone, which its extension.toml names".into(),
+            "warning: MCP server docs has no tool gone, which its extension.toml lists".into(),
         ]
     );
     let many: Vec<_> = (0..MOST_NAMES + 5).map(|at| format!("t{at:02}")).collect();
@@ -68,8 +68,8 @@ fn a_server_says_what_it_speaks_and_which_of_its_tools_are_offered() {
     let [none] = &ready(server(&[], &[]), &many)[..] else {
         panic!("one note");
     };
-    assert!(none.contains("The model is offered none of its tools. It also has t00, t01"));
-    assert!(none.contains("t19 and 5 more, which"), "{none}");
+    assert!(none.contains("may use none of its tools. Its extension.toml does not list t00, t01"));
+    assert!(none.ends_with("t19 and 5 more"), "{none}");
 }
 
 #[test]
@@ -151,16 +151,16 @@ fn a_question_has_the_server_the_tool_and_all_that_is_sent() {
         question,
         Question {
             call_id: "c1".into(),
-            title: "Use find of the MCP server docs?".into(),
+            title: "Use find from the MCP server docs?".into(),
             arguments: "{\n  \"deep\": [\n    1\n  ],\n  \"text\": \"a\\u{202e}b\"\n}".into(),
             facts: vec![],
-            lasting: Some("any call of find of docs".into()),
+            lasting: Some("any use of find from docs".into()),
         }
     );
     let shown = &question.arguments;
     assert_eq!(
         question.details(),
-        format!("Use find of the MCP server docs?\n{shown}")
+        format!("Use find from the MCP server docs?\n{shown}")
     );
 
     // A server without a sandbox, or one that nobody knows, says where it runs.
@@ -297,8 +297,8 @@ async fn a_yes_starts_a_server_until_the_model_was_asked_something() {
     let mut own = Servers::load(&mut config, ATTENDED).unwrap();
     assert_eq!(own.waiting, ["docs"]);
     assert!(config.mcp_servers.get().is_empty() && own.offered.lock().tools.is_empty());
-    let note = "MCP server docs is not started: you have not approved it. Look at it with: skel \
-                extensions approve mcp/docs";
+    let note = "MCP server docs was not started: you have not approved it yet. To review and approve \
+                it: skel extensions approve mcp/docs";
     assert_eq!(own.notes, [note]);
     // The session told these.
     own.notes.clear();
@@ -308,7 +308,7 @@ async fn a_yes_starts_a_server_until_the_model_was_asked_something() {
     // What it gets is what it would have had from the start.
     let docs = approved(home.path(), "docs");
     let (settings, told) = own.take(&docs);
-    assert_eq!(told, [Event::Note("the MCP server docs starts".into())]);
+    assert_eq!(told, [Event::Note("MCP server docs is starting".into())]);
     Servers::load(&mut config, ATTENDED).unwrap();
     assert_eq!(settings.as_ref(), config.mcp_servers.get().get("docs"));
     let offered = ["mcp__docs__find", "mcp__docs__read_skill"].map(ToolName::plain);
@@ -318,7 +318,7 @@ async fn a_yes_starts_a_server_until_the_model_was_asked_something() {
     for kind in ["task_started", "task_complete"] {
         late.told(&turn(kind));
         let (settings, told) = late.take(&docs);
-        let text = "the MCP server docs is approved, for the sessions that begin after this";
+        let text = "the MCP server docs is approved, starting with the next session";
         assert_eq!(settings, None);
         assert_eq!(told, [Event::Note(text.into())]);
         assert_eq!(late.offered.begin(), []);
@@ -365,7 +365,7 @@ async fn a_session_asks_about_a_server_only_if_it_could_have_one() {
         panic!("{told:?}");
     };
     assert!(
-        settings.is_none() && why.contains("nobody is asked"),
+        settings.is_none() && why.contains("nobody can be asked"),
         "{why}"
     );
 }

@@ -119,7 +119,10 @@ async fn an_old_session_goes_with_all_that_is_beside_it() {
         !text.contains("the recent one") && !text.contains("elsewhere"),
         "{text}"
     );
-    assert!(says(&report.left, running, "it runs now"), "{text}");
+    assert!(
+        says(&report.left, running, "it seems to be running"),
+        "{text}"
+    );
     assert_eq!(report.failed, [""; 0]);
 
     let applied = prune(&own, &options(true)).await;
@@ -294,7 +297,7 @@ async fn a_worktree_goes_only_when_no_session_needs_it() {
         report
             .left
             .iter()
-            .any(|row| row.contains("nothing says yet")),
+            .any(|row| row.contains("has not saved its folder yet")),
         "{report:?}"
     );
     drop(draft);
@@ -309,12 +312,9 @@ async fn a_worktree_goes_only_when_no_session_needs_it() {
             .all(|folder| folder.exists())
     );
     let left = report.left.join("\n");
+    assert!(left.contains("used: a session uses it"), "{left}");
     assert!(
-        left.contains("used: a session has its folder there"),
-        "{left}"
-    );
-    assert!(
-        left.contains("dirty: it has changes or files that are not committed"),
+        left.contains("dirty: it has uncommitted changes or files"),
         "{left}"
     );
     assert!(
@@ -338,10 +338,7 @@ async fn a_worktree_goes_only_when_no_session_needs_it() {
         !at_branch(&own, "soon") && at_branch(&own, "used"),
         "{text}"
     );
-    assert!(
-        text.contains("This makes it again: git branch soon "),
-        "{text}"
-    );
+    assert!(text.contains("To recreate it: git branch soon "), "{text}");
 }
 
 #[tokio::test]
@@ -401,7 +398,7 @@ async fn without_the_locks_nobody_knows_which_worktree_is_in_use() {
     std::os::unix::fs::symlink(own.path().join("gone"), own.home().join("skel-output")).unwrap();
     let report = prune(&own, &options(true)).await;
     assert!(
-        report.left[0].contains("nothing says what runs"),
+        report.left[0].contains("cannot tell which sessions are running"),
         "{report:?}"
     );
     assert!(folder.exists());

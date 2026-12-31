@@ -22,6 +22,11 @@ from verify_skel import checkout, require, trace
 NETWORK = "10.203.0.113"
 
 
+# What a project's settings that would send a session elsewhere are refused with: by Skel, or by the
+# engine as it reads them.
+REDIRECTED = ("would change the profile's", "redirects the selected provider")
+
+
 class Recorder(Fixture):
     # Count every attempt, including discovery, WebSocket upgrades, proxy
     # requests and paths the Responses fixture would otherwise discard.
@@ -306,7 +311,7 @@ def check_chatgpt(cli, proxy):
             "CODEX_APP_SERVER_LOGIN_CLIENT_ID",
             "OPENAI_BASE_URL",
         ]:
-            run(verify, f"Unset {name}", **{name: "secret-override"})
+            run(verify, f"{name} is set", **{name: "secret-override"})
 
         legacy = home / "chatgpt-auth" / "auth.json"
         legacy.write_text("secret-sentinel")
@@ -315,11 +320,11 @@ def check_chatgpt(cli, proxy):
         run(verify, "Sign in with")
         auth = home / "chatgpt-auth" / "siwc.json"
         auth.symlink_to(markers[0])
-        run(["logout"], "Unsafe")
-        run(verify, "Unsafe")
+        run(["logout"], "regular file")
+        run(verify, "regular file")
         auth.unlink()
         auth.hardlink_to(markers[0])
-        run(["logout"], "Linked")
+        run(["logout"], "hard link")
         auth.unlink()
 
         data = {
@@ -341,10 +346,10 @@ def check_chatgpt(cli, proxy):
         }
         auth.write_text(json.dumps(data))
         auth.chmod(0o600)
-        run(verify, "Invalid ChatGPT registration")
+        run(verify, "is damaged")
         data["accounts"]["work"]["client_id"] = "oaiapp_demo"
         auth.write_text(json.dumps(data))
-        run(verify, "permission disabled")
+        run(verify, "have not allowed Skel")
         run(["login", "--account", "work", "status"], "token expired", success=True)
         run(["login", "--account", "another", "status"], "Sign in with")
         run(status, "token expired", success=True)
@@ -352,10 +357,10 @@ def check_chatgpt(cli, proxy):
         run(["exec", "secret-prompt"], "missing profile")
         own = Path(__file__).resolve().parents[1] / "docs/skel/chatgpt.config.toml"
         (home / "chatgpt.config.toml").write_text(own.read_text())
-        run(["exec", "secret-prompt"], "subscription-only billing")
+        run(["exec", "secret-prompt"], "uses a ChatGPT plan")
         run(
             ["resume", "12345678-1234-1234-1234-123456789012", "secret-prompt"],
-            "subscription-only billing",
+            "uses a ChatGPT plan",
         )
         run(["logout"], "Signed out", success=True)
         run(status, "Sign in with")
@@ -433,7 +438,7 @@ def check_resume(cli, server, other):
             )
             return json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
 
-        run(base, profile="plan", error="subscription-only billing")
+        run(base, profile="plan", error="uses a ChatGPT plan")
         thread = run(base)
         (path,) = (home / "sessions").rglob("*.jsonl")
         original = path.read_text()
@@ -536,7 +541,7 @@ def check_resume(cli, server, other):
         path.write_text("".join(json.dumps(r) + "\n" for r in records))
         run(base, thread, confirm=True, error="argument digest changed")
         path.write_text(original)
-        mismatch = "resume needs the settings that the session began with"
+        mismatch = "a session can only be resumed with the settings it started with"
         for changed in (
             base.replace(f":{server.server_port}/", f":{other.server_port}/"),
             base.replace('"responses"', '"chat"'),
@@ -572,15 +577,15 @@ def check_resume(cli, server, other):
         parts["approval policy"] = '"on-request"'
         path.write_text(json.dumps(header) + "\n" + suffix)
         less = (
-            "skel: resume needs the settings that the session began with. Changed: "
-            "approval policy (was on-request, now never, which does not certainly "
-            "ask more). Restore them or start a new session"
+            "skel: a session can only be resumed with the settings it started with. Changed: "
+            "approval policy (was on-request, now never, which may ask you less often). "
+            "Restore them, or start a new session"
         )
         run(base, thread, confirm=True, error=less)
         parts["approval policy"] = '"never"'
         route["version"] += 1
         path.write_text(json.dumps(header) + "\n" + suffix)
-        run(base, thread, confirm=True, error="another version of Skel")
+        run(base, thread, confirm=True, error="incompatible version of Skel")
         del header["payload"]["route"]
         path.write_text(json.dumps(header) + "\n" + suffix)
         run(base, thread, error="no recorded route")
@@ -802,15 +807,20 @@ def check_routes(cli, server, proxy):
                 "",
                 "HTTPS",
             ),
-            (hosted.replace("/v1", "/v1/chat/completions"), "", "", "pinned HTTPS"),
+            (
+                hosted.replace("/v1", "/v1/chat/completions"),
+                "",
+                "",
+                "start with https://",
+            ),
             (
                 hosted,
                 "",
                 '[model_providers.hosted_chat]\nname = "fixture"\nbase_url = "https://other.invalid/v1"\nwire_api = "chat"\nenv_key = "HOSTED_CHAT_API_KEY"',
-                "redirects",
+                REDIRECTED,
             ),
-            (hosted, "", "model = 'different'", "redirects"),
-            (hosted, "", "model_context_window = 1024", "redirects"),
+            (hosted, "", "model = 'different'", REDIRECTED),
+            (hosted, "", "model_context_window = 1024", REDIRECTED),
             (chat, 'model_reasoning_effort = "high"', "", "reasoning"),
             (
                 hosted.replace("HOSTED_CHAT_API_KEY", "OPENAI_API_KEY"),
@@ -822,7 +832,12 @@ def check_routes(cli, server, proxy):
             # for it.
             (named, "", "", "KIMI_API_KEY"),
             *[
-                (named.replace("KIMI_API_KEY", key), "", "", "never another service's")
+                (
+                    named.replace("KIMI_API_KEY", key),
+                    "",
+                    "",
+                    "this service and no other",
+                )
                 for key in ("OPENAI_API_KEY", "HOSTED_CHAT_API_KEY", "openai_api_key")
             ],
             (
@@ -831,21 +846,26 @@ def check_routes(cli, server, proxy):
                 "",
                 "address of a hosted service",
             ),
-            (named.replace("https://", "http://"), "", "", "is none of them"),
+            (named.replace("https://", "http://"), "", "", "is not an address"),
             (named, 'model_reasoning_effort = "high"', "", "reasoning"),
             (
                 named,
                 "",
                 '[model_providers.kimi]\nname = "fixture"\nbase_url = "https://other.invalid/v1"\nwire_api = "chat"\nenv_key = "KIMI_API_KEY"',
-                "redirects",
+                REDIRECTED,
             ),
             (
                 named,
                 "",
                 '[model_providers.kimi]\nname = "fixture"\nbase_url = "https://chat.fixture.invalid/v1"\nwire_api = "chat"\nenv_key = "CODEX_API_KEY"',
-                "redirects",
+                REDIRECTED,
             ),
-            (chat, "[responses]\nprocess_mode = 'streaming'", "", "Responses settings"),
+            (
+                chat,
+                "[responses]\nprocess_mode = 'streaming'",
+                "",
+                "settings of the Responses API",
+            ),
             (chat, "responses.temperature = 0", "", "Responses"),
             (hosted, "responses.temperature = 0", "", "Responses"),
             (base, "", "responses.temperature = 0.25", "responses.temperature"),
@@ -866,7 +886,7 @@ def check_routes(cli, server, proxy):
             # Neither a public address nor a name is a server on the user's network, and
             # that one takes no other service's key.
             *[
-                (base.replace("127.0.0.1", host), "", "", "is none of them")
+                (base.replace("127.0.0.1", host), "", "", "is not an address")
                 for host in ("192.0.2.10", "gpubox.lan", "[::ffff:10.203.0.113]")
             ],
             (
@@ -879,7 +899,7 @@ def check_routes(cli, server, proxy):
                 base,
                 "",
                 provider.replace("127.0.0.1", NETWORK),
-                "redirects",
+                REDIRECTED,
             ),
             (base.replace("fixture-model", "fixture:cloud"), "", "", "cloud"),
             (base, "[features]\nincremental_tools = true", "", "incremental_tools"),
@@ -916,27 +936,27 @@ def check_routes(cli, server, proxy):
                 base,
                 "model_provider = 'openai'",
                 "model_provider = 'fixture'",
-                "redirects",
+                REDIRECTED,
             ),
             (
                 base,
                 "",
                 "openai_base_url = 'https://unapproved.invalid/v1'",
-                "redirects",
+                REDIRECTED,
             ),
-            (base, "", "model_context_window = 2048", "redirects"),
-            (base, "", provider + "wire_api = 'chat'", "redirects"),
+            (base, "", "model_context_window = 2048", REDIRECTED),
+            (base, "", provider + "wire_api = 'chat'", REDIRECTED),
             (
                 base,
                 "",
                 provider.replace(endpoint, env["CODEX_OSS_BASE_URL"]),
-                "redirects",
+                REDIRECTED,
             ),
             (
                 base,
                 "",
                 provider + "env_key = 'OPENAI_API_KEY'",
-                "redirects",
+                REDIRECTED,
             ),
             (base, "model_provider = 'ollama-chat'", "", "ollama-chat"),
             (
@@ -957,7 +977,10 @@ def check_routes(cli, server, proxy):
                 result.returncode == 2
                 and not server.attempts
                 and not result.stdout
-                and error in result.stderr,
+                and any(
+                    own in result.stderr
+                    for own in ([error] if isinstance(error, str) else error)
+                ),
                 "protocol",
                 f"expected {error!r} before startup: {result.stderr[-400:]} {server.attempts}",
             )
@@ -1187,7 +1210,8 @@ def check_network(cli):
             result = run(config + 'env_key = "DEEPSEEK_API_KEY"\n')
             require(
                 result.returncode == 2
-                and "deepseek.config.toml names for api.deepseek.com" in result.stderr
+                and "deepseek.config.toml already uses for api.deepseek.com"
+                in result.stderr
                 and "synthetic" not in result.stderr
                 and not server.attempts
                 and not device.attempts,

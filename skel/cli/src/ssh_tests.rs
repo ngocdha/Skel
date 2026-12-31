@@ -329,7 +329,7 @@ fn a_skel_that_does_not_take_find_may_be_older() {
     assert_eq!(exit.code, 2);
     assert_eq!(
         exit.error.unwrap(),
-        "the Skel on me@box did not take --find: it may be older than this one"
+        "the Skel on me@box did not accept --find; it may be older than this one"
     );
     // Anything else is as it was.
     assert_eq!(
@@ -349,7 +349,7 @@ fn a_skel_that_does_not_take_find_may_be_older() {
     let lost = older(
         "me@box",
         true,
-        anyhow::anyhow!("nothing was listed on me@box"),
+        anyhow::anyhow!("could not list the sessions on me@box"),
     );
-    assert_eq!(lost.to_string(), "nothing was listed on me@box");
+    assert_eq!(lost.to_string(), "could not list the sessions on me@box");
 }

@@ -179,11 +179,11 @@ fn a_folder_that_is_no_skill_says_why() {
         ),
         (
             Some(main_file("other", "Use it.").as_bytes()),
-            "its SKILL.md calls it other, and that has to be the folder's name",
+            "its SKILL.md says that its name is other, but that has to be the folder's name",
         ),
         (
             Some(main_file("deploy", "\u{200b}\u{e0041}").as_bytes()),
-            "only characters that do not show",
+            "only invisible characters",
         ),
     ] {
         let said = says("deploy", main).unwrap_err();
@@ -211,8 +211,8 @@ fn a_folder_that_is_no_skill_says_why() {
     assert!(skills.waiting.is_empty() && !offered(&skills));
     assert_eq!(told.len(), 5, "{told:?}");
     for (line, name) in told[1..].iter().zip(["a", "b", "c", "d"]) {
-        let why = "is not loaded: it cannot be approved: it has no SKILL.md";
-        assert_eq!(line, &format!("the skill {name} {why}"));
+        let why = "it cannot be approved: it has no SKILL.md";
+        assert_eq!(line, &format!("could not load the skill {name}: {why}"));
     }
 }
 
@@ -250,7 +250,7 @@ fn a_name_has_plain_characters_and_is_no_tools() {
         assert!(said.contains("a-z, 0-9 and single hyphens"), "{name}");
     }
     for tool in TOOLS {
-        assert_eq!(why(tool), Err("a tool has that name".into()));
+        assert_eq!(why(tool), Err("one of Skel's tools has that name".into()));
     }
 }
 
@@ -260,23 +260,23 @@ fn the_person_is_told_how_many_are_on_and_what_waits() {
     let told = |home: &Home| home.look().1;
     let none = |home: &Home| {
         let folder = home.0.path().join("extensions/skill");
-        format!("no skill is on: there is none in {}", folder.display())
+        format!("no skills are on: found none in {}", folder.display())
     };
     assert_eq!(told(&home), [none(&home)]);
     home.put("deploy", MAIN, main_file("deploy", "Use it to deploy."));
-    let waits = "deploy waits for your yes: skel extensions approve deploy";
-    assert_eq!(told(&home), [format!("no skill is on, and {waits}")]);
+    let waits = "deploy needs your approval: skel extensions approve deploy";
+    assert_eq!(told(&home), [format!("no skills are on, and {waits}")]);
     home.approve("deploy");
     assert_eq!(told(&home), ["1 skill is on"]);
     for name in ["pdf", "sql"] {
         home.put(name, MAIN, main_file(name, "Use it."));
     }
-    let wait = "pdf, sql wait for your yes: skel extensions approve NAME";
+    let wait = "pdf, sql need your approval: skel extensions approve NAME";
     assert_eq!(told(&home), [format!("1 skill is on, and {wait}")]);
     home.approve("sql");
     // One that changed waits again. It is not there in its old version either.
     home.put("deploy", "a.md", "new");
-    let wait = "deploy, pdf wait for your yes: skel extensions approve NAME";
+    let wait = "deploy, pdf need your approval: skel extensions approve NAME";
     assert_eq!(told(&home), [format!("1 skill is on, and {wait}")]);
 
     // What went wrong has a line of its own.
@@ -287,11 +287,11 @@ fn the_person_is_told_how_many_are_on_and_what_waits() {
     assert_eq!(
         told(&home),
         [
-            &format!("no skill is on, and {waits}"),
-            "the skill sql is not loaded: you approved it, and its folder is gone. Revoke it to \
-             forget that",
-            "extensions/skills is not looked at: an extension goes into extensions/panel, \
-             extensions/skill or extensions/mcp",
+            &format!("no skills are on, and {waits}"),
+            "could not load the skill sql: you approved it, but its folder is gone. Revoke it to \
+             clear the approval",
+            "extensions/skills is ignored: extensions go into extensions/panel, extensions/skill or \
+             extensions/mcp",
         ]
     );
     // Other kinds are nothing to it.
@@ -318,7 +318,7 @@ fn a_yes_counts_at_once_until_the_model_was_told() {
     assert_eq!(names(&skills), ["deploy", "pdf"]);
     // From here on the list is what it is.
     assert!(offered(&skills));
-    let later = note("the skill sql is approved, for the sessions that begin after this");
+    let later = note("the skill sql is approved, starting with the next session");
     assert_eq!(says_yes(&skills, &asks, &asked(&asks)), later);
     assert_eq!(names(&skills), ["deploy", "pdf"]);
     assert_eq!(names(&home.look().0), ["deploy", "pdf", "sql"]);
@@ -328,7 +328,7 @@ fn a_yes_counts_at_once_until_the_model_was_told() {
     home.put("deploy", MAIN, main_file("deploy", "Use it to deploy."));
     let (skills, asks) = home.begins();
     assert!(!offered(&skills));
-    let text = "the skill deploy is approved, for the sessions that begin after this";
+    let text = "the skill deploy is approved, starting with the next session";
     assert_eq!(says_yes(&skills, &asks, &asked(&asks)), note(text));
     assert!(!offered(&skills));
 }
@@ -428,7 +428,11 @@ fn what_commands_find_is_as_approved_from_the_start_of_a_session() {
     let on = says_yes(&skills, &asks, &asked(&asks));
     assert_eq!(on, Event::Note("the skill deploy is on".into()));
     let listed = skills.listed();
-    assert!(listed.iter().any(|(name, says)| name == "deploy" && !says.is_empty()));
+    assert!(
+        listed
+            .iter()
+            .any(|(name, says)| name == "deploy" && !says.is_empty())
+    );
     assert_eq!(found(), "make\n");
 
     // Where they cannot be as approved, the session has no such skill.
@@ -440,7 +444,8 @@ fn what_commands_find_is_as_approved_from_the_start_of_a_session() {
         panic!("{told:?}");
     };
     assert_eq!(on, "1 skill is on");
-    let words = "the skill deploy is not loaded: put its files where commands find them: ";
+    let words =
+        "could not load the skill deploy: could not put its files where commands find them: ";
     assert!(why.starts_with(words), "{why}");
 }
 
@@ -539,7 +544,7 @@ fn the_list_is_bounded_and_names_every_skill() {
         told,
         [
             "64 skills are on",
-            "3 skills are left out: a session has 64 at most, the first ones by name"
+            "left out 3 of your skills: a session takes only the first 64 by name"
         ]
     );
     let list = rows(&skills.standing());
@@ -623,7 +628,7 @@ fn the_person_is_told_when_a_session_goes_on_with_other_skills() {
     };
     let had = || Value::Object(had.clone());
     assert_eq!(own.unlike(&[full(had())]), None);
-    let before = "the skills are not those that this session had.";
+    let before = "the skills have changed since this session last ran.";
     // It had none, whether that is on record or nothing is.
     let none = WorldStateItem::full(Map::new());
     for items in [vec![], vec![RolloutItem::WorldState(none)]] {

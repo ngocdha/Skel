@@ -21,7 +21,7 @@ pub(crate) fn forms(session: &Session) -> Forms {
         return vec![
             vec![
                 on.clone(),
-                dim(" · changes nothing, asks nothing · shift+tab turns it off"),
+                dim(" · no edits, network or approvals · shift+tab turns it off"),
             ],
             vec![on.clone(), dim(" · shift+tab turns it off")],
             vec![on],
@@ -78,7 +78,7 @@ mod tests {
                 "workspace-write",
                 "on-request",
                 false,
-                "edits this folder · asks for other approvals",
+                "edits this folder · asks for more access",
             ),
             (
                 "workspace-write",
@@ -102,7 +102,7 @@ mod tests {
                 "read-only",
                 "on-request",
                 false,
-                "reads only · asks for other approvals",
+                "reads only · asks for more access",
             ),
             (
                 "danger-full-access",

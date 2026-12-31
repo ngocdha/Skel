@@ -78,8 +78,8 @@ pub async fn run(home: &AbsolutePathBuf, wanted: Wanted) -> anyhow::Result<()> {
     let there = path.exists() || path.is_symlink();
     ensure!(
         wanted.force || !there,
-        "{} is there already. --force replaces it and keeps the old one beside it, and --profile \
-         NAME writes another",
+        "{} already exists. Use --force to replace it and keep the old one beside it, or --profile \
+         NAME to write another",
         path.display()
     );
     let client = servers::client()?;
@@ -91,7 +91,11 @@ pub async fn run(home: &AbsolutePathBuf, wanted: Wanted) -> anyhow::Result<()> {
     let choice = if choices.len() == 1 {
         choices.remove(0)
     } else {
-        ensure!(std::io::stdin().is_terminal(), "{}", several(&choices));
+        ensure!(
+            std::io::stdin().is_terminal(),
+            "there is more than one model. {}",
+            several(&choices)
+        );
         let (mut keys, mut screen) = (std::io::stdin().lock(), std::io::stdout());
         pick(choices, &mut keys, &mut screen)?
     };
@@ -110,7 +114,7 @@ pub async fn run(home: &AbsolutePathBuf, wanted: Wanted) -> anyhow::Result<()> {
     let old = write(home, &profile, &path, &text, /*own*/ true).await?;
 
     let mut said = format!(
-        "Wrote {}: {} at {}\n",
+        "Wrote {} for {} at {}\n",
         path.display(),
         choice.model.id,
         choice.base
@@ -185,8 +189,8 @@ async fn add_local(home: &AbsolutePathBuf, base: &str, model: &str) -> anyhow::R
     let choice = choices(&found, Some(model))?.remove(0);
     ensure!(
         !choice.key,
-        "{base} wants a key now. In a terminal, skel init --url {base} --model ID writes a profile \
-         for it"
+        "{base} now requires an API key. To write a profile for it, run this in a terminal: \
+         skel init --url {base} --model ID"
     );
     let wire = servers::wire(&client, &choice.base).await;
     ensure!(
@@ -214,7 +218,7 @@ pub fn free(home: &AbsolutePathBuf, name: &str) -> anyhow::Result<(ProfileV2Name
             return Ok((profile, path));
         }
     }
-    bail!("there are a hundred profiles called {name} already")
+    bail!("there are already 100 profiles called {name}")
 }
 
 /// The addresses that a server on this device has unless it is told another.
@@ -237,11 +241,11 @@ async fn named(client: &HttpClient, url: &str) -> anyhow::Result<(String, Said)>
     // The address is not said back, since it can hold a password.
     ensure!(
         config::self_hosted(url),
-        "--url takes the address of a server on this device or your own network, such as \
-         http://127.0.0.1:8080/v1, and init contacts no other. It needs http://, or https:// for \
-         one on your network, and a port, which cannot be 80 for http or 443 for https. One on \
-         your network needs its IP address written out. Leave out a user, a query, /responses and \
-         /chat/completions. For a hosted service copy a profile from docs/skel in Skel's source"
+        "--url takes the address of a server on this machine or your network, such as \
+         http://127.0.0.1:8080. For your network, use its IP address, with http:// or https://. \
+         The address needs a port other than 80 for http or 443 for https. Leave out user names, \
+         queries, /responses and /chat/completions. For a hosted service, write the profile \
+         yourself: see docs/skel/routes.md in Skel's source"
     );
     let url = url.trim_end_matches('/');
     let bare = url::Url::parse(url).is_ok_and(|url| url.path() == "/");
@@ -254,10 +258,13 @@ async fn named(client: &HttpClient, url: &str) -> anyhow::Result<(String, Said)>
     let first = asked.iter().position(answers).unwrap_or(0);
     let (base, said) = asked.swap_remove(first);
     match said {
-        Said::Silent(why) => bail!("{base} does not answer ({why}). Start the server first"),
-        Said::Strange(why) => {
-            bail!("{base} answers, but {base}/models does not say which models it has ({why})")
+        Said::Silent(why) => {
+            bail!("could not reach {base} ({why}). Check that the server is running")
         }
+        Said::Strange(why) => bail!(
+            "{base}/models did not return a list of models ({why}). If the server is still loading \
+             its model, wait and try again. Otherwise check the address"
+        ),
         said => Ok((base, said)),
     }
 }
@@ -316,7 +323,8 @@ fn choices(found: &[(String, Said)], model: Option<&str>) -> anyhow::Result<Vec<
     if let Some(model) = model {
         ensure!(
             !config::cloud_alias(model),
-            "{model} runs at a hosted service, and a profile for a server of your own cannot name it"
+            "{model} runs at a hosted service, which Skel does not allow through your own server. \
+             Choose a model that runs on the server itself"
         );
         let named: Vec<Choice> = all
             .iter()
@@ -339,7 +347,7 @@ fn choices(found: &[(String, Said)], model: Option<&str>) -> anyhow::Result<Vec<
         }
         ensure!(
             all.is_empty(),
-            "no server here has {model}. {}",
+            "could not find {model} on any server. {}",
             several(&all)
         );
     }
@@ -354,34 +362,36 @@ fn choices(found: &[(String, Said)], model: Option<&str>) -> anyhow::Result<Vec<
     }
     if let Some(base) = locked.first() {
         let studio = match port(base) == Some(STUDIO) {
-            true => ". For Unsloth Studio, docs/skel/studio.md in Skel's source has the steps",
+            true => ". For Unsloth Studio, see docs/skel/studio.md in Skel's source",
             false => "",
         };
         bail!(
-            "{base} answers but wants a key, which init does not send. So name the model it has \
-             loaded: skel init --url {base} --model ID{studio}"
+            "{base} requires an API key. skel init does not send one, so it cannot see which model \
+             is loaded. Name it yourself, with --url {base} --model ID{studio}"
         );
     }
     if let Some(own) = cloud.first() {
         bail!(
-            "{} has only models that run at a hosted service. Load one that runs there",
+            "{} has only cloud models, which run at a hosted service. Load one that runs on the \
+             server itself",
             own.base
         );
     }
     if let Some(base) = empty.first() {
-        bail!("{base} answers, but has no model. Load one there first");
+        bail!("{base} has no models. Load one first");
     }
     let tried = PORTS.map(|(port, name)| format!("{port} ({name})"));
     bail!(
-        "no model server answers on this device. These ports of 127.0.0.1 were tried: {}. Start a \
-         server, or name the address of one: skel init --url http://127.0.0.1:PORT/v1",
+        "could not find a model server that is ready on this machine. Skel tried 127.0.0.1 on \
+         ports {}. Start a server and wait until its model is loaded, or give its address: \
+         skel init --url http://127.0.0.1:PORT",
         tried.join(", ")
     )
 }
 
 /// The choices, each with the options that pick it.
 fn several(choices: &[Choice]) -> String {
-    let mut text = "Pick a model with these options of skel init:".to_string();
+    let mut text = "Choose one by adding its options to skel init:".to_string();
     for own in choices {
         text.push_str(&format!("\n  {}", own.options()));
     }
@@ -395,7 +405,7 @@ fn pick(
     keys: &mut impl BufRead,
     screen: &mut impl Write,
 ) -> anyhow::Result<Choice> {
-    let mut text = "Which model is the profile for?\n".to_string();
+    let mut text = "Which model should the profile use?\n".to_string();
     for (nth, own) in choices.iter().enumerate() {
         let state = match (own.model.loaded, own.model.context) {
             (Some(false), _) => ", not loaded".to_string(),
@@ -412,7 +422,7 @@ fn pick(
         let mut line = String::new();
         ensure!(
             keys.read_line(&mut line)? > 0,
-            "no model was picked, and nothing was written"
+            "you did not choose a model, so nothing was written"
         );
         match line.trim().parse::<usize>() {
             Ok(nth) if (1..=choices.len()).contains(&nth) => return Ok(choices.remove(nth - 1)),
@@ -439,23 +449,36 @@ fn profile_text(choice: &Choice, wire: Wire, env_key: Option<&str>) -> String {
     let text = |value: &str| TomlValue::String(value.to_string()).to_string();
     let window = match choice.model.context {
         Some(context) => format!(
-            "# The context size the server was started with.\nmodel_context_window = {context}\n"
+            "# The context size that the server was started with.\nmodel_context_window = {context}\n"
         ),
-        None => "# Set this to the context size the server was started with.\n\
+        None => {
+            "# Set this to the context size that the server was started with. Without it, a long\n\
+                 # session can fail.\n\
                  # model_context_window = 32768\n"
-            .to_string(),
+                .to_string()
+        }
     };
-    let key = env_key.map(|key| format!("env_key = {}\n", text(key)));
+    let key = env_key.map(|key| {
+        format!(
+            "# The environment variable that holds the API key. Do not write the key itself here.\n\
+             env_key = {}\n",
+            text(key)
+        )
+    });
     let wire = match wire {
         Wire::Chat => "chat",
         _ => "responses",
     };
     format!(
-        "# Written by skel init. Skel sends your code to this server only. It does not start the\n\
-         # server or download a model.\n\
+        "# Written by skel init. With this profile, Skel sends your code only to the server below.\n\
+         # Start the server yourself before you start Skel.\n\
+         \n\
+         # The ID that the server has for the model.\n\
          model = {model}\n\
          model_provider = \"local\"\n\
          {window}\
+         # Commands can edit the project and temporary folders. Skel asks before one does more, such\n\
+         # as use the network. With \"read-only\" they cannot edit anything unless you approve it.\n\
          sandbox_mode = \"workspace-write\"\n\
          approval_policy = \"on-request\"\n\
          check_for_update_on_startup = false\n\
@@ -484,24 +507,30 @@ pub async fn write(
     let mut old = None;
     if path.exists() || path.is_symlink() {
         let kept = unused(path);
-        std::fs::rename(path, &kept).with_context(|| format!("move {} away", path.display()))?;
+        std::fs::rename(path, &kept)
+            .with_context(|| format!("could not rename {}", path.display()))?;
         old = Some(kept);
     }
     let written = match create(path, text) {
         Ok(()) => accepted(home, profile, own).await,
-        Err(err) => Err(err).with_context(|| format!("write {}", path.display())),
+        Err(err) => Err(err).with_context(|| format!("could not write {}", path.display())),
     };
     let Err(err) = written else {
         return Ok(old);
     };
     let _ = std::fs::remove_file(path);
     if let Some(old) = old {
-        std::fs::rename(&old, path)
-            .with_context(|| format!("move {} back to {}", old.display(), path.display()))?;
+        std::fs::rename(&old, path).with_context(|| {
+            format!(
+                "could not rename {} back to {}",
+                old.display(),
+                path.display()
+            )
+        })?;
     }
     // A mistake can be in another file of the home, and be quoted.
     let why = Secrets::of(home).hide(&format!("{err:#}"));
-    bail!("Skel would refuse the new profile, so nothing was written: {why}")
+    bail!("Skel cannot use the new profile, so nothing was written: {why}")
 }
 
 /// Where the profile at `path` can be kept: `NAME.config.toml.old`, or with a number after it once
@@ -537,7 +566,7 @@ async fn accepted(
     let checked = config::check(home, profile).await?;
     ensure!(
         checked.self_hosted || !own,
-        "its server is neither on this device nor on your own network"
+        "its server is neither on this machine nor on your network"
     );
     Ok(())
 }
@@ -546,44 +575,44 @@ async fn accepted(
 fn notes(choice: &Choice, wire: Wire, env_key: Option<&str>, old: Option<&Path>) -> Vec<String> {
     let mut notes = vec![];
     if let Some(old) = old {
-        notes.push(format!(
-            "The profile that was there is now {}.",
-            old.display()
-        ));
+        notes.push(format!("The old profile is now {}.", old.display()));
     }
     let missing = match (choice.key, choice.model.loaded) {
-        (true, _) => "The server wants a key, so neither the model nor its context was checked.",
-        (false, Some(false)) => "The model is not loaded, so its context is not known yet.",
-        (false, _) => "The server does not say with how large a context it runs the model.",
+        (true, _) => {
+            "The server requires an API key, so Skel did not check the model or its context window."
+        }
+        (false, Some(false)) => "The model is not loaded, so its context window is not known yet.",
+        (false, _) => "The server does not report the size of the context window.",
     };
     match choice.model.context {
         Some(context) => {
-            notes.push(format!("Its context is {context} tokens."));
+            notes.push(format!("The context window is {context} tokens."));
             notes.extend(config::small(context).map(|small| format!("Note: {small}.")));
         }
         None => notes.push(format!(
-            "{missing} Set model_context_window in the profile: without it Skel guesses, and a \
-             long session can fail."
+            "{missing} Set model_context_window in the profile. Otherwise Skel may assume a wrong \
+             size, and a long session can fail."
         )),
     }
     match wire {
         Wire::Chat => notes.push(
-            "This server has Chat Completions but not the Responses API, so the profile has \
-             wire_api = \"chat\". Skel's Chat route is experimental and work on it is paused. A \
-             newer version of the server may have Responses: then run this again with --force."
+            "This server has Chat Completions but not the Responses API, so the profile says \
+             wire_api = \"chat\". Skel's support for Chat Completions is experimental. If a newer \
+             version of the server has the Responses API, update it and write the profile again."
                 .into(),
         ),
         Wire::Unknown => notes.push(
-            "The server does not say whether it has the Responses API, which the profile asks \
-             for. If the first request fails with 404, it has not."
+            "The server does not say whether it has the Responses API, which the profile uses. If \
+             your first message fails with 404, it does not: change wire_api to \"chat\" in the \
+             profile."
                 .into(),
         ),
         Wire::Responses | Wire::Neither => {}
     }
     if let Some(key) = env_key {
         notes.push(format!(
-            "Set {key} to the server's key in the terminal before you start Skel. Keep the key \
-             out of the profile."
+            "Before you start Skel, put the server's API key into the variable {key}, in your \
+             terminal or in .env in the Skel home. Do not write it into the profile."
         ));
     }
     notes

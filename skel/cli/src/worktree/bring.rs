@@ -60,7 +60,7 @@ use super::swap::New;
 use super::swap::Put;
 
 /// There is no work, or the checkout has all of it.
-const NOTHING: &str = "There is nothing new to bring back";
+const NOTHING: &str = "There is nothing new to apply";
 /// The largest file in which two changes are brought together.
 const MOST_MERGED: u64 = 16 << 20;
 
@@ -187,7 +187,8 @@ impl Plan {
                 quoted(&into.top),
                 skel_tui::quoted(&own)
             ),
-            None => "Commit the work in its worktree on a branch, then merge that yourself".into(),
+            None => "Commit the work in its worktree on a branch, then merge that branch yourself"
+                .into(),
         };
         let mut states = States {
             taken,
@@ -206,27 +207,28 @@ impl Plan {
         let (missed, top) = (&taken.missed, into.top.display());
         ensure!(
             missed.is_empty(),
-            "Git cannot read this in the worktree: {}",
+            "Git cannot read these files in the worktree: {}",
             some(missed)
         );
         ensure!(
             against.inner.is_empty(),
-            "This is a Git repository of its own, which Skel does not bring back: {}. Move it elsewhere",
+            "Skel does not apply a Git repository inside the worktree: {}. Move it elsewhere",
             some(&against.inner)
         );
         ensure!(
             against.own.is_empty(),
-            "The same files have changes in {top} that are not committed: {}. Commit or stash those first",
+            "These files have changes in {top} that are not committed: {}. Commit or stash them \
+             first",
             some(&against.own)
         );
         ensure!(
             against.way.is_empty(),
-            "Something else is in the way in {top}: {}. Move it first",
+            "These paths in {top} are in the way: {}. Move them first",
             some(&against.way)
         );
         ensure!(
             against.both.is_empty(),
-            "Both sides changed the same places: {}. {by_hand}",
+            "Both sides changed the same lines: {}. {by_hand}",
             some(&against.both)
         );
         ensure!(!self.files.is_empty(), NOTHING);
@@ -260,7 +262,7 @@ impl Plan {
             self.digest = digest(into, self.branch.as_deref(), [&self.from, &self.to]);
         }
         let news = states.since(&self.from);
-        let mut news = news.context("Git cannot compare the work")?.clone();
+        let mut news = news.context("Git could not compare the changes")?.clone();
         // What Skel wrote and is still there goes on from that, also if the rest was taken back.
         for name in self.memory.names() {
             let now = there.of(&name)?.now.as_ref();
@@ -412,7 +414,7 @@ pub fn stage(wanted: &[Wanted], taken: &Taken<'_>, into: &Checkout) -> anyhow::R
 pub fn bring(work: &Work, digest: &str) -> anyhow::Result<(PathBuf, usize)> {
     let _lock = brought::lock(&work.home)?;
     let (taken, into) = work.take()?;
-    let into = into.context("This session is in no worktree that Skel made")?;
+    let into = into.context("This session is not in a worktree that Skel made")?;
     let mut plan = plan(work, &taken, &into)?;
     if let Some(why) = &plan.refusal
         && (why == NOTHING || plan.digest == digest)
@@ -421,7 +423,8 @@ pub fn bring(work: &Work, digest: &str) -> anyhow::Result<(PathBuf, usize)> {
     }
     ensure!(
         plan.digest == digest,
-        "The work changed since you looked at it. Look at it again, then bring it back"
+        "The worktree has changed since you looked at it. Look at the changes again, then apply \
+         them"
     );
     let puts = stage(&plan.files, &taken, &into)?;
     let files = plan.files.iter();
@@ -436,7 +439,7 @@ pub fn bring(work: &Work, digest: &str) -> anyhow::Result<(PathBuf, usize)> {
     plan.memory.begin(new, &taken.room.join("objects"))?;
     if let Err(why) = swap::all(&into.top, &into.common, &puts) {
         let _ = plan.memory.undo();
-        return Err(why.context("Nothing was brought back"));
+        return Err(why.context("Nothing was applied"));
     }
     // Should this fail, the next time finds out by looking at each file.
     let _ = plan.memory.finish();

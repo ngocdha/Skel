@@ -88,10 +88,7 @@ async fn read_only_keeps_what_the_profile_hides_and_narrows_a_profile_without_a_
         network: NetworkSandboxPolicy::Enabled,
     };
     let err = narrowed_of(external).unwrap_err().to_string();
-    assert!(
-        err.contains("read-only needs a sandbox that Skel makes itself"),
-        "{err}"
-    );
+    assert!(err.contains("read-only needs Skel's own sandbox"), "{err}");
     Ok(())
 }
 

@@ -128,9 +128,12 @@ impl Work {
     /// Takes what is in the folder, or in the whole worktree if it can go back to a main checkout, which
     /// is the second.
     pub(super) fn take(&self) -> anyhow::Result<(Taken<'_>, Option<Checkout>)> {
-        ensure!(self.folder.is_dir(), "the session's folder is gone");
+        ensure!(
+            self.folder.is_dir(),
+            "the session's folder no longer exists"
+        );
         let own = Checkout::around(&self.folder)?;
-        let own = own.context("the session's folder is in no Git checkout")?;
+        let own = own.context("the session's folder is not in a Git checkout")?;
         own.has(&self.base)?;
         let into = bring::main_checkout(&self.home, &own)?;
         let mut kept = None;
@@ -157,7 +160,7 @@ pub fn head(folder: &Path) -> Option<String> {
 
 /// Why nothing can be told of the changes.
 pub fn cannot(why: &anyhow::Error) -> Compared {
-    let why = anyhow::anyhow!("The changes cannot be shown: {why:#}");
+    let why = anyhow::anyhow!("Could not compare the files: {why:#}");
     Compared {
         fault: Some(said(&why)),
         ..Compared::default()

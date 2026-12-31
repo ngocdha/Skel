@@ -165,26 +165,26 @@ impl Skills {
         }
         if over > 0 {
             more.push(format!(
-                "{over} skills are left out: a session has {MOST} at most, the first ones by name"
+                "left out {over} of your skills: a session takes only the first {MOST} by name"
             ));
         }
         more.extend(problems);
         let count = own.lock().skills.len();
         let on = match count {
-            0 => "no skill is on".to_string(),
+            0 => "no skills are on".to_string(),
             1 => "1 skill is on".to_string(),
             on => format!("{on} skills are on"),
         };
         let first = match &asks[..] {
             [] if count == 0 && more.is_empty() => {
                 let folder = home.join("extensions/skill");
-                format!("{on}: there is none in {}", folder.display())
+                format!("{on}: found none in {}", folder.display())
             }
             [] => on,
-            [one] => format!("{on}, and {one} waits for your yes: skel extensions approve {one}"),
+            [one] => format!("{on}, and {one} needs your approval: skel extensions approve {one}"),
             many => {
                 let names = in_a_row(many.iter().map(String::as_str), NAMES);
-                format!("{on}, and {names} wait for your yes: skel extensions approve NAME")
+                format!("{on}, and {names} need your approval: skel extensions approve NAME")
             }
         };
         own.waiting = asks;
@@ -208,7 +208,7 @@ impl Skills {
         // folder in its context, and a command that could write the whole disk may have changed them.
         if skill.has_more() {
             let put = self.extensions.unpack(&skill.own);
-            put.context("put its files where commands find them")?;
+            put.context("could not put its files where commands find them")?;
         }
         let mut now = self.lock();
         let room = has_room(&now);
@@ -293,7 +293,7 @@ impl Skills {
         let now = state(&self.lock().skills, &had);
         let news = news(&had, &now, ["New", "Gone", "Changed"]);
         (known && !news.is_empty())
-            .then(|| format!("the skills are not those that this session had.{news}"))
+            .then(|| format!("the skills have changed since this session last ran.{news}"))
     }
 
     /// What the model is told of the skills, as Core keeps it in the conversation: once at its start,
@@ -341,23 +341,24 @@ pub(crate) fn says(name: &str, main: Option<&[u8]>) -> anyhow::Result<String> {
     // no two of them look alike.
     ensure!(
         name.len() <= NAME && name.split('-').all(plain),
-        "a skill's folder has a name of a-z, 0-9 and single hyphens, {NAME} characters at most"
+        "the name of a skill can only have a-z, 0-9 and single hyphens between them, at most {NAME} \
+         in all"
     );
-    ensure!(!TOOLS.contains(&name), "a tool has that name");
+    ensure!(!TOOLS.contains(&name), "one of Skel's tools has that name");
     let main = main.with_context(|| format!("it has no {MAIN}"))?;
     let main = text(main).with_context(|| format!("its {MAIN} is not UTF-8 text"))?;
     let header = parse_skill_frontmatter_metadata(main, || name.to_string())
         .map_err(|err| anyhow!("the header of its {MAIN}: {err}"))?;
     ensure!(
         header.name == name,
-        "its {MAIN} calls it {}, and that has to be the folder's name",
+        "its {MAIN} says that its name is {}, but that has to be the folder's name",
         header.name
     );
     // The parser has made one line of it. What is hidden in it nobody saw who approved it.
     let says = unseen::left_out(&header.description).replace(unprintable, "");
     ensure!(
         !says.trim().is_empty(),
-        "its description has only characters that do not show"
+        "its description has only invisible characters"
     );
     // So that it cannot end the list.
     Ok(says.replace('<', "&lt;"))

@@ -81,43 +81,39 @@ fn advice(cause: Cause, session: &Session, compacts: bool) -> Option<(String, St
         }
         Cause::Key => match (&session.login, &session.key) {
             (Some(login), _) => (
-                format!("{host} does not accept the login"),
-                format!("In another terminal{on} run: {login}\nThen {again}."),
+                format!("{host} rejected the login"),
+                format!("In another terminal{on}, run: {login}\nThen {again}."),
             ),
             (None, Some(key)) => (
-                format!("{host} does not accept the key"),
+                format!("{host} rejected the API key"),
                 match &session.via {
                     // A shell that nobody logs in to reads no file of the person's.
                     Some(_) => format!(
-                        "Put {key}=... into .env in Skel's home{on}. Then leave with ctrl+c twice \
-                         and resume: Skel reads it only as it starts."
+                        "Put {key}=... into .env in the Skel home{on}. Then leave with ctrl+c twice \
+                         and resume: Skel reads keys only when it starts."
                     ),
                     None => format!(
                         "Leave with ctrl+c twice, set {key} in that shell and resume: Skel reads \
-                         it only as it starts. If .env in Skel's home has it, set it there: that \
-                         one wins."
+                         keys only when it starts. If .env in the Skel home sets it, change it \
+                         there: that value wins."
                     ),
                 },
             ),
-            (None, None) if session.device => (
-                format!("{host} wants a key"),
-                "Skel sends one only to Unsloth Studio. Start this server without a key.".into(),
-            ),
-            (None, None) if session.nearby => (
-                format!("{host} wants a key"),
+            (None, None) if session.device || session.nearby => (
+                format!("{host} requires an API key"),
                 format!(
-                    "Name the variable that holds it as env_key in {profile}.config.toml{on}, \
-                     then start a new session: this one keeps its key."
+                    "In {profile}.config.toml{on}, set env_key to the name of the variable that \
+                     holds the key. Then start a new session: this one stays without a key."
                 ),
             ),
             (None, None) => (
-                format!("{host} does not accept the login"),
-                format!("Renew auth.json in Skel's home{on}, then leave and resume."),
+                format!("{host} rejected the login"),
+                format!("Renew auth.json in the Skel home{on}, then leave and resume."),
             ),
         },
         Cause::Model => (
             format!(
-                "{host} has no model {}, or nothing at this address",
+                "{host} has no model {}, or the address is wrong",
                 one_row(&session.model)
             ),
             format!(
@@ -126,32 +122,32 @@ fn advice(cause: Cause, session: &Session, compacts: bool) -> Option<(String, St
             ),
         ),
         Cause::Spent => (
-            format!("The plan, quota or balance at {host} is used up"),
-            format!("Once there is more, {again}. The session is kept."),
+            format!("Your plan, quota or balance at {host} is used up"),
+            format!("Once you have more, {again}. The session is saved."),
         ),
         Cause::Busy => (
-            format!("{host} is busy, or was asked too often"),
+            format!("{host} is busy or limiting your requests"),
             format!("Wait a little, then {again}."),
         ),
         Cause::Broke => (
-            format!("{host} failed while it answered"),
-            format!("Try once more: {again}. If it fails again, the server's own log says why."),
+            format!("{host} failed while answering"),
+            format!("To try again, {again}. If it keeps failing, check the server's log."),
         ),
         Cause::Ceiling => (
-            "The session is at a ceiling you set".into(),
-            "Nothing more is sent to the model. To go on, leave and resume it with a higher \
-             ceiling."
+            "The session has reached a limit you set".into(),
+            "Skel sends nothing more to the model. To continue, leave and resume it. Raise a \
+             limit on tokens or spending first; one on requests starts again at 0."
                 .into(),
         ),
         Cause::Full => (
-            "The context is full".into(),
+            "The context window is full".into(),
             match session.renews {
-                true => "Skel could not make it smaller, and kept all of it. /new begins an empty \
-                         session here."
+                true => "Skel could not compact the conversation, and kept all of it. /new starts \
+                         an empty session here."
                     .into(),
                 false => format!(
-                    "Skel could not make it smaller, and kept all of it. Leave, then begin a new \
-                     session: {}",
+                    "Skel could not compact the conversation, and kept all of it. Leave, then \
+                     start a new session: {}",
                     session.begin()
                 ),
             },
@@ -178,7 +174,7 @@ mod tests {
     #[test]
     fn each_cause_says_what_to_do_in_any_window() {
         let session = Session {
-            route: "127.0.0.1:8001 · device".into(),
+            route: "127.0.0.1:8001 · this machine".into(),
             profile: "studio".into(),
             key: Some("STUDIO_KEY".into()),
             device: true,
@@ -202,7 +198,7 @@ mod tests {
             }
         }
         let key = said(Cause::Key, &session, 100);
-        assert!(key.starts_with("✗ 127.0.0.1:8001 does not accept the key\n  Leave with"));
+        assert!(key.starts_with("✗ 127.0.0.1:8001 rejected the API key\n  Leave with"));
         assert!(key.contains("bad key"), "{key}");
         assert!(said(Cause::NoAnswer, &session, 100).contains("Start the server"));
         // A server on the person's network may be down, or out of reach. It may want a key.
@@ -225,14 +221,21 @@ mod tests {
         );
         let key = said(Cause::Key, &nearby, 100);
         assert!(
-            key.starts_with("✗ 192.168.1.20:8080 wants a key\n"),
+            key.starts_with("✗ 192.168.1.20:8080 requires an API key\n"),
             "{key}"
         );
-        assert!(key.contains("env_key in studio.config.toml"), "{key}");
+        assert!(key.contains("In studio.config.toml, set env_key"), "{key}");
         assert!(
             !key.contains("auth.json") && !key.contains("Studio."),
             "{key}"
         );
+        // One on this machine may want a key as well.
+        let keyless = Session {
+            key: None,
+            ..session.clone()
+        };
+        let key = said(Cause::Key, &keyless, 100);
+        assert!(key.contains("In studio.config.toml, set env_key"), "{key}");
         assert!(!said(Cause::Full, &session, 100).contains("Codex"));
         let full = |session: &Session| said(Cause::Full, session, 400);
         assert!(full(&session).ends_with("new session: skel --profile studio"));
@@ -243,12 +246,12 @@ mod tests {
         };
         let begin = "skel --ssh box --profile studio --cd '/srv/my site'";
         assert!(full(&there).ends_with(begin), "{}", full(&there));
-        assert!(said(Cause::Key, &there, 400).contains("into .env in Skel's home on box."));
+        assert!(said(Cause::Key, &there, 400).contains("into .env in the Skel home on box."));
         let here = Session {
             renews: true,
             ..session.clone()
         };
-        assert!(full(&here).contains("/new begins"));
+        assert!(full(&here).contains("/new starts"));
         let rows = rows("no", Cause::NoAnswer, &session, (true, false), 100);
         let rows: Vec<String> = rows.iter().map(Line::plain).collect();
         let rows = rows.join("\n");
@@ -260,7 +263,7 @@ mod tests {
         };
         let login = said(Cause::Key, &login, 100);
         assert!(
-            login.contains("In another terminal on box run: skel --profile"),
+            login.contains("In another terminal on box, run: skel --profile"),
             "{login}"
         );
     }

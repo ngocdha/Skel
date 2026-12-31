@@ -104,7 +104,7 @@ mod tests {
             version: "0.1.0".into(),
             model: "a-model-with-a-very-long-name-that-goes-on-and-on".into(),
             effort: Some("high".into()),
-            route: "127.0.0.1:8001 · this device, and more".into(),
+            route: "127.0.0.1:8001 · this machine, and more".into(),
             cwd: "/srv/some/where/deep/in/the/tree/of/folders".into(),
             ..Session::default()
         };

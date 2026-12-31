@@ -216,5 +216,5 @@ fn no_link_is_followed_and_nothing_goes_to_git() {
     // Another checkout is at the path by now.
     std::fs::create_dir(own.path("top/.git2")).unwrap();
     let error = all(&own.path("top"), &own.path("top/.git2"), &[]).unwrap_err();
-    assert!(error.to_string().contains("another one by now"), "{error}");
+    assert!(error.to_string().contains("has been replaced"), "{error}");
 }

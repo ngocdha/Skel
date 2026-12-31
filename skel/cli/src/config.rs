@@ -45,7 +45,6 @@ use codex_http_client::NetworkPolicyController;
 use codex_login::AuthRouteConfig;
 use codex_model_provider_info::LEGACY_OLLAMA_CHAT_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
-use codex_model_provider_info::OLLAMA_CHAT_PROVIDER_REMOVED_ERROR;
 use codex_model_provider_info::RemoteCompactionSupport;
 use codex_model_provider_info::ValidatedRoute;
 use codex_model_provider_info::WireApi;
@@ -96,11 +95,11 @@ impl Confirmed {
         let needs = confirms(provider);
         ensure!(
             needs != Confirms::ChatgptAccount || self.account,
-            "ChatGPT subscription-only billing requires --verified-chatgpt-account LABEL at every launch, after checking https://chatgpt.com/settings/usage"
+            "this profile uses a ChatGPT plan. Check at https://chatgpt.com/settings/usage that the account cannot spend more than the plan includes, and add --verified-chatgpt-account LABEL to every run"
         );
         ensure!(
             needs != Confirms::TeamCredits || self.credits,
-            "a profile that uses Claude Code needs --verified-credits-disabled at every launch: check first, in Claude's settings under Usage, that usage credits are off"
+            "this profile uses a Claude plan. Check in Claude's settings, under Usage, that usage credits are off, and add --verified-credits-disabled to every run"
         );
         ensure!(
             needs == Confirms::ChatgptAccount || !self.account,
@@ -275,7 +274,9 @@ fn keep_secrets(config: &mut Config, user: Option<&Path>) -> anyhow::Result<Vec<
     for own in may {
         let own = own.trim();
         let inside = match (own, own.strip_prefix("~/"), user) {
-            ("~", _, _) => bail!("[skel] commands_may_see: name what in your home they may read"),
+            ("~", _, _) => bail!(
+                "[skel] commands_may_see: name a file or folder in your home folder, not all of it"
+            ),
             (_, Some(rest), Some(user)) => Some(user.join(rest)),
             (own, ..) if own.starts_with('/') => Some(PathBuf::from(own)),
             _ => None,
@@ -284,7 +285,7 @@ fn keep_secrets(config: &mut Config, user: Option<&Path>) -> anyhow::Result<Vec<
             Some(path) => {
                 ensure!(
                     !path.components().any(|part| part == Component::ParentDir),
-                    "[skel] commands_may_see: {own:?} has .. in it"
+                    "[skel] commands_may_see: {own:?} cannot contain .."
                 );
                 let path: PathBuf = path.components().collect();
                 let within = LOGINS.iter().find(|name| {
@@ -293,8 +294,8 @@ fn keep_secrets(config: &mut Config, user: Option<&Path>) -> anyhow::Result<Vec<
                 });
                 if let Some(login) = within {
                     bail!(
-                        "[skel] commands_may_see: {own:?} is in ~/{login}, which is kept as a whole. Name that to \
-                         let commands read all of it"
+                        "[skel] commands_may_see: {own:?} is in ~/{login}, which Skel hides as a whole. To let \
+                         commands read all of it, write ~/{login}"
                     );
                 }
                 paths.push(path);
@@ -303,13 +304,13 @@ fn keep_secrets(config: &mut Config, user: Option<&Path>) -> anyhow::Result<Vec<
                 let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
                 ensure!(
                     !own.is_empty() && own.chars().all(is_name),
-                    "[skel] commands_may_see: {own:?} is no variable's name and no path that begins with ~/ or /"
+                    "[skel] commands_may_see: {own:?} is neither the name of a variable nor a path that starts with ~/ or /"
                 );
                 let kept = CREDENTIALS.iter().map(ToString::to_string);
                 let mut kept = kept.chain(named_keys(&config.codex_home));
                 ensure!(
                     !kept.any(|kept| kept.eq_ignore_ascii_case(own)),
-                    "[skel] commands_may_see: {own} is the key of a model, which no command gets"
+                    "[skel] commands_may_see: {own} holds a provider's API key, which commands never get"
                 );
                 names.push(own.to_owned());
             }
@@ -317,7 +318,7 @@ fn keep_secrets(config: &mut Config, user: Option<&Path>) -> anyhow::Result<Vec<
     }
     ensure!(
         user.is_none_or(|user| !paths.iter().any(|path| user.starts_with(path))),
-        "[skel] commands_may_see: name what in your home they may read, and not all of it"
+        "[skel] commands_may_see: name single files or folders, not your whole home folder"
     );
     let there = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
     let asked = crate::extensions::Extensions::of(&config.codex_home).variables();
@@ -539,7 +540,7 @@ pub(crate) fn use_codex_defaults(config: &mut Config) -> anyhow::Result<()> {
         config.features.set_enabled(feature, false)?;
         ensure!(
             !config.features.enabled(feature),
-            "managed features.{} conflicts with --codex-defaults",
+            "this machine's policy turns on features.{}, so --codex-defaults cannot turn it off",
             feature.key()
         );
     }
@@ -594,7 +595,7 @@ fn resolve_missing(path: &Path) -> anyhow::Result<PathBuf> {
         for part in path.strip_prefix(ancestor)?.components() {
             ensure!(
                 matches!(part, Component::Normal(_)),
-                "{} has .. after a missing directory",
+                "{} contains .. after a folder that does not exist",
                 path.display()
             );
             resolved.push(part);
@@ -616,8 +617,14 @@ fn create_home(home: &Path, stock: &Path) -> anyhow::Result<PathBuf> {
                 .next()
                 .is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(part.as_os_str()))
         });
-        ensure!(!inside, "choose a home outside ~/.codex");
-        ensure!(home.to_str().is_some(), "SKEL_HOME must be UTF-8");
+        ensure!(
+            !inside,
+            "the Skel home must be outside ~/.codex, which belongs to Codex. Change SKEL_HOME"
+        );
+        ensure!(
+            home.to_str().is_some(),
+            "the path in SKEL_HOME must be valid UTF-8"
+        );
         Ok(())
     };
     let home = resolve_missing(home)?;
@@ -629,7 +636,9 @@ fn create_home(home: &Path, stock: &Path) -> anyhow::Result<PathBuf> {
     let mut own = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut own, 0o700);
-    own.recursive(true).create(&home)?;
+    own.recursive(true)
+        .create(&home)
+        .with_context(|| format!("could not create the Skel home {}", home.display()))?;
     // The path can change between the check and the creation.
     let home = home.canonicalize()?;
     check(&home)?;
@@ -665,11 +674,11 @@ pub(crate) fn itself(paths: &Arg0DispatchPaths) -> Option<PathBuf> {
 /// Select the host home after arg0 dispatches helpers and before it loads
 /// dotenv or creates aliases.
 pub fn isolate_home() -> anyhow::Result<()> {
-    let user = dirs::home_dir().context("cannot resolve home directory")?;
+    let user = dirs::home_dir().context("could not find your home folder")?;
     let home = std::env::var_os("SKEL_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| user.join(".skel"));
-    ensure!(home.is_absolute(), "SKEL_HOME must be absolute");
+    ensure!(home.is_absolute(), "SKEL_HOME must be an absolute path");
     let given = home.clone();
     let home = create_home(&home, &user.join(".codex"))?;
     // Every sandbox this process starts hides what is private in them, and none writes in them, on
@@ -685,7 +694,8 @@ pub fn isolate_home() -> anyhow::Result<()> {
     }
     // Before a command can put another program at the path, and before the aliases that lead there.
     #[cfg(target_os = "macos")]
-    codex_sandboxing::pin_itself(&home.join("tmp").join(ITSELF)).context("find this program")?;
+    codex_sandboxing::pin_itself(&home.join("tmp").join(ITSELF))
+        .context("could not find Skel's own program file")?;
     Ok(())
 }
 
@@ -785,7 +795,11 @@ fn own_name(key: &str) -> bool {
             .any(|other| key.eq_ignore_ascii_case(other))
 }
 
-const KINDS: &str = "A provider's base_url is one of three kinds. A hosted service: HTTPS on a public host name, with an env_key. A server on this device: http://localhost or a loopback address, with a port. A server on your own network: http:// or https:// on a private IP address written out, with a port. The port cannot be 80 for http or 443 for https. Leave out /responses and /chat/completions";
+const KINDS: &str = "Use http://localhost:PORT or http://127.0.0.1:PORT for a server on this machine, http:// or https:// with a private IP address and a port for one on your network, or https:// with a host name for a hosted service. The port cannot be 80 for http or 443 for https. Leave out /responses, /chat/completions, user names and queries";
+
+const NO_PROVIDER: &str = "the profile has no model_provider";
+const NO_MODEL: &str =
+    "set model and model_provider in the profile, or in config.toml in the Skel home";
 
 /// Whether the model's server is on another machine of the user's own network, and if so
 /// whether it is reached by plain HTTP, which nothing encrypts.
@@ -811,19 +825,23 @@ impl Route {
     fn select(id: &str, base: &ConfigToml) -> anyhow::Result<Self> {
         ensure!(
             id != LEGACY_OLLAMA_CHAT_PROVIDER_ID,
-            "{OLLAMA_CHAT_PROVIDER_REMOVED_ERROR}"
+            "Skel has no built-in provider {id}. Run skel init while Ollama is running, or add a provider with a name of its own, such as local, and base_url = \"http://127.0.0.1:11434/v1\""
         );
         if id == OPENAI_PROVIDER_ID {
             ensure!(
                 !base.model_providers.contains_key(id),
-                "built-in OpenAI overrides are unsupported"
+                "the openai provider is built in and cannot be changed. Give your own provider another name"
             );
             return Ok(Self::OpenAi);
         }
         let p = base
             .model_providers
             .get(id)
-            .context("define the selected provider in the Skel home")?;
+            .with_context(|| {
+                format!(
+                    "the profile names the provider {id}, but there is no [model_providers.{id}] in it or in config.toml in the Skel home"
+                )
+            })?;
         if id == CHATGPT {
             let pinned = ModelProviderInfo {
                 name: "ChatGPT".into(),
@@ -832,7 +850,7 @@ impl Route {
             };
             ensure!(
                 p == &pinned,
-                "ChatGPT requires the pinned public Responses provider"
+                "[model_providers.chatgpt] has to be exactly as in docs/skel/chatgpt.config.toml in Skel's source"
             );
             return Ok(Self::ChatGpt);
         }
@@ -851,11 +869,14 @@ impl Route {
                         .model
                         .as_deref()
                         .is_some_and(|model| { codex_claude_code::protocol::is_model(model) }),
-                "claude requires the pinned Claude Code provider, and a Claude model by its full name, such as claude-sonnet-5-6"
+                "[model_providers.claude_code] has to be exactly as in docs/skel/claude.config.toml in Skel's source, and model has to be the full name of a Claude model, such as claude-sonnet-5-6"
             );
             return Ok(Self::ClaudeCode);
         }
-        let url = p.base_url.as_deref().context("pin the provider base_url")?;
+        let url = p
+            .base_url
+            .as_deref()
+            .with_context(|| format!("[model_providers.{id}] has no base_url"))?;
         ensure!(
             !uses_builtin_auth(&p.name)
                 && !p.requires_openai_auth
@@ -869,22 +890,22 @@ impl Route {
                 && p.query_params.is_none()
                 && p.model_catalog_url.is_none()
                 && p.usage_url.is_none(),
-            "custom routes cannot use built-in auth, inline credentials, headers or auxiliary endpoints"
+            "[model_providers.{id}] has a setting that Skel does not allow. It cannot contain keys, tokens, headers, query parameters or extra addresses, or use a login of OpenAI or another built-in service. Put the API key into an environment variable, and name that variable as env_key"
         );
         ensure!(
             !p.supports_websockets && p.websocket_connect_timeout_ms.is_none(),
-            "stateless routes do not support WebSockets"
+            "Skel does not use WebSockets with this provider. Remove supports_websockets and websocket_connect_timeout_ms from [model_providers.{id}]"
         );
         let caps = p.capabilities.unwrap_or_default();
         ensure!(
             caps.remote_compaction != Some(RemoteCompactionSupport::V2),
-            "stateless routes require local compaction, remove remote_compaction = \"v2\""
+            "Skel compacts sessions itself with this provider. Remove remote_compaction = \"v2\" from [model_providers.{id}]"
         );
         ensure!(
             !p.supports_standalone_web_search
                 && caps.external_web_access != Some(true)
                 && caps.cyber_access_programs != Some(true),
-            "stateless routes do not support hosted search or access programs"
+            "Skel does not support a provider's own web search or access programs. Remove supports_standalone_web_search, external_web_access and cyber_access_programs from [model_providers.{id}]"
         );
         // The first two hosted providers went by these names, each with a variable of that name.
         let named = match id {
@@ -911,7 +932,7 @@ impl Route {
                 (Err(error), Some(_)) => bail!(error),
                 (Ok(endpoint), Some(_)) => endpoint,
                 (Ok(endpoint), None) if on_a_name(&endpoint) => endpoint,
-                (_, None) => bail!("{KINDS}. {field} is none of them"),
+                (_, None) => bail!("{field} is not an address that Skel accepts. {KINDS}"),
             };
             let (wire, shared) = match named {
                 Some((wire, shared)) => (wire, Some(shared)),
@@ -922,22 +943,27 @@ impl Route {
                 p.wire_api == wire
                     && public_base(&endpoint, url)
                     && key.is_some_and(|key| Some(key) == shared || own_name(key)),
-                "{} a pinned HTTPS base on a public host name, and an env_key: {}a variable of this service's own, never another service's",
+                "{} env_key: {} holds the API key of this service and no other. base_url has to start with https:// and a host name, and cannot contain /responses, /chat/completions or a query",
                 match named {
-                    Some(_) => format!("{id} requires wire_api = \"{wire}\","),
-                    None => format!("{id} has the address of a hosted service, which requires"),
+                    Some(_) => format!("{id} needs wire_api = \"{wire}\" and"),
+                    None => format!("{id} has the address of a hosted service, so it needs"),
                 },
-                shared.map_or(String::new(), |shared| format!("{shared} or "))
+                shared.map_or("the name of a variable that".into(), |shared| {
+                    format!("{shared} or another variable that")
+                })
             );
             return Ok(match wire {
                 WireApi::Chat => Self::HostedChat,
                 WireApi::Responses => Self::CustomResponses,
             });
         };
-        let model = base.model.as_deref().context("model required")?;
+        let model = base
+            .model
+            .as_deref()
+            .context("the profile names no model")?;
         ensure!(
             !cloud_alias(model),
-            "cloud model aliases are forbidden on device and network routes"
+            "{model} is a cloud model, which runs at a hosted service. Skel does not allow that through your own server"
         );
         // Another service's key has no business with a server of the user's own. What goes over
         // the network is refused in every spelling, as for a hosted service.
@@ -949,7 +975,7 @@ impl Route {
                         _ => !CREDENTIALS.contains(&key),
                     }
             }),
-            "env_key is empty or names the key of a hosted service. Use a variable of its own for this server"
+            "env_key is empty or names a variable for the key of a hosted service. Give this server its own variable, or remove env_key if it needs no key"
         );
         Ok(route)
     }
@@ -967,12 +993,12 @@ impl Route {
         let window = cfg.model_context_window;
         ensure!(
             window.is_none_or(|n| n > 0),
-            "model_context_window must be positive"
+            "model_context_window must be greater than 0"
         );
         ensure!(
             cfg.model_auto_compact_token_limit
                 .is_none_or(|n| n > 0 && window.is_none_or(|w| n <= w)),
-            "model_auto_compact_token_limit must be positive and fit model_context_window"
+            "model_auto_compact_token_limit must be greater than 0, and not more than model_context_window"
         );
         let features = match &cfg.features {
             Some(features) => features.entries(),
@@ -985,28 +1011,28 @@ impl Route {
         ] {
             ensure!(
                 features.get(feature.key()) != Some(&true),
-                "skel requires direct tools, disable features.{}",
+                "Skel does not have Codex's Code Mode. Remove features.{} from your settings",
                 feature.key()
             );
         }
         for (key, _) in features.iter().filter(|(_, enabled)| **enabled) {
             ensure!(
                 feature_for_key(key).is_some_and(supported),
-                "skel does not support features.{key}"
+                "Skel does not support features.{key}. Remove it from your settings"
             );
         }
         if self != Self::OpenAi {
             for feature in self.disabled_features() {
                 ensure!(
                     features.get(feature.key()) != Some(&true),
-                    "stateless routes cannot enable features.{}",
+                    "features.{} does not work with this provider. Remove it from your settings",
                     feature.key()
                 );
             }
             ensure!(
                 cfg.web_search
                     .is_none_or(|mode| mode == WebSearchMode::Disabled),
-                "stateless routes require web_search = \"disabled\""
+                "Skel has no web search with this provider. Remove web_search, or set it to \"disabled\""
             );
         }
         if self == Self::ClaudeCode {
@@ -1015,7 +1041,7 @@ impl Route {
             ensure!(
                 cfg.tool_output_token_limit
                     .is_none_or(|limit| limit <= most),
-                "claude takes tool results of up to {} characters: set tool_output_token_limit to {most} or less",
+                "Claude Code accepts tool results of up to {} characters. Set tool_output_token_limit to {most} or less",
                 codex_claude_code::protocol::MAX_RESULT_CHARS
             );
         }
@@ -1024,7 +1050,7 @@ impl Route {
                 cfg.model_catalog_json.is_none()
                     && cfg.service_tier.is_none()
                     && cfg.responses_api_metadata.is_none(),
-                "ChatGPT forbids custom catalogs, service tiers and request metadata"
+                "with a ChatGPT plan, Skel does not allow model_catalog_json, service_tier or responses_api_metadata. Remove them from your settings"
             );
         }
         if matches!(
@@ -1036,7 +1062,7 @@ impl Route {
             ensure!(
                 cfg.responses.as_ref().and_then(|r| r.process_mode)
                     != Some(ResponseProcessMode::Streaming),
-                "stateless Responses requires responses.process_mode = \"after_complete_response\""
+                "Skel acts on a response only once it is complete. Remove responses.process_mode, or set it to \"after_complete_response\""
             );
         }
         if matches!(
@@ -1048,6 +1074,10 @@ impl Route {
         ) {
             // Claude Code takes an effort as an argument of its own. The Chat wire has none.
             let effort = cfg.model_reasoning_effort.as_ref();
+            let (who, also) = match self {
+                Self::ClaudeCode => ("Claude Code", ""),
+                _ => ("Chat Completions", "model_reasoning_effort, "),
+            };
             ensure!(
                 cfg.responses.is_none()
                     && cfg.responses_api_metadata.is_none()
@@ -1055,13 +1085,13 @@ impl Route {
                     && (effort.is_none() || self == Self::ClaudeCode)
                     && cfg.model_verbosity.is_none()
                     && cfg.service_tier.is_none(),
-                "Chat Completions cannot use Responses settings, reasoning, verbosity or service tiers"
+                "{who} does not support settings of the Responses API. Remove {also}model_reasoning_summary, model_verbosity, service_tier, responses_api_metadata and [responses] from your settings"
             );
             ensure!(
                 effort.is_none_or(|effort| {
                     codex_claude_code::protocol::EFFORTS.contains(&effort.to_string().as_str())
                 }),
-                "claude takes the efforts low, medium and high"
+                "with a Claude plan, model_reasoning_effort can be low, medium or high"
             );
         }
         Ok(())
@@ -1073,7 +1103,7 @@ impl Route {
 async fn pick(own: &mut ConfigToml, model: &str) -> anyhow::Result<Vec<(String, TomlValue)>> {
     ensure!(
         !model.trim().is_empty() && !model.contains(char::is_control),
-        "this cannot name a model"
+        "this is not a valid model name"
     );
     let text = |own: &str| TomlValue::String(own.into());
     let mut picks = vec![("model".to_owned(), text(model))];
@@ -1091,8 +1121,8 @@ async fn pick(own: &mut ConfigToml, model: &str) -> anyhow::Result<Vec<(String, 
         };
         let window = window.with_context(|| {
             format!(
-                "The profile says how much context its own model has, and nobody says it of {model}. \
-                 Write a profile for that model"
+                "The profile sets the context window of its own model, and Skel does not know that of \
+                 {model}. Create a profile for that model"
             )
         })?;
         picks.push(("model_context_window".into(), TomlValue::Integer(window)));
@@ -1141,7 +1171,7 @@ pub async fn load_with(
             let resolved = path
                 .canonicalize()
                 .with_context(|| format!("resolve --cd {}", path.display()))?;
-            ensure!(resolved.is_dir(), "--cd must name a directory");
+            ensure!(resolved.is_dir(), "--cd must name a folder");
             AbsolutePathBuf::from_absolute_path(resolved)?
         }
         None => AbsolutePathBuf::current_dir()?,
@@ -1180,19 +1210,16 @@ pub async fn load_with(
         .config_layer_stack
         .effective_user_config()
         .context("missing user configuration")?;
-    let id = base
-        .model_provider
-        .as_deref()
-        .context("select model_provider explicitly")?;
+    let id = base.model_provider.as_deref().context(NO_PROVIDER)?;
     ensure!(
         user.get("model_provider").and_then(|v| v.as_str()) == Some(id)
             && user.get("model").and_then(|v| v.as_str()) == base.model.as_deref()
             && base.model.as_ref().is_some_and(|m| !m.trim().is_empty()),
-        "set model and model_provider in the Skel home"
+        "{NO_MODEL}"
     );
     ensure!(
         auth.chatgpt_base_url.is_none() && base.openai_base_url.is_none(),
-        "hosted endpoint overrides are unsupported"
+        "Skel does not support openai_base_url and chatgpt_base_url. Remove them, and define a provider with its own base_url"
     );
     // The person picked another model of the same provider. All that is checked of a profile's own is
     // checked of it too.
@@ -1217,10 +1244,13 @@ pub async fn load_with(
         let pinned: ModelProviderInfo = user
             .get("model_providers")
             .and_then(|providers| providers.get(id))
-            .context("pin the provider in the Skel home")?
+            .with_context(|| format!("[model_providers.{id}] has to be in the profile or in config.toml in the Skel home"))?
             .clone()
             .try_into()?;
-        ensure!(provider == &pinned, "provider differs from the Skel home");
+        ensure!(
+            provider == &pinned,
+            "other settings on this machine change the provider {id} that you defined in the Skel home"
+        );
     }
     let validate = |resolved: &ConfigToml| -> std::io::Result<()> {
         if resolved.model != base.model
@@ -1235,7 +1265,7 @@ pub async fn load_with(
             || resolved.chatgpt_base_url != base.chatgpt_base_url
         {
             return Err(std::io::Error::other(
-                "configuration redirects the selected profile",
+                "the project's settings would change the profile's model, provider, address or context window. Remove them from .codex/config.toml in the project",
             ));
         }
         // A project's own output limit is cut below, so what is left of it is what has to fit.
@@ -1278,7 +1308,7 @@ pub async fn load_with(
     } else {
         ensure!(
             !requirements.requires_remote_config(),
-            "custom routes cannot fetch required remote policy"
+            "this machine's policy needs settings from OpenAI, which Skel can get only with the openai provider"
         );
         Default::default()
     };
@@ -1347,7 +1377,7 @@ pub async fn load_with(
     };
     ensure!(
         config.responses_temperature == base.responses.as_ref().and_then(|r| r.temperature),
-        "project configuration cannot change responses.temperature"
+        "the project's settings cannot change responses.temperature. Remove it from .codex/config.toml in the project"
     );
     let stack = &config.config_layer_stack;
     stack.ensure_config_server_applied()?;
@@ -1362,7 +1392,7 @@ pub async fn load_with(
                 .as_ref()
                 .and_then(|app| app.network.as_ref())
                 .is_some_and(|network| network.enabled),
-            "Claude Code cannot enforce application host restrictions"
+            "this machine's policy limits the hosts that Skel may contact, and Skel cannot enforce that with Claude Code"
         );
         policy.restrict_to_endpoints(Default::default())
     } else {
@@ -1370,7 +1400,7 @@ pub async fn load_with(
             .model_provider
             .base_url
             .as_deref()
-            .context("missing stateless endpoint")?;
+            .context("the provider has no base_url")?;
         let path = match config.model_provider.wire_api {
             WireApi::Responses => "responses",
             WireApi::Chat => "chat/completions",
@@ -1381,7 +1411,7 @@ pub async fn load_with(
     };
     ensure!(
         stack.requirements().local_allowed(),
-        "managed policy forbids local execution"
+        "this machine's policy does not allow commands to run here"
     );
     ensure!(
         config.model_provider_id == id
@@ -1392,12 +1422,12 @@ pub async fn load_with(
             } else {
                 base.model_providers.get(id) == Some(&config.model_provider)
             },
-        "resolved model or destination differs from selected profile"
+        "other settings on this machine change the profile's model or provider"
     );
     ensure!(
         config.sqlite.home() == home.as_path()
             && matches!(config.experimental_thread_store, ThreadStoreConfig::Local),
-        "skel requires local storage under SKEL_HOME"
+        "Skel can store sessions only in the Skel home. Remove the settings that store them elsewhere"
     );
     // ConfigBuilder defaults development builds to file storage. As in the
     // sample, use bootstrap semantics, with final managed requirements first.
@@ -1408,14 +1438,17 @@ pub async fn load_with(
         .map_or(store, |r| r.value);
     ensure!(
         config.approvals_reviewer == ApprovalsReviewer::User
-            && !stack
-                .requirements()
-                .auto_review_required_for_model(config.model.as_deref().context("model required")?),
-        "automatic approval review is unsupported"
+            && !stack.requirements().auto_review_required_for_model(
+                config
+                    .model
+                    .as_deref()
+                    .context("the profile names no model")?
+            ),
+        "Skel does not support automatic review of approvals. Remove approvals_reviewer from your settings"
     );
     ensure!(
         stack.requirements().managed_hooks.is_none(),
-        "mandatory hooks are unsupported"
+        "this machine's policy requires hooks, which Skel does not support"
     );
     ensure!(
         !config
@@ -1423,7 +1456,7 @@ pub async fn load_with(
             .get()
             .values()
             .any(|s| s.enabled && s.required),
-        "required MCP servers are unsupported"
+        "Skel does not start the MCP servers in your settings, so none of them can have required = true. Remove it, and add the server as an extension instead"
     );
     {
         config
@@ -1431,7 +1464,8 @@ pub async fn load_with(
             .set_enabled(Feature::UnboundedConnectionRetries, false)?;
         ensure!(
             !config.features.enabled(Feature::UnboundedConnectionRetries),
-            "Skel requires bounded retries"
+            "this machine's policy turns on features.{}, which Skel does not support",
+            Feature::UnboundedConnectionRetries.key()
         );
         // Only Core retries opening a stream, bounded by both configured limits.
         let provider = &mut config.model_provider;
@@ -1453,7 +1487,7 @@ pub async fn load_with(
         // Keep this local and pin the supported tool projection for this route.
         ensure!(
             config.model_catalog.is_none(),
-            "Subscription profiles use their built-in tool catalog"
+            "with a ChatGPT or Claude plan, Skel does not allow model_catalog_json. Remove it from your settings"
         );
         let slug = config.model.as_deref().context("model required")?;
         let mut model = model_info::model_info_from_slug(slug);
@@ -1515,7 +1549,7 @@ pub async fn load_with(
             config.features.set_enabled(feature, false)?;
             ensure!(
                 !config.features.enabled(feature),
-                "managed features.{} conflicts with stateless inference",
+                "this machine's policy turns on features.{}, which does not work with this provider",
                 feature.key()
             );
         }
@@ -1529,7 +1563,7 @@ pub async fn load_with(
             None => "",
         };
         config.startup_warnings.push(format!(
-            "the model is on {}: that network can read the conversation{key}",
+            "the model is on {}: anyone on that network can read the conversation{key}",
             skel_events::terms::nearby(true).1
         ));
     }
@@ -1582,17 +1616,17 @@ pub async fn load_with(
         ] {
             ensure!(
                 !policy.can_read_local_path_with_cwd(path.as_path(), config.cwd.as_path()),
-                "ChatGPT requires a filesystem policy excluding chatgpt-auth"
+                "with a ChatGPT plan, the profile must keep commands from reading chatgpt-auth in the Skel home. Use the permissions in docs/skel/chatgpt.config.toml in Skel's source"
             );
         }
         ensure!(
             config.cli_auth_credentials_store_mode == codex_login::AuthCredentialsStoreMode::File,
-            "ChatGPT requires file credential storage"
+            "with a ChatGPT plan, the profile needs cli_auth_credentials_store = \"file\""
         );
     }
     if claude {
         // Claude Code keeps its login under these paths on Linux.
-        let user = dirs::home_dir().context("cannot resolve home directory")?;
+        let user = dirs::home_dir().context("could not find your home folder")?;
         let mut paths = vec![
             user.join(".claude"),
             user.join(".claude/.credentials.json"),
@@ -1610,7 +1644,7 @@ pub async fn load_with(
             for path in [path, resolved] {
                 ensure!(
                     !policy.can_read_local_path_with_cwd(path.as_path(), config.cwd.as_path()),
-                    "Claude Code requires a filesystem policy excluding its login in ~/.claude"
+                    "Claude Code requires a filesystem policy excluding its login in ~/.claude: use the permissions in docs/skel/claude.config.toml in Skel's source, and start Skel in a project's folder, not in your home folder"
                 );
             }
         }
@@ -1663,7 +1697,7 @@ pub async fn load_with(
     for feature in config.features.get().enabled_features() {
         ensure!(
             supported(feature),
-            "managed features.{} is unsupported",
+            "this machine's policy turns on features.{}, which Skel does not support",
             feature.key()
         );
     }
@@ -1676,7 +1710,7 @@ pub async fn load_with(
     ensure!(
         !config.bundled_skills_enabled()
             && config.features.enabled(Feature::SkipHostSkillDiscovery),
-        "managed policy requires Codex's skills, which Skel does not offer"
+        "this machine's policy requires Codex's skills, which Skel does not have"
     );
     // `from_step` is an argument of the `checkpoint` tool and reads its step
     // numbers off the meter, so it has nothing to work with on its own.
@@ -1697,7 +1731,7 @@ pub async fn load_with(
     if ignored.iter().any(|own| own.starts_with("mcp_servers.")) {
         let folder = home.join("extensions/mcp");
         config.startup_warnings.push(format!(
-            "an MCP server is an extension, which you approve: put it in a folder of its own in {}",
+            "Skel gets MCP servers from extensions, which you approve. To use one, give it a folder of its own in {}",
             skel_events::one_row(&folder.to_string_lossy())
         ));
     }
@@ -1711,7 +1745,7 @@ fn sample(config: &mut Config) -> anyhow::Result<()> {
     };
     ensure!(
         config.model_provider.is_self_hosted(),
-        "[skel.sampling] is for a server on this device or your own network. A hosted service is sent none of it"
+        "[skel.sampling] works only with a server on this machine or your network. Remove it from a profile for a hosted service"
     );
     let within = |name: &str, value: Option<f64>, least: f64, most: f64| {
         ensure!(
@@ -1737,7 +1771,7 @@ fn sample(config: &mut Config) -> anyhow::Result<()> {
         let own = options.temperature.take();
         ensure!(
             own.is_none() || config.responses_temperature.is_none(),
-            "the temperature is in [skel.sampling] and in [responses]. Leave one out"
+            "the temperature is set in both [skel.sampling] and [responses]. Remove one of them"
         );
         config.responses_temperature = config.responses_temperature.or(own);
     }
@@ -1762,13 +1796,14 @@ fn context_differs(there: i64, window: Option<i64>) -> Option<String> {
     let set = format!("Set model_context_window = {there} in the profile");
     match window {
         Some(window) if window > there => Some(format!(
-            "the server runs the model with a context of {there} tokens, and the profile says \
-             {window}. The session will fail once it is longer. {set}, or start the server with more"
+            "the server runs the model with a context window of {there} tokens, but the profile says \
+             {window}. A session longer than that can fail or lose its beginning. {set}, or restart \
+             the server with a larger one"
         )),
         Some(_) => None,
         None => Some(format!(
-            "the server runs the model with a context of {there} tokens, which the profile does not \
-             say, so Skel guesses. {set}"
+            "the server runs the model with a context window of {there} tokens, but the profile sets \
+             none, so Skel may assume another size. {set}"
         )),
     }
 }
@@ -1780,9 +1815,9 @@ pub(crate) const SMALL_WINDOW: i64 = 8_192;
 pub(crate) fn small(window: i64) -> Option<String> {
     (window < SMALL_WINDOW).then(|| {
         format!(
-            "a context of {window} tokens is too small for much work: Skel's instructions and tools \
-             take about 4,000 of it, and older work is summed up again and again. Start the server \
-             with {SMALL_WINDOW} or more, better 32768"
+            "a context window of {window} tokens is too small for much work. Skel's instructions and \
+             tools fill a large part of it, and Skel has to compact again and again. Start the server \
+             with {SMALL_WINDOW} or more, preferably 32768"
         )
     })
 }
@@ -2041,16 +2076,16 @@ fn check_key_owner(
         let other = others.find_map(|other| Some((other, owner(other)?)));
         return Ok(other.zip(address(url)).map(|((other, there), here)| {
             format!(
-                "{key} is sent to {here}, and {} names it for {there}. If these are two \
-                 companies, give each a variable of its own",
+                "this profile sends {key} to {here}, but {} uses it for {there}. If these are \
+                 different companies, give each its own variable",
                 other.file
             )
         }));
     }
     if let Some(other) = others.next() {
         bail!(
-            "env_key names {key}, which {} names for {}. Give this server a variable of its own, \
-             or leave env_key out if it needs no key",
+            "env_key is {key}, which {} already uses for {}. Give this server its own variable, or \
+             remove env_key if it needs no key",
             other.file,
             owner(other).unwrap_or_else(|| format!("{} without a valid base_url", other.provider))
         );
@@ -2061,10 +2096,10 @@ fn check_key_owner(
     let mut unread = unread.into_iter();
     if let Some((file, text)) = unread.find(|(_, text)| text.as_ref().is_none_or(may_name)) {
         // Without its text, no variable is known to be this server's own.
-        let rename = text.map_or("", |_| ", or give this server a variable of its own");
+        let rename = text.map_or("", |_| ", or give this server its own variable");
         bail!(
-            "{file} cannot be read and may name {key} for another server. Correct that file or \
-             move it away{rename}"
+            "Skel cannot read {file}, which may use {key} for another server. Fix that file, or \
+             move it out of the Skel home{rename}"
         );
     }
     Ok(None)
@@ -2120,8 +2155,7 @@ pub async fn default_profile(home: &AbsolutePathBuf) -> anyhow::Result<Option<St
 /// service, which can cost money.
 pub async fn on_device(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Result<bool> {
     let own = peek(home, profile).await?;
-    let id = own.model_provider.as_deref();
-    let id = id.context("select model_provider explicitly")?;
+    let id = own.model_provider.as_deref().context(NO_PROVIDER)?;
     let route = Route::select(id, &own)?;
     Ok(matches!(route, Route::Device(_) | Route::Network(_)))
 }
@@ -2140,14 +2174,13 @@ pub struct Checked {
 pub async fn check(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Result<Checked> {
     has_profile(home, profile)?;
     let settings = peek(home, profile).await?;
-    let id = settings.model_provider.as_deref();
-    let id = id.context("select model_provider explicitly")?;
+    let id = settings.model_provider.as_deref().context(NO_PROVIDER)?;
     ensure!(
         settings
             .model
             .as_ref()
             .is_some_and(|model| !model.trim().is_empty()),
-        "set model and model_provider in the Skel home"
+        "{NO_MODEL}"
     );
     let route = Route::select(id, &settings)?;
     route.validate_settings(&settings)?;
@@ -2166,8 +2199,7 @@ pub async fn check(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::R
 pub async fn provider(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Result<String> {
     has_profile(home, profile)?;
     let own = peek(home, profile).await?;
-    own.model_provider
-        .context("select model_provider explicitly")
+    own.model_provider.context(NO_PROVIDER)
 }
 
 /// The provider that a profile with the settings `own` names, where they say what it is.
@@ -2192,9 +2224,9 @@ pub fn listed(names: &[ProfileV2Name], home: &Path) -> String {
     let names: Vec<String> = names.iter().map(ToString::to_string).collect();
     match names.is_empty() {
         true => format!(
-            ". A profile names the model and its server. skel init writes one for a server that runs \
-             on this device. For any other, put one in {}/NAME.config.toml: docs/skel in Skel's \
-             source has examples to copy",
+            ". A profile names the model and its provider. If a model server runs on this machine, \
+             skel init writes one for it. For another provider, write {}/NAME.config.toml: see \
+             docs/skel/routes.md in Skel's source",
             home.display()
         ),
         false => format!(". There are: {}", names.join(", ")),
@@ -2257,7 +2289,10 @@ pub(crate) fn own_settings(config: &Config) -> anyhow::Result<SkelToml> {
 /// `[skel]` of the user's own files, merged as `user`.
 fn skel_table(user: Option<&codex_config::TomlValue>) -> anyhow::Result<SkelToml> {
     match user.and_then(|user| user.get("skel")) {
-        Some(own) => own.clone().try_into().context("read [skel]"),
+        Some(own) => own
+            .clone()
+            .try_into()
+            .context("could not read [skel] in your settings"),
         None => Ok(SkelToml::default()),
     }
 }
@@ -2284,7 +2319,7 @@ pub(crate) fn mcp_unattended(config: &Config) -> anyhow::Result<BTreeSet<String>
         let fits = |(server, tool): (&str, &str)| !server.is_empty() && !tool.is_empty();
         ensure!(
             name.split_once('/').is_some_and(fits),
-            "[skel] mcp_unattended: {name:?} has to be SERVER/TOOL"
+            "[skel] mcp_unattended: {name:?} must have the form SERVER/TOOL"
         );
     }
     Ok(named.into_iter().collect())
@@ -2474,7 +2509,7 @@ fn left_out(built: &std::io::Result<Config>, own: &Config, projects: &[Project])
                 .flat_map(Project::named)
                 .any(|(name, _)| PERMISSIONS.contains(&name.as_str())) =>
         {
-            format!("do not work with yours ({err})")
+            format!("conflict with yours ({err})")
         }
         _ => return None,
     };
@@ -2498,8 +2533,8 @@ fn left_out(built: &std::io::Result<Config>, own: &Config, projects: &[Project])
     }
     // A folder or file of the project can have any name.
     Some(skel_events::one_row(&format!(
-        "this project's settings {why}, so your own permissions and rules apply. Not applied: {}. \
-         To use them, put them in the Skel home",
+        "this project's settings {why}, so Skel uses your own permissions and rules. Not applied: \
+         {}. To use them, add them to your settings in the Skel home",
         files.join("; ")
     )))
 }
@@ -2519,8 +2554,8 @@ fn cut_project_output(config: &mut Config, own: Option<usize>) {
     {
         config.tool_output_token_limit = held;
         config.startup_warnings.push(format!(
-            "this project's tool_output_token_limit of {limit} was cut to {most}. \
-             Only your own settings, in the Skel home, can raise it"
+            "Skel lowered this project's tool_output_token_limit from {limit} to {most}. \
+             Only your own settings, in the Skel home, can allow more"
         ));
     }
 }
@@ -2556,15 +2591,15 @@ fn protect_home(
         codex_sandboxing::hold_read_only(&mut held, cwd, &homes).map_err(|loose| {
             anyhow::anyhow!(
                 "{loose}. That is the Skel home. Remove the link and set SKEL_HOME={}, or work in a \
-                 folder further down, as a project's",
+                 project's folder instead",
                 loose.real.display()
             )
         })?;
         // A folder above the home got a rule beside it. One in the home had to give way.
         ensure!(
             held.entries.starts_with(&own.entries),
-            "the filesystem policy lets commands write the Skel home {}; \
-             run from a folder outside it, remove it from writable_roots or move SKEL_HOME",
+            "commands could write the Skel home {}. Start Skel in a folder outside it, remove it \
+             from writable_roots, or move SKEL_HOME",
             own_home.display()
         );
         Ok(held)
@@ -2584,12 +2619,12 @@ fn protect_home(
                 How::Link(_) | How::Missing => ", or work in another folder",
                 How::SecondName => "",
             };
-            anyhow::anyhow!("{loose}{elsewhere}. Skel goes by what is there")
+            anyhow::anyhow!("{loose}{elsewhere}. Skel reads its settings from there")
         })?;
         ensure!(
             rules.entries.starts_with(&own.entries),
-            "{} leads to {}, where the filesystem policy lets commands write, and Skel goes by what is \
-             there. Run from a folder outside it, or remove it from writable_roots",
+            "{} leads to {}, which commands could change, and Skel reads its settings from there. \
+             Start Skel in a folder outside it, or remove it from writable_roots",
             link.display(),
             link.canonicalize()
                 .unwrap_or_else(|_| link.clone())
@@ -2609,30 +2644,30 @@ fn protect_home(
                 network,
             ),
         )
-        .context("keep the Skel home read-only")
+        .context("could not keep the Skel home read-only")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::LOGINS;
-    use super::SMALL_WINDOW;
-    use super::hidden_names;
-    use super::keep_secrets;
-    use super::logins;
-    use super::context_differs;
-    use super::leaves_room;
-    use super::small;
     use super::EnvironmentVariablePattern;
     use super::Feature;
     use super::FileSystemSandboxPolicy;
+    use super::LOGINS;
     use super::PermissionProfile;
     use super::Route;
+    use super::SMALL_WINDOW;
+    use super::context_differs;
     use super::create_home;
+    use super::hidden_names;
     use super::is_stricter;
+    use super::keep_secrets;
+    use super::leaves_room;
     use super::load;
+    use super::logins;
     use super::loopback;
     use super::network_policy;
     use super::private_server;
+    use super::small;
     use anyhow::Context;
     use codex_config::ApplicationNetworkRequirementsToml;
     use codex_config::ApplicationRequirementsToml;
@@ -2939,10 +2974,11 @@ stream_max_retries = 4
             for other in others.chain(["openai_api_key", "Anthropic_Api_Key", "", " "]) {
                 let refused = select(id, url, Some(other), WireApi::Responses);
                 let error = refused.expect_err(other).to_string();
-                assert!(error.contains("never another service's"), "{error}");
+                assert!(error.contains("this service and no other"), "{error}");
             }
             let error = select(id, url, None, WireApi::Responses).unwrap_err();
-            assert!(error.to_string().contains("an env_key"), "{error}");
+            assert!(error.to_string().contains("needs"), "{error}");
+            assert!(error.to_string().contains("env_key: "), "{error}");
         }
         assert!(select("hosted_responses", url, Some(key), WireApi::Responses).is_ok());
         assert!(select("deepseek", url, Some(key), WireApi::Responses).is_err());
@@ -2958,7 +2994,10 @@ stream_max_retries = 4
         );
         // An address that is neither kind says what the kinds are.
         let error = select("gpu", "http://api.deepseek.com/v1", None, WireApi::Chat).unwrap_err();
-        assert!(error.to_string().contains("A hosted service"), "{error}");
+        assert!(
+            error.to_string().contains("for a hosted service"),
+            "{error}"
+        );
     }
 
     /// Two services on one wire each read a variable of their own, which no command sees. A
@@ -3148,7 +3187,8 @@ stream_max_retries = 4
             let there = there.iter().map(ToString::to_string);
             let hidden = hidden_names(there, &["DOCS_KEY".to_string()].into(), &may);
             let hidden = hidden.iter();
-            let mut patterns = hidden.map(|own| EnvironmentVariablePattern::new_case_insensitive(own));
+            let mut patterns =
+                hidden.map(|own| EnvironmentVariablePattern::new_case_insensitive(own));
             patterns.any(|own| own.matches(name))
         };
         for (name, hidden) in [
@@ -3191,7 +3231,8 @@ stream_max_retries = 4
     }
 
     #[tokio::test]
-    async fn logins_of_other_programs_are_kept_unless_the_person_names_them() -> anyhow::Result<()> {
+    async fn logins_of_other_programs_are_kept_unless_the_person_names_them() -> anyhow::Result<()>
+    {
         let temp = tempfile::tempdir()?;
         let user = temp.path().canonicalize()?;
         let home = AbsolutePathBuf::from_absolute_path(user.join(".skel"))?;
@@ -3225,7 +3266,10 @@ stream_max_retries = 4
         let own = kept(".", &whole).await?;
         assert!(has(&own, ".ssh") && !has(&own, ".aws"), "{own:?}");
         let own = kept(".", "commands_may_see = ['~/.config']").await?;
-        assert!(!has(&own, ".config/gcloud") && has(&own, ".kube"), "{own:?}");
+        assert!(
+            !has(&own, ".config/gcloud") && has(&own, ".kube"),
+            "{own:?}"
+        );
         for wrong in [
             "'~'",
             "'~/'",
@@ -3261,7 +3305,8 @@ stream_max_retries = 4
             let paths = Arg0DispatchPaths::default();
             let cwd = Some(user.clone());
             let config = Box::pin(load(home.clone(), "p".parse()?, paths, true, cwd)).await?;
-            let hides = |own: &[EnvironmentVariablePattern]| own.iter().any(|own| own.matches("DOCS_KEY"));
+            let hides =
+                |own: &[EnvironmentVariablePattern]| own.iter().any(|own| own.matches("DOCS_KEY"));
             let all = &config.permissions.shell_environment_policy.exclude;
             assert_eq!(hides(all), kept, "{more}");
             // An extension that is added or removed later does not stop the session from resuming.
@@ -3287,7 +3332,11 @@ stream_max_retries = 4
         // Less than there is costs nothing but room.
         assert_eq!(context_differs(32_768, Some(8_192)), None);
         assert_eq!(context_differs(8_192, Some(8_192)), None);
-        assert!(context_differs(8_192, None).unwrap().contains("guesses"));
+        assert!(
+            context_differs(8_192, None)
+                .unwrap()
+                .contains("may assume another size")
+        );
     }
 
     #[tokio::test]
@@ -3327,10 +3376,16 @@ stream_max_retries = 4
             (device("responses", "min_p = nan\n"), "from 0 to 1"),
             (device("responses", "topk = 1\n"), "topk"),
             (
-                device("responses", "temperature = 1\n[responses]\ntemperature = 1\n"),
-                "Leave one out",
+                device(
+                    "responses",
+                    "temperature = 1\n[responses]\ntemperature = 1\n",
+                ),
+                "Remove one of them",
             ),
-            (hosted.to_string(), "A hosted service is sent none of it"),
+            (
+                hosted.to_string(),
+                "Remove it from a profile for a hosted service",
+            ),
         ] {
             let error = format!("{:#}", load(text).await.unwrap_err());
             assert!(error.contains(why), "{error}");
@@ -3986,7 +4041,7 @@ base_url = "http://127.0.0.1:9999/v1"
                 format!("Let it lead to {} itself, or work in", own.display()),
             ),
             ("gone", "Make it, or remove the link, or work in".into()),
-            ("", "Run from a folder outside it".into()),
+            ("", "Start Skel in a folder outside it".into()),
         ] {
             link(dots.join(to), "rules")?;
             let error = super::protect_home(&mut config, &home, &homes).expect_err(to);
@@ -4399,7 +4454,7 @@ base_url = "http://127.0.0.1:9999/v1"
             let warning = config
                 .startup_warnings
                 .iter()
-                .find(|warning| warning.contains("your own permissions and rules apply"));
+                .find(|warning| warning.contains("uses your own permissions and rules"));
             let layers = super::Project::all(&config.config_layer_stack);
             if names.is_empty() {
                 assert_eq!(warning, None, "{project}");
@@ -4479,10 +4534,11 @@ base_url = "http://127.0.0.1:9999/v1"
         assert_eq!(
             *warning,
             format!(
-                "this project's settings would change what commands may do, so your own permissions \
-                 and rules apply. Not applied: approval_policy in {}/.codex/config.toml; \
+                "this project's settings would change what commands may do, so Skel uses your own \
+                 permissions and rules. Not applied: approval_policy in {}/.codex/config.toml; \
                  features.network_proxy in {shown}/.codex/config.toml; \
-                 {shown}/.codex/rules/no.rules. To use them, put them in the Skel home",
+                 {shown}/.codex/rules/no.rules. To use them, add them to your settings in the \
+                 Skel home",
                 work.display()
             )
         );
@@ -4755,7 +4811,7 @@ base_url = "http://127.0.0.1:9999/v1"
                         .collect();
                     assert_eq!(told.len(), usize::from(cut), "{case}: {told:?}");
                     if let (Some(told), Some(expected)) = (told.first(), expected) {
-                        let to = format!("was cut to {expected}. Only your own settings");
+                        let to = format!("to {expected}. Only your own settings");
                         assert!(told.contains(&to), "{told}");
                     }
                     std::fs::remove_file(&file)?;
@@ -4900,7 +4956,7 @@ base_url = "http://127.0.0.1:9999/v1"
             left_out.contains("features.skel_repeat_guard"),
             "{left_out}"
         );
-        assert!(cut.contains("700000 was cut to 10000"), "{cut}");
+        assert!(cut.contains("from 700000 to 10000"), "{cut}");
         Ok(())
     }
 
@@ -5149,7 +5205,7 @@ base_url = "http://127.0.0.1:9999/v1"
         ] {
             let refused = select_one("gpu", lan, Some(key), WireApi::Chat, "m");
             let error = refused.expect_err(key).to_string();
-            assert!(error.contains("key of a hosted service"), "{error}");
+            assert!(error.contains("the key of a hosted service"), "{error}");
         }
         for model in ["glm:cloud", "kimi-cloud", "cloud/qwen"] {
             let refused = select_one("gpu", lan, None, WireApi::Chat, model);
@@ -5186,7 +5242,7 @@ base_url = "http://127.0.0.1:9999/v1"
         let error = select_one("gpu", "http://gpubox.lan:8080/v1", None, WireApi::Chat, "m")
             .unwrap_err()
             .to_string();
-        assert!(error.contains("private IP address written out"), "{error}");
+        assert!(error.contains("private IP address and a port"), "{error}");
         // An address over HTTPS is no hosted service's, and is not said to be one.
         for url in [
             "https://192.168.1.20/v1",
@@ -5196,7 +5252,10 @@ base_url = "http://127.0.0.1:9999/v1"
         ] {
             let refused = select_one("gpu", url, Some("GPU_KEY"), WireApi::Chat, "m");
             let error = refused.expect_err(url).to_string();
-            assert!(error.ends_with("gpu.base_url is none of them"), "{error}");
+            assert!(
+                error.starts_with("gpu.base_url is not an address"),
+                "{error}"
+            );
         }
         Ok(())
     }
@@ -5313,7 +5372,7 @@ base_url = "http://127.0.0.1:9999/v1"
         assert!(device.startup_warnings.is_empty());
         let recall = crate::recall::Recall::of(&device);
         let session = crate::tui::describe(&device, "test", &recall);
-        assert_eq!(session.route, "127.0.0.1:8080 · device");
+        assert_eq!(session.route, "127.0.0.1:8080 · this machine");
         assert_eq!(
             (session.device, session.nearby, session.plain),
             (true, false, false)
@@ -5375,9 +5434,9 @@ base_url = "http://127.0.0.1:9999/v1"
             ];
             let error = load_home(&files).await.expect_err(url).to_string();
             for part in [
-                "env_key names DEEPSEEK_API_KEY, which deepseek.config.toml names for \
+                "env_key is DEEPSEEK_API_KEY, which deepseek.config.toml already uses for \
                  api.deepseek.com.",
-                "a variable of its own, or leave env_key out",
+                "its own variable, or remove env_key",
             ] {
                 assert!(error.contains(part), "{url}: {error}");
             }
@@ -5421,7 +5480,7 @@ base_url = "http://127.0.0.1:9999/v1"
                 moved.clone(),
                 "config.toml",
                 table("gpu", &format!("env_key = 'K'\nbase_url = '{DEEPSEEK}'\n")),
-                "config.toml names for api.deepseek.com.",
+                "config.toml already uses for api.deepseek.com.",
             ),
             // Nobody can say whose key it is.
             (
@@ -5435,14 +5494,14 @@ base_url = "http://127.0.0.1:9999/v1"
                 gpu(HERE),
                 "b.config.toml",
                 table("gpu", "env_key = 'K'\n"),
-                "b.config.toml names for gpu without a valid base_url.",
+                "b.config.toml already uses for gpu without a valid base_url.",
             ),
             (
                 gpu(HERE),
                 "b.config.toml",
                 gpu(DEEPSEEK) + "= [",
-                "b.config.toml cannot be read and may name K for another server. Correct that \
-                 file or move it away, or give this server a variable of its own",
+                "Skel cannot read b.config.toml, which may use K for another server. Fix that file, \
+                 or move it out of the Skel home, or give this server its own variable",
             ),
         ] {
             let refused = load_home(&[("test.config.toml", &test), (name, &other)]).await;
@@ -5491,8 +5550,8 @@ base_url = "http://127.0.0.1:9999/v1"
         std::fs::write(home.join("test.config.toml"), &own)?;
         assert_eq!(
             load_it().await.expect_err("refused").to_string(),
-            "deepseek.config.toml cannot be read and may name K for another server. Correct that \
-             file or move it away"
+            "Skel cannot read deepseek.config.toml, which may use K for another server. Fix that \
+             file, or move it out of the Skel home"
         );
         // Without a key there is none to send.
         let keyless = own.replace("env_key", "# env_key");
@@ -5521,8 +5580,8 @@ base_url = "http://127.0.0.1:9999/v1"
         assert_eq!(
             warnings(&files).await?,
             [
-                "K is sent to api.deepseek.com, and kimi.config.toml names it for \
-                 api.moonshot.ai. If these are two companies, give each a variable of its own"
+                "this profile sends K to api.deepseek.com, but kimi.config.toml uses it for \
+                 api.moonshot.ai. If these are different companies, give each its own variable"
             ]
         );
         // One host on both wires, another service's own variable, and a file that says nothing.
@@ -5594,7 +5653,11 @@ base_url = "http://127.0.0.1:9999/v1"
         ] {
             let refused = load_with(user("gpu", &gpu(own)), &project).await;
             let error = format!("{:#}", refused.expect_err(&project));
-            assert!(error.contains("redirects the selected"), "{error}");
+            assert!(
+                error.contains("redirects the selected")
+                    || error.contains("would change the profile's model"),
+                "{error}"
+            );
         }
         // A provider that only the project defines cannot be selected, even by the user.
         for project in [

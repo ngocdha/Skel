@@ -86,15 +86,15 @@ fn rows(saved: &[Saved], width: usize) -> Vec<Line> {
     let mut out = vec![];
     for one in saved {
         let (sign, state) = match one.runs {
-            Some(Runs::Open) => (style::GOING, " · open elsewhere: leave it there first"),
+            Some(Runs::Open) => (style::GOING, " · open elsewhere: close it there first"),
             Some(Runs::Shown) => (style::GOING, " · open in another terminal"),
-            Some(Runs::Silent) => (style::GOING, " · runs, but does not answer"),
-            Some(Runs::Away) => (style::GOING, " · running without a terminal"),
+            Some(Runs::Silent) => (style::GOING, " · running, but not responding"),
+            Some(Runs::Away) => (style::GOING, " · running in the background"),
             None => ("  ", ""),
         };
         let asked = one_row(one.asked.trim());
         let (asked, look) = match asked.is_empty() {
-            true => ("nothing said yet".to_string(), style::dim()),
+            true => ("no messages yet".to_string(), style::dim()),
             false => (asked, style::bold()),
         };
         let room = width.saturating_sub(LEAD + columns(state)).max(8);
@@ -249,7 +249,7 @@ mod tests {
             let all = rows.join("\n");
             assert_eq!(all.matches(id).count(), 2, "{width}: {all}");
             assert!(all.starts_with("○ now      Fix"), "{all}");
-            assert!(all.contains("nothing said yet") && !all.contains('\u{1b}'));
+            assert!(all.contains("no messages yet") && !all.contains('\u{1b}'));
             // The commands are whole, however narrow the window.
             let asked = rows.iter().step_by(3);
             assert!(

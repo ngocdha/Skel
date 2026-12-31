@@ -65,7 +65,7 @@ pub async fn add(home: &AbsolutePathBuf, wanted: &NewProfile) -> Result<Added> {
             let own = Custom {
                 called: "OpenRouter",
                 base: "https://openrouter.ai/api/v1",
-                model: said(&wanted.model).context("Name a model")?,
+                model: said(&wanted.model).context("Enter a model ID")?,
                 chat: true,
                 key: Some("OPENROUTER_API_KEY".into()),
                 context: None,
@@ -84,14 +84,14 @@ pub async fn add(home: &AbsolutePathBuf, wanted: &NewProfile) -> Result<Added> {
 
 /// What the person wrote of a service that Skel has no example for.
 async fn other(home: &AbsolutePathBuf, wanted: &NewProfile) -> Result<(ProfileV2Name, String)> {
-    let called = said(&wanted.name).context("Give it a name")?;
+    let called = said(&wanted.name).context("Enter a name")?;
     let name = called
         .parse::<ProfileV2Name>()
         .ok()
-        .context("A name has only letters, digits, - and _")?;
-    ensure!(!is_there(home, &name), "There is a profile {name} already");
-    let base = said(&wanted.url).context("Write its address")?;
-    let model = said(&wanted.model).context("Name a model")?;
+        .context("Use only letters, digits, - and _ in the name")?;
+    ensure!(!is_there(home, &name), "A profile {name} already exists");
+    let base = said(&wanted.url).context("Enter its address")?;
+    let model = said(&wanted.model).context("Enter a model ID")?;
     let own_server = config::self_hosted(base);
     // Another service's key is never sent there: this variable is of this profile alone.
     let key = (!own_server || wanted.key).then(|| init::variable(&name, base));
@@ -143,7 +143,7 @@ impl Custom<'_> {
             "# Written by the desktop window. Skel sends your prompts and code to this address.\n\
              model = {model}\n\
              model_provider = \"service\"\n\
-             # The context that the model has there. Set it where Skel does not know the model.\n\
+             # The model's context window. Set it if Skel does not know this model.\n\
              {window}\
              sandbox_mode = \"workspace-write\"\n\
              approval_policy = \"on-request\"\n\

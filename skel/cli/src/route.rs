@@ -263,7 +263,7 @@ pub fn resumes(
     match (saved.version, &saved.policy, &now.policy) {
         (VERSION, Some(before), Some(now)) => {
             if before.sandbox != now.sandbox && !is_stricter(&now.sandbox, &before.sandbox) {
-                differ.push("sandbox, which is not certainly stricter".into());
+                differ.push("sandbox, which may be less strict".into());
             }
             let names: BTreeSet<&String> = before.parts.keys().chain(now.parts.keys()).collect();
             for name in names.into_iter().filter(|name| *name != CLAUDE_CODE) {
@@ -271,7 +271,7 @@ pub fn resumes(
                     (before, now) if before == now => {}
                     (Some(before), Some(now)) if name == APPROVALS && asks_more(before, now) => {}
                     (Some(before), Some(now)) if name == APPROVALS => {
-                        let less = ", which does not certainly ask more";
+                        let less = ", which may ask you less often";
                         differ.push(changed(name, before, now, less));
                     }
                     (Some(before), Some(now)) if name == FEATURES_PART => {
@@ -297,10 +297,10 @@ pub fn resumes(
             });
             if !same {
                 differ.push("sandbox, approvals, tools or output limit".into());
-                hint = ". The session is from a version that did not record which. One from before 25 December 2026 can need --codex-defaults";
+                hint = ". The session is from a version that did not record which. If it is from before 25 December 2026, try --codex-defaults";
             }
         }
-        _ => return Err("the session was recorded by another version of Skel".into()),
+        _ => return Err("the session was recorded by an incompatible version of Skel".into()),
     }
     if differ.is_empty() {
         return Ok(());
@@ -310,7 +310,7 @@ pub fn resumes(
 
 fn refusal(differ: &[String], hint: &str) -> String {
     format!(
-        "resume needs the settings that the session began with. Changed: {}. Restore them or start a new session{hint}",
+        "a session can only be resumed with the settings it started with. Changed: {}. Restore them, or start a new session{hint}",
         differ.join("; ")
     )
 }
@@ -682,7 +682,7 @@ mod tests {
         assert_eq!(same(("a", "a"), (None, Some("m"))), Ok(()));
         assert_eq!(
             same(("a", "b"), (Some("m"), Some("n"))).unwrap_err(),
-            "resume needs the settings that the session began with. Changed: provider (was a, now b); model (was m, now n). Restore them or start a new session"
+            "a session can only be resumed with the settings it started with. Changed: provider (was a, now b); model (was m, now n). Restore them, or start a new session"
         );
         let refused = same(("a", "a"), (Some("m"), None)).unwrap_err();
         assert!(refused.contains("Changed: model (was m, now none)."));
@@ -898,7 +898,7 @@ mod tests {
                         let refused = resumed.unwrap_err();
                         let names = ["never", "on-request", "untrusted"];
                         let told = format!(
-                            "Changed: approval policy (was {}, now {}, which does not certainly ask more).",
+                            "Changed: approval policy (was {}, now {}, which may ask you less often).",
                             names[less], names[more]
                         );
                         assert!(refused.contains(&told), "{less} to {more}: {refused}");
@@ -913,7 +913,7 @@ mod tests {
                     "{refused}"
                 );
                 assert!(refused.contains("granular"), "{refused}");
-                assert!(refused.contains("which does not certainly ask more"));
+                assert!(refused.contains("which may ask you less often"));
             }
         }
         assert_eq!(resumes(&granular, &granular, &[]), Ok(()));
@@ -977,7 +977,7 @@ mod tests {
         let refused = resumes(&began, &other, &[]).unwrap_err();
         assert_eq!(
             refused,
-            "resume needs the settings that the session began with. Changed: \
+            "a session can only be resumed with the settings it started with. Changed: \
              provider (was openai, now elsewhere); \
              model (was fixture-model, now other-model); \
              wire API (was responses, now chat); \
@@ -988,7 +988,7 @@ mod tests {
              command environment; \
              features (now on: skel_tools, now off: unified_exec); \
              project trust (was none, now trusted). \
-             Restore them or start a new session"
+             Restore them, or start a new session"
         );
         // A record that an older Skel wrote names a policy that is one no more.
         assert!(super::asks_more("\"never\"", "\"on-failure\""));
@@ -1008,7 +1008,7 @@ mod tests {
         moved.base_url = "https://other.invalid".into();
         assert_eq!(
             resumes(&api, &moved, &[]).unwrap_err(),
-            "resume needs the settings that the session began with. Changed: server address (was https://api.openai.com/v1, now https://other.invalid). Restore them or start a new session"
+            "a session can only be resumed with the settings it started with. Changed: server address (was https://api.openai.com/v1, now https://other.invalid). Restore them, or start a new session"
         );
         let mut newer = api.clone();
         newer.version += 1;

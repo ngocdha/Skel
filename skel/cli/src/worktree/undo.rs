@@ -49,16 +49,16 @@ pub fn undo(work: &Work, changes: &[Change]) -> anyhow::Result<()> {
 /// Finds out what undoing `changes` takes, and changes nothing.
 pub fn plan(work: &Work, changes: &[Change]) -> anyhow::Result<Plan> {
     let folder = work.folder.canonicalize();
-    let folder = folder.context("the session's folder is gone")?;
+    let folder = folder.context("the session's folder no longer exists")?;
     let checkout = Checkout::around(&folder)?;
-    let checkout = checkout.context("the session's folder is in no Git checkout")?;
+    let checkout = checkout.context("the session's folder is not in a Git checkout")?;
     let below = folder.strip_prefix(&checkout.top)?;
     let name = |path: &Path| -> anyhow::Result<PathBuf> {
         // The session knows its folder by its own name.
         let own = path.strip_prefix(&work.folder);
         let own = own.or_else(|_| path.strip_prefix(&folder));
         let own = own.map(|own| below.join(own));
-        own.with_context(|| format!("{} is outside of the session's folder", shown(path)))
+        own.with_context(|| format!("{} is outside the session's folder", shown(path)))
     };
     let mut files: BTreeMap<PathBuf, File> = BTreeMap::new();
     for change in changes.iter().rev() {
@@ -66,7 +66,7 @@ pub fn plan(work: &Work, changes: &[Change]) -> anyhow::Result<Plan> {
         let now = change.moved_to.as_deref().map(name).transpose()?;
         let now = now.unwrap_or_else(|| from.clone());
         let own = read(&mut files, &checkout.top, &now)?;
-        let since = || format!("{} changed since", shown(&now));
+        let since = || format!("{} has changed since", shown(&now));
         let (text, mode) = match &change.edit {
             Edit::Added(text) => {
                 ensure!(own.text.as_ref() == Some(text), since());
@@ -74,7 +74,7 @@ pub fn plan(work: &Work, changes: &[Change]) -> anyhow::Result<Plan> {
                 continue;
             }
             Edit::Removed(text) => {
-                ensure!(own.text.is_none(), "{} is there again", shown(&now));
+                ensure!(own.text.is_none(), "{} exists again", shown(&now));
                 own.text = Some(text.clone());
                 continue;
             }
@@ -86,7 +86,7 @@ pub fn plan(work: &Work, changes: &[Change]) -> anyhow::Result<Plan> {
         if now != from {
             own.text = None;
             let own = read(&mut files, &checkout.top, &from)?;
-            ensure!(own.text.is_none(), "{} is there again", shown(&from));
+            ensure!(own.text.is_none(), "{} exists again", shown(&from));
             (own.text, own.mode) = (Some(text), mode);
         } else {
             own.text = Some(text);
@@ -105,7 +105,7 @@ pub fn plan(work: &Work, changes: &[Change]) -> anyhow::Result<Plan> {
             // A patch that adds a file can write over one, and does not tell what that had.
             None if is_committed(&checkout, &work.base, &name)? => {
                 bail!(
-                    "{} is in a commit, so removing it is yours to do",
+                    "{} is in a commit, so Skel does not delete it",
                     shown(&name)
                 )
             }
@@ -154,7 +154,7 @@ fn read<'a>(
 /// Whether the commit that the session began at has `name`, or the one that is checked out.
 fn is_committed(checkout: &Checkout, base: &str, name: &Path) -> anyhow::Result<bool> {
     let git = checkout.git(&checkout.top);
-    let name = name.to_str().context("its name is no text")?;
+    let name = name.to_str().context("its name is not valid text")?;
     for commit in [base, "HEAD"] {
         if git
             .ask(&["cat-file", "-e", &format!("{commit}:{name}")])?

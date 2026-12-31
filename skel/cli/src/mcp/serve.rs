@@ -94,7 +94,8 @@ pub(crate) fn run(home: &Path, launch: &str, helper: Option<&Path>) -> anyhow::R
     let extensions = Extensions::of(home);
     let own = extensions.again(Kind::Mcp, &launch.name, &launch.digest)?;
     let folder = extensions.unpack(&own)?;
-    let temporary = Temporary::new(home, &launch.name).context("make its temporary folder")?;
+    let temporary =
+        Temporary::new(home, &launch.name).context("could not make its temporary folder")?;
     // It has to be there as long as the server is.
     let proxy = Proxy::of(&Allowed::of(&own))?;
     let command = command(
@@ -156,7 +157,7 @@ impl Temporary {
                 return Ok(Self { path, _lock: lock });
             }
         }
-        bail!("others took it away")
+        bail!("other servers kept removing it")
     }
 }
 
@@ -281,8 +282,8 @@ impl Proxy {
                 runtime: Some(runtime),
             })
         });
-        let started = started.join().ok().context("start its proxy")?;
-        Ok(Some(started.context("start its proxy")?))
+        let started = started.join().ok().context("could not start its proxy")?;
+        Ok(Some(started.context("could not start its proxy")?))
     }
 }
 
@@ -306,7 +307,7 @@ fn command(
     let allowed = Allowed::of(own);
     let (program, arguments) = own
         .program(&folder)
-        .context("its extension.toml names no program. That is: may = [\"run PROGRAM\"]")?;
+        .context("its extension.toml has no \"run PROGRAM\" line")?;
     let variables = allowed.variables.iter();
     let variables: Vec<_> = variables.map(|own| (*own).to_string().into()).collect();
     let mut environment = codex_mcp::create_env_for_mcp_server(None, &variables)?;
@@ -325,14 +326,14 @@ fn command(
     // The home can have a link in the place of a folder.
     ensure!(
         writes.changed(temporary).is_none(),
-        "commands of this session can write in its temporary folder {}",
+        "this session's commands can write in its temporary folder {}",
         temporary.display()
     );
     // A command of another session can write there, or one of this session by another name of the file.
     if let Some(news) = named::news(own.elsewhere(), &place.elsewhere(&words)?) {
         bail!(
-            "{news} since you approved this server. Look at it, and then approve the server again \
-             with: skel extensions approve mcp/{}",
+            "{news} since you approved this server. Check it, and then approve the server again: skel \
+             extensions approve mcp/{}",
             launch.name
         );
     }
@@ -348,8 +349,8 @@ fn command(
     }
     let files = match &launch.commands {
         PermissionProfile::External { .. } => bail!(
-            "this session leaves its sandbox to another program, and so Skel has none for a server. \
-             Only one with the right `unsandboxed` starts here"
+            "this session leaves the sandbox to another program, so Skel has none for a server. Only \
+             a server with the permission `unsandboxed` can start here"
         ),
         // It is told to have a sandbox, whatever the session's commands have.
         own if own
@@ -405,7 +406,7 @@ fn command(
             windows_sandbox_level: Default::default(),
         })?
         .into_direct_command()
-        .context("make its sandbox")
+        .context("could not make its sandbox")
 }
 
 /// The `PATH` of a server in a session with these `commands`: as the person's shell has it, less where
@@ -464,8 +465,8 @@ impl<'a> Writes<'a> {
         for own in place.names(words)? {
             if let Some(at) = self.changed(&own.path) {
                 bail!(
-                    "{} leads to {}, where commands of this session can write. Put what the server \
-                     needs into its extension, or where they cannot",
+                    "{} leads to {}, where this session's commands can write. Put what the server \
+                     needs into its extension, or where they cannot write",
                     own.word.to_string_lossy(),
                     at.display()
                 );
@@ -475,10 +476,15 @@ impl<'a> Writes<'a> {
             return Ok(());
         };
         let there = place.folder.join(program);
-        ensure!(there.is_file(), "there is no program {}", there.display());
+        ensure!(
+            there.is_file(),
+            "could not find the program {}",
+            there.display()
+        );
         if let Some(name) = place.missing(program) {
             bail!(
-                "there is no {} in the folders of PATH where commands of this session cannot write",
+                "could not find {} in PATH. Skel leaves out the folders where this session's commands \
+                 can write",
                 name.to_string_lossy()
             );
         }
@@ -517,11 +523,11 @@ fn attend(
         // the thread that started the server, and this one stays until that ended.
         unsafe { command.pre_exec(dies_too) };
     }
-    let input = end_of_input().context("watch the input")?;
+    let input = end_of_input().context("could not watch its input")?;
     let program = command.get_program().to_string_lossy().into_owned();
     let mut child = command
         .spawn()
-        .with_context(|| format!("start {program}"))?;
+        .with_context(|| format!("could not start {program}"))?;
     // From now on the server alone writes there, so Skel reads the end once it is over.
     let null = std::fs::File::open("/dev/null")?;
     // SAFETY: both are open, and nothing here holds on to the one that is replaced.
@@ -541,7 +547,7 @@ fn attend(
             Wake::Alone => break Some(FINISHES),
             Wake::Late if holds() => {}
             Wake::Late => {
-                eprintln!("skel: it is no longer approved, so it was ended");
+                eprintln!("skel: this version is no longer approved, so Skel stopped it");
                 break Some(Duration::ZERO);
             }
         }
@@ -559,7 +565,10 @@ fn attend(
         // What it left behind has nothing to do here any more.
         tell(pid, libc::SIGTERM);
     }
-    let status = waiter.join().ok().context("wait for the server")?;
+    let status = waiter
+        .join()
+        .ok()
+        .context("could not wait for the server")?;
     Ok(status?)
 }
 

@@ -180,7 +180,7 @@ fn what_differs_since_the_commit_is_applied_as_it_is() {
     own.git(&["config", "--unset", "filter.own.clean"]);
     for (commit, why) in [
         (&"0".repeat(40)[..], "no longer has"),
-        ("--all", "is no commit"),
+        ("--all", "is not a commit"),
     ] {
         let error = changes::since(&work, commit).unwrap_err().to_string();
         assert!(error.contains(why), "{error}");
@@ -203,7 +203,7 @@ async fn a_session_without_a_commit_has_the_patches_on_its_record() {
         out: Some(out.clone()),
     };
     let error = run(&home, &options(false)).await.unwrap_err().to_string();
-    assert!(error.contains("has no patch to give back"), "{error}");
+    assert!(error.contains("has no edits to export"), "{error}");
     assert!(!out.exists());
 
     let mut text = std::fs::read_to_string(&file).unwrap();
@@ -238,7 +238,7 @@ async fn a_session_without_a_commit_has_the_patches_on_its_record() {
             .await
             .unwrap_err()
             .to_string();
-        assert!(error.contains("is there already"), "{error}");
+        assert!(error.contains("already exists"), "{error}");
         std::fs::remove_file(&out).unwrap();
     }
 }

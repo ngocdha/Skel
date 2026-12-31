@@ -156,7 +156,7 @@ def check_changed_profile(binary, server, env, cwd, home, thread, key, provider)
         # A provider of another name does not take the first name's variable either.
         (
             renamed,
-            "Changed: provider" if key == KEY else "never another service's",
+            "Changed: provider" if key == KEY else "this service and no other",
         ),
     ):
         require(text != original, why, "profile not changed")

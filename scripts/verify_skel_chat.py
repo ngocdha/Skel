@@ -1071,7 +1071,7 @@ def check(cli, server, case, root):
         partial = "".join(rows[: tags.index(journal[-1])])
         lost_read = records[count - 1]["payload"].get("name") == "read"
         for settings, history, expected in (
-            (changed, text, "settings that the session began with"),
+            (changed, text, "settings it started with"),
             (config, partial, None if lost_read else "uncertain tool outcome"),
         ):
             (home / "config.toml").write_text(settings)

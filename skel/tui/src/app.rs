@@ -467,7 +467,7 @@ impl App {
         let here = self.hiding().any(|fold| fold.here);
         if !self.approvals.is_empty() {
             if !here {
-                self.refuse("nothing is folded in this turn".into(), now);
+                self.refuse("nothing folded in this turn".into(), now);
                 return None;
             }
             self.open.fetch_xor(true, Ordering::Relaxed);
@@ -481,7 +481,7 @@ impl App {
         let more = self.hiding().any(|fold| !fold.here);
         self.notice(
             match (opened, more) {
-                (true, true) => "ctrl+o folds it again · /open lists older ones".into(),
+                (true, true) => "ctrl+o folds it again · /open lists older output".into(),
                 (true, false) => "ctrl+o folds it again".into(),
                 (false, _) => "folded".into(),
             },
@@ -743,7 +743,7 @@ impl App {
                     back.extend(self.later.drain(..));
                 }
                 self.give_back(&back);
-                self.error(why, Some("Your message is in the box again.".into()));
+                self.error(why, Some("Your message is back in the message box.".into()));
             }
             Event::Usage(usage) => self.usage = usage,
             Event::Parts(parts) => self.parts = parts,
@@ -802,12 +802,13 @@ impl App {
                 Arc::make_mut(&mut self.session).may(now);
                 match (was, on) {
                     (false, true) => self.note(
-                        "Read-only from here on: commands change no file and reach no network, \
-                         and nothing is asked. shift+tab turns it off."
+                        "Read-only is on: from now on, commands cannot change files or use the network, \
+                         and Skel asks for no approvals. Background commands keep the access they \
+                         started with. shift+tab turns it off."
                             .into(),
                     ),
                     (true, false) => self.note(
-                        "Read-only is off: the session may do what its profile says again.".into(),
+                        "Read-only is off: the session has the permissions of its profile again.".into(),
                     ),
                     _ => {}
                 }
@@ -1406,17 +1407,17 @@ impl App {
             // A command that has just ended can have left a server behind that only Core knows of yet.
             return match self.saved() {
                 true => format!(
-                    "The session is saved, and ends by itself once nothing it started still runs.\n\
-                     Come back: {}\nEnd it sooner: {}{}",
+                    "The session is saved, and ends by itself once nothing it started is still running.\n\
+                     Resume: {}\nStop it sooner: {}{}",
                     self.session.resume(),
                     self.session.stop(),
                     self.check_first()
                 ),
-                false => "Nothing was said yet, so there is nothing to come back to.".into(),
+                false => "Nothing was said yet, so there is no session to resume.".into(),
             };
         }
         format!(
-            "Skel works on without this terminal.\nCome back: {}\nEnd it:    {}",
+            "The session keeps running in the background.\nResume: {}\nStop:   {}",
             self.session.resume(),
             self.session.stop()
         )
@@ -1427,7 +1428,7 @@ impl App {
         // Before the first prompt there is nothing to come back to.
         let back = self
             .saved()
-            .then(|| format!("Come back: {}", self.session.resume()));
+            .then(|| format!("Resume: {}", self.session.resume()));
         let mut said = back?;
         if let Some(ends) = self.ends() {
             said.insert_str(0, &format!("Stopped with the session: {ends}\n"));
@@ -1441,12 +1442,13 @@ impl App {
         match self.session.confirms.as_deref() {
             // That account's usage page is one Skel reads itself, before every message.
             Some(own) if own.contains("credits") => {
-                "\nBefore you come back, check that paid usage is still off: the --verified option \
-                 says that you did. Skel checks it too, before every message."
+                "\nBefore you resume, check that paid usage is still off: the --verified option \
+                 confirms that you did. Skel also asks Claude Code before each turn, but often \
+                 gets no answer, and then sends the message anyway."
             }
             Some(_) => {
-                "\nBefore you come back, check that paid usage is still off. The --verified option \
-                 tells Skel that you did; Skel cannot check it."
+                "\nBefore you resume, check that paid usage is still off. The --verified option \
+                 confirms that you did; Skel cannot check it."
             }
             None => "",
         }
