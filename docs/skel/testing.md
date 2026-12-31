@@ -159,13 +159,23 @@ gh workflow run skel-linux.yml --repo ngocdha/Skel --ref my-branch
 
 The [macOS workflow](../../.github/workflows/skel-macos.yml) runs on every push to a branch of this
 repository, unless the push changes only prose or the desktop window, or comes from Dependabot. It runs the
-fixtures, the changed crates, the Core library and Core's integration tests on GitHub's Apple silicon runners,
-and leaves out the last two if a branch changes nothing in `codex-rs` or in how the tests run. Licenses,
+fixtures, the changed crates, the Core library and Core's integration tests on a Mac of our own, and leaves
+out the last two if a branch changes nothing in `codex-rs` or in how the tests run. Licenses,
 schemas and the build graph are the same on every system, so only Linux checks them. The desktop window has a
 [workflow of its own](../../.github/workflows/skel-desktop-macos.yml).
 
-**Don't require these checks before a merge.** GitHub is short of Macs and cancels a job if it finds none
-within 15 minutes. A cancelled job says nothing about the change: run it again from the Actions tab.
+That Mac is a self-hosted runner with the labels `self-hosted`, `macOS` and `ARM64`, because GitHub is short
+of Macs and cancelled many of the jobs. It takes one job at a time and keeps what it built. Its jobs inherit
+the environment of the terminal that started the runner, so start it from a plain one.
+
+**Don't require these checks before a merge.** While that Mac is off, its jobs wait, and GitHub drops them
+after a day.
+
+**Never let that Mac run a stranger's code.** This repository is public. Both workflows start only for a push,
+which needs write access, and leave out Dependabot's branches. Don't give them `pull_request`, and don't use
+these labels in a workflow that has it. A pull request from a fork can still bring a workflow that asks for
+the runner. So in the repository's settings, under Actions, General, require approval for **all external
+contributors**, and read what a fork changes before you approve its run.
 
 Some checks exist on one system only: on Linux, the tests of the Linux sandbox, a missing bubblewrap,
 `verify_skel_network.py` and [with_slow_shell.py](../../scripts/with_slow_shell.py), and on macOS the network
