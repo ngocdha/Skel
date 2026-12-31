@@ -1631,7 +1631,7 @@ def commits(p):
     p.sees("Commit 2 files")
     p.pictures("commit-form")
     p.tap("commit-yes")
-    p.sees("committed to")
+    p.sees("2 files committed to master")
     p.picture("commit-done")
     require(git("log", "-1", "--format=%an %s") == "Ada Say two", git("log", "-3"))
     p.tap("commit-place")
