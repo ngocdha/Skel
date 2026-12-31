@@ -385,6 +385,11 @@ impl LocalAgentControl {
             .is_err_and(|err| matches!(err.details(), CodexErrorDetails::InternalAgentDied))
         {
             let _ = state.remove_thread_if_matches(&agent_id, thread).await;
+            // The root takes no slot and can be resumed under the same ID, so its workers have to
+            // know it still. They would never find it again.
+            if self.runtime.registry.agent_id_for_path(&AgentPath::root()) == Some(agent_id) {
+                return result;
+            }
             let threads = state.threads.read().await;
             if threads.get(&agent_id).is_none_or(|thread| {
                 !Arc::ptr_eq(

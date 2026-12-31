@@ -4655,6 +4655,43 @@ async fn interrupt_and_list_reach_only_the_named_loaded_agent() {
     assert_eq!(list(&root, None).await, ["/root", "/root/worker/helper"]);
 }
 
+/// A message can reach the root just after it ended. The root can be resumed under the same ID, and
+/// the worker still has to find it then.
+#[tokio::test]
+async fn a_worker_still_knows_its_root_after_a_message_that_the_root_was_gone_for() {
+    let (harness, root, control) = v2_root_with_control(/*max_threads*/ 2).await;
+    let config = harness.config.clone();
+    let worker = spawn_v2_reload_test_child(&control, config.clone(), &root, "worker").await;
+    let root_id = root.session.thread_id;
+    let send = || {
+        control.send_inter_agent_communication(
+            root_id,
+            InterAgentCommunication::new(
+                AgentPath::root().join("worker").expect("worker path"),
+                AgentPath::root(),
+                Vec::new(),
+                "report".to_string(),
+                /*trigger_turn*/ false,
+            ),
+            AgentCommunicationContext::new(AgentCommunicationKind::Result, worker.thread_id),
+            TurnStartOptions::default(),
+        )
+    };
+    root.shutdown_and_wait().await.expect("the root should end");
+
+    let error = send().await.expect_err("the root has just ended");
+    assert_matches!(error.details(), CodexErrorDetails::InternalAgentDied);
+    assert_eq!(
+        control
+            .runtime
+            .registry
+            .agent_id_for_path(&AgentPath::root()),
+        Some(root_id)
+    );
+    // The next report waits for the root.
+    send().await.expect("the worker should know its root");
+}
+
 #[tokio::test]
 async fn a_worker_can_message_its_root_but_not_give_it_a_task() {
     let (harness, root, control) = v2_root_with_control(/*max_threads*/ 2).await;

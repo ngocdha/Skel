@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A subagent keeps its main session** when it reports just as that session ends and is resumed. Core forgot the
+  session for good. Skel itself runs no subagents. Core edit: `agent/control.rs`.
 - **The desktop window [commits](docs/skel/desktop.md#changes) what you tick**, exactly as it was shown, on this branch
   or a new one. It runs no hook, signs nothing and does not push. Changes have a filter, and white space can be left out.
 - **Go back** to before an earlier message, with the conversation, the files or both, and have an answer written
