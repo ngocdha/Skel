@@ -376,6 +376,10 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
             }
             None => (env, None, None),
         };
+        // Skel only: what is let out of the sandbox has the person's own login.
+        if !attempt.sandbox_requested {
+            codex_network_proxy::take_back(&mut env);
+        }
         if let Some(snapshot) = shell_snapshot.as_ref() {
             snapshot.restore_fail_open_aliases(
                 &mut env,
@@ -480,6 +484,7 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
                 &mut command,
                 requested_shell.shell_type,
                 prepared.turn_environment.shell_environment_policy(),
+                &env,
             );
         }
         let mut snapshot_used = false;

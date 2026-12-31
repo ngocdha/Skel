@@ -258,6 +258,8 @@ fn issue_host_certificate_pem(
         KeyUsagePurpose::DigitalSignature,
         KeyUsagePurpose::KeyEncipherment,
     ];
+    // Python refuses a certificate without it, from 3.13 on.
+    params.use_authority_key_identifier_extension = true;
 
     let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
         .map_err(|err| anyhow!("failed to generate host key pair: {err}"))?;

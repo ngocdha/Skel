@@ -154,7 +154,7 @@ fn the_files_elsewhere_are_what_runs_and_what_is_named() {
     disk.program(&disk.other.join("more/node"), "y");
     let (first, second) = (disk.other.join("bin"), disk.other.join("more"));
     let mut place = disk.place();
-    place.search = std::env::join_paths([first, second]).unwrap();
+    place.search = std::env::join_paths([first.clone(), second]).unwrap();
     let server = ["./server".into()];
     assert_eq!(place.elsewhere(&server).unwrap().len(), 2);
     let was = place.elsewhere(&server).unwrap();
@@ -162,10 +162,18 @@ fn the_files_elsewhere_are_what_runs_and_what_is_named() {
     let now = || place.elsewhere(&server).unwrap();
     assert_eq!(now().len(), 1);
     assert_eq!(place.missing("./server".as_ref()), None);
+    // One that the line names as well may not go.
+    let line = ["./server".into(), first.join("node").into_os_string()];
+    let was_named = place.elsewhere(&line).unwrap();
+    let gone = news(&was_named, &Files::new());
+    assert_eq!(gone, None, "it is there still");
     // The other one does nothing. It can go, but not come first.
     std::fs::remove_file(disk.other.join("more/node")).unwrap();
     assert_eq!(news(&was, &now()), None);
     std::fs::remove_file(disk.other.join("bin/node")).unwrap();
+    let gone = first.join("node");
+    let said = news(&was_named, &Files::new());
+    assert_eq!(said, Some(format!("{} is gone", gone.display())));
     disk.program(&disk.other.join("more/node"), "z");
     let node = disk.other.join("more/node");
     assert_eq!(

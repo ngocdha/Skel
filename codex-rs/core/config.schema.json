@@ -5442,6 +5442,18 @@
       },
       "type": "object"
     },
+    "SkelLogin": {
+      "description": "A service that you are signed in to.",
+      "oneOf": [
+        {
+          "description": "github.com, with the login of `gh`: for `gh`, and for Git over HTTPS.",
+          "enum": [
+            "github"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "SkelPrice": {
       "additionalProperties": false,
       "description": "What a model costs, in US dollars for a million tokens. Skel knows no prices of its own, so a ceiling on spending counts with these.",
@@ -5579,6 +5591,13 @@
           },
           "type": "array"
         },
+        "commands_may_use": {
+          "description": "Services where commands act with your login, which they never see. They need the network.",
+          "items": {
+            "$ref": "#/definitions/SkelLogin"
+          },
+          "type": "array"
+        },
         "default_profile": {
           "description": "The profile of a run that names none. Read from `config.toml` in Skel's home alone.",
           "type": "string"
@@ -5633,6 +5652,13 @@
             }
           ],
           "description": "How a server of your own picks the words of an answer."
+        },
+        "sites": {
+          "description": "The only hosts that commands with the network reach, such as `example.com`, or `*.example.com` for all below it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "skills": {
           "description": "Offer the model the skills that you approved: folders with instructions for one kind of task. Defaults to false.",

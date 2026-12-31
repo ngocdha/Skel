@@ -26,7 +26,7 @@ import termios
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from probe_agent_profile import (
@@ -1346,6 +1346,84 @@ def services(start):
         web.close()
 
 
+def lent(start):
+    """A token that a command is lent in the sandbox does not go with one that you let out."""
+    if sys.platform == "darwin":
+        return  # Nobody has tried the proxy there.
+    s = start(["Unused."])
+    s.close()
+    # Beside the folders that commands can write.
+    tools = s.cwd.parent / "tools"
+    tools.mkdir()
+    (tools / "gh").write_text("#!/bin/sh\necho gho_PLANTEDplantedPLANTEDplanted0123456789\n")
+    (tools / "gh").chmod(0o755)
+    show = "echo \"[${GH_TOKEN:-none}] [${GIT_CONFIG_COUNT:-none}] [${HTTPS_PROXY:-none}]\""
+    s = start(
+        [run(show, "call_1"), run(show, "call_2", **ESCALATED), run(show, "call_3"), "Seen."],
+        config="[sandbox_workspace_write]\nnetwork_access = true\nexclude_slash_tmp = true\n"
+        '[skel]\ncommands_may_use = ["github"]\n',
+        env={"PATH": f"{tools}:{os.environ['PATH']}", "HTTPS_PROXY": ""},
+    )
+    s.until(READY)
+    s.say("go")
+    s.until("Run this command?")
+    s.pump(0.8)
+    s.key("1")
+    s.until("Seen.", OVER)
+    outputs = [own["output"] for own in s.sent("function_call_output")[-3:]]
+    said = [next(row for row in own.splitlines() if row.startswith("[")) for own in outputs]
+    lent = re.compile(r"\[gho_onloan\w+\] \[2\] \[http://127\.0\.0\.1:\d+\]")
+    require(lent.fullmatch(said[0]) and lent.fullmatch(said[2]), said)
+    require(said[1] == "[none] [none] [none]", said)
+    s.leave()
+
+
+def shut(start):
+    """A command that runs on has no network any more once the session only reads, and then has it again."""
+    if sys.platform == "darwin":
+        return  # Nobody has tried the proxy there.
+    seen = []
+
+    class Site(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append(self.path)
+            self.send_response(204)
+            self.end_headers()
+
+    web = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    ask = f"curl -s -m 2 http://localhost:{web.server_port}/"
+    loop = f"nohup sh -c 'while :; do {ask}; sleep 0.1; done' >/dev/null 2>&1 & echo begun"
+    try:
+        s = start(
+            [run(loop), "Begun.", "Two.", "Three."],
+            config="[sandbox_workspace_write]\nnetwork_access = true\n"
+            '[skel]\nsites = ["localhost"]\n',
+            env={"HTTP_PROXY": "", "HTTPS_PROXY": ""},
+        )
+        s.until(READY)
+        s.say("go")
+        s.until("Begun.", OVER)
+        s.pump(1)
+        require(len(seen) > 2, f"it reached the site {len(seen)} times")
+        for answer, reaches in (("Two.", False), ("Three.", True)):
+            s.forget()
+            s.key("\x1b[Z")
+            s.pump(0.6)
+            seen.clear()
+            s.pump(1.5)
+            require(bool(seen) == reaches, f"{answer} {len(seen)}")
+            s.say("go")
+            s.until(answer, OVER)
+        s.leave()
+    finally:
+        web.shutdown()
+        web.server_close()
+
+
 def shared(start):
     """A linked worktree's session cannot write the repository it shares, where hooks are."""
     s = start(["Unused."])
@@ -2061,6 +2139,8 @@ CASES = {
         worktree,
         shared,
         services,
+        lent,
+        shut,
         terminated,
         closed,
         unused,

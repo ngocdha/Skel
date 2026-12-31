@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Commands no longer see the variables that an extension asks for**, such as `DOCS_KEY`, whose name does not
+  tell of a secret. `commands_may_see` lets one go.
+- **Commands can [use your GitHub login without seeing it](docs/skel/README.md#a-login-that-commands-use-unseen)**, with
+  `commands_may_use = ["github"]`: `gh`, and Git over HTTPS. They get a token that is worth nothing, and Skel's proxy
+  puts the real one in on the way to GitHub. Off by default.
+- **[`sites`](docs/skel/README.md#sites) limits which hosts commands reach.** Another one is an ordinary error, and
+  the command goes on. An MCP server can ask for [`network HOST`](docs/skel/mcp.md#add-one) in place of all of it.
+- **A read-only session has no network through `network_proxy` either**, also for a command that still runs. With
+  that feature, commands kept it. And a proxy of yours that cannot be reached no longer hangs a session with it.
+  Core edits: `config/own_network.rs`, `config/network_proxy_spec.rs`, `session/mod.rs`, `session/turn_context.rs`,
+  `tools/network_approval.rs`, `tools/runtimes` and the `network-proxy` crate.
+- **More variables are hidden** by their name: `*_SIGNING_KEY`, `*_ENCRYPTION_KEY`, `*_CREDENTIAL` and `*_BEARER`.
+- **[The guard against loops](docs/skel/sessions.md#when-a-model-repeats-itself)** sees one whose results differ only in
+  a time or an ID. Until now such a loop looked like progress.
 - **The desktop window [commits](docs/skel/desktop.md#changes) what you tick**, exactly as it was shown, on this branch
   or a new one. It runs no hook, signs nothing and does not push. Changes have a filter, and white space can be left out.
 - **Go back** to before an earlier message, with the conversation, the files or both, and have an answer written

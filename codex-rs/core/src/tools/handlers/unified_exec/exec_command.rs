@@ -295,6 +295,7 @@ impl ExecCommandHandler {
                     full_output_path: None,
                     exit_note: None,
                     twin: None,
+                    kept_from: Vec::new(),
                 },
             }));
         }
@@ -405,6 +406,7 @@ impl ExecCommandHandler {
                     full_output_path: None,
                     exit_note: None,
                     twin: None,
+                    kept_from: Vec::new(),
                 }))
             }
             Err(err) => {

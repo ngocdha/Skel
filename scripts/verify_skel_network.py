@@ -1,0 +1,198 @@
+"""Check what the commands of a session reach of the network, and the login that they never see.
+
+A stand-in for a model server has the real sandbox run commands. A planted `gh` gives a token, and a small
+web server on this machine is the only site. Nothing else is contacted, so the swap of the token at GitHub is
+not checked here: the unit tests of `codex-network-proxy` do that.
+
+    python3 scripts/verify_skel_network.py --binary codex-rs/target/debug/skel
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+from probe_agent_profile import fixture_env
+from verify_agent_routes import listener
+from verify_skel_own_server import OwnServer
+
+
+def require(holds, detail):
+    if not holds:
+        raise AssertionError(str(detail)[-3000:])
+
+
+TOKEN = "gho_PLANTEDplantedPLANTEDplanted0123456789"
+# The planted `gh` is below `/tmp`, and has to be where no command can write.
+OWN = "[sandbox_workspace_write]\nexclude_slash_tmp = true\n"
+NETWORK = OWN + "network_access = true\n"
+USES = '[skel]\ncommands_may_use = ["github"]\n'
+SHOW = (
+    'echo "token ${GH_TOKEN:-none}"; '
+    "printf 'protocol=https\\nhost=github.com\\n\\n' | GIT_TERMINAL_PROMPT=0 git credential fill; env"
+)
+
+
+class Model(OwnServer):
+    """Has one command run, and then answers."""
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.requests.append(request)
+        said = "Done."
+        if self.server.script:
+            said = {"cmd": self.server.script.pop(0), "yield_time_ms": 20000}
+        body = "".join(self.as_responses(said)).replace('"name": "apply_patch"', '"name": "exec_command"')
+        self.answer(200, body, "text/event-stream")
+
+
+class Site(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "8")
+        self.end_headers()
+        self.wfile.write(b"the site")
+
+
+def ran(binary, command, more, *options, gh=f"echo {TOKEN}", startup=""):
+    """What the model reads of `command`, and all that the session wrote anywhere."""
+    with listener(Model) as server, tempfile.TemporaryDirectory() as temp:
+        server.requests, server.script, server.context = [], [command], 32768
+        root = Path(temp).resolve()
+        env = fixture_env(root)
+        tools = root / "tools"
+        tools.mkdir()
+        (tools / "gh").write_text(f"#!/bin/sh\n{gh}\n")
+        (tools / "gh").chmod(0o755)
+        env["PATH"] = f"{tools}:{os.environ['PATH']}"
+        env["SHELL"] = "/bin/bash"
+        for name in ("HTTP_PROXY", "HTTPS_PROXY"):
+            del env[name]
+        for name in (".bash_profile", ".bashrc", ".profile"):
+            (Path(env["HOME"]) / name).write_text(startup)
+        (root / "home/own.config.toml").write_text(
+            'model = "small"\nmodel_provider = "own"\nmodel_context_window = 32768\n'
+            'sandbox_mode = "workspace-write"\napproval_policy = "never"\n'
+            '[model_providers.own]\nname = "own"\nrequest_max_retries = 0\n'
+            f'base_url = "http://127.0.0.1:{server.server_port}/v1"\nwire_api = "responses"\n{more}'
+        )
+        run = subprocess.run(
+            [binary, "--profile", "own", *options, "--json", "exec", "Go."],
+            cwd=root / "work",
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        require(len(server.requests) == 2, f"{len(server.requests)} requests: {run.stderr[-900:]}")
+        outputs = [own for own in server.requests[1]["input"] if own["type"] == "function_call_output"]
+        saved = [own.read_bytes() for own in (root / "home").rglob("*") if own.is_file()]
+        wrote = json.dumps(server.requests).encode() + run.stdout.encode() + run.stderr.encode()
+        return outputs[0]["output"], run.stderr, b"".join([wrote, *saved])
+
+
+def lent(binary):
+    """A command gets a token that is worth nothing, also where a startup file has the real one."""
+    startup = f"export GH_TOKEN={TOKEN}\nexport GIT_CONFIG_COUNT=0\n"
+    seen = "; echo; cat /proc/[0-9]*/cmdline | tr '\\0' ' ' | grep -c 'gho[_]' | sed 's/^/words: /'"
+    said, _, wrote = ran(binary, SHOW + seen, NETWORK + USES, startup=startup)
+    # Everybody on this machine can read the words of a command.
+    require("words: 0" in said, said)
+    require("token gho_onloan" in said, said)
+    require("username=x-access-token\npassword=gho_onloan" in said, said)
+    require(TOKEN.encode() not in wrote, "the real token is somewhere")
+
+
+def no_network(binary):
+    """Without the network there is no proxy, and so no token of any kind."""
+    for more, options in ((OWN + USES, []), (NETWORK + USES, ["--read-only"])):
+        said, warned, wrote = ran(binary, SHOW, more, *options)
+        require("token none" in said and "onloan" not in said, said)
+        require(TOKEN.encode() not in wrote, "the real token is somewhere")
+        require(bool(options) or "commands_may_use without effect" in warned, warned)
+
+
+def no_login(binary):
+    """Without a login the session runs, and says so."""
+    said, warned, _ = ran(binary, SHOW, NETWORK + USES, gh="echo secret words >&2; exit 1")
+    require("token none" in said, said)
+    require("gh auth login" in warned and "secret words" not in warned, warned)
+
+
+def sites(binary):
+    """A site that is not listed is an error of that request, and the command runs on."""
+    with ThreadingHTTPServer(("127.0.0.1", 0), Site) as web:
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        get = "curl -sS -m 5 --noproxy '' "
+        ask = (
+            f"{get} https://blocked.example/; echo; {get} http://other.example/; echo; "
+            f"{get} http://localhost:{web.server_port}/; echo; "
+            f"curl -sS -m 5 --noproxy '*' http://127.0.0.1:{web.server_port}/ || echo no way around"
+        )
+        listed = '[skel]\nsites = ["localhost"]\n'
+        said, _, _ = ran(binary, ask, NETWORK + listed)
+        require("the site" in said and "Process exited with code 0" in said, said)
+        require("did not let it reach blocked.example, other.example" in said, said)
+        # A program that does not ask the proxy reaches nothing at all.
+        require("no way around" in said, said)
+        # Commands talk to a server that they start themselves, whatever is listed.
+        other = '[skel]\nsites = ["site.example"]\n'
+        own = (
+            "python3 -m http.server 8124 --bind 127.0.0.1 >/dev/null 2>&1 & sleep 1; "
+            "curl -sS -m 5 -o /dev/null -w '%{http_code} own\\n' http://127.0.0.1:8124/; kill $!; "
+        )
+        said, _, _ = ran(binary, own + ask, NETWORK + other)
+        require("200 own" in said and "the site" not in said, said)
+        # Nor does the proxy give the network to commands that have none.
+        for more, options in ((OWN + listed, []), (NETWORK + listed, ["--read-only"])):
+            said, _, _ = ran(binary, ask, more, *options)
+            require("the site" not in said, said)
+        web.shutdown()
+
+
+def all_sites(binary):
+    """With a login alone, commands reach what they did, also a server of their own."""
+    with ThreadingHTTPServer(("127.0.0.1", 0), Site) as web:
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        own = "python3 -m http.server 8123 --bind 127.0.0.1 >/dev/null 2>&1 & sleep 1; "
+        ask = (
+            f"{own} curl -sS -m 5 -o /dev/null -w '%{{http_code}} own\\n' http://127.0.0.1:8123/; kill $!; "
+            f"curl -sS -m 5 --noproxy '' http://localhost:{web.server_port}/"
+        )
+        said, _, _ = ran(binary, ask, NETWORK + USES)
+        require("200 own" in said and "the site" in said, said)
+        web.shutdown()
+
+
+CASES = [lent, no_network, no_login, sites, all_sites]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--case", choices=[own.__name__ for own in CASES], action="append")
+    args = parser.parse_args()
+    binary = args.binary.resolve(strict=True)
+    wanted = [own for own in CASES if not args.case or own.__name__ in args.case]
+    with ThreadPoolExecutor() as pool:
+        running = [(own, pool.submit(own, binary)) for own in wanted]
+        failed = 0
+        for own, done in running:
+            why = done.exception()
+            failed += why is not None
+            print(f"{'FAILED' if why else 'ok':<7}{own.__name__}{f': {why}' if why else ''}")
+    raise SystemExit(bool(failed))
+
+
+if __name__ == "__main__":
+    main()

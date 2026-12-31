@@ -190,6 +190,7 @@ mod managed_features;
 mod metrics;
 mod network_config;
 mod network_proxy_spec;
+mod own_network;
 mod otel;
 mod permission_path;
 mod permission_profile_catalog;
@@ -228,6 +229,7 @@ pub use network_config::validate_environment_network_policy;
 #[cfg(test)]
 pub(crate) use network_proxy_spec::McpNetworkRoute;
 pub use network_proxy_spec::NetworkProxySpec;
+pub use own_network::OwnNetwork;
 pub use network_proxy_spec::StartedNetworkProxy;
 pub use permission_profile_catalog::PermissionProfileCatalogEntry;
 pub use permission_profile_catalog::permission_profile_catalog;
@@ -648,6 +650,7 @@ fn build_network_proxy_spec(
     environment_overrides: &HashMap<String, String>,
     features: &ManagedFeatures,
     feature_settings: Option<&FeaturesToml>,
+    own_network: &OwnNetwork,
 ) -> std::io::Result<Option<NetworkProxySpec>> {
     if features.enabled(Feature::CredentialMasking) {
         configured_network_proxy_config.set_credential_broker_enabled(/*enabled*/ true);
@@ -660,6 +663,7 @@ fn build_network_proxy_spec(
         }
     }
     configured_network_proxy_config.configure_credential_broker_environment(environment_overrides);
+    own_network.add_to(&mut configured_network_proxy_config, permission_profile);
     PreparedNetworkConfig {
         configured_proxy: configured_network_proxy_config,
     }
@@ -1232,6 +1236,10 @@ pub struct Config {
     /// from the settings of a machine that commands run on, which a project
     /// there can write. Skel sets it. Not read from config.toml.
     pub ignore_environment_mcp_servers: bool,
+
+    /// Host override: the sites that commands reach and the login that they use unseen. See
+    /// [`Config::set_own_network`]. Not read from config.toml.
+    pub own_network: OwnNetwork,
 
     /// Policy for collecting and validating tool runtimes.
     pub tool_registry: ToolRegistryConfig,
@@ -4828,6 +4836,7 @@ impl Config {
             &shell_environment_policy.r#set,
             &features,
             cfg.features.as_ref(),
+            &OwnNetwork::default(),
         )?;
         let mut helper_readable_roots: Vec<_> = std::env::var_os("PATH")
             .as_deref()
@@ -5129,6 +5138,7 @@ impl Config {
             declare_apply_patch: false,
             mcp_tools_only: false,
             ignore_environment_mcp_servers: false,
+            own_network: OwnNetwork::default(),
             tool_registry,
             response_process_mode,
             responses_temperature,
@@ -5401,7 +5411,35 @@ impl Config {
             &self.permissions.shell_environment_policy.r#set,
             &self.features,
             cfg.features.as_ref(),
+            &self.own_network,
         )
+    }
+
+    /// Sets [`Self::own_network`] for a session with the permissions that this configuration has now. Fails
+    /// for sites beside a list of the proxy's own settings: neither may widen the other.
+    pub fn set_own_network(&mut self, own: OwnNetwork) -> std::io::Result<()> {
+        let profile = self.permissions.effective_permission_profile();
+        let requirements = self.config_layer_stack.requirements().network.clone();
+        let mut configured_proxy = self
+            .permissions
+            .network
+            .as_ref()
+            .map(NetworkProxySpec::configured)
+            .unwrap_or_default();
+        if own.sites.is_some()
+            && configured_proxy.enabled
+            && configured_proxy.allowed_domains().is_some()
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "network_proxy lists domains too. Keep one of the two lists",
+            ));
+        }
+        own.add_to(&mut configured_proxy, &profile);
+        self.permissions.network =
+            PreparedNetworkConfig { configured_proxy }.build(requirements, &profile)?;
+        self.own_network = own;
+        Ok(())
     }
 
     pub(crate) fn credential_masking_warning(

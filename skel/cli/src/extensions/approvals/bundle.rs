@@ -91,9 +91,11 @@ pub enum Right {
     ///
     /// The sandbox holds it as it holds a command of the session, and keeps the network from it.
     Run(Vec<String>),
-    /// For an MCP server: its sandbox has the network, all of it. There is none for a single host,
-    /// which nothing would hold it to.
+    /// For an MCP server: its sandbox has the network, all of it.
     Network,
+    /// For an MCP server: it reaches this host, or all below it as in `*.example.com`. It has no other
+    /// way out than a proxy of Skel's, which lets it to these alone.
+    Site(String),
     /// For an MCP server: its program has no sandbox. From there on nothing holds it back, so no
     /// other right says anything about it any more.
     Unsandboxed,
@@ -122,6 +124,7 @@ impl Right {
             Kind::Mcp => &[
                 "run PROGRAM",
                 "network",
+                "network HOST",
                 "unsandboxed",
                 "variable NAME",
                 "tool NAME",
@@ -169,6 +172,10 @@ impl Right {
                 "{ABOUT}: {text:?} has to be the name that the server gives a tool: at most \
                  {LONGEST_TOOL} of A-Z, a-z, 0-9, _, -, . and /"
             ),
+            "network" => format!(
+                "{ABOUT}: {text:?} has to name one host alone, such as api.example.com, or *.example.com \
+                 for all below it"
+            ),
             _ => format!("{ABOUT}: {text:?} takes nothing after it"),
         })?;
         if let Self::Run(words) = &own {
@@ -193,6 +200,13 @@ impl Right {
         match name {
             "session" if value.is_empty() => Some(Self::Session),
             "network" if value.is_empty() => Some(Self::Network),
+            "network" => {
+                let own = [value.to_owned()];
+                // Written in one way only.
+                let fits = value.len() <= LONGEST
+                    && crate::network::checked(&own).is_ok_and(|checked| checked == own);
+                fits.then(|| Self::Site(value.into()))
+            }
             "unsandboxed" if value.is_empty() => Some(Self::Unsandboxed),
             "run" => {
                 let words: Vec<String> = value.split(' ').map(str::to_string).collect();
@@ -237,6 +251,7 @@ impl Right {
             Self::Session => ("session", String::new()),
             Self::Run(words) => ("run", words.join(" ")),
             Self::Network => ("network", String::new()),
+            Self::Site(value) => ("network", value.clone()),
             Self::Unsandboxed => ("unsandboxed", String::new()),
             Self::Variable(value) => ("variable", value.clone()),
             Self::Tool(value) => ("tool", value.clone()),
@@ -308,6 +323,31 @@ impl About {
         );
         Ok(about)
     }
+}
+
+/// The variables that the `extension.toml` in `folder` asks for. A file with a mistake in it names them
+/// too: what it says of a key is true while somebody works on the file.
+pub(super) fn variables(folder: &Path) -> Vec<String> {
+    let Ok(file) = read_file(&folder.join(ABOUT), MOST_FILE) else {
+        return vec![];
+    };
+    let text = String::from_utf8_lossy(&file.bytes);
+    // As it is read for the question, where a name can be written in other ways.
+    let read = text.parse().map(TomlValue::Table).ok();
+    let read = read.and_then(|own| About::deserialize(own).ok());
+    let read = read.map(|own| own.may).unwrap_or_default();
+    let named = read
+        .iter()
+        .map(String::as_str)
+        .chain(text.split(['"', '\'']));
+    let named =
+        named.filter_map(
+            |own| match Right::of("variable", own.strip_prefix("variable ")?)? {
+                Right::Variable(name) => Some(name),
+                _ => None,
+            },
+        );
+    named.collect()
 }
 
 /// Whether a person could not see `c`, or take it for another one.

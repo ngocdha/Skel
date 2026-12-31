@@ -237,8 +237,8 @@ impl Servers {
                 Right::Unsandboxed => own.unsandboxed = true,
                 Right::Variable(variable) => variables.push(variable.as_str()),
                 Right::Tool(tool) => drop(own.tools.insert(tool.clone())),
-                // `serve` sees to the first. The other is a panel's.
-                Right::Network | Right::Session => {}
+                // `serve` sees to the first two. The other is a panel's.
+                Right::Network | Right::Site(_) | Right::Session => {}
             }
         }
         if !runs {

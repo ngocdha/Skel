@@ -141,6 +141,8 @@ VERIFIERS = [
     ("bench_skel.py", "--self-check"),
 ]
 MAC_VERIFIERS = [("verify_skel_device_network.py",)]
+# Which sites commands reach, and a login that they never see. Nobody has tried it on a Mac.
+LINUX_VERIFIERS = [("verify_skel_network.py",)]
 # Files inside a crate's folder that Cargo never reads. Phase 7 removed Skel's
 # own, and a change to one does not mean the crate's tests must run.
 NOT_BUILT = ("BUILD.bazel", ".bzl", ".py")
@@ -475,7 +477,7 @@ def keep_from_models():
 def fixtures(suite, binary, claude_binary, at_once):
     """Run the fixture scripts, `at_once` of them side by side. Each has its own folders and ports.
     They come from one queue, so that no side is left with all the slow ones."""
-    verifiers = VERIFIERS + (MAC_VERIFIERS if sys.platform == "darwin" else [])
+    verifiers = VERIFIERS + (MAC_VERIFIERS if sys.platform == "darwin" else LINUX_VERIFIERS)
     runs = [(binary, v) for v in verifiers]
     if claude_binary:
         runs += [(claude_binary, verifier) for verifier in CLAUDE_VERIFIERS]

@@ -40,6 +40,8 @@ pub use environment::credential_broker_provider_context_env_keys;
 pub use environment::credential_broker_provider_sources_allowed;
 pub use environment::is_credential_broker_provider_env_key;
 pub(crate) use environment::marked_credential_dummy_env_keys;
+pub(crate) use providers::github_dummy;
+pub(crate) use providers::translate_standard_request_header;
 pub use file::CredentialFileExtraction;
 pub(crate) use file_routes::ExecutionFileCredentials;
 

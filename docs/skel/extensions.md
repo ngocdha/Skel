@@ -30,13 +30,14 @@ may = ["run ./server --stdio", "variable TRACKER_TOKEN", "tool issue_find"]
 | A panel | `session` | See the tokens, requests and money that the session of its window used, and its limits. Nothing that was said in it |
 | An MCP server | `run PROGRAM ARGUMENTS` | Start this program in the sandbox of the session's commands, without the network. Name it by its whole path, or as `./FILE` in the extension. Skel looks it up nowhere else and starts it in the folder of the approved copy. No shell reads the line, so there are no quotes, and code as in `sh -c` is refused |
 | An MCP server | `network` | Use the network from there, to any host |
+| An MCP server | `network HOST` | Reach this host alone, or all below it as in `network *.example.com`, [by Skel's proxy](mcp.md#add-one) |
 | An MCP server | `unsandboxed` | Start outside the sandbox. **It can then do whatever you can** |
 | An MCP server | `variable NAME` | Get the value of this environment variable. Without it the program gets the usual ones alone, such as `HOME` and `PATH`. The keys of your models are refused |
 | An MCP server | `tool NAME` | Offer the model this tool. [Each call asks you](mcp.md#each-call-asks-you) |
 
 A skill can ask for nothing. A script in it runs only as a command that the model writes, in your
 sandbox and with your approvals. Skel refuses an extension that asks for anything else. There is no right
-for one network host or one folder, since nothing would hold a program to it.
+for one folder, since nothing would hold a program to it.
 
 ## Approve it
 

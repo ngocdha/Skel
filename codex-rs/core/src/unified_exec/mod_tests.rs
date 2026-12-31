@@ -244,6 +244,7 @@ async fn exec_command_with_tty(
         full_output_path: None,
         exit_note: None,
         twin: None,
+        kept_from: Vec::new(),
     })
 }
 
