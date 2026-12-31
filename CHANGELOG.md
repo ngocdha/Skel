@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-- **Skel's own code is now under [AGPL-3.0-or-later](LICENSE-AGPL)**, in place of the MIT + NO CLAUDE License. Code from
-  Codex stays under the Apache License 2.0. Copies from before keep the license that they came with.
 - **The documentation and the text of both interfaces are revised.** The guide is shorter, what commands may do has
   [a page of its own](docs/skel/sandbox.md), and [Settings](docs/config.md) lists what can be set. Buttons, hints and
   errors use the usual words, such as "Compact now" and "Rewind". Flags, settings, JSON records and exit codes are the
@@ -38,6 +36,8 @@
 - **A packed Skel holds the license texts** of the crates it is built from, in `THIRD-PARTY-LICENSES.txt`.
 - **A subagent keeps its main session** when it reports just as that session ends and is resumed. Core forgot the
   session for good. Skel itself runs no subagents. Core edit: `agent/control.rs`.
+- **Skel's own code is now under [AGPL-3.0-or-later](LICENSE-AGPL)**, in place of the MIT + NO CLAUDE License. Code from
+  Codex stays under the Apache License 2.0. Copies from before keep the license that they came with.
 - **Commands no longer see the variables that an extension asks for**, such as `DOCS_KEY`, whose name does not
   tell of a secret. `commands_may_see` lets one go.
 - **Commands can [use your GitHub login without seeing it](docs/skel/sandbox.md#use-your-github-login)**, with
