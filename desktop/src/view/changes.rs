@@ -100,27 +100,29 @@ pub fn body(app: &App, p: &Pal) -> Vec<El> {
     all.push(match (empty, review.sheet.scope) {
         (false, _) => lines(app, p, review),
         (_, None) => {
-            let words = "Looking what differs since the session began";
+            let words = "Comparing with the start of the session";
             said(status_row(p, "changes-loading", words))
         }
         (_, Some(own)) => {
             let words = match own {
-                _ if review.narrow.is_on() => "No file is like that.",
-                Scope::Began if !review.untold.is_empty() => "None of these has lines to show.",
-                Scope::Began => "Nothing differs since the session began.",
-                Scope::Edits => "Skel edited nothing since this session was opened here.",
+                _ if review.narrow.is_on() => "No file matches the filter.",
+                Scope::Began if !review.untold.is_empty() => {
+                    "None of these files can be shown as text."
+                }
+                Scope::Began => "No changes since the session started.",
+                Scope::Edits => "Skel hasn't edited anything since you opened this session here.",
             };
             said(text(words).role("status").font(BODY).color(p.muted).wrap())
         }
     });
     all.extend(
         (app.lines_have_keys && !empty)
-            .then(|| hint(p, "↑ ↓ line · [ ] file · v seen · enter comments")),
+            .then(|| hint(p, "↑ ↓ line · [ ] file · v viewed · enter comment")),
     );
     all.extend(
         review
             .keyed
-            .then(|| hint(p, "↑ ↓ file · v seen · enter shows it")),
+            .then(|| hint(p, "↑ ↓ file · v viewed · enter show")),
     );
     all.extend(super::commit::view(app, p, talk));
     all.extend(back(app, p, talk));
@@ -132,8 +134,8 @@ pub fn body(app: &App, p: &Pal) -> Vec<El> {
 fn head(p: &Pal, review: &Review) -> El {
     // Where nothing can be compared the edits are there, whatever was chosen.
     let chosen = match review.sheet.scope.unwrap_or(review.scope) {
-        Scope::Began => "Since the session began",
-        Scope::Edits => "Each edit",
+        Scope::Began => "Since the session started",
+        Scope::Edits => "Skel's edits",
     };
     let scope = parts::short_choice(p, "changes-scope", "Show", chosen.into())
         .shrink()
@@ -147,7 +149,7 @@ fn head(p: &Pal, review: &Review) -> El {
         return own.children(review.narrow.is_on().then_some(narrow));
     }
     let own = own.child(narrow);
-    let words = format!("{seen} of {count} seen");
+    let words = format!("{seen} of {count} viewed");
     let small = text(words.clone()).font(style::UI_SMALL).color(p.muted);
     let glyph = match review.folded {
         true => &icons::CHEVRON_RIGHT,
@@ -160,7 +162,7 @@ fn head(p: &Pal, review: &Review) -> El {
         .help(if review.folded {
             "Show the files"
         } else {
-            "Fold the files"
+            "Hide the files"
         })
         .expanded(!review.folded)
         .h(28.0)
@@ -190,7 +192,7 @@ fn narrow_button(p: &Pal, review: &Review) -> El {
     };
     parts::quiet_button(p, "changes-narrow", words.into())
         .label(format!("Which files: {words}"))
-        .help("Which files are shown")
+        .help("Choose which files to show")
         .fill(if on { p.pressed } else { Color::TRANSPARENT })
         .menu_button("changes-narrow", kinds)
 }
@@ -247,7 +249,7 @@ fn narrowed(app: &App, p: &Pal, review: &Review) -> Option<El> {
         said.extend((own.hidden > 0).then(|| format!("{} not shown", files(own.hidden))));
         said.extend((own.spaces > 0).then(|| {
             let differ = if own.spaces == 1 { "differs" } else { "differ" };
-            format!("{} {differ} in white space alone", files(own.spaces))
+            format!("{} {differ} only in white space", files(own.spaces))
         }));
         said.join(", ")
     });
@@ -261,11 +263,11 @@ fn narrowed(app: &App, p: &Pal, review: &Review) -> Option<El> {
 fn scopes(app: &mut App, tx: &mut Tx) {
     let Some(talk) = &app.talk else { return };
     let now = talk.review.sheet.scope.unwrap_or(talk.review.scope);
-    let began = Item::new("began", "Since the session began").radio(now == Scope::Began);
-    let edits = Item::new("edits", "Each edit").radio(now == Scope::Edits);
+    let began = Item::new("began", "Since the session started").radio(now == Scope::Began);
+    let edits = Item::new("edits", "Skel's edits").radio(now == Scope::Edits);
     let menu = Menu::new("Show")
-        .item(began.note("one entry a file"))
-        .item(edits.note("Skel's own, in order"));
+        .item(began.note("one entry per file"))
+        .item(edits.note("one entry per edit, in order"));
     popup::open(
         app,
         menu,
@@ -287,19 +289,22 @@ fn about(p: &Pal, talk: &Talk) -> Option<El> {
         (Scope::Edits, _) => return None,
         (Scope::Began, Some(why)) => {
             format!(
-                "{} So this is each edit of Skel's.",
+                "{} This shows Skel's edits instead.",
                 sentence(&printable(why))
             )
         }
         (Scope::Began, None) => {
             // In a worktree of its own nobody else works.
             let shared = compared.is_some_and(|own| own.apart.is_none()) && talk.review.len() > 0;
-            let shared = shared.then_some("Includes what you or others changed in this folder.");
+            let shared =
+                shared.then_some("Includes changes that you or others made in this folder.");
             let others = match talk.review.others {
                 0 => None,
-                1 => Some("Skel also edited 1 file that is not here: see Each edit.".into()),
+                1 => {
+                    Some("Skel also edited 1 file that isn't listed here: see Skel's edits.".into())
+                }
                 own => Some(format!(
-                    "Skel also edited {own} files that are not here: see Each edit."
+                    "Skel also edited {own} files that aren't listed here: see Skel's edits."
                 )),
             };
             let all: Vec<String> = shared
@@ -420,7 +425,7 @@ fn file(p: &Pal, review: &Review, at: usize) -> El {
     let Some(own) = review.sheet.entries.get(at) else {
         let name = review.name(at).unwrap_or_default();
         let (file, folder) = parted(name, name);
-        let why = "no text, or too large";
+        let why = "not text, or too large";
         return line(format!("{name}, {why}"), name)
             .pl(28.0)
             .gap(8.0)
@@ -434,8 +439,8 @@ fn file(p: &Pal, review: &Review, at: usize) -> El {
         _ => ("changed", "M", p.info),
     };
     let seen = match (own.at, own.seen) {
-        (None, _) => ", as it was before",
-        (_, true) => ", seen",
+        (None, _) => ", earlier version",
+        (_, true) => ", viewed",
         (_, false) => "",
     };
     let (added, removed) = (own.added, own.removed);
@@ -484,7 +489,11 @@ fn tick(p: &Pal, own: &Entry) -> El {
     room.key(key)
         .radius(6.0)
         .hover(p.hover)
-        .help(if own.seen { "Not seen yet" } else { "Seen" })
+        .help(if own.seen {
+            "Mark as not viewed"
+        } else {
+            "Mark as viewed"
+        })
         .on_press(move |app: &mut App, tx: &mut Tx| {
             app.see(&name, tx);
         })
@@ -563,8 +572,8 @@ fn back(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
     }
     let Some(about) = about else {
         // It ended while that was under way.
-        let words =
-            "The session ended before it said what became of its work. Look into your checkout.";
+        let words = "The session ended before it said whether the changes were applied. Check \
+                     your checkout.";
         let ended = brings.then(|| said(words.into(), p.warning));
         return Some(own.children(ended));
     };
@@ -583,9 +592,9 @@ fn back(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
         None => folder(app, &about.apart.into),
     };
     let words = match brings {
-        true => "Bringing it there",
-        false if !talk.review.shows_all() => "Show all that it would bring",
-        false => "Bring into my checkout",
+        true => "Applying",
+        false if !talk.review.shows_all() => "Show all changes to apply",
+        false => "Apply to my checkout",
     };
     let bring = button(words, ButtonVariant::Neutral)
         .disabled(brings || blocked.is_some())
@@ -609,7 +618,7 @@ pub fn bring_back(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .and_then(|talk| talk.review.asked.as_ref());
     let Some(asked) = asked else { return vec![] };
     let k = &kit(p);
-    let title = "Bring this work into your checkout?";
+    let title = "Apply these changes to your checkout?";
     let files = |count: usize| match count {
         1 => "1 file".to_owned(),
         count => format!("{count} files"),
@@ -617,12 +626,12 @@ pub fn bring_back(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let mut words = col().w_full().padding(16.0).gap(6.0);
     words = words.child(text(title).font(BODY_MED).color(p.text));
     if asked.changed {
-        let now = "The work changed since this was asked. This is how it is now.";
+        let now = "The changes are different now. This is what would be applied.";
         let now = text(now).key("bring-changed").role("status").font(BODY);
         words = words.child(now.color(p.warning).wrap().w_full());
     }
     let (what, yes) = match &asked.about {
-        None => ("There is nothing to bring any more.".to_owned(), None),
+        None => ("There is nothing left to apply.".to_owned(), None),
         Some(own) => {
             let into = folder(app, &own.apart.into);
             let at = match &own.apart.branch {
@@ -632,11 +641,12 @@ pub fn bring_back(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
             // Of the whole worktree, which can be more than the list has, less what is there already.
             let count = files(own.apart.files);
             let what = format!(
-                "{count} will change in {into}, {at}. Nothing is committed there: that is yours to do."
+                "{count} will change in {into}, {at}. Nothing is committed: you can review the \
+                 changes first."
             );
             let digest = own.apart.digest.clone();
             let yes = own.apart.blocked.is_none().then(|| {
-                button("Bring the work", ButtonVariant::Contrast)
+                button("Apply changes", ButtonVariant::Contrast)
                     .on_press(move |app: &mut App, tx: &mut Tx| app.bring_back(&digest, tx))
                     .build(k)
                     .key("bring-yes")

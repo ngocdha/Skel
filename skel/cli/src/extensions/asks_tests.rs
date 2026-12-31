@@ -110,7 +110,7 @@ fn a_no_ends_those_of_its_kind_and_no_other() {
     let Some(Err(Event::Warning(why))) = asks.answer(ask.id, &"0".repeat(64), true) else {
         panic!("another version was approved");
     };
-    let not = "the skill a is not loaded: the yes is for another version";
+    let not = "could not load the skill a: the answer is for another version";
     assert!(why.starts_with(not), "{why}");
     assert_eq!(next(&asks).title, "Load the MCP server d?");
     // The next session asks all of them again.
@@ -127,7 +127,7 @@ fn one_that_is_gone_by_the_time_is_passed_over() {
     let [Event::Warning(a), Event::Warning(b), Event::Ask(c)] = &asks.next()[..] else {
         panic!("no question about the last one");
     };
-    assert!(a.starts_with("the skill a is not loaded: "), "{a}");
-    assert!(b.starts_with("the MCP server b is not loaded: "), "{b}");
+    assert!(a.starts_with("could not load the skill a: "), "{a}");
+    assert!(b.starts_with("could not load the MCP server b: "), "{b}");
     assert_eq!(c.title, "Load the MCP server c?");
 }

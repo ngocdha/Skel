@@ -111,20 +111,21 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 #[derive(Parser)]
-#[command(version, about = "Run an agent session using a named profile")]
+#[command(version, about = "A coding agent for your terminal")]
 struct Args {
-    /// Load NAME.config.toml from SKEL_HOME (default ~/.skel). Without it a session that is
-    /// resumed keeps its profile. Otherwise `default_profile` under `[skel]` in config.toml
-    /// there names it, or it is the only profile and its server is on this device or your own
-    /// network.
+    /// Use the profile in NAME.config.toml in the Skel home (SKEL_HOME, or ~/.skel). Without
+    /// this option, a resumed session keeps its profile. A new one uses `default_profile` under
+    /// `[skel]` in config.toml, or else the only profile, if its server is on this machine or
+    /// your network.
     #[arg(long, global = true, value_name = "NAME")]
     profile: Option<ProfileV2Name>,
-    /// Use DIR for project configuration and tools. Resume requires the original directory.
+    /// Work in DIR, and use its project settings. To resume a session, name the folder it
+    /// started in.
     #[arg(short = 'C', long, global = true, value_name = "DIR")]
     cd: Option<PathBuf>,
-    /// Work in the Git worktree that has BRANCH checked out. Without one, make it
-    /// beside SKEL_HOME, with the branch if it is new. It stays until you delete it
-    /// or `skel sessions prune --apply` finds that nothing needs it.
+    /// Work in the Git worktree that has BRANCH checked out. If there is none, Skel creates
+    /// it beside the Skel home, and the branch too if it is new. The worktree stays until you
+    /// delete it, or until `skel sessions prune --apply` finds that nothing needs it.
     #[arg(long, global = true, value_name = "BRANCH")]
     worktree: Option<String>,
     /// The model that the person picked in the desktop window for a new session.
@@ -133,45 +134,48 @@ struct Args {
     /// The new session of the desktop window goes on from a part of another one.
     #[arg(skip)]
     fork: Option<Fork>,
-    /// Say for this run that you checked that usage credits and paid overage are off for your
-    /// Claude plan. Skel does not check your settings for you.
+    /// Confirm, for this run, that usage credits and paid overage are off for your Claude plan.
+    /// Check this yourself: Skel also asks Claude Code before each turn, but often gets no answer,
+    /// and then sends the message anyway.
     #[arg(long, global = true, alias = "verified-team-credits-disabled")]
     verified_credits_disabled: bool,
-    /// Confirm included-only spending controls for this active ChatGPT login label.
+    /// Confirm, for this run, that the ChatGPT account signed in as LABEL can only spend what
+    /// its plan includes.
     #[arg(long, global = true, value_name = "LABEL")]
     verified_chatgpt_account: Option<String>,
     /// Use Codex's prompt and tools instead of Skel's own. A session keeps the ones it
-    /// began with, so to come back to it takes the same option.
+    /// started with, so resume it with the same option.
     #[arg(long, global = true)]
     codex_defaults: bool,
-    /// Change nothing: commands have nowhere to write and no network, nothing is asked, and the
-    /// model gets no tool that edits files. It holds for this run, whatever the profile allows.
+    /// Allow no edits, network access or approvals in this run, whatever the profile allows. The
+    /// model gets no tool that edits files, and none from MCP servers.
     #[arg(long, global = true)]
     read_only: bool,
-    /// Send the model at most COUNT requests in this run, then stop.
+    /// Stop after sending the model COUNT requests in this run, retries included.
     #[arg(long, global = true, value_name = "COUNT")]
     max_requests: Option<u64>,
-    /// Stop once the session has used this many tokens, input and output together.
+    /// Stop once the session has used this many tokens, input and output together, earlier runs
+    /// included.
     #[arg(long, global = true, value_name = "TOKENS")]
     max_tokens: Option<u64>,
-    /// Stop once the session has spent this many US dollars, at the profile's `[skel.price]`.
+    /// Stop once the session has cost this many US dollars, earlier runs included. The profile
+    /// has to name the model's price under `[skel.price]`.
     #[arg(long, global = true, value_name = "USD")]
     max_spend: Option<f64>,
-    /// Write versioned JSON lines to stdout in place of the answer. The run is unattended, as
-    /// with `exec`.
+    /// Print JSON lines instead of only the answer. The run is unattended, as with `exec`.
     #[arg(long, global = true)]
     json: bool,
-    /// Use the plain line prompt instead of the terminal interface. It is also
-    /// used when TERM is unset or `dumb`, or a standard stream is not a terminal.
+    /// Use a plain line prompt instead of the terminal interface. Skel also does this when TERM
+    /// is unset or `dumb`, or stdout or stderr is not a terminal. With piped stdin it runs one
+    /// unattended turn instead.
     #[arg(long, global = true)]
     plain: bool,
-    /// Let the session go on without this terminal: ctrl+q leaves it, and so does
-    /// closing the window. `skel resume` comes back to it and `skel stop` ends it.
+    /// Let the session keep running without this terminal. Detach with ctrl+q, or by closing the
+    /// terminal. `skel resume` returns to the session, and `skel stop` ends it.
     #[arg(long, global = true)]
     detachable: bool,
-    /// Run the session on HOST, which has a Skel and the profile of its own, and
-    /// come back to it when the connection is lost. HOST is as `ssh` takes it,
-    /// and --cd is a folder there.
+    /// Run the session on HOST, and reconnect if the connection is lost. HOST is any name that
+    /// `ssh` accepts. It needs its own Skel and profile, and --cd names a folder there.
     #[arg(long, global = true, value_name = "HOST")]
     ssh: Option<String>,
     /// Who comes over SSH: the same one again takes the session back from its own
@@ -196,8 +200,9 @@ struct Args {
     /// The engine of a desktop window, which starts it. What a session needs comes from there.
     #[arg(long, hide = true, exclusive = true)]
     window: bool,
-    /// At exit, stop the processes commands left in the background (session),
-    /// or leave unsandboxed ones running (detached, unattended runs only).
+    /// What happens at exit to servers that commands left running. `session` stops them.
+    /// `detached` keeps those without a sandbox, and on macOS sandboxed ones too. It works only in
+    /// unattended runs.
     #[arg(
         long,
         global = true,
@@ -247,37 +252,39 @@ fn background_lifetime(background: Background, batch: bool) -> anyhow::Result<Ba
 enum Command {
     #[command(flatten)]
     Chatgpt(chatgpt::Command),
-    /// Run one turn without asking anything, and print the answer: stdout has the answer alone,
-    /// or JSON lines with --json. Reads stdin if PROMPT is omitted.
+    /// Run one task without asking you anything, and print the answer, or JSON lines with --json.
     Exec {
+        /// Do not save the session, so it cannot be resumed. It gets no MCP servers.
         #[arg(long)]
         ephemeral: bool,
+        /// The task. Without it, Skel reads the task from stdin.
         prompt: Option<String>,
     },
-    /// End a session that runs in the background, as Ctrl-C would.
+    /// Stop a background session and the commands it runs.
     Stop {
-        /// The session. Without it, the one that runs in this folder.
+        /// The session's ID. Without it, Skel stops the one running in this folder.
         #[arg(value_parser = ThreadId::from_string)]
         thread_id: Option<ThreadId>,
     },
-    /// Write a profile, `local` unless --profile names it, for a model server that runs on this
-    /// device. Asks no model anything and contacts no hosted service.
+    /// Write a profile for a model server that is running on this machine or your network. It is
+    /// called `local` unless you set --profile. Uses no tokens and contacts no hosted service.
     Init {
-        /// The server, on this device or your own network, instead of looking for one here.
+        /// The server's address, on this machine or your network. Without it, Skel looks for a
+        /// server on this machine.
         #[arg(long, value_name = "URL")]
         url: Option<String>,
-        /// The model, by the ID its server has for it.
+        /// The model's ID on the server.
         #[arg(long, value_name = "ID")]
         model: Option<String>,
-        /// Replace the profile if it is there. The old one is kept beside it.
+        /// Replace an existing profile, and keep a copy of the old one beside it.
         #[arg(long)]
         force: bool,
     },
-    /// Check the settings, the sandbox, the model servers and where keys are kept. Asks no model
-    /// anything and contacts no hosted service. Exits with 1 if a check failed.
+    /// Check the settings, the sandbox, the model servers and how keys are stored. Uses no tokens
+    /// and contacts no hosted service. Exits with 1 if a check fails.
     Doctor,
-    /// List the saved sessions of this folder, the last used first, and which of them run.
-    /// Or remove old ones, or export one.
+    /// List this folder's saved sessions, last used first, and show which are running. Also
+    /// prunes old sessions and exports one.
     #[command(args_conflicts_with_subcommands = true)]
     Sessions {
         #[command(flatten)]
@@ -285,35 +292,34 @@ enum Command {
         #[command(subcommand)]
         command: Option<sessions::Command>,
     },
-    /// List the extensions in SKEL_HOME, and approve or revoke one. Only a person at a terminal
-    /// can approve, and any change to an extension asks again.
+    /// List, approve, revoke or import extensions. Approving needs a terminal, and an extension
+    /// that changes has to be approved again.
     Extensions {
         #[command(subcommand)]
         command: Option<extensions::Command>,
     },
-    /// Continue a saved session in its original working directory, or come back
-    /// to one that runs in the background.
+    /// Continue a saved session in the folder it started in, or return to a background session.
     Resume {
-        /// Move a session here that is open in another terminal.
+        /// Take over a session that is open in another terminal.
         #[arg(long)]
         take_over: bool,
-        /// Allow the profile that --profile names to receive a legacy transcript with no
-        /// recorded route.
+        /// Send an old session, whose record names no provider, to the provider of the profile
+        /// that --profile names.
         #[arg(long, requires = "thread_id")]
         confirm_legacy_route: bool,
-        /// Go on with a session that a crash ended while a command or a patch ran: you looked at
-        /// what it did. For runs without the terminal interface, which asks this itself.
+        /// Confirm that you checked what a command, a patch or an MCP tool did before a crash cut
+        /// it off, and continue. Only for runs without the terminal interface, which asks you.
         #[arg(long, requires = "thread_id")]
         confirm_cut_off: bool,
-        /// The session to continue. Without it, the one that last ran with this
-        /// folder, provider and model, unattended runs included. Without --profile
-        /// too, the one last used in this folder.
+        /// The session's ID. Without it, Skel resumes the last session in this folder, unattended
+        /// runs included. With --profile, it has to have the same provider and model too.
         #[arg(value_parser = ThreadId::from_string)]
         thread_id: Option<ThreadId>,
+        /// A message to send right away. It needs THREAD_ID before it.
         prompt: Option<String>,
     },
-    /// Run commands and serve files here for a Skel on another machine, over stdin and stdout.
-    /// Name it as a program in that one's environments.toml, for example through ssh.
+    /// Run commands and serve files here for Skel on another machine, over stdin and stdout.
+    /// That machine starts it, for example through ssh, from its environments.toml.
     ExecServer,
     /// Start an MCP server for a session, which alone knows what LAUNCH has to say.
     #[cfg(unix)]
@@ -493,7 +499,7 @@ async fn session(
     if let Some(Command::Stop { thread_id }) = args.command {
         ensure!(
             args.worktree.is_none(),
-            "skel stop takes a session's ID, or --cd for the folder it runs in"
+            "skel stop does not take --worktree. Give it a session's ID, or --cd for the folder it runs in"
         );
         began();
         #[cfg(unix)]
@@ -506,7 +512,7 @@ async fn session(
     if let Some(Command::Init { url, model, force }) = args.command {
         ensure!(
             args.ssh.is_none() && args.cd.is_none() && args.worktree.is_none() && !args.json,
-            "skel init takes --profile, --url, --model and --force"
+            "skel init takes only --profile, --url, --model and --force"
         );
         began();
         let wanted = init::Wanted {
@@ -520,7 +526,7 @@ async fn session(
     if let Some(Command::Doctor) = args.command {
         ensure!(
             args.ssh.is_none() && args.cd.is_none() && args.worktree.is_none() && !args.json,
-            "skel doctor takes only --profile. For another machine, run it there"
+            "skel doctor takes only --profile. To check another machine, run it there"
         );
         began();
         return match doctor::run(&find_codex_home()?, args.profile).await? {
@@ -540,8 +546,8 @@ async fn session(
                 && args.worktree.is_none()
                 && args.profile.is_none()
                 && !args.json,
-            "skel extensions takes no options: extensions are those of SKEL_HOME, for every \
-             folder and profile. For another machine, run it there"
+            "skel extensions takes none of these options: extensions apply to every folder and \
+             profile. To manage another machine's extensions, run it there"
         );
         began();
         return extensions::run(&find_codex_home()?, command);
@@ -553,15 +559,15 @@ async fn session(
             Some(sessions::Command::Here(command)) => {
                 ensure!(
                     args.ssh.is_none(),
-                    "skel sessions prune and export work on the sessions of this machine: run them \
-                     on the other one, with ssh HOST skel sessions …"
+                    "skel sessions prune and export work only on this machine. For another one, run \
+                     them there with ssh HOST skel sessions …"
                 );
                 ensure!(
                     args.worktree.is_none()
                         && args.profile.is_none()
                         && !args.json
                         && !args.detachable,
-                    "skel sessions prune and export take their own options and --cd"
+                    "skel sessions prune and export take only their own options and --cd"
                 );
                 began();
                 let folder = args.cd.unwrap_or_else(|| ".".into());
@@ -570,7 +576,7 @@ async fn session(
         };
         ensure!(
             args.worktree.is_none() && !args.json && !args.detachable,
-            "skel sessions takes --all, --most, --find, --profile and --cd"
+            "skel sessions takes only --all, --most, --find, --profile, --cd and --ssh"
         );
         sessions::wanted(find.as_deref())?;
         began();
@@ -599,7 +605,7 @@ async fn session(
     if let Some(Command::ExecServer) = args.command {
         ensure!(
             args.profile.is_none() && args.ssh.is_none() && args.cd.is_none(),
-            "skel exec-server takes no options: the other Skel names the folder and the sandbox"
+            "skel exec-server takes no options: the Skel that connects to it sets the folder and the sandbox"
         );
         let options = ExecServerRuntimeOptions::from_optional_paths(
             paths.codex_self_exe,
@@ -634,14 +640,16 @@ async fn session(
                 confirm_cut_off: true,
                 ..
             }) => bail!(
-                "{} is asked for once the session is there",
+                "{} is not needed with --ssh: Skel asks you once the session is open",
                 cut_off::CONFIRM
             ),
             Some(Command::Resume { .. }) => bail!(
-                "type the prompt once the session is there: a connection made again could send it twice"
+                "with --ssh, type the prompt once the session is open: after a reconnect, Skel could send it twice"
             ),
             Some(_) => {
-                bail!("--ssh is for the terminal interface; use ssh itself for a run on {host}")
+                bail!(
+                    "--ssh works only with the terminal interface. For other commands, run ssh {host} skel …"
+                )
             }
         };
         ensure!(
@@ -686,7 +694,7 @@ async fn session(
                         ..
                     })
                 ),
-                "--confirm-legacy-route needs --profile NAME, the one that may receive the session"
+                "--confirm-legacy-route needs --profile NAME, to say which provider may receive the session"
             );
             let record = on_record(&home, &args).await?;
             latest = record.as_ref().map(|(thread_id, _)| *thread_id);
@@ -751,13 +759,13 @@ async fn session(
             confirm_cut_off = looked;
             ensure!(
                 !(looked && interface),
-                "{} is for a run without the terminal interface, which asks once the session is there",
+                "{} is only for runs without the terminal interface, which asks you once the session is open",
                 cut_off::CONFIRM
             );
             // Only the interface shows which session it is before the prompt for it is written.
             ensure!(
                 thread_id.is_some() || interface,
-                "without the terminal interface a resume needs the session's ID"
+                "without the terminal interface, resume needs the session's ID"
             );
             let resume = thread_id.map_or(Resume::Latest(latest), Resume::Thread);
             (Some(resume), prompt, false, confirm_legacy_route)
@@ -869,13 +877,13 @@ async fn session(
             }
             ensure!(
                 Instant::now() < deadline,
-                "{} is open in another process here, or its worktree is still being made",
+                "{} is still open in another process, or its worktree is still being created",
                 named.map_or("the session".into(), |thread_id| format!(
                     "session {thread_id}"
                 ))
             );
             if !std::mem::replace(&mut waits, true) {
-                eprintln!("Waiting for the session, which another process has at this moment");
+                eprintln!("Waiting for another process to release the session");
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
@@ -976,7 +984,7 @@ async fn session(
         Some(label) => {
             let source = chatgpt::authorize(&mut config, &label).await?;
             eprintln!(
-                "Using ChatGPT plan for {label} with verified settings. Manage usage at https://chatgpt.com/settings/usage"
+                "Using the ChatGPT plan of {label}, with the settings you confirmed. See your usage at https://chatgpt.com/settings/usage"
             );
             Some(source)
         }
@@ -1090,21 +1098,18 @@ async fn session(
     ) = match started.map_err(|err| match (taken(&err), returns) {
         (true, true) => again(),
         (true, false) => {
-            err.context("the session is open elsewhere; leave it there first, then resume it here")
+            err.context("the session is open elsewhere; close it there first, then resume it here")
         }
         _ => err,
     })? {
         Started::Here(started) => *started,
         Started::Elsewhere(thread_id) if host => return detach::elsewhere(&thread_id),
         Started::Elsewhere(thread_id) if window.is_some() => {
-            bail!("session {thread_id} is open elsewhere; leave it there first")
+            bail!("session {thread_id} is open elsewhere; close it there first")
         }
         Started::Elsewhere(thread_id) => {
             let shown = detach::attach(&codex_home, thread_id, visit).await?;
-            ensure!(
-                shown,
-                "session {thread_id} has just ended; resume it once more"
-            );
+            ensure!(shown, "session {thread_id} has just ended; resume it again");
             return Ok(());
         }
     };
@@ -1147,7 +1152,7 @@ async fn session(
             described.notes.extend(notes);
             if model.assumed {
                 described.notes.push(
-                    "the size of this model's context is a guess: set model_context_window in the profile to what the server has"
+                    "the size of this model's context window is a guess: set model_context_window in the profile to the server's value"
                         .into(),
                 );
             }
@@ -1245,8 +1250,8 @@ async fn session(
         result
     })
     .await
-    .context("thread shutdown timed out")
-    .and_then(|result| result.context("shut down thread"));
+    .context("shutting down the session timed out")
+    .and_then(|result| result.context("shut down the session"));
     drop(_saved_output_guard);
     let whole = shutdown.is_ok();
     let result = settle(result, shutdown);
@@ -1312,7 +1317,7 @@ impl SavedOutputGuard {
         }
         if lock.is_none() {
             eprintln!(
-                "warning: another Skel session holds thread {thread_id}; \
+                "warning: another process has session {thread_id} open; \
                  its saved command output may be removed while this one runs"
             );
         }
@@ -1402,7 +1407,7 @@ async fn may_start(
     confirmed.fits(&provider)?;
     ensure!(
         !confirm_legacy_route || config::confirms(&provider) == Confirms::Nothing,
-        "a session with a subscription needs a recorded route to be resumed"
+        "--confirm-legacy-route does not work with a Claude or ChatGPT plan"
     );
     Ok(())
 }
@@ -1556,7 +1561,7 @@ async fn saved_folder(home: &Path, thread_id: ThreadId) -> anyhow::Result<Option
 /// Said once as a session is resumed that `began` under another version of Claude Code.
 fn other_version(began: &str) -> String {
     let now = codex_claude_code::protocol::VERSION;
-    format!("this session began under Claude Code {began} and goes on under {now}")
+    format!("this session started with Claude Code {began} and continues with {now}")
 }
 
 /// What keeps a session within what the person asked for, and the skills that they approved.
@@ -1618,7 +1623,7 @@ async fn forked(
     );
     ensure!(
         meta.route.as_deref().is_some_and(may_go_on),
-        "the profile is no longer the one that session {id} began with, so nothing of it is sent there"
+        "the profile's provider or settings have changed since session {id} started, so Skel sends nothing from it"
     );
     let (items, ..) = codex_rollout::RolloutRecorder::load_rollout_items(&path).await?;
     let mut items = match &fork.before {
@@ -1687,7 +1692,7 @@ async fn start(
     ensure!(
         config.model_provider_id != codex_core_api::OPENAI_PROVIDER_ID
             || auth.auth_cached().is_some(),
-        "no OpenAI credential found; the openai provider needs auth.json in the Skel home"
+        "no OpenAI login found; the openai provider needs auth.json in the Skel home"
     );
     let startup = build_startup_models(
         &config,
@@ -1705,7 +1710,7 @@ async fn start(
             info.tool_mode,
             Some(ToolMode::CodeModeOnly | ToolMode::CodeMode)
         ),
-        "{model} requires Code Mode; select a direct-tool model"
+        "{model} requires Codex's Code Mode, which Skel does not have; choose another model"
     );
     // Before the window that it resolves goes into the settings.
     let mut model = tui::Model::of(&info, &config);
@@ -1716,12 +1721,12 @@ async fn start(
     if config.model_provider.is_stateless() {
         ensure!(
             !info.use_responses_lite,
-            "stateless routes do not support Responses Lite"
+            "Skel cannot use this model with this provider: it needs Responses Lite"
         );
         ensure!(
             config.model_context_window.is_none()
                 || config.model_context_window == info.context_window,
-            "model_context_window is more than the {} tokens that {} takes",
+            "model_context_window is higher than the {} tokens that {} supports",
             info.max_context_window.unwrap_or_default(),
             info.slug
         );
@@ -1884,8 +1889,10 @@ async fn start(
             && let Ok(effort) = chosen.parse()
         {
             config.model_reasoning_effort = Some(effort);
-            let own = own.map_or_else(|| "names none".into(), |own| format!("says {own}"));
-            model.left = Some(format!("effort {chosen}, as you chose; the profile {own}"));
+            let own = own.map_or_else(|| "sets none".into(), |own| format!("sets {own}"));
+            model.left = Some(format!(
+                "effort {chosen}, which you chose; the profile {own}"
+            ));
             model.effort = Some(chosen);
         }
         let mut history = store
@@ -2141,9 +2148,9 @@ mod tests {
         );
 
         // A ceiling is told in its own words, without the name of the outcome after them.
-        let limited = anyhow::Error::new(Outcome::Limited).context("at its ceiling: 3 requests");
+        let limited = anyhow::Error::new(Outcome::Limited).context("reached its limit: 3 requests");
         let exit = Exit::after(&limited, true);
-        assert_eq!(exit.error.as_deref(), Some("at its ceiling: 3 requests"));
+        assert_eq!(exit.error.as_deref(), Some("reached its limit: 3 requests"));
         // A bare outcome was reported where it happened.
         assert_eq!(Exit::after(&Outcome::Cancelled.into(), true).error, None);
     }
@@ -2196,7 +2203,7 @@ mod tests {
     fn a_shutdown_failure_keeps_the_turn_outcome() {
         let denied = settle(
             Err(Outcome::Denied.into()),
-            Err(anyhow::anyhow!("thread shutdown timed out")),
+            Err(anyhow::anyhow!("shutting down the session timed out")),
         )
         .expect_err("denied");
         assert!(matches!(

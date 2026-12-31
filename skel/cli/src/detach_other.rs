@@ -71,7 +71,7 @@ pub async fn attach(_home: &Path, _thread: ThreadId, _visit: Visit) -> anyhow::R
 }
 
 pub async fn stop(_home: &Path, _thread: Option<ThreadId>, _folder: &Path) -> anyhow::Result<()> {
-    bail!("sessions do not run in the background on this system")
+    bail!("background sessions are not supported on this system")
 }
 
 pub async fn launch(

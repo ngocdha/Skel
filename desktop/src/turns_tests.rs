@@ -135,7 +135,7 @@ fn the_keys_go_from_message_to_message_and_then_to_the_end() {
     announced(&mut w);
     after(&mut w);
     assert!(at_end(&w) && marked(&w).is_empty());
-    assert_eq!(announced(&mut w), ["The end of the session"]);
+    assert_eq!(announced(&mut w), ["End of the session"]);
     // The end is followed again.
     turn(&w, 7);
     turn(&w, 8);

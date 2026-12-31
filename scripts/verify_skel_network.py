@@ -119,7 +119,7 @@ def no_network(binary):
         said, warned, wrote = ran(binary, SHOW, more, *options)
         require("token none" in said and "onloan" not in said, said)
         require(TOKEN.encode() not in wrote, "the real token is somewhere")
-        require(bool(options) or "commands_may_use without effect" in warned, warned)
+        require(bool(options) or "commands_may_use: no effect" in warned, warned)
 
 
 def no_login(binary):

@@ -5,8 +5,8 @@
 //! then on. When the window goes away, however it does, the session ends as when a terminal is
 //! closed.
 
-mod tidy;
 mod past;
+mod tidy;
 mod work;
 
 use std::collections::HashSet;
@@ -164,7 +164,7 @@ fn listen(from: File) -> anyhow::Result<Ups> {
             // The session ends by itself now. Should anything keep it from that, nobody is left
             // to notice.
             std::thread::sleep(OUTLIVES);
-            complain("skel: the session did not end after its window did");
+            complain("skel: the session did not end after its window closed");
             // SAFETY: it ends this process, whatever the other threads do or hold.
             unsafe { libc::_exit(1) };
         })
@@ -404,7 +404,7 @@ fn confirms(own: &ConfigToml) -> Confirms {
 async fn standing(home: &AbsolutePathBuf, profile: &str, gone: Arc<AtomicBool>) -> Standing {
     let unknown = |why: String| Standing::Unknown { why };
     let Ok(name) = profile.parse::<ProfileV2Name>() else {
-        return unknown("a profile cannot have this name".into());
+        return unknown("this is not a valid profile name".into());
     };
     let own = match config::peek(home, &name).await {
         Ok(own) => own,
@@ -465,14 +465,18 @@ async fn sign_in(
 async fn save_key(home: &AbsolutePathBuf, profile: &str, key: &str) -> anyhow::Result<Standing> {
     let own = config::peek(home, &named(profile)?).await?;
     let name = config::own_provider(&own).and_then(|own| own.env_key.as_deref());
-    key_file::save(home, name.context("This profile wants no key")?, key)?;
+    key_file::save(
+        home,
+        name.context("This profile does not use an API key")?,
+        key,
+    )?;
     // The next engine reads it as it starts. This one has the variables that it began with.
     Ok(Standing::None { missing: None })
 }
 
 fn named(profile: &str) -> anyhow::Result<ProfileV2Name> {
     let name = profile.parse::<ProfileV2Name>();
-    name.context("a profile cannot have this name")
+    name.context("this is not a valid profile name")
 }
 
 impl Args {
@@ -498,7 +502,7 @@ impl Args {
         ensure!(
             open.fork.is_none()
                 || open.resume.is_none() && open.worktree.is_none() && open.model.is_none(),
-            "a session that goes on from another one has its folder and its model already"
+            "a session that continues another one already has its folder and its model"
         );
         ensure!(
             open.fork.is_some() || !open.aside,
@@ -515,7 +519,7 @@ impl Args {
         });
         ensure!(
             open.resume.is_none() || open.worktree.is_none() && open.model.is_none(),
-            "a saved session has its folder and its model already"
+            "a saved session already has its folder and its model"
         );
         let profile = named(&open.profile)?;
         let worktree = open.worktree.as_deref();

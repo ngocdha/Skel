@@ -84,7 +84,7 @@ impl Place<'_> {
     fn add(&self, words: &[OsString], scripts: usize, all: &mut Vec<Named>) -> anyhow::Result<()> {
         ensure!(
             scripts > 0,
-            "its program is a script of a script of a script"
+            "its script needs too many other scripts to run it"
         );
         for word in words {
             all.extend(self.paths(word));
@@ -272,7 +272,7 @@ pub(crate) fn news(was: &Files, now: &Files) -> Option<String> {
         }
     }
     let gone = gone(was, now).next();
-    gone.map(|path| format!("{path} is gone"))
+    gone.map(|path| format!("{path} was removed"))
 }
 
 /// Those of `was` that are not there any more.
@@ -298,8 +298,8 @@ impl Elsewhere {
         );
         ensure!(
             own.len() <= MOST_BYTES,
-            "{} has {} MB, and more than {} is too much to compare at each start. Name the folder that it \
-             is in, or hand its path over in a variable",
+            "{} has {} MB, and Skel compares at most {} MB at each start. Name the folder that it is \
+             in instead, or pass its path in a variable",
             path.display(),
             own.len() >> 20,
             MOST_BYTES >> 20
@@ -323,7 +323,7 @@ fn open(path: &Path) -> anyhow::Result<File> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut own, libc::O_NONBLOCK);
     let file = own.open(path)?;
-    ensure!(file.metadata()?.is_file(), "no file");
+    ensure!(file.metadata()?.is_file(), "it is not a file");
     Ok(file)
 }
 
@@ -463,8 +463,8 @@ pub(crate) fn script(words: &[String]) -> anyhow::Result<Option<&str>> {
     };
     let code = || {
         bail!(
-            "{program} is given code here, and nobody would see to what that starts. Put it into a \
-             script of the extension, and name that as ./FILE"
+            "{program} is given code here, and Skel cannot check what that starts. Put the code into a \
+             script in the extension, and name that as ./FILE"
         )
     };
     let mut rest = arguments.iter().map(String::as_str);

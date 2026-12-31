@@ -75,8 +75,8 @@ fn a_warning_says_the_file_the_setting_and_who_can_read_it_but_not_the_key() {
     let [open] = warnings(home.path()).try_into().unwrap();
     assert!(!open.contains(FAKE), "{open}");
     for part in [
-        "a.config.toml holds a key in the clear in api_key (it ends in wxyz)",
-        "mode 644 lets others on this machine read it",
+        "a.config.toml has a key written into api_key (it ends in wxyz)",
+        "permissions (644) let other users read it",
         &format!("chmod 600 {}", path.display()),
         "env_key",
     ] {
@@ -84,7 +84,7 @@ fn a_warning_says_the_file_the_setting_and_who_can_read_it_but_not_the_key() {
     }
     chmod(&path, 0o600);
     let [closed] = warnings(home.path()).try_into().unwrap();
-    assert!(closed.contains("which only you can read"), "{closed}");
+    assert!(closed.contains("only you can read the file"), "{closed}");
     assert!(!closed.contains("chmod"), "{closed}");
 }
 

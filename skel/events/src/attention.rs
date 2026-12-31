@@ -132,7 +132,7 @@ impl Alert {
         match self {
             Self::Asked => "Skel needs your approval",
             Self::Finished => "Skel is done",
-            Self::Failed => "Skel stopped on an error",
+            Self::Failed => "Skel stopped with an error",
         }
     }
 }

@@ -47,7 +47,7 @@ const FOOT: f32 = 24.0;
 /// The button beside what is selected, and what it keeps clear of.
 const BUTTON: [f32; 2] = [92.0, 28.0];
 /// The one beside that, which asks about it in a side chat.
-const ASK: f32 = 104.0;
+const ASK: f32 = 136.0;
 const GAP: f32 = 6.0;
 
 /// The points that a question leaves to the comment that is being written on an answer.
@@ -58,7 +58,7 @@ pub fn beside_a_question(app: &App) -> f32 {
 /// The button that sends every comment, wherever it was made.
 pub fn send(app: &App, p: &Pal, key: &'static str) -> El {
     let words = match app.notes.count() {
-        0 | 1 => "Send the comment".to_owned(),
+        0 | 1 => "Send comment".to_owned(),
         count => format!("Send {count} comments"),
     };
     button(words, ButtonVariant::Contrast)
@@ -94,7 +94,7 @@ pub fn over_the_box(app: &App, p: &Pal, cx: &Cx<App>) -> Option<El> {
         return told;
     }
     let mut all = col().key("comments").w_full().padding(10.0).gap(8.0);
-    all = all.role("region").label("Comments that are not sent");
+    all = all.role("region").label("Unsent comments");
     all = all.radius(style::COMPOSER_RADIUS).fill(p.layer1);
     if !rows.is_empty() {
         let most = cx.window_size().1 * TALL;
@@ -150,7 +150,7 @@ fn written(app: &App, p: &Pal, on: &Passage, quoted: usize, most: f32) -> El {
         .py(7.0)
         .wrap_anywhere()
         .color(p.text)
-        .placeholder("your comment", p.faint)
+        .placeholder("Your comment", p.faint)
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)
         .on_edit(|app: &mut App| &mut app.notes.words)
@@ -169,7 +169,7 @@ fn written(app: &App, p: &Pal, on: &Passage, quoted: usize, most: f32) -> El {
         .on_press(App::add_remark)
         .build(k)
         .key("remark-add")
-        .label("Add the comment");
+        .label("Add comment");
     let line = row().w_full().gap(8.0).items_end();
     let line = line.child(field).child(leave).child(add);
     let own = col().key("remark-box").w_full().gap(8.0);
@@ -249,18 +249,18 @@ pub fn beside_selection(app: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         .on_press(App::comment_selection)
         .build(&kit(p))
         .key("comment-selection")
-        .label("Comment on what is selected")
+        .label("Comment on the selection")
         .help_keys(ALL[COMMENT].caps())
         .size(comment, high)
         // The selection stays, and with it the place that the button is at.
         .keeps_text_selection()
         .elevate(p.floating);
     let ask = asks.then(|| {
-        button("Ask beside", ButtonVariant::Neutral)
+        button("Ask in side chat", ButtonVariant::Neutral)
             .on_press(App::ask_beside)
             .build(&kit(p))
             .key("ask-selection")
-            .label("Ask about what is selected in a side chat")
+            .label("Ask about the selection in a side chat")
             .size(ASK, high)
             .keeps_text_selection()
             .elevate(p.floating)

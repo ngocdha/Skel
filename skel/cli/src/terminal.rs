@@ -337,7 +337,7 @@ impl Terminal {
 
     async fn ask(&self, kind: &str, details: impl Display) -> anyhow::Result<bool> {
         if self.unattended || !std::io::stderr().is_terminal() {
-            eprintln!("Denied unattended {kind} request");
+            eprintln!("Denied {kind}: nobody is here to approve it");
             return Ok(false);
         }
         // JSON escapes most control characters in model-supplied commands and
@@ -384,9 +384,9 @@ impl Terminal {
         }
         self.emit("thread.started", data)?;
         if !self.json {
-            eprintln!("Thread {id}");
+            eprintln!("Session {id}");
             if read_only {
-                eprintln!("Read-only: commands change nothing and nothing is asked");
+                eprintln!("Read-only: no edits, network or approvals");
             }
             if let Some(told) = self.budget.as_ref().and_then(|budget| budget.told()) {
                 eprintln!("The session {told}");
@@ -484,7 +484,7 @@ impl Terminal {
             }]))
             .await?;
         if let StartIfIdleSubmission::NotSubmitted { reason } = submission {
-            bail!("turn was not submitted: {reason:?}");
+            bail!("could not start the turn: {reason:?}");
         }
         *running = true;
         loop {
@@ -608,7 +608,7 @@ impl Terminal {
                     let own = &e.invocation;
                     if !self.json && !e.is_success() {
                         let call = format!("{}/{}", own.server, own.tool);
-                        eprintln!("The call of {} failed", mcp::row(&call));
+                        eprintln!("The call to {} failed", mcp::row(&call));
                     }
                     self.emit(
                         "tool.finished",
@@ -783,7 +783,7 @@ pub async fn interrupt(
         Ok::<_, anyhow::Error>(())
     };
     if !matches!(timeout(Duration::from_secs(3), drain).await, Ok(Ok(()))) {
-        complain("interrupt drain incomplete, shutting down thread");
+        complain("the turn did not stop in time, so its last events may be missing");
     }
 }
 
@@ -880,7 +880,7 @@ mod tests {
                 "wait_ms": 27_400, "attempt": 1, "limit": 4,
             })
         );
-        assert_eq!(line, "the server answered 429 · trying again in 28s (1/4)");
+        assert_eq!(line, "the server answered 429 · retrying in 28s (1/4)");
         let old = json!({"message": "Reconnecting... 1/4", "additional_details": "reset"});
         let (data, line) = retrying(event(old));
         assert_eq!(data, json!({"message": "Reconnecting... 1/4: reset"}));

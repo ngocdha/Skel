@@ -50,7 +50,7 @@ fn main() -> io::Result<()> {
     };
     let outcome = match closed.and_then(|()| confine()) {
         Ok(()) => run(input),
-        Err(err) => Err(format!("its process cannot be limited: {err}")),
+        Err(err) => Err(format!("its process can't be limited: {err}")),
     };
     let mut to = io::stdout().lock();
     serde_json::to_writer(&mut to, &outcome)?;
@@ -346,7 +346,7 @@ fn filter() -> io::Result<()> {
     not(any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 fn filter() -> io::Result<()> {
-    let why = "there is no filter of its calls yet for this kind of processor";
+    let why = "panels don't run on this kind of processor yet";
     Err(io::Error::other(why))
 }
 
@@ -382,7 +382,7 @@ fn filter() -> io::Result<()> {
             return Ok(());
         }
         let why = match why.is_null() {
-            true => "for no reason that it gives".into(),
+            true => "for an unknown reason".into(),
             false => CStr::from_ptr(why).to_string_lossy(),
         };
         Err(io::Error::other(format!("its sandbox was refused, {why}")))

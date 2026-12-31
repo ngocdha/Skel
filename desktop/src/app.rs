@@ -886,9 +886,9 @@ impl App {
 
     pub fn start(&self) -> Result<Engine, String> {
         let program = self.program.as_ref().map_err(Clone::clone)?;
-        let wake = self.wake.clone().ok_or("The window is not there yet")?;
+        let wake = self.wake.clone().ok_or("The window isn't ready yet")?;
         Engine::start(program, wake)
-            .map_err(|err| format!("{} does not start: {err}", program.path().display()))
+            .map_err(|err| format!("Couldn't start {}: {err}", program.path().display()))
     }
 
     fn question(&mut self, up: Up) -> Result<(), String> {
@@ -1161,7 +1161,7 @@ impl App {
             return;
         }
         self.questions = 0;
-        let why = why.unwrap_or_else(|| "The engine ended without an answer".into());
+        let why = why.unwrap_or_else(|| "The engine stopped without an answer".into());
         if matches!(self.known, Known::Asked) {
             self.known = Known::Failed(why.clone());
         }
@@ -1238,19 +1238,19 @@ impl App {
     /// What the form opens, or the first thing that is in the way.
     pub fn wanted(&self) -> Result<Open, &'static str> {
         let profile = self.chosen().ok_or(match self.form.resume {
-            Some(_) => "The profile of this session is not there any more",
-            None => "Choose a profile",
+            Some(_) => "This session's profile no longer exists",
+            None => "Choose a model",
         })?;
         if profile.fault.is_some() {
-            return Err("This profile's file has a mistake");
+            return Err("This profile's file has an error");
         }
         let folder = match &self.form.resume {
             Some(saved) => saved.folder.clone(),
             None => words::typed(&self.form.folder.text, self.home_folder.as_deref())
-                .ok_or("Name a folder, from / or ~")?,
+                .ok_or("Enter a folder path that starts with / or ~")?,
         };
         if !folder.is_dir() {
-            return Err("There is no such folder");
+            return Err("This folder doesn't exist");
         }
         let mut open = Open {
             profile: profile.name.clone(),
@@ -1280,14 +1280,14 @@ impl App {
         let standing = self.standings.get(&profile.name);
         match (profile.confirms, standing) {
             (Confirms::Nothing, Some(Known::Is(Standing::None { missing: Some(_) }))) => {
-                return Err("The key is missing");
+                return Err("Add the API key first");
             }
             (Confirms::Nothing, _) => {}
             (_, None | Some(Known::Asked)) => return Err("Checking the account"),
             (confirms, Some(Known::Is(Standing::Ready { .. }))) => {
                 let account = self.account(profile);
                 if self.form.confirmed.is_none() || self.form.confirmed != account {
-                    return Err("Confirm the box above first");
+                    return Err("Tick the box above first");
                 }
                 match (confirms, account) {
                     (Confirms::ChatgptAccount, Some((_, label))) => {
@@ -1296,7 +1296,7 @@ impl App {
                     _ => open.team_credits_disabled = true,
                 }
             }
-            (_, Some(_)) => return Err("The account is not ready"),
+            (_, Some(_)) => return Err("The account isn't ready"),
         }
         Ok(())
     }
@@ -1787,7 +1787,7 @@ impl App {
             if own.poll(self.clock, shown, host, tx) {
                 changed = true;
                 if let State::Out(why) = &own.state {
-                    let said = format!("The panel {} was taken out: {why}", own.name);
+                    let said = format!("The panel {} was switched off: {why}", own.name);
                     tx.announce(said, LiveRegion::Polite);
                 }
             }
@@ -1981,7 +1981,7 @@ impl App {
         }
         self.panels.clear();
         if self.pasted.lose_pictures() {
-            let why = "The pictures that were not sent went with the session.";
+            let why = "Pictures that you hadn't sent were deleted with the session.";
             self.pasted.refused = Some(why.into());
         }
         let now = self.now_ms;
@@ -2051,7 +2051,7 @@ impl App {
                     if let Some(card) = self.talk.as_mut().and_then(|own| own.cards.front_mut()) {
                         card.unsent = true;
                     }
-                    let why = "The answer could not be sent";
+                    let why = "Couldn't send your answer";
                     tx.announce(why.to_owned(), LiveRegion::Assertive);
                     return false;
                 }
@@ -2333,7 +2333,7 @@ impl App {
             && talk.move_held(at, to, text)
         {
             tx.focus_when_shown(held_key(to), true);
-            let said = format!("Place {} of {}", to + 1, talk.held.len());
+            let said = format!("Moved to {} of {}", to + 1, talk.held.len());
             tx.announce(said, LiveRegion::Polite);
         }
         tx.instant();
@@ -2616,7 +2616,7 @@ fn ended_by(over: Option<(u8, Option<String>)>, why: Option<String>) -> Option<S
     match over {
         Some((0, _)) => None,
         Some((_, error)) => error.or(why),
-        None => Some(why.unwrap_or_else(|| "The engine ended without a word".into())),
+        None => Some(why.unwrap_or_else(|| "The engine stopped without saying why".into())),
     }
 }
 
@@ -3044,9 +3044,9 @@ impl ComposerHost for App {
     }
     fn composer_placeholder(&self) -> String {
         match self.composer_busy() {
-            true => "Add something while Skel works".into(),
-            false if self.talk.is_none() => "Describe a task. @ names a file, / a command".into(),
-            false => "What should Skel do? @ names a file, / a command".into(),
+            true => "Send a message while Skel works".into(),
+            false if self.talk.is_none() => "Describe a task. @ for files, / for commands".into(),
+            false => "What should Skel do? @ for files, / for commands".into(),
         }
     }
     fn composer_spellcheck(&self) -> bool {

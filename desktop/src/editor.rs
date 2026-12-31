@@ -78,7 +78,9 @@ fn opened(folder: &Path, path: &Path) -> Result<PathBuf, String> {
     let ending = real.extension().unwrap_or_default().to_string_lossy();
     let ending = ending.to_ascii_lowercase();
     if about.permissions().mode() & 0o111 != 0 || RUN.contains(&ending.as_str()) {
-        return Err("Opening this file could run it, so open it from your editor.".into());
+        return Err(
+            "Opening this file could run something. Open it from your editor instead.".into(),
+        );
     }
     Ok(real)
 }
@@ -104,7 +106,7 @@ impl App {
         let done = opened(&talk.session.cwd, path)
             .and_then(|own| tx.open_path(own).map_err(|err| err.to_string()));
         match done {
-            Ok(()) => self.mention("Opening it in your own program", tx),
+            Ok(()) => self.mention("Opening it in the default app", tx),
             Err(why) => self.mention_trouble(&why, tx),
         }
         tx.instant();

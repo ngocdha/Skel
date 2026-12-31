@@ -170,10 +170,12 @@ pub fn sandboxed(ask: &Ask, session: &Session) -> Option<&'static str> {
         return None;
     }
     Some(match session.sandbox.as_str() {
-        "danger-full-access" => "This session has no sandbox: it can do whatever you can",
-        "external-sandbox" => "Skel puts no sandbox around it. One around Skel may hold it",
-        _ if has("also allows") => "Stays in the sandbox, which allows more for it, as said below",
-        _ => "Stays in the sandbox",
+        "danger-full-access" => "This session has no sandbox: the command can do anything you can",
+        "external-sandbox" => {
+            "Skel does not sandbox this command. A sandbox around Skel may still limit it"
+        }
+        _ if has("also allows") => "Runs in the sandbox, with the extra access listed below",
+        _ => "Runs in the sandbox",
     })
 }
 
@@ -252,7 +254,7 @@ impl Card {
         match choice {
             Choice::Yes => self.ask.yes().into(),
             Choice::No => self.ask.no().into(),
-            Choice::Instead => "No, and say what to do instead".into(),
+            Choice::Instead => "No, and tell Skel what to do instead".into(),
             Choice::Lasting => {
                 let what = self.ask.lasting.as_deref().unwrap_or_default();
                 let what = skel_events::one_row(what);

@@ -415,9 +415,9 @@ fn why_nothing_can_be_compared_is_said_in_words() {
     };
     assert!(fault(lost).contains("no longer has commit"));
     let folder = session.own.path().join("nowhere");
-    assert!(fault(other(folder)).contains("folder is gone"));
+    assert!(fault(other(folder)).contains("folder no longer exists"));
     let outside = fault(other(session.own.home()));
-    assert!(outside.contains("in no Git checkout"), "{outside}");
+    assert!(outside.contains("not in a Git checkout"), "{outside}");
     session.own.git(&["config", "filter.own.clean", "cat -A"]);
     let filter = fault(session.work());
     assert!(filter.contains("filter.own.clean"), "{filter}");
@@ -662,7 +662,7 @@ fn only_a_worktree_that_skel_made_has_a_way_back() {
     session.write("a.txt", "uno\n");
     assert_eq!(session.compared().apart, None);
     let why = Brought::Refused {
-        why: "This session is in no worktree that Skel made".into(),
+        why: "This session is not in a worktree that Skel made".into(),
     };
     assert_eq!(session.work().bring(""), why);
 
@@ -751,7 +751,7 @@ fn a_change_in_the_same_place_is_left_to_the_person() {
     write(&work, "a.txt", "eins\n");
     session.own.git(&["commit", "-qam", "theirs"]);
     session.refused(&format!(
-        "the same places: a.txt. Commit the work in its worktree, then merge it yourself: git -C {} merge \
+        "the same lines: a.txt. Commit the work in its worktree, then merge it yourself: git -C {} merge \
          skel/fix",
         work.display()
     ));
@@ -774,7 +774,7 @@ fn a_change_in_the_same_place_is_left_to_the_person() {
     write(&work, "new", "another\n");
     session.own.git(&["add", "."]);
     session.own.git(&["commit", "-qm", "theirs"]);
-    session.refused("the same places: a.txt and new.");
+    session.refused("the same lines: a.txt and new.");
 }
 
 #[test]
@@ -786,7 +786,7 @@ fn a_worktree_that_was_brought_up_to_date_fits_again() {
     write(&session.own.work(), "theirs", "theirs\n");
     session.own.git(&["add", "."]);
     session.own.git(&["commit", "-qm", "theirs"]);
-    session.refused("the same places: a.txt.");
+    session.refused("the same lines: a.txt.");
     // The session merges the branch, and says there how the two go together.
     session
         .own
@@ -830,7 +830,7 @@ fn work_of_the_persons_own_is_never_written_over() {
         session.own.git(&["reset", "-q", "--hard"]);
         session.own.git(&["clean", "-qfdx"]);
     };
-    let not_committed = "not committed: a.txt. Commit or stash those first";
+    let not_committed = "not committed: a.txt. Commit or stash them first";
     write(&work, "a.txt", "mine\n");
     session.refused(not_committed);
     // Git does not look at it any more, and so says that nothing changed.
@@ -851,7 +851,7 @@ fn work_of_the_persons_own_is_never_written_over() {
     session.refused(not_committed);
     restore();
 
-    let in_the_way = ": notes. Move it first";
+    let in_the_way = ": notes. Move them first";
     session.write("notes", "theirs\n");
     write(&work, "notes", "mine\n");
     session.refused(in_the_way);
@@ -869,11 +869,11 @@ fn work_of_the_persons_own_is_never_written_over() {
     // A folder where the file would be, and a file where the folder would be.
     session.write("place", "file\n");
     write(&work, "place/mine", "mine\n");
-    session.refused(": place. Move it first");
+    session.refused(": place. Move them first");
     std::fs::remove_file(session.folder.join("place")).unwrap();
     session.write("other/file", "file\n");
     write(&work, "other", "mine\n");
-    session.refused(": other. Move it first");
+    session.refused(": other. Move them first");
     let _ = std::fs::remove_dir_all(session.folder.join("other"));
     // What is the same on both sides is no reason.
     write(&work, "a.txt", "uno\n");
@@ -883,7 +883,7 @@ fn work_of_the_persons_own_is_never_written_over() {
         session.write(&format!("many{at}"), "theirs\n");
         write(&work, &format!("many{at}"), "mine\n");
     }
-    session.refused(": many0, many1, many2 and 2 more. Move it first");
+    session.refused(": many0, many1, many2 and 2 more. Move them first");
 }
 
 #[test]
@@ -972,7 +972,7 @@ fn work_that_was_taken_back_is_new_again() {
     write(&work, "sub/b.txt", "two\nfor the older branch\n");
     session.own.git(&["commit", "-qam", "older"]);
     write(&work, "a.txt", "one\n");
-    session.refused("the same places: sub/b.txt.");
+    session.refused("the same lines: sub/b.txt.");
     session.own.git(&["checkout", "-q", "HEAD~1"]);
     assert_eq!(session.apart().branch, None);
     assert_eq!(session.bring(), Ok(4));
@@ -1045,11 +1045,11 @@ fn a_link_leads_nothing_out_of_the_checkout() {
     session.own.git(&["add", "."]);
     session.own.git(&["commit", "-qm", "links"]);
     session.write("way/x", "inside\n");
-    session.refused(": way. Move it first");
+    session.refused(": way. Move them first");
     std::fs::remove_dir_all(session.folder.join("way")).unwrap();
     // The link itself is another file by now, and what it leads to is not.
     session.write("file", "inside\n");
-    session.refused("the same places: file.");
+    session.refused("the same lines: file.");
     std::fs::remove_file(session.folder.join("file")).unwrap();
 
     // One that comes back with the work, and then a folder in its place.
@@ -1064,7 +1064,7 @@ fn a_link_leads_nothing_out_of_the_checkout() {
     std::fs::remove_dir_all(session.folder.join("late")).unwrap();
     session.write("late", "a file\n");
     write(&work, "late/mine", "mine\n");
-    session.refused(": late. Move it first");
+    session.refused(": late. Move them first");
     std::fs::remove_file(work.join("late/mine")).unwrap();
     assert_eq!(session.bring(), Ok(2));
     assert_eq!(session.there("late").as_deref(), Some("a file\n"));
@@ -1096,7 +1096,7 @@ fn if_one_file_cannot_be_written_none_is() {
         panic!("it was brought back");
     };
     assert!(
-        why.contains("Nothing was brought back: sub/b.txt: Permission denied"),
+        why.contains("Nothing was applied: sub/b.txt: Permission denied"),
         "{why}"
     );
     same(&all(&work), &before);
@@ -1137,11 +1137,11 @@ fn what_cannot_be_brought_back_is_named() {
     let inner = session.folder.join("inner");
     std::fs::create_dir(&inner).unwrap();
     session.own.git_in(&inner, &["init", "-q"]);
-    session.refused("cannot read this in the worktree: inner");
+    session.refused("cannot read these files in the worktree: inner");
     session
         .own
         .git_in(&inner, &["commit", "-q", "--allow-empty", "-m", "x"]);
-    session.refused("does not bring back: inner");
+    session.refused("Git repository inside the worktree: inner");
     std::fs::remove_dir_all(&inner).unwrap();
     for name in ["secret", "closed/x"].iter().filter(|_| !is_root()) {
         session.write(name, "s");

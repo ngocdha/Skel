@@ -2,6 +2,8 @@
 
 26 December 2026 · Linux x86-64 · `main` at `60ae453c51`
 
+This is a record. It is not kept up to date: see [Testing](testing.md) for how the suite is now.
+
 Four tools were tried on Skel's own code and judged as the
 [Stateright models](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#stage-b-model-managed-context) were: by what each found in
 code that was thought done, and by faults planted one at a time. **None is added to the suite.**

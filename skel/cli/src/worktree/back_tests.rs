@@ -54,8 +54,8 @@ fn what_can_go_back_does_and_the_rest_is_named_first() {
     let files: Vec<&str> = back.files.iter().map(|own| own.to_str().unwrap()).collect();
     assert_eq!((files.len(), files.contains(&"a.txt")), (2, true));
     assert_eq!(back.stays.len(), 2, "{:?}", back.stays);
-    assert_eq!(back.stays[0], "sub/b.txt changed since");
-    assert!(back.stays[1].starts_with("other.txt changed since"));
+    assert_eq!(back.stays[0], "sub/b.txt has changed since");
+    assert!(back.stays[1].starts_with("other.txt has changed since"));
 
     // A yes to other files is none.
     let why = work.restore(&done, "other").unwrap();

@@ -190,16 +190,16 @@ impl Budget {
         let price = price.map(Price::of).transpose()?;
         let spend = asked
             .spend
-            .map(|spend| micros(spend).context("the ceiling on spending"))
+            .map(|spend| micros(spend).context("the spending limit"))
             .transpose()?;
         ensure!(
             asked.requests != Some(0) && asked.tokens != Some(0) && spend != Some(0),
-            "a ceiling of nothing lets no request through: leave it out, or start no session"
+            "a limit of 0 allows no requests: raise it or leave the option out"
         );
         ensure!(
             spend.is_none() || price.is_some(),
-            "a ceiling on spending needs the model's price, and Skel knows none. Add it to the \
-             profile in US dollars for a million tokens, as your provider's price list has it:\n\
+            "a spending limit needs the model's price, which Skel does not know. Add it to the \
+             profile, in US dollars per million tokens, from your provider's price list:\n\
              [skel.price]\ninput = 0.00\ncached_input = 0.00\noutput = 0.00\n\
              Or use --max-tokens, which needs no price"
         );
@@ -252,8 +252,13 @@ impl Budget {
     /// Why the session stopped and how to go on, for the person.
     pub(crate) fn stopped(&self) -> Option<String> {
         let (reached, option) = self.at()?;
+        let next = match self.hit()? {
+            // Each run counts its own.
+            Ceiling::Requests => format!("resume it: {option} counts from 0 in each run"),
+            Ceiling::Tokens | Ceiling::Spend => format!("resume it with a higher {option}"),
+        };
         Some(format!(
-            "the session is at its ceiling: {reached}. Nothing more is sent. To go on, resume it with a higher {option}"
+            "the session reached its limit: {reached}. Skel sent nothing more. To continue, {next}"
         ))
     }
 
@@ -264,7 +269,7 @@ impl Budget {
         Some(match ceiling {
             Ceiling::Requests => (
                 format!(
-                    "{} requests of at most {}",
+                    "{} of {} requests",
                     used.requests,
                     self.requests.unwrap_or_default()
                 ),
@@ -272,7 +277,7 @@ impl Budget {
             ),
             Ceiling::Tokens => (
                 format!(
-                    "{} tokens of at most {}",
+                    "{} of {} tokens",
                     used.tokens(),
                     self.tokens.unwrap_or_default()
                 ),
@@ -280,7 +285,7 @@ impl Budget {
             ),
             Ceiling::Spend => (
                 format!(
-                    "{} of at most {}",
+                    "{} of {}",
                     dollars(self.price.map_or(0, |price| price.cost(&used))),
                     dollars(self.spend.unwrap_or_default())
                 ),

@@ -99,7 +99,7 @@ pub fn read(top: &Path, name: &Path) -> anyhow::Result<Option<Read>> {
     let stamp = match look(top, name)? {
         Found::Nothing => return Ok(None),
         Found::File(stamp) => stamp,
-        Found::Other | Found::Behind(_) => anyhow::bail!("it is no file"),
+        Found::Other | Found::Behind(_) => anyhow::bail!("it is not a file"),
     };
     ensure!(stamp.size as u64 <= MOST, "it is too large");
     let mut parts = parts(name)?;
@@ -110,13 +110,16 @@ pub fn read(top: &Path, name: &Path) -> anyhow::Result<Option<Read>> {
     }
     // One that waits for a writer would never open.
     let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
-    let file = folder.file(&own, flags, 0).context("it cannot be read")?;
+    let file = folder.file(&own, flags, 0).context("could not read it")?;
     let own = stat(&file)?;
-    ensure!(own.st_mode & libc::S_IFMT == libc::S_IFREG, "it is no file");
+    ensure!(
+        own.st_mode & libc::S_IFMT == libc::S_IFREG,
+        "it is not a file"
+    );
     let mut text = String::new();
     let count = (&file).take(MOST + 1).read_to_string(&mut text);
     ensure!(
-        count.context("it is no text")? as u64 <= MOST,
+        count.context("it is not text")? as u64 <= MOST,
         "it is too large"
     );
     // Neither another file by now, nor written to while it was read.
@@ -163,17 +166,21 @@ pub struct Put {
 
 /// Puts all of `puts` into the checkout at `top`, the one that has the repository `git` in it.
 pub fn all(top: &Path, git: &Path, puts: &[Put]) -> anyhow::Result<()> {
-    let folder = Folder::open(top).context("open the checkout")?;
+    let folder = Folder::open(top).context("could not open the checkout")?;
     // Whatever its path leads to by now, this is the one that was looked at.
     let own = folder.look(c".git")?.context("it has no .git")?;
-    let git = Folder::open(git).context("open its .git")?;
-    ensure!(own.is(&stamp(&git.0)?), "its .git is another one by now");
+    let git = Folder::open(git).context("could not open its .git")?;
+    ensure!(own.is(&stamp(&git.0)?), "its .git has been replaced");
     swap(folder, top, puts)
 }
 
 /// The same for a checkout that has no repository in it, as a worktree.
 pub fn into(top: &Path, puts: &[Put]) -> anyhow::Result<()> {
-    swap(Folder::open(top).context("open the checkout")?, top, puts)
+    swap(
+        Folder::open(top).context("could not open the checkout")?,
+        top,
+        puts,
+    )
 }
 
 fn swap(folder: Folder, top: &Path, puts: &[Put]) -> anyhow::Result<()> {
@@ -181,7 +188,7 @@ fn swap(folder: Folder, top: &Path, puts: &[Put]) -> anyhow::Result<()> {
     let name = CString::new(aside.as_str())?;
     folder
         .make(&name, 0o700)
-        .context("make a folder in the checkout")?;
+        .context("could not create a folder in the checkout")?;
     let mut swap = Swap {
         aside: folder.enter(&name)?,
         top: folder,
@@ -204,7 +211,7 @@ fn swap(folder: Folder, top: &Path, puts: &[Put]) -> anyhow::Result<()> {
             .collect();
         return done.with_context(|| {
             format!(
-                "not all could be put back. What {} had is in {}",
+                "not everything could be restored. The previous content of {} is in {}",
                 lost.join(", "),
                 top.join(&aside).display()
             )
@@ -292,7 +299,7 @@ impl Swap {
             }
             New::Link(to) => {
                 folder.link(&name, &CString::new(to.as_os_str().as_bytes())?)?;
-                let own = folder.look(&name)?.context("it is gone already")?;
+                let own = folder.look(&name)?.context("it no longer exists")?;
                 self.did.push(Did::Put(put.name.clone(), own));
             }
         }

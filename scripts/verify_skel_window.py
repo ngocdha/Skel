@@ -221,7 +221,7 @@ def said_hello(start):
     e = start(["Hi."], hello=None)
     e.say({"hello": {"window": 1, "version": "9"}})
     over = e.until("over")
-    require("not of the same version" in over["error"], over)
+    require("are different versions" in over["error"], over)
     e.ends(2)
     e = start(["Hi."], hello=None)
     e.say({"look": {"folder": None, "most": 1}})
@@ -301,7 +301,7 @@ def adds(start):
         require(own["base"].startswith("http://127.0.0.1:") and own["name"], own)
     gone = {"local": {"base": "http://127.0.0.1:1/v1", "model": "m"}}
     far = {"local": {"base": "https://example.com/v1", "model": "m"}}
-    for wanted, why in ((gone, "does not answer"), (far, "on this device")):
+    for wanted, why in ((gone, "could not reach"), (far, "on this machine")):
         e.say({"add": wanted})
         added = e.until("added")
         require(why in added["refused"]["why"], added)
@@ -468,7 +468,10 @@ def goes_back(start):
     e.say({"back": {"run": e.run, "turn": second["turn"]}})
     back = e.until("back")
     require(back["files"] == ["a.txt"] and back["commands"] == ["touch made"], back)
-    require(any(own.startswith("made changed since") for own in back["stays"]), back["stays"])
+    require(
+        any(own.startswith("made has changed since") for own in back["stays"]),
+        back["stays"],
+    )
     restore = {"run": e.run, "turn": second["turn"], "digest": "other"}
     e.say({"restore": restore})
     require(e.until("restored")["why"], "a yes to something else counted")
@@ -572,7 +575,10 @@ def commits(start):
               "files": own["files"]}
     (e.cwd / "a.txt").write_text("three\n")
     e.say({"commit": {"run": e.run, "commit": wanted}})
-    require("another version" in e.until("committed")["refused"]["why"], "it took what nobody saw")
+    require(
+        "has changed since" in e.until("committed")["refused"]["why"],
+        "it took what nobody saw",
+    )
     e.say({"commit": {"run": e.run, "commit": wanted | {"files": shown()["files"]}}})
     done = e.until("committed")["done"]
     require(done["branch"] == "topic" and done["note"] is None, done)
@@ -834,7 +840,7 @@ def panels(start):
     (folder / "extension.toml").write_text('may = ["session", "network a.example"]\n')
     e = start(["One."])
     [note] = [note for note in e.open()["notes"] if "panel" in note]
-    require("usage is not loaded" in note and "a.example" in note, note)
+    require("could not load the panel usage" in note and "a.example" in note, note)
     require(not loaded(e), "it was loaded all the same")
 
 
@@ -893,12 +899,16 @@ def skills(start):
         return ["<external_skills>" in json.dumps(requests[at]) for at in (0, -1)]
 
     e, notes, ask = begins("One.")
-    line = "no skill is on, and notes, other wait for your yes: skel extensions approve NAME"
+    line = "no skills are on, and notes, other need your approval: skel extensions approve NAME"
     require(line in notes and ask["title"] == "Load the skill notes?", (notes, ask))
     # An answer to a command with its number, one that names something else, and a second try.
     e.answer(ask["id"], True)
     e.allow(ask, digest="0" * 64)
-    require("the skill notes is not loaded: the yes is for another version" in e.until("warning"), e.seen)
+    require(
+        "could not load the skill notes: the answer is for another version"
+        in e.until("warning"),
+        e.seen,
+    )
     e.allow(ask)
     e.do({"say": "go on"})
     e.until("turn_ended")
@@ -922,7 +932,7 @@ def skills(start):
     [page] = [item["output"] for item in e.sent("function_call_output")][-1:]
     require("Take notes.\n[End of file]" in page, page)
     e.allow(other)
-    later = "the skill other is approved, for the sessions that begin after this"
+    later = "the skill other is approved, starting with the next session"
     require(e.until("note") == later, e.seen)
     e.do({"say": "go on"})
     e.until("turn_ended")
@@ -1110,7 +1120,7 @@ def crashed(start):
         [listed] = other.until("home")["sessions"]
         require(other.open(resume=listed["id"])["resumed"], "another session")
         ask = other.until("ask")
-        require("ended while a command ran" in ask["title"], ask)
+        require("ended while a command was running" in ask["title"], ask)
         require(ask["subject"] == {"command": "echo ran >> ran.txt; sleep 30"}, ask)
         return other, ask
 

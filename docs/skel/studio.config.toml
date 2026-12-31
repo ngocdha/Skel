@@ -1,9 +1,12 @@
-# Match the loaded model ID, context size and API port in Unsloth Studio.
+# For Unsloth Studio on this machine. Set the model, the context size and the port to what Studio shows.
+# Put Studio's API key into the variable UNSLOTH_STUDIO_AUTH_TOKEN, not into this file.
 model = "unsloth/Qwen3.5-4B-GGUF"
 model_provider = "unsloth_api"
 model_context_window = 16384
+# The context is small, so compact early and keep tool output short.
 model_auto_compact_token_limit = 12288
 tool_output_token_limit = 2048
+# Commands can't change files unless you approve it. To let Skel edit the project, use workspace-write.
 sandbox_mode = "read-only"
 approval_policy = "on-request"
 check_for_update_on_startup = false
@@ -14,6 +17,7 @@ base_url = "http://127.0.0.1:8888/v1"
 env_key = "UNSLOTH_STUDIO_AUTH_TOKEN"
 wire_api = "responses"
 requires_openai_auth = false
+# Wait up to 20 minutes for a slow model, and don't retry.
 stream_idle_timeout_ms = 1200000
 request_max_retries = 0
 stream_max_retries = 0

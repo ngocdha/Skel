@@ -2,6 +2,9 @@
 
 14 December 2026 · macOS arm64 · Rust 1.100.1 · Claude Code 2.1.346 · `claude-haiku-5-5`
 
+This is a record of that day. It is not kept up to date: see [Claude Code](claude-code.md) for how it
+is now. Since 25 December 2026 Skel keeps one Claude Code process for a whole conversation, and the probe still starts one for each step.
+
 **Go for Phase 3.5.** The seat holder confirmed that usage credits and paid
 overage were disabled. The pinned CLI confirmed a first-party Claude.ai Team
 login. The [shared transport](../../skel/claude-code/) passed a Low plumbing
@@ -38,7 +41,7 @@ inspection and approval of the exact one-line diff. Both used Haiku Medium,
 preserved an unrelated dirty file and passed the independent Python test.
 Skel accepted only complete proposals that passed the same billing and
 capability checks. No external invoice was inspected. The remaining Linux
-and broader release checks are listed in [Phase 4](phase-4.md#phase-4-qualification).
+and broader release checks were listed in [Phase 4](phase-4.md#phase-4-qualification).
 
 ## Local verification of the revised policy
 
@@ -175,7 +178,8 @@ The original 10 offline tests passed on macOS arm64 and Debian 12.15 x86-64 GNU/
 under Docker Desktop emulation on arm64. The Linux run used
 `rust:1.100.1-bookworm`, Linux 7.0.14-linuxkit, UID 65534, a read-only
 source copy and no network. This covers subprocess behavior under emulation.
-Native x86-64 Linux and live Linux inference remain unverified.
+Its three offline modes also ran on native x86-64 Linux on 31 December 2026.
+The probe has never run live on Linux.
 
 Tests cover replay, duplicate and changed IDs, unexpected actions, malformed
 or incomplete streams, extra turns, credential conflicts, account changes,

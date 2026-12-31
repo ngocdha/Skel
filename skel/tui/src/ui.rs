@@ -690,8 +690,8 @@ fn run(
                 // One from before files would end at a message that it does not know.
                 Some(Action::Write { .. }) if !own.look.files => app.copied(
                     format!(
-                        "{UNWRITTEN}the Skel in this terminal is from before /copy FILE · come \
-                         back with a newer one"
+                        "{UNWRITTEN}the Skel in this terminal is too old for /copy FILE · resume \
+                         with a newer one"
                     ),
                     now,
                 ),

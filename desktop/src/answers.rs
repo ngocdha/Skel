@@ -370,10 +370,10 @@ impl App {
             return;
         }
         let why = match own {
-            Picked::Passage(_) if !self.has_room() => "Answer the question first",
+            Picked::Passage(_) if !self.has_room() => "Answer Skel's question first",
             Picked::Passage(on) => return self.begin_remark(on, tx),
-            Picked::Written => "An answer can be commented once it is whole",
-            Picked::Other => "Only what the model said can be commented",
+            Picked::Written => "You can comment on an answer once it is finished",
+            Picked::Other => "You can only comment on the model's answers",
             Picked::Nothing => "There is no answer to comment on yet",
         };
         if self.talk.as_ref().and_then(Talk::front).is_some() {

@@ -3,7 +3,8 @@
 17 December 2026 · source `e434de07e2`, whose `codex-rs` matches the
 `skel-phase4` tag. This is the rehearsal. The
 [Phase 6 record](phase-6.md) covers the deletion itself and replaces the
-suggestions below where they differ.
+suggestions below where they differ. Neither is kept up to date: see
+[Testing](testing.md) for how it is now.
 
 This covers steps 1–5 of [Phase 6](../skel-history.md#phase-6-remove-unused-applications).
 The deletion was rehearsed on macOS arm64 and then on
@@ -67,7 +68,7 @@ Paths are relative to `codex-rs`. `app-server` goes except for `tests/common`.
   `codex-cli`, `codex-exec` or `codex-app-server`, and drop `codex-app-server`
   from the two it shares with `codex-plugin-archive-verification`. The
   configuration then loads.
-- **One script test fails.** `just test-github-scripts` passes today. After both
+- **One script test fails.** `just test-github-scripts`, which is gone now, passed then. After both
   commits `test_consumer_selectors_track_resolved_crate_version` errors, because
   it looks up the V8 version. Retire it with V8.
 - **The `crossterm` patch is unused after commit 1.** The plan removed it in
@@ -182,6 +183,7 @@ script cannot imitate, and they pass there with the old `codex`. That would keep
 
 Recorded from [`exec_events.rs`](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/exec_events.rs)
 and its JSONL writer, for the [Phase 5 comparison](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#measurements-and-release-rule).
+The table shows both as they were then. [Scripts](exec.md) has the present records.
 Skel wraps each event as `{"version":1,"type":…,"data":…}`.
 
 | Meaning | `codex exec --json` | `skel exec --json` |
@@ -199,9 +201,9 @@ Skel wraps each event as `{"version":1,"type":…,"data":…}`.
 | Interrupted | No final event | `turn.cancelled` |
 | Warning | `item.completed`, `error`, severity `warning` | Standard error only |
 
-**Skel reports no token usage here.** Stock gives input, cached input, cache
-write, output and reasoning tokens for each successful turn. Phase 5 already
-plans these counters for Skel. Neither program reports a compaction.
+**Skel reported no token usage here then.** It does now. Stock gives input, cached input, cache
+write, output and reasoning tokens for each successful turn. Neither
+program reported a compaction.
 
 ## Stock control
 

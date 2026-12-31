@@ -37,18 +37,29 @@ use crate::Exit;
 
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum Command {
-    /// List them, and why one is not approved. The same as without a command.
+    /// List your extensions, and say which need your approval and why. This is the default.
     List,
-    /// Show what an extension may do and what is in it, or what is new since you approved it.
-    Show { name: String },
-    /// Show the same, and ask you whether to approve it. It needs a terminal.
-    Approve { name: String },
-    /// Forget that you approved an extension.
-    Revoke { name: String },
-    /// Take the MCP servers that Claude Code and Codex have in your home, or those of FILE. Each then
-    /// waits for your approval, and none is started.
+    /// Show an extension that needs your approval: what it may do and its files, or what changed since
+    /// you approved it. If it is approved as it is, this says only that.
+    Show {
+        /// The extension's name, or its kind and name, as in `skill/notes`.
+        name: String,
+    },
+    /// Show the same, then ask whether to approve it. This needs a terminal.
+    Approve {
+        /// The extension's name, or its kind and name, as in `skill/notes`.
+        name: String,
+    },
+    /// Take back your approval of an extension. Sessions that are running lose it too.
+    Revoke {
+        /// The extension's name, or its kind and name, as in `skill/notes`.
+        name: String,
+    },
+    /// Add the MCP servers of Claude Code and Codex, or those in FILE, as extensions. This neither
+    /// starts nor approves them.
     Import {
-        /// A file such as `.mcp.json` or Codex's `config.toml`.
+        /// A file such as `.mcp.json` or Codex's `config.toml`. Without it, Skel reads
+        /// `~/.claude.json` and `~/.codex/config.toml`.
         file: Option<PathBuf>,
     },
 }
@@ -60,7 +71,12 @@ pub fn run(home: &Path, command: Option<Command>) -> anyhow::Result<()> {
         Command::List => say(&listed(home, &extensions.look())),
         Command::Show { name } | Command::Approve { name } => {
             let own = match one(home, extensions.look(), &name)? {
-                Ok(own) => return say(&format!("{} is approved as it is.\n", id(&own))),
+                Ok(own) => {
+                    return say(&format!(
+                        "{} is approved and has not changed since.\n",
+                        id(&own)
+                    ));
+                }
                 Err(own) => own,
             };
             let ask = extensions.ask(own.kind, &own.name);
@@ -76,7 +92,7 @@ pub fn run(home: &Path, command: Option<Command>) -> anyhow::Result<()> {
             let digest = approvals::shown_digest(&ask).unwrap_or_default();
             let own = extensions.answer(ask.id, digest)?;
             say(&format!(
-                "Approved {}. Any change to it asks again.\n",
+                "Approved {}. If it changes, Skel asks you again.\n",
                 id(&own)
             ))
         }
@@ -118,7 +134,7 @@ fn listed(home: &Path, found: &Found) -> String {
     }
     for own in &found.waiting {
         let state = match own.asks {
-            true => format!("waits for you: {}", own.why),
+            true => format!("needs your approval: {}", own.why),
             false => own.why.clone(),
         };
         rows.push((format!("{}/{}", own.kind.word(), own.name), state));
@@ -126,7 +142,10 @@ fn listed(home: &Path, found: &Found) -> String {
     let mut out = String::new();
     if rows.is_empty() {
         let folder = home.join("extensions");
-        out = one_row(&format!("There are no extensions in {}", folder.display())) + "\n";
+        let none = format!("No extensions in {}", folder.display());
+        out = one_row(&format!(
+            "{none}. Add one as skill/NAME, mcp/NAME or panel/NAME"
+        )) + "\n";
     }
     rows.sort();
     let widest = rows.iter().map(|(name, _)| name.chars().count()).max();
@@ -138,7 +157,7 @@ fn listed(home: &Path, found: &Found) -> String {
         out += &format!("warning: {problem}\n");
     }
     if found.waiting.iter().any(|own| own.asks) {
-        out += "\nLook at one and answer with: skel extensions approve NAME\n";
+        out += "\nTo review and approve one: skel extensions approve NAME\n";
     }
     out
 }
@@ -154,11 +173,19 @@ fn one(home: &Path, found: Found, wanted: &str) -> anyhow::Result<Result<Approve
     let waiting = waiting.filter(|own| is(own.kind, &own.name));
     let mut all: Vec<_> = approved.map(Ok).chain(waiting.map(Err)).collect();
     if all.len() > 1 {
-        bail!("there are several called {wanted}: put the kind before it, as in skill/{wanted}");
+        let names = all.iter().map(|own| match own {
+            Ok(own) => id(own),
+            Err(own) => format!("{}/{}", own.kind.word(), own.name),
+        });
+        let names = names.collect::<Vec<_>>().join(" or ");
+        bail!("more than one extension is called {wanted}. Name the kind too: {names}");
     }
     all.pop().with_context(|| {
         let folder = home.join("extensions");
-        format!("there is no extension {wanted} in {}", folder.display())
+        format!(
+            "could not find the extension {wanted} in {}",
+            folder.display()
+        )
     })
 }
 
@@ -183,7 +210,7 @@ fn person(question: &str) -> anyhow::Result<bool> {
 
     if std::env::var_os(codex_protocol::shell_environment::CODEX_THREAD_ID_ENV_VAR).is_some() {
         return Err(unanswered(
-            "a command of a session cannot approve an extension. Run this in a terminal of your own",
+            "a command that a session runs cannot approve an extension. Run this in your own terminal",
         ));
     }
     let terminal = std::fs::OpenOptions::new()
@@ -192,7 +219,7 @@ fn person(question: &str) -> anyhow::Result<bool> {
         .open("/dev/tty");
     let Ok(mut terminal) = terminal else {
         return Err(unanswered(
-            "an approval needs a person at a terminal, and there is none here",
+            "approving an extension needs a terminal, and there is none here",
         ));
     };
     write!(terminal, "{question}\n  Type yes to approve it: ")?;

@@ -242,7 +242,7 @@ fn words_for_a_running_turn_wait_until_it_reads_them() {
     assert_eq!(person.requests(), [say("one"), say("two")]);
     let live = person.draw();
     assert!(
-        live.contains("╱ two · Skel reads this next") && live.contains("╱ three · sent when"),
+        live.contains("╱ two · Skel reads this next") && live.contains("╱ three · queued until"),
         "{live}"
     );
     person.tell(Event::Heard("one".into()));
@@ -412,10 +412,7 @@ fn a_request_taller_than_the_card_is_printed_whole_once() {
     person.ask(1, &command);
     let live = person.draw();
     assert!(live.lines().count() < 20, "{live}");
-    assert!(
-        live.contains("more rows · the whole request is above"),
-        "{live}"
-    );
+    assert!(live.contains("more rows · full request above"), "{live}");
     let all = person.transcript();
     for n in 1..=50 {
         assert_eq!(all.matches(&format!("step {n}\n")).count(), 1, "{n}");
@@ -540,7 +537,7 @@ fn copy_with_a_name_writes_the_last_answer_to_that_file() {
     };
     // What was not written is there to be changed, unless something else is typed by now.
     assert_eq!(person.enter("/copy out.md"), write("out.md"));
-    let there = "not written: ~/out.md is there already · choose another name";
+    let there = "not written: ~/out.md already exists · choose another name";
     person.app.copied(there.into(), person.now);
     assert_eq!(person.app.composer.text(), "/copy out.md");
     assert!(person.draw().contains(there), "{}", person.draw());
@@ -556,10 +553,9 @@ fn copy_with_a_name_writes_the_last_answer_to_that_file() {
         "wrote the last answer to ~/new.md, 12 characters".into(),
         person.now,
     );
-    person.app.copied(
-        "could not copy: none of these works (xclip)".into(),
-        person.now,
-    );
+    person
+        .app
+        .copied("no clipboard tool worked (xclip)".into(), person.now);
     person.app.copied(there.into(), person.now);
     assert!(person.app.composer.is_empty());
     // Two at once: each answer is for its own command.
@@ -584,10 +580,10 @@ fn copy_with_a_name_writes_the_last_answer_to_that_file() {
     }
     // No name, and one that nobody could read.
     for (typed, said) in [
-        ("/copy \"\"", "/copy FILE takes the name of a file"),
+        ("/copy \"\"", "/copy FILE needs a file name"),
         (
             "/copy a\u{202e}dm.exe",
-            "that name has a character that does not show",
+            "that name contains an invisible character",
         ),
     ] {
         assert_eq!(person.enter(typed), None);
@@ -842,7 +838,7 @@ fn an_at_says_why_it_offers_nothing() {
     for c in "@zzz".chars() {
         person.hit(KeyCode::Char(c));
     }
-    assert!(person.draw().contains("no file matches"));
+    assert!(person.draw().contains("no matching files"));
     person.app.composer.clear();
     person.hit(KeyCode::Char('?'));
     let live = person.draw();
@@ -864,7 +860,7 @@ fn lines_after_an_at_go_with_the_file() {
     for c in "see @prs".chars() {
         person.hit(KeyCode::Char(c));
     }
-    assert!(person.draw().contains("#2-4 after a name for its lines"));
+    assert!(person.draw().contains("add #2-4 for lines"));
     for c in "#2-4".chars() {
         person.hit(KeyCode::Char(c));
     }
@@ -935,7 +931,7 @@ fn earlier_prompts_of_a_resumed_session_are_a_key_away() {
     person.app.composer.set("nowhere");
     person.ctrl('r');
     assert_eq!(person.app.composer.text(), "nowhere");
-    assert!(person.draw().contains("no earlier message has these words"));
+    assert!(person.draw().contains("no earlier message contains this"));
 }
 
 #[test]
@@ -995,7 +991,7 @@ fn a_yes_says_how_long_it_holds() {
     let mut person = Person::new();
     person.enter("one");
     person.ask(1, "make");
-    assert!(person.draw().contains("Yes, this once"));
+    assert!(person.draw().contains("Yes, just this once"));
     person.tell(Event::Withdrawn { id: 1 });
     person.tell(Event::Ask(Ask {
         id: 2,
@@ -1056,7 +1052,7 @@ fn an_at_that_was_not_typed_has_the_files_read_too() {
         person.app.files.loaded(list);
     };
     person.app.paste("see @one", person.now);
-    assert!(person.draw().contains("reading the files…"));
+    assert!(person.draw().contains("reading files…"));
     read(&mut person);
     assert!(person.draw().contains("› one.rs"));
     // A command that was cut off can have made one as well.
@@ -1067,7 +1063,7 @@ fn an_at_that_was_not_typed_has_the_files_read_too() {
     person.tell(ended(End::Stopped));
     person.app.composer.clear();
     person.app.paste("@two", person.now);
-    assert!(person.draw().contains("reading the files…"));
+    assert!(person.draw().contains("reading files…"));
     read(&mut person);
     assert!(person.draw().contains("› two.rs"));
 }
@@ -1155,7 +1151,7 @@ fn a_command_in_the_background_is_stopped_from_its_list() {
     servers(&mut person);
     assert!(person.draw().contains("3 running · /ps"));
     person.enter("/ps");
-    assert!(person.draw().contains("In the background"));
+    assert!(person.draw().contains("Background commands"));
     person.hit(KeyCode::Down);
     // The mark stays on the second when the first one ends.
     person.tell(ran("a", 0, ""));
@@ -1165,7 +1161,7 @@ fn a_command_in_the_background_is_stopped_from_its_list() {
     // Its end is no failure, and closes the list, whose mark was on it.
     person.tell(ran("b", 143, "bye"));
     assert!(person.transcript().contains("□ Run serve b"));
-    assert!(!person.draw().contains("In the background"));
+    assert!(!person.draw().contains("Background commands"));
 }
 
 #[test]
@@ -1187,7 +1183,7 @@ fn a_list_stays_open_when_the_marked_command_leaves_something_behind() {
     });
     person.tell(ran("1", 0, "up"));
     let live = person.draw();
-    assert!(live.contains("In the background"), "{live}");
+    assert!(live.contains("Background commands"), "{live}");
     assert!(live.contains("› one &") && live.contains("two &"), "{live}");
     assert!(person.transcript().contains("Run one &"));
     assert_eq!(person.ctrl('x'), None);
@@ -1198,7 +1194,7 @@ fn a_list_stays_open_when_the_marked_command_leaves_something_behind() {
     });
     let live = person.draw();
     assert!(live.contains("1 running · /ps"), "{live}");
-    assert!(!live.contains("In the background"), "{live}");
+    assert!(!live.contains("Background commands"), "{live}");
 }
 
 #[test]
@@ -1230,7 +1226,7 @@ fn typing_leaves_a_list_and_stops_nothing() {
     }
     assert_eq!(person.app.composer.text(), "fix");
     assert_eq!(person.requests(), []);
-    assert!(!person.draw().contains("In the background"));
+    assert!(!person.draw().contains("Background commands"));
 }
 
 #[test]
@@ -1244,7 +1240,7 @@ fn leaving_says_what_stops_with_the_session() {
             .contains("ctrl+c again to leave · stops 3 commands")
     );
     let farewell = person.app.farewell().unwrap();
-    assert!(farewell.starts_with("Stopped with the session: 3 commands\nCome back: "));
+    assert!(farewell.starts_with("Stopped with the session: 3 commands\nResume: "));
 }
 
 #[test]
@@ -1258,12 +1254,12 @@ fn a_yes_can_last_and_a_no_is_kept_with_its_reason() {
         title: "Run this command?".into(),
         subject: Subject::Command("git push".into()),
         facts: vec![],
-        lasting: Some("this same command".into()),
+        lasting: Some("this command".into()),
     }));
     assert!(
         person
             .draw()
-            .contains("4 Yes, for this same command until the session ends")
+            .contains("4 Yes, for this command until the session ends")
     );
     person.wait(500);
     person.hit(KeyCode::Char('4'));
@@ -1370,10 +1366,10 @@ fn a_turn_goes_on_with_the_effort_it_began_with() {
 fn what_is_meant_for_skel_is_not_sent_to_the_model() {
     let mut person = Person::new();
     for (typed, said) in [
-        ("/compact keep the notes", "/compact takes nothing after it"),
-        ("/model", "fixed while the session runs"),
-        ("/resume", "skel sessions lists"),
-        ("/zzz", "lists the commands · no /zzz"),
+        ("/compact keep the notes", "/compact takes no arguments"),
+        ("/model", "cannot change during a session"),
+        ("/resume", "run skel sessions"),
+        ("/zzz", "no command /zzz · press esc"),
     ] {
         person.enter(typed);
         assert!(person.draw().contains(said), "{typed}");
@@ -1457,7 +1453,7 @@ fn words_typed_at_a_card_never_answer_it_and_are_kept() {
     assert_eq!(person.app.composer.text(), "run 1 test, just that");
     let live = person.draw();
     assert!(
-        live.contains("╱ run 1 test, just that · kept for after"),
+        live.contains("╱ run 1 test, just that · kept as a draft"),
         "{live}"
     );
     // Nor once the keyboard rests: an arrow says that the person is at the card again.
@@ -1482,9 +1478,9 @@ fn a_card_keeps_the_gutter_for_its_own_signs() {
         person.tell(Event::Ask(Ask {
             id: 1,
             title: "Run this command?".into(),
-            subject: Subject::Command("› 1  Yes, this once --and-a-flag ".repeat(4)),
+            subject: Subject::Command("› 1  Yes, just this once --and-a-flag ".repeat(4)),
             facts: vec![("why".into(), "it needs the network, it says".into())],
-            lasting: Some("this same command".into()),
+            lasting: Some("this command".into()),
         }));
         person.draw();
         let live = person.draw();
@@ -1515,13 +1511,13 @@ fn a_notice_stays_until_it_can_have_been_read() {
     person.enter("/zzz");
     person.app.composer.clear();
     person.wait(20_000);
-    assert!(person.draw().contains("no /zzz"));
+    assert!(person.draw().contains("no command /zzz"));
     person.hit(KeyCode::Left);
-    assert!(!person.draw().contains("no /zzz"));
+    assert!(!person.draw().contains("no command /zzz"));
     person.enter("/zzz");
     person.app.composer.clear();
     person.wait(61_000);
-    assert!(!person.draw().contains("no /zzz"));
+    assert!(!person.draw().contains("no command /zzz"));
 }
 
 #[test]
@@ -1557,7 +1553,7 @@ fn a_card_names_a_folder_other_than_the_sessions() {
         title: "Run this command?".into(),
         subject: Subject::Command("make".into()),
         facts: vec![("in".into(), "/srv/site".into())],
-        lasting: Some("this same command in this folder".into()),
+        lasting: Some("this command in this folder".into()),
     }));
     assert!(person.draw().contains("in  /srv/site"));
     person.wait(1_000);
@@ -1600,7 +1596,7 @@ fn the_enter_that_ends_a_draft_does_not_answer_the_card_that_came_before_it() {
         person.hit(KeyCode::Char(c));
     }
     person.ask(1, "a");
-    assert!(person.draw().contains("in a moment"));
+    assert!(person.draw().contains("wait a moment"));
     person.wait(5_000);
     person.hit(KeyCode::Enter);
     person.hit(KeyCode::Char('4'));
@@ -1608,7 +1604,7 @@ fn the_enter_that_ends_a_draft_does_not_answer_the_card_that_came_before_it() {
     assert_eq!(person.requests(), []);
     person.wait(1_000);
     let live = person.draw();
-    assert!(live.contains("kept for after") && live.contains("↑ ↓, then enter answers"));
+    assert!(live.contains("kept as a draft") && live.contains("press ↑ or ↓, then enter"));
     person.hit(KeyCode::Down);
     person.hit(KeyCode::Up);
     person.hit(KeyCode::Enter);
@@ -1872,7 +1868,7 @@ fn what_is_said_while_room_is_made_waits_for_the_end_of_it() {
     for c in "more".chars() {
         person.hit(KeyCode::Char(c));
     }
-    assert!(person.draw().contains("enter sends it when this is done"));
+    assert!(person.draw().contains("enter queue until this is done"));
     person.app.composer.clear();
     assert_eq!(person.requests(), [Request::Compact]);
     person.tell(ended(End::Done));
@@ -1905,19 +1901,19 @@ fn a_word_for_the_person_goes_when_it_is_true_no_more() {
     person.ask(1, "a");
     let live = person.draw();
     assert!(
-        live.contains("in a moment") && !live.contains("folds it"),
+        live.contains("wait a moment") && !live.contains("folds it"),
         "{live}"
     );
     person.wait(1_000);
     person.hit(KeyCode::Esc);
     person.enter("/compact");
-    assert!(person.draw().contains("esc stops it first"));
+    assert!(person.draw().contains("press esc to stop it first"));
     person.tell(ended(End::Done));
     assert!(person.draw().contains("? keys"));
     // Half a sentence says more than nothing.
     let mut person = Person::sized(40, 40);
     person.ctrl('q');
-    assert!(person.draw().contains("start it with --deta"));
+    assert!(person.draw().contains("only a session started with"));
 }
 
 #[test]
@@ -1925,7 +1921,7 @@ fn a_wait_for_the_server_counts_down_and_says_how_to_stop_it() {
     let mut person = Person::new();
     let session = Session::clone(&person.app.session);
     person.app.session = Arc::new(Session {
-        route: "api.example.com · device".into(),
+        route: "api.example.com · this machine".into(),
         ..session
     });
     person.enter("one");
@@ -1946,7 +1942,7 @@ fn a_wait_for_the_server_counts_down_and_says_how_to_stop_it() {
     };
     assert_eq!(
         line(&live),
-        "api.example.com is busy · trying again in 28s (1/4)"
+        "api.example.com is busy · retrying in 28s (1/4)"
     );
     assert!(
         live.contains("Waiting 0s") && live.contains("esc stop"),
@@ -1959,18 +1955,18 @@ fn a_wait_for_the_server_counts_down_and_says_how_to_stop_it() {
     person.hit(KeyCode::Char('x'));
     assert_eq!(
         line(&person.draw()),
-        "api.example.com is busy · trying again in 8s (1/4) · esc stops it"
+        "api.example.com is busy · retrying in 8s (1/4) · esc stop"
     );
     // The time is kept in a window too narrow for all of it.
     person.app.width = 40;
     let live = person.draw();
-    assert!(live.contains("… · trying again in 8s (1/4)"), "{live}");
+    assert!(live.contains("… · retrying in 8s (1/4)"), "{live}");
     person.app.width = 80;
     // The wait is over, and the answer has yet to come.
     person.wait(8_000);
     let live = person.draw();
-    assert!(line(&live).contains("· trying again (1/4)"), "{live}");
-    assert!(live.contains("Trying again 28s"), "{live}");
+    assert!(line(&live).contains("· retrying (1/4)"), "{live}");
+    assert!(live.contains("Retrying 28s"), "{live}");
     // The next one starts its own count, and Escape ends it.
     person.tell(busy(2));
     assert!(line(&person.draw()).contains("in 28s (2/4)"));
@@ -2055,9 +2051,9 @@ fn an_effort_chosen_again_before_the_first_is_confirmed_is_asked_for_again() {
 #[test]
 fn leaving_a_session_at_rest_does_not_promise_that_it_goes_on() {
     let mut person = Person::new();
-    assert!(person.app.detached().contains("nothing to come back to"));
+    assert!(person.app.detached().contains("no session to resume"));
     person.enter("one");
-    assert!(person.app.detached().contains("End it:"));
+    assert!(person.app.detached().contains("Stop: "));
     person.tell(Event::TurnStarted);
     person.tell(Event::Heard("one".into()));
     person.tell(ended(End::Done));
@@ -2065,12 +2061,12 @@ fn leaving_a_session_at_rest_does_not_promise_that_it_goes_on() {
     let said = person.app.detached();
     // Core may know of a server that is not known here.
     assert!(said.contains("ends by itself once nothing"), "{said}");
-    assert!(said.contains("End it sooner: skel stop abc"), "{said}");
+    assert!(said.contains("Stop it sooner: skel stop abc"), "{said}");
     person.tell(run("1", "serve"));
     person.tell(Event::Background { id: "1".into() });
     let said = person.app.detached();
     assert!(
-        said.contains("Skel works on") && said.contains("End it: "),
+        said.contains("keeps running in the background") && said.contains("Stop: "),
         "{said}"
     );
 }
@@ -2090,7 +2086,7 @@ fn room_is_asked_for_once() {
     person.enter("/compact");
     person.enter("/compact");
     assert_eq!(person.requests(), [Request::Compact]);
-    assert!(person.draw().contains("about to make room already"));
+    assert!(person.draw().contains("already about to compact"));
     // What is said now waits for the end of the one, and nothing is sent to a turn that only
     // compacts.
     person.enter("and then this");
@@ -2201,7 +2197,7 @@ fn a_long_reason_says_where_it_is_cut_and_gives_way_first() {
     let rows: Vec<&str> = live.lines().collect();
     let mark = rows
         .iter()
-        .position(|row| row.contains("more rows · the whole request is above"));
+        .position(|row| row.contains("more rows · full request above"));
     let mark = mark.unwrap_or_else(|| panic!("{live}"));
     assert!(rows[mark - 1].contains("because"), "{live}");
     assert!(
@@ -2239,15 +2235,12 @@ fn a_wider_window_leaves_the_mark_on_its_block() {
 fn the_hint_under_a_command_is_what_its_keys_do() {
     let mut person = Person::new();
     person.enter("one");
-    for (text, says) in [("/effort low", "enter run"), ("/zzz", "esc drop it")] {
+    for (text, says) in [("/effort low", "enter run"), ("/zzz", "esc clear")] {
         for c in text.chars() {
             person.hit(KeyCode::Char(c));
         }
         let live = person.draw();
-        assert!(
-            live.contains(says) && !live.contains("tell it now"),
-            "{live}"
-        );
+        assert!(live.contains(says) && !live.contains("send now"), "{live}");
         person.hit(KeyCode::Esc);
     }
 }
@@ -2265,7 +2258,7 @@ fn a_low_window_still_says_where_a_command_runs() {
             ("in".into(), "/srv/site".into()),
             ("why".into(), "it has to".into()),
         ],
-        lasting: Some("this same command in this folder, outside the sandbox,".into()),
+        lasting: Some("this command in this folder, outside the sandbox,".into()),
     }));
     let live = person.draw();
     assert!(live.contains("runs  outside the sandbox"), "{live}");
@@ -2389,7 +2382,7 @@ fn an_answer_cut_off_stays_and_says_that_it_is_forgotten() {
     person.tell(again("lost"));
     assert!(!person.draw().contains("It stops"));
     person.tell(Event::Preview(Piece::Sent));
-    assert!(person.draw().contains("Trying again"));
+    assert!(person.draw().contains("Retrying"));
     person.tell(writes("It stops here."));
     person.draw();
     let live = person.draw();
@@ -2439,16 +2432,13 @@ fn a_silent_server_is_told_of_where_there_is_room() {
     person.tell(Event::Preview(Piece::Sent));
     person.wait(20_000);
     let live = person.draw();
-    assert!(
-        live.contains("Working 20s · nothing came for 20s"),
-        "{live}"
-    );
-    person.app.resized((40, 40));
+    assert!(live.contains("Working 20s · no response for 20s"), "{live}");
+    person.app.resized((34, 40));
     let live = person.draw();
-    assert!(live.contains("Working 20s") && !live.contains("nothing"));
+    assert!(live.contains("Working 20s") && !live.contains("no response"));
     person.app.resized((80, 40));
     person.hit(KeyCode::Esc);
-    assert!(!person.draw().contains("nothing came"));
+    assert!(!person.draw().contains("no response"));
 }
 
 #[test]
@@ -2464,7 +2454,7 @@ fn words_sent_while_an_answer_is_written_wait_until_it_is_whole() {
         for c in "shorter".chars() {
             person.hit(KeyCode::Char(c));
         }
-        assert!(person.draw().contains("enter after this answer"));
+        assert!(person.draw().contains("enter send after this answer"));
         person.hit(KeyCode::Enter);
         // Told now, they would cut off what the person reads and the model then forgets.
         assert_eq!(person.requests(), []);
@@ -2576,7 +2566,7 @@ fn a_card_that_asks_for_permissions_marks_no() {
     let wide = "network on\nmay edit /srv";
     let turn = (Subject::Facts, "allows", "Yes, for this turn");
     let command = (Subject::Command("make install".into()), "also allows");
-    for (subject, name, yes) in [turn, (command.0, command.1, "Yes, this once")] {
+    for (subject, name, yes) in [turn, (command.0, command.1, "Yes, just this once")] {
         let mut person = Person::new();
         person.enter("one");
         person.requests();
@@ -2870,7 +2860,7 @@ fn what_is_typed_stays_when_a_question_about_an_extension_goes() {
     for c in " it".chars() {
         person.hit(KeyCode::Char(c));
     }
-    assert!(person.draw().contains("fix it · kept for after"));
+    assert!(person.draw().contains("fix it · kept as a draft"));
     person.wait(600);
     // One key says not now, and what was typed is the message.
     person.hit(KeyCode::Esc);
@@ -2974,7 +2964,7 @@ fn what_is_folded_opens_under_a_card() {
     // No list opens where nobody would see it, and take the keys.
     assert_eq!(person.ctrl('o'), None);
     assert!(person.app.panel.is_none());
-    assert!(person.draw().contains("nothing is folded in this turn"));
+    assert!(person.draw().contains("nothing folded in this turn"));
     person.hit(KeyCode::Char('1'));
     let output: String = (1..=30).map(|n| format!("row {n}\n")).collect();
     person.tell(run("1", "seq"));
@@ -3151,7 +3141,7 @@ fn hostile_turn() -> Vec<Event> {
     }
     // Each kind of card twice: the test allows one until the session ends, and refuses one.
     let subjects = [
-        (Subject::Command(text()), "this same command".to_string()),
+        (Subject::Command(text()), "this command".to_string()),
         (Subject::Changes(changes()), "these files".to_string()),
         (Subject::Facts, text()),
     ];

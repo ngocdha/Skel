@@ -96,9 +96,9 @@ fn a_question_says_what_the_sandbox_does_with_the_command() {
     };
     let run = "Run this command?";
     let of = |facts: &[(&str, &str)], sandbox: &str| place(facts, sandbox, run).unwrap();
-    assert_eq!(of(&[], "workspace-write"), "Stays in the sandbox");
+    assert_eq!(of(&[], "workspace-write"), "Runs in the sandbox");
     let more = [("also allows", "may use the network")];
-    assert!(of(&more, "workspace-write").contains("allows more"));
+    assert!(of(&more, "workspace-write").contains("extra access"));
     assert!(of(&[], "danger-full-access").contains("no sandbox"));
     // One that leaves it says so in the request, where it stands out.
     let out = [("runs", "outside the sandbox")];

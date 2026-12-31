@@ -85,7 +85,7 @@ fn find(
         let named = std::path::absolute(&named).unwrap_or(named);
         return match named.is_file() {
             true => Ok(named),
-            false => Err(format!("There is no {}", named.display())),
+            false => Err(format!("Couldn't find {}", named.display())),
         };
     }
     let beside = own
@@ -95,7 +95,9 @@ fn find(
     let path = path.filter(|folder| folder.is_absolute());
     let mut all = beside.into_iter().chain(path.map(|own| own.join(PROGRAM)));
     all.find(|file| file.is_file()).ok_or_else(|| {
-        "The window needs the skel command, which is neither beside it nor on the path".into()
+        "The window needs the skel command, but it is neither next to skel-desktop nor on the \
+         PATH"
+            .into()
     })
 }
 
@@ -243,12 +245,19 @@ fn read(mut from: impl io::BufRead, mut take: impl FnMut(Down) -> bool) -> Optio
                     return None;
                 }
             }
-            Ok(Some(_)) => return Some("The engine did not say hello".into()),
+            Ok(Some(_)) => {
+                return Some(
+                    "The engine didn't start as this window expects. Install skel and \
+                     skel-desktop from the same build"
+                        .into(),
+                );
+            }
             Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
-                return Some("The engine ended in the middle of a word".into());
+                return Some("The engine stopped in the middle of a message".into());
             }
             Err(err) => {
-                let own = "This is not the engine of this window: what it said is no message";
+                let own = "This isn't the engine that this window needs: it sent something that \
+                           isn't a message";
                 return Some(format!("{own} ({err})"));
             }
         }

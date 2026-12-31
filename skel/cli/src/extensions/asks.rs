@@ -95,13 +95,13 @@ impl Asks {
 /// offered stays as it began, so that each request starts like the one before it.
 pub fn for_later(own: &Approved) -> Event {
     let (kind, name) = (own.kind().called(), own.name());
-    let later = "for the sessions that begin after this";
+    let later = "starting with the next session";
     Event::Note(format!("the {kind} {name} is approved, {later}"))
 }
 
 /// The same of an extension that a session does not get.
 pub fn not_loaded(kind: Kind, name: &str, why: &anyhow::Error) -> String {
-    format!("the {} {name} is not loaded: {why:#}", kind.called())
+    format!("could not load the {} {name}: {why:#}", kind.called())
 }
 
 #[cfg(test)]

@@ -19,9 +19,11 @@ use url::form_urlencoded;
 use super::Credentials;
 use super::ISSUER;
 use super::RESOURCE;
-use super::SIGN_IN;
 use super::Store;
 use super::browser::Grant;
+use super::login_command;
+use super::sign_in_as;
+use super::signed_out;
 
 /// Seconds of access token lifetime below which a launch or a session
 /// token request refreshes first.
@@ -74,7 +76,7 @@ pub(super) fn identity(
     client: &str,
     nonce: Option<&str>,
 ) -> Result<String> {
-    let invalid = "Invalid ChatGPT identity token";
+    let invalid = "ChatGPT sent an identity token that is not valid. Check that this machine's clock is right, then sign in again";
     let header = jsonwebtoken::decode_header(token).ok().context(invalid)?;
     ensure!(header.alg == Algorithm::RS256, "{invalid}");
     let jwk = keys
@@ -118,7 +120,7 @@ impl Api {
     }
 
     async fn keys(&self) -> Result<JwkSet> {
-        let err = "Unable to verify OpenAI signing keys";
+        let err = "OpenAI's signing keys did not load. Check the network, then try again";
         let response = self
             .auth
             .get(format!("{}/.well-known/jwks.json", self.issuer))
@@ -132,7 +134,11 @@ impl Api {
     }
 
     async fn grant(&self, store: &mut Store, label: &str, login: Option<Grant>) -> Result<()> {
-        let account = store.data.accounts.get_mut(label).context(SIGN_IN)?;
+        let account = store
+            .data
+            .accounts
+            .get_mut(label)
+            .with_context(|| signed_out(label))?;
         let client = &account.client_id;
         let old = account.credentials.as_ref();
         let mut fields = vec![("client_id", client.as_str()), ("resource", RESOURCE)];
@@ -146,7 +152,12 @@ impl Api {
         } else {
             let refresh = old
                 .and_then(|c| c.refresh_token.as_deref())
-                .context(SIGN_IN)?;
+                .with_context(|| {
+                    format!(
+                        "the ChatGPT login {label} has run out and cannot be renewed. {}",
+                        sign_in_as(label)
+                    )
+                })?;
             fields.extend([("grant_type", "refresh_token"), ("refresh_token", refresh)]);
         }
         // Fetch keys first so a JWKS outage cannot strand a rotated token.
@@ -160,7 +171,9 @@ impl Api {
             .send()
             .await
             .ok()
-            .context("ChatGPT token service unavailable")?;
+            .context(
+                "ChatGPT's sign-in service did not answer. Check the network, then try again",
+            )?;
         let status = response.status().as_u16();
         if status != 200 {
             let error = response
@@ -188,13 +201,15 @@ impl Api {
                 account.credentials = None;
                 store.save()?;
             }
-            bail!("ChatGPT token exchange failed (HTTP {status}). {SIGN_IN}");
+            bail!(
+                "ChatGPT's sign-in service refused or failed (HTTP {status}). Try again, or sign in again with {}",
+                login_command(label)
+            );
         }
-        let tokens: Tokens = response
-            .json()
-            .await
-            .ok()
-            .context("Invalid ChatGPT token response")?;
+        let tokens: Tokens =
+            response.json().await.ok().context(
+                "ChatGPT's sign-in service sent an answer that Skel cannot read. Try again",
+            )?;
         let refresh_token = tokens.refresh_token.filter(|s| !s.trim().is_empty());
         // The refresh grant is already spent. Keep its replacement even if the
         // rest of the response fails the checks below, but use nothing else.
@@ -204,14 +219,19 @@ impl Api {
             creds.refresh_token = Some(new.clone());
             store.save()?;
         }
-        let account = store.data.accounts.get_mut(label).context(SIGN_IN)?;
+        let account = store
+            .data
+            .accounts
+            .get_mut(label)
+            .with_context(|| signed_out(label))?;
         let client = &account.client_id;
         let old = account.credentials.as_ref();
         ensure!(
             tokens.token_type.eq_ignore_ascii_case("bearer")
                 && !tokens.access_token.trim().is_empty()
                 && tokens.expires_in > 0,
-            "Invalid ChatGPT access grant"
+            "ChatGPT sent a login that Skel cannot use. {}",
+            sign_in_as(label)
         );
         let id_token = tokens.id_token.filter(|v| !v.is_empty());
         let (id_token, subject) = if let Some(id_token) = id_token {
@@ -223,29 +243,34 @@ impl Api {
             )?;
             ensure!(
                 account.subject.as_ref().is_none_or(|prior| prior == &sub),
-                "ChatGPT account changed. Use a different --account label"
+                "ChatGPT signed you in to another account than the one saved as {label}. Choose that one in the browser, or use --account with a new label"
             );
             (id_token, sub)
         } else {
-            ensure!(login.is_none(), "Missing ChatGPT identity token");
+            ensure!(
+                login.is_none(),
+                "ChatGPT sent no identity token. {}",
+                sign_in_as(label)
+            );
             (
-                old.context(SIGN_IN)?.id_token.clone(),
-                account.subject.clone().context(SIGN_IN)?,
+                old.with_context(|| signed_out(label))?.id_token.clone(),
+                account.subject.clone().with_context(|| signed_out(label))?,
             )
         };
         let scopes = match tokens.scope {
             Some(scope) => scope.split_ascii_whitespace().map(String::from).collect(),
-            None if login.is_none() => old.context(SIGN_IN)?.scopes.clone(),
+            None if login.is_none() => old.with_context(|| signed_out(label))?.scopes.clone(),
             None => Vec::new(),
         };
         ensure!(
             login.is_some() || refresh_token.is_some(),
-            "Missing rotated ChatGPT refresh token. {SIGN_IN}"
+            "ChatGPT renewed the login without a new refresh token. {}",
+            sign_in_as(label)
         );
         let expires_at = Utc::now()
             .timestamp()
             .checked_add(tokens.expires_in)
-            .context("Invalid token expiry")?;
+            .context("ChatGPT sent a login with an expiry that Skel cannot read")?;
         account.subject = Some(subject);
         account.credentials = Some(Credentials {
             id_token,
@@ -270,7 +295,7 @@ impl Api {
         let count = models.len();
         let names = models.join(", ");
         bail!(
-            "ChatGPT plan permission verified for {label} ({count} visible models). Subscription-only billing remains unverified. No prompt was sent. Models: {names}"
+            "the ChatGPT account {label} may use its plan, with {count} models: {names}. No prompt was sent. This command always exits with 1, because Skel cannot check the spending controls. Check them at https://chatgpt.com/settings/usage"
         )
     }
 
@@ -283,9 +308,10 @@ impl Api {
             .accounts
             .get(label)
             .and_then(|a| a.credentials.as_ref())
-            .context(SIGN_IN)?;
+            .with_context(|| signed_out(label))?;
         let disabled = format!(
-            "ChatGPT plan permission disabled. Run skel --profile chatgpt login --account {label} --consent"
+            "you have not allowed Skel to use the plan of the ChatGPT account {label}. To allow it, run {} --consent",
+            login_command(label)
         );
         ensure!(creds.direct(), "{disabled}");
         // Start every request with enough left for a long turn.
@@ -295,13 +321,14 @@ impl Api {
         let creds = store.data.accounts[label]
             .credentials
             .as_ref()
-            .context(SIGN_IN)?;
+            .with_context(|| signed_out(label))?;
         ensure!(creds.direct(), "{disabled}");
         ensure!(
             creds.expires_at > Utc::now().timestamp()
                 && !creds.access_token.trim().is_empty()
                 && !creds.access_token.trim_start().starts_with("sk-"),
-            "Invalid or expired ChatGPT grant. {SIGN_IN}"
+            "the ChatGPT login {label} has expired, or is not one that Skel can use. {}",
+            sign_in_as(label)
         );
         Ok(creds.access_token.clone())
     }
@@ -316,19 +343,28 @@ impl Api {
             .send()
             .await
             .ok()
-            .context("ChatGPT model catalog unavailable")?;
+            .context(
+                "could not reach OpenAI for the list of models. Check the network, then try again",
+            )?;
         match response.status().as_u16() {
             200 => {}
-            401 => bail!("ChatGPT rejected the access token. {SIGN_IN}"),
-            403 => bail!("ChatGPT plan access restricted. Check account permissions"),
-            429 => bail!("ChatGPT rate limited. Wait before retrying"),
-            status => bail!("ChatGPT model catalog unavailable (HTTP {status})"),
+            401 => bail!(
+                "OpenAI rejected the ChatGPT login {label}. {}",
+                sign_in_as(label)
+            ),
+            403 => bail!(
+                "OpenAI does not let the ChatGPT account {label} use its plan here. Check the permissions of the account and its workspace"
+            ),
+            429 => bail!("OpenAI is limiting your requests. Wait a little, then try again"),
+            status => {
+                bail!("OpenAI did not send the list of models (HTTP {status}). Try again later")
+            }
         }
         let catalog: Catalog = response
             .json()
             .await
             .ok()
-            .context("Invalid ChatGPT model catalog")?;
+            .context("could not read OpenAI's list of models. Try again later")?;
         let models: Vec<_> = catalog
             .models
             .into_iter()
@@ -342,7 +378,10 @@ impl Api {
             })
             .map(|m| m.slug)
             .collect();
-        ensure!(!models.is_empty(), "No visible ChatGPT models");
+        ensure!(
+            !models.is_empty(),
+            "OpenAI lists no models for the ChatGPT account {label}"
+        );
         Ok(models)
     }
 

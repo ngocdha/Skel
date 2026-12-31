@@ -316,7 +316,7 @@ impl App {
             Some(point) => self.go_on_before(&point, again, tx),
             None => {
                 self.leave_rewind(tx);
-                self.mention("The files are as they were then", tx);
+                self.mention("The files are back as they were", tx);
             }
         }
     }
@@ -455,7 +455,7 @@ impl App {
         };
         let file = words::typed(&self.past.export.text, self.home_folder.as_deref());
         let Some(file) = file else {
-            self.past.not_written = Some("Name a file, from / or ~".into());
+            self.past.not_written = Some("Enter a file path that starts with / or ~".into());
             return tx.instant();
         };
         self.past.not_written = None;
@@ -476,7 +476,7 @@ impl App {
             None => {
                 self.dialog = None;
                 self.past.exports = None;
-                opencode_ui::toast::succeed(self, "The conversation is written", "");
+                opencode_ui::toast::succeed(self, "Conversation exported", "");
             }
         }
     }

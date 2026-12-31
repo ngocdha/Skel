@@ -155,8 +155,8 @@ pub fn dialog(app: &App, p: &Pal, number: u64, cx: &Cx<App>) -> Vec<El> {
         Holds::Picture(file, _) => {
             foot = foot.child(leave.autofocus());
             let what = format!(
-                "The model gets the name of this file and looks at it there. It goes with the \
-                 session.\n{}",
+                "The model gets the path of this file and opens it. The file is deleted when the \
+                 session ends.\n{}",
                 skel_events::printable(&file.to_string_lossy())
             );
             let what = text(what).font(BODY).color(p.muted).wrap_anywhere();

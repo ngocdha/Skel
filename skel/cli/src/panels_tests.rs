@@ -77,7 +77,7 @@ fn says(panels: &Mutex<Panels>, ask: &Ask, allow: bool) -> Vec<Down> {
 /// Why the panel `usage` is not loaded, if that is all that the window is told.
 fn why_not(told: &[Down]) -> &str {
     match told {
-        [Down::Event(Event::Warning(why))] => why.strip_prefix("the panel usage is not loaded: "),
+        [Down::Event(Event::Warning(why))] => why.strip_prefix("could not load the panel usage: "),
         _ => None,
     }
     .unwrap_or_else(|| panic!("{told:?}"))
@@ -145,7 +145,7 @@ fn a_yes_is_for_what_was_shown_and_not_for_what_came_after() {
     let told = says(&panels, &mixed, true);
     assert_eq!(
         why_not(&told),
-        "the yes is for another version than the one that was asked for"
+        "the answer is for another version than the question"
     );
     assert_eq!(says(&panels, ask, true), []);
     let (_, told, _) = home.begins();
@@ -183,7 +183,7 @@ fn a_panel_is_gone_once_the_yes_to_it_no_longer_counts() {
             panel: panel.name.clone(),
         };
         let why = format!(
-            "the panel {} is gone: your yes to it no longer counts",
+            "the panel {} was removed, because its approval no longer counts",
             panel.name
         );
         assert_eq!(told[..2], [gone, Down::Event(Event::Warning(why))]);
@@ -248,8 +248,8 @@ fn a_panel_that_cannot_be_loaded_says_why() {
         panic!("{notes:?}");
     };
     assert!(
-        note.starts_with("the panel usage is not loaded: it cannot be approved: ")
-            && note.contains("nothing that a panel can ask for"),
+        note.starts_with("could not load the panel usage: it cannot be approved: ")
+            && note.contains("is not a permission for panels"),
         "{note}"
     );
 
@@ -269,7 +269,7 @@ fn a_folder_of_panels_that_is_not_looked_into_is_told_of_once() {
     let elsewhere = home.0.path().join("elsewhere");
     std::fs::rename(&panels, &elsewhere).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &panels).unwrap();
-    let why = format!("{} is a link, and is not followed", panels.display());
+    let why = format!("{} is a link, so Skel ignores it", panels.display());
     // Also where whoever loads another kind looked before.
     for notes in [vec![], vec![why.clone()]] {
         let mut session = Session {

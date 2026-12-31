@@ -19,8 +19,8 @@ use crate::keys::ALL;
 use crate::keys::Shortcut;
 
 pub fn page(app: &App, p: &Pal) -> El {
-    let what = "Press Change, and then the new keys. Esc leaves them as they are. Keys that something \
-                else has are not taken.";
+    let what = "Press Change, then the new keys. Esc cancels. You can't use keys that are \
+                already taken.";
     let any = ALL.iter().any(Shortcut::is_chosen);
     let reset = any.then(|| {
         let own = button("Reset all", ButtonVariant::Neutral)

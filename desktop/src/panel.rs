@@ -144,7 +144,7 @@ impl Panel {
             Ok(run) => self.run = Some(run),
             Err(err) => {
                 // It is beside this one, and the column has no room for its folder.
-                self.took(Err(format!("skel-panel does not start: {err}")));
+                self.took(Err(format!("couldn't start skel-panel: {err}")));
             }
         }
         changed || self.run.is_none()
@@ -207,8 +207,8 @@ impl Run {
         let why = match status.and_then(|own| own.signal()) {
             Some(libc::SIGALRM | libc::SIGKILL | libc::SIGXCPU) => "it took too long",
             // How Rust ends a program that gets no more memory, and what stands for that on a Mac.
-            Some(libc::SIGABRT | libc::SIGUSR1) => "it took too much memory",
-            _ => "its process ended without a word",
+            Some(libc::SIGABRT | libc::SIGUSR1) => "it used too much memory",
+            _ => "its process stopped without an answer",
         };
         Some(Err(why.into()))
     }
@@ -224,7 +224,7 @@ impl Drop for Run {
 /// What a script returned, as lines and nothing else.
 fn lines(said: Value) -> Result<Vec<Line>, String> {
     let Value::Array(all) = said else {
-        return Err("it did not return a list of lines".into());
+        return Err("it didn't return a list of lines".into());
     };
     if all.len() > MOST_LINES {
         return Err(format!("it returned more than {MOST_LINES} lines"));
@@ -254,9 +254,9 @@ mod tests {
         assert_eq!(lines(own), Ok(all.to_vec()));
         assert_eq!(lines(json!([])), Ok(vec![]));
         for (said, why) in [
-            (json!(null), "it did not return a list"),
-            (json!({"text": "t"}), "it did not return a list"),
-            (json!("text"), "it did not return a list"),
+            (json!(null), "it didn't return a list"),
+            (json!({"text": "t"}), "it didn't return a list"),
+            (json!("text"), "it didn't return a list"),
             (json!([{"text": "t"}, "text"]), "entry 2 of its list"),
             // No key of a line is left out in silence, and no other one is known.
             (json!([{"button": "Yes"}]), "unknown variant `button`"),

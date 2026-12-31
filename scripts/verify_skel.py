@@ -954,7 +954,7 @@ def blocked_prompt(cli, server, cwd, env):
         os.close(master)
         os.close(slave)
     # The prompt echoes the request, so look only at what follows it.
-    screen = screen.split(b"Thread ", 1)[1].decode(errors="replace")
+    screen = screen.split(b"Session ", 1)[1].decode(errors="replace")
     running = screen.find("Running ")
     failed = screen.find("Failed with exit code ")
     require(
@@ -1051,7 +1051,7 @@ def failed_prompt(cli, server, cwd, env):
             try:
                 os.write(master, (PROMPT + "\n").encode())
                 screen = wait_for_terminal(
-                    proc, master, b"hostile-end", b"trying again in "
+                    proc, master, b"hostile-end", b"retrying in "
                 )
                 require(
                     HOSTILE_SHOWN in screen
@@ -1433,8 +1433,13 @@ def extensions(cli, server, cwd, env, root):
         require(
             after == before
             and "exit-3" in results[-1]
-            and "a command of a session cannot approve" in " ".join(results[-1].split())
-            and (sandbox not in SANDBOXED or "end" in results[0] and "did-" not in results[0])
+            and "a command that a session runs cannot approve"
+            in " ".join(results[-1].split())
+            and (
+                sandbox not in SANDBOXED
+                or "end" in results[0]
+                and "did-" not in results[0]
+            )
             and (sandbox not in SANDBOXED or "exit 0" not in results[2]),
             "permission",
             f"extensions {sandbox}: {results!r}",
@@ -2316,7 +2321,7 @@ def unattended(cli, server, cwd, env):
     # Without --json stdout is the answer and nothing else.
     proc, _ = run("plain", lines=False)
     require(
-        proc.returncode == 0 and proc.stdout == "OK\n" and "Thread " in proc.stderr,
+        proc.returncode == 0 and proc.stdout == "OK\n" and "Session " in proc.stderr,
         "protocol",
         f"plain exec: exit {proc.returncode}, {proc.stdout!r} {proc.stderr[-300:]!r}",
     )
@@ -2381,7 +2386,7 @@ def unattended(cli, server, cwd, env):
             and data["counters"]["stop_reason"] == "limited"
             and events[0]["data"].get("limits") == limits
             and len(server.requests) == 2
-            and "at its ceiling" in proc.stderr,
+            and "reached its limit" in proc.stderr,
             "protocol",
             f"{option}: exit {proc.returncode}, {last} {proc.stderr[-300:]}",
         )
@@ -2394,7 +2399,10 @@ def unattended(cli, server, cwd, env):
         f"under the ceiling: exit {proc.returncode}, {events[-1:]}",
     )
     # What cannot be kept is refused before anything is sent: no price, or a ceiling of nothing.
-    for option, why in (("--max-spend=2", "[skel.price]"), ("--max-requests=0", "ceiling of nothing")):
+    for option, why in (
+        ("--max-spend=2", "[skel.price]"),
+        ("--max-requests=0", "a limit of 0"),
+    ):
         proc, events = run("ceiling", option)
         require(
             proc.returncode == 2 and not proc.stdout and why in proc.stderr and not server.requests,

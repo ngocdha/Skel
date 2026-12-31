@@ -59,7 +59,9 @@ impl Prompts {
         all.retain(|(own, _)| own != name);
         if let Some(text) = text {
             if all.len() >= MOST {
-                return Err(format!("{MOST} are kept at most. Remove one first."));
+                return Err(format!(
+                    "You can save at most {MOST} prompts. Remove one first."
+                ));
             }
             all.push((name.to_owned(), text.to_owned()));
             all.sort();
@@ -69,7 +71,7 @@ impl Prompts {
                 .iter()
                 .map(|(name, text)| json!({"name": name, "text": text}));
             let own = format!("{:#}\n", Value::from_iter(own));
-            drafts::replace(file, &own).map_err(|err| format!("It could not be kept: {err}"))?;
+            drafts::replace(file, &own).map_err(|err| format!("Couldn't save it: {err}"))?;
         }
         self.all = all;
         Ok(())
@@ -99,10 +101,12 @@ pub fn is_name(name: &str) -> bool {
 /// Why no message can be kept under this name.
 fn refusal(name: &str) -> Option<&'static str> {
     match () {
-        () if name.is_empty() => Some("Write a name."),
-        () if !is_name(name) => Some("A name has a-z, 0-9 and hyphens."),
-        () if name.len() > NAME => Some("That name is too long."),
-        () if deeds::named(name).is_some() => Some("A command of the window is called so."),
+        () if name.is_empty() => Some("Enter a name."),
+        () if !is_name(name) => Some("Use only a-z, 0-9 and hyphens."),
+        () if name.len() > NAME => Some("This name is too long."),
+        () if deeds::named(name).is_some() => {
+            Some("The window already has a command with this name.")
+        }
         () => None,
     }
 }
@@ -131,15 +135,17 @@ impl App {
         let text = self.pasted.words(&self.edit.text);
         let why = match refusal(&name) {
             Some(why) => Err(why.to_owned()),
-            None if text.is_empty() => Err("There are no words in the message.".into()),
-            None if text.len() > LONGEST => Err(format!("It is longer than {} KB.", LONGEST >> 10)),
+            None if text.is_empty() => Err("The message has no text.".into()),
+            None if text.len() > LONGEST => {
+                Err(format!("The message is longer than {} KB.", LONGEST >> 10))
+            }
             None => self.prompts.set(&name, Some(&text)),
         };
         match why {
             Err(why) => self.no_prompt = Some(why),
             Ok(()) => {
                 self.leave_prompt(tx);
-                self.mention(&format!("Kept as /{name}"), tx);
+                self.mention(&format!("Saved as /{name}"), tx);
             }
         }
         tx.instant();

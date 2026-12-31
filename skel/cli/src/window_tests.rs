@@ -280,7 +280,8 @@ async fn every_run_has_a_name_of_its_own() {
 
 #[tokio::test]
 async fn an_account_is_told_only_of_its_own_profile() {
-    let text = "Claude Code login was rejected or revoked. Run `claude auth login`";
+    let text = "Anthropic rejected Claude Code's login, or does not allow this request. Run \
+                `claude auth login` to sign in again";
     let error = Event::Error {
         text: text.into(),
         cause: skel_events::Cause::Other,

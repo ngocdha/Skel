@@ -1,7 +1,10 @@
-# Personal plan. Verify the selected registration's spending settings on each launch.
+# Your ChatGPT plan. This sends your code to OpenAI.
+# Before every start, check in ChatGPT under Settings > Usage that Skel can't spend credits.
 model = "gpt-5.6-luna"
 model_provider = "chatgpt"
+# How hard the model thinks.
 model_reasoning_effort = "low"
+# Commands can read the project and change nothing. Skel asks before each edit.
 default_permissions = "project"
 approval_policy = "on-request"
 check_for_update_on_startup = false
@@ -10,7 +13,7 @@ cli_auth_credentials_store = "file"
 [permissions.project.filesystem]
 ":minimal" = "read"
 ":workspace_roots" = "read"
-# On a Mac this gives commands git and Apple's other developer tools.
+# On a Mac, this lets commands use git and Apple's other developer tools.
 # "/Library/Developer/CommandLineTools" = "read"
 
 [model_providers.chatgpt]

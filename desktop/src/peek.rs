@@ -21,23 +21,23 @@ const MOST: u64 = 2 << 20;
 fn cannot(err: io::Error) -> String {
     match err.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => "There is no such file.".into(),
-        _ => format!("It cannot be read: {err}"),
+        _ => format!("Couldn't read this file: {err}"),
     }
 }
 
-const OTHER: &str = "It is no regular file, so it is not opened.";
+const OTHER: &str = "This isn't a regular file, so Skel doesn't open it.";
 
 /// Where the file `path` names in `folder` really is, if that is in there too and a regular file.
 pub fn find(folder: &Path, path: &Path) -> Result<PathBuf, String> {
     let root = folder.canonicalize().map_err(cannot)?;
     let real = root.join(path).canonicalize().map_err(cannot)?;
     if !real.starts_with(&root) {
-        return Err("It is outside of the session's folder, so it is not opened here.".into());
+        return Err("This file is outside the session's folder, so it isn't opened here.".into());
     }
     // Before it is opened, which a device could take for more than a look.
     let kind = real.symlink_metadata().map_err(cannot)?.file_type();
     if kind.is_dir() {
-        return Err("It is a folder.".into());
+        return Err("This is a folder.".into());
     }
     match kind.is_file() {
         true => Ok(real),
@@ -61,7 +61,7 @@ pub fn read(folder: &Path, path: &Path) -> Result<String, String> {
         let size = (size as f64 / f64::from(1 << 20) * 10.0).ceil() / 10.0;
         let most = MOST >> 20;
         Err(format!(
-            "It has {size:.1} MB. Files of up to {most} MB are shown here."
+            "This file has {size:.1} MB. Files of up to {most} MB are shown here."
         ))
     };
     if own.len() > MOST {
@@ -75,7 +75,7 @@ pub fn read(folder: &Path, path: &Path) -> Result<String, String> {
         return large(bytes.len() as u64);
     }
     if bytes.contains(&0) {
-        return Err("It is no text.".into());
+        return Err("This file isn't text.".into());
     }
     let text = String::from_utf8_lossy(&bytes);
     Ok(printable(&text.replace("\r\n", "\n")))
@@ -189,17 +189,17 @@ mod tests {
         for (path, why) in [
             ("no.rs", "There is no such file."),
             ("src/a.rs/b", "There is no such file."),
-            ("src", "It is a folder."),
-            ("", "It is a folder."),
-            ("binary", "It is no text."),
+            ("src", "This is a folder."),
+            ("", "This is a folder."),
+            ("binary", "This file isn't text."),
             (
                 "large",
-                "It has 2.1 MB. Files of up to 2 MB are shown here.",
+                "This file has 2.1 MB. Files of up to 2 MB are shown here.",
             ),
         ] {
             assert_eq!(of(&own, path), Err(why.into()), "{path}");
         }
-        assert!(of(&own, "round").unwrap_err().contains("cannot be read"));
+        assert!(of(&own, "round").unwrap_err().contains("read this file"));
         assert_eq!(of(&own, "just").unwrap().len() as u64, MOST);
     }
 
@@ -211,16 +211,24 @@ mod tests {
         // SAFETY: the name ends in a zero.
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
         let began = Instant::now();
-        assert!(of(&own, "pipe").unwrap_err().contains("no regular file"));
+        assert!(
+            of(&own, "pipe")
+                .unwrap_err()
+                .contains("isn't a regular file")
+        );
         // Also if it took the place of a file at the last moment.
         let root = own.path().join("w").canonicalize().unwrap();
         let file = open(&root, Path::new("pipe")).unwrap();
         assert!(!file.metadata().unwrap().is_file());
         assert!(began.elapsed() < Duration::from_secs(1));
         let why = read(Path::new("/"), Path::new("dev/zero")).unwrap_err();
-        assert!(why.contains("no regular file"), "{why}");
+        assert!(why.contains("isn't a regular file"), "{why}");
         let socket = own.path().join("w/socket");
         let _bound = std::os::unix::net::UnixListener::bind(socket).unwrap();
-        assert!(of(&own, "socket").unwrap_err().contains("no regular file"));
+        assert!(
+            of(&own, "socket")
+                .unwrap_err()
+                .contains("isn't a regular file")
+        );
     }
 }

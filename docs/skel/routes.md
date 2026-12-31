@@ -1,263 +1,261 @@
-# Routes
+# Model providers
 
 Part of [Skel's guide](README.md).
 
-The [table](README.md#choose-a-route) lists the routes. This page has what they share and where they differ.
+A provider is the server or service that runs the model. Your [profile](README.md#profiles) names one. With
+every request, Skel sends it the whole conversation: your messages, the model's answers, and the files and
+command output that the model has read. Your instructions, the folder's path, the date and your time zone go
+along too. So the provider decides who gets to see your code and what a session costs.
 
-## Keys, charges and time limits
+## Choose a provider
 
-Give each hosted service a key variable of its own. Skel refuses a variable
-that belongs to another service, such as `OPENAI_API_KEY`. If another profile
-names the same variable for another host, the service starts with a warning, since
-one company's key may go to another. Whichever profile runs,
-no command, alert command or `ssh` sees a variable that a profile in the Skel home
-names as `env_key`, so name none that your commands need. Until 27 December 2026
-every service on a wire read the same variable, so a profile started with another
-service's key still exported sent that key to the wrong company.
+| Provider | Your code goes to | Cost | Start with |
+| --- | --- | --- | --- |
+| [Local server](#local-server), such as llama.cpp, Ollama, LM Studio, vLLM or [Unsloth Studio](studio.md) | This machine | None | `skel init` |
+| [Server on your network](#a-server-on-your-network) | That machine. **Over plain HTTP, others on the network can read it all** | None | `skel init --url URL` |
+| [DeepSeek](#use-deepseek) | DeepSeek | **API charges** | The example profile |
+| [Another hosted service](#hosted-service) with a Responses or Chat Completions API | That company | **Usually API charges** | A profile that you write |
+| [ChatGPT plan](chatgpt.md) or [Claude plan](claude-code.md), both experimental | OpenAI or Anthropic | Part of your plan. On every run you confirm that nothing extra can be charged | Their own pages |
+| `openai`, built in and experimental | OpenAI | **API charges** | A login in `auth.json` in the Skel home |
 
-Check the subscription profile’s spending controls before inference.
-Other hosted profiles can incur charges.
-The [loopback tests](testing.md#verify-without-a-model) need no account.
+Local servers with the Responses API and DeepSeek have been tested the most. The built-in `openai` provider
+has been tested only against stand-ins since 16 December 2026. [Where Skel stands](status.md) lists what was
+tried and what never was.
 
-On both HTTP APIs, `stream_idle_timeout_ms` bounds each attempt to open
-the stream, including the wait for response headers. After the stream
-opens, the idle timer applies to the incoming bytes. The default is
-five minutes. A retry starts a new timer. This setting does not limit
-the total duration of a turn.
+Skel itself sends your code only to the provider. Commands that you allow to use the network, MCP servers and
+[another machine for commands](#run-commands-on-another-machine) can still take it elsewhere.
 
-Any bytes count, so the keep-alive comments a server sends while a request
-waits in its queue keep the stream open. DeepSeek
-[sends them](https://api-docs.deepseek.com/quick_start/rate_limit) for up
-to ten minutes. A stream that sends bytes but no whole event for six times
-the limit, thirty minutes by default, ends the turn with `no event for
-1800s, only keep-alive bytes` and is not requested again. A connection that
-sends nothing still ends after one limit.
+Skel tells your own servers and hosted services apart by their address:
 
-Skel holds a response until it is whole, on every route. The pieces of an
-answer, a thought or a patch are joined as they come, so a long answer is
-held like a short one. A response with more than 64 MiB of such text, or
-more than 65,535 other events, ends the turn with `Incomplete response returned`
-and is not requested again. On Chat the limit is 64 MiB of the stream itself,
-with the JSON around each piece: about 240,000 tokens.
+- **Local server:** `http://localhost`, `http://127.0.0.1` or `http://[::1]`, with a port.
+- **Server on your network:** `http://` or `https://` with a private IP address and a port.
+- **Hosted service**, such as DeepSeek: `https://` with a host name that has a dot in it, and a variable for
+  the API key.
 
-## Chat Completions
+Any other address is refused. You can choose the provider's name, except for `openai`, `chatgpt`,
+`claude_code`, `ollama` and `lmstudio`, which are reserved. For Ollama, use a name such as `local`. A
+[project's settings](sandbox.md#project-settings) can't change the provider, its address, the model or the
+context window.
 
-**Both Chat routes are experimental.** Choose Responses when a server
-offers both. On Chat, Skel sends the full text history and function
-catalog to `/chat/completions` under the base URL. The server must stream one indexed choice
-as `text/event-stream`, finish with `stop` or `tool_calls` and send `[DONE]`.
-Tool calls need unique IDs and indexed arguments. Skel checks the complete
-batch before it runs a call.
-A model with native patch support receives a function taking one string
-called `patch`. Unsupported tools and non-text history fail before dispatch.
+`wire_api` says which API the server has: `"responses"`, which is the default, or `"chat"` for Chat
+Completions. If the server has both, use Responses, because support for [Chat Completions](#chat-completions)
+is experimental.
 
-Skel accepts batches of up to 64 calls with at most 2 MiB of arguments
-in total. It runs them in index order. When one names an unknown tool, has a
-wrong argument or holds a patch that cannot be read, none of the batch runs. The
-model is told why and can send it again, by the
-[group check](#check-a-response-before-acting-on-it) that both APIs share. On
-Chat no argument may be outside the schema, even one that the tool would ignore.
-An unknown name goes back to the server cut to 64 characters, with `_` for each
-one that Chat servers do not take. An `--ephemeral` session has no group check.
-There an unknown tool, an argument outside the schema or an unreadable patch ends
-the turn before any call runs. What only the tool itself finds wrong, such as a
-fraction for a whole number, it answers itself while the other calls run. Skel
-omits `parallel_tool_calls`.
+<a id="servers-on-this-machine"></a>
 
-Servers add fields of their own to a stream, and Skel ignores those it does not
-act on. Thinking sent as `delta.reasoning_content` or `delta.reasoning` shows as
-it is written and is saved with the session, as one thought before the answer's
-text or calls. A thought that comes after the text has begun is not shown.
-Each later request returns the thought with its answer, in the field that the server
-sent it in, also after a resume. DeepSeek
-[refuses a request](https://api-docs.deepseek.com/guides/thinking_mode) with tools that
-leaves it out. This was tried with stand-in servers only. A session saved by a Skel from
-before 31 December 2026 does not say the field, so its older thoughts are not returned.
-Skel has no setting to turn thinking off on Chat. Token usage may come on any chunk,
-and the latest report counts. When its counts disagree, Skel keeps the larger
-total, so compaction starts earlier.
+## Local server
 
-A Chat stream still fails the turn, and the error says why, when
-
-- it ends without `[DONE]`, or a chunk is not JSON,
-- a chunk has more than one choice, a choice index other than 0, a `message`,
-  a refusal, a legacy `function_call` or a role other than `assistant`,
-- `stop` comes with a tool call pending or with no text, `tool_calls` comes
-  with no call, or the finish reason is one Skel does not know,
-- a call lacks an `index`, an ID, a name or arguments, or two calls share an ID,
-- the arguments of a call are not a JSON object, which a server may refuse to take back,
-- text, thinking or a call follows the finish reason,
-- the server reports an error in the stream, with the exception below, or the
-  response ID changes,
-- a field Skel acts on has the wrong type or comes twice, or
-- an event passes 1 MiB, the stream 64 MiB, or the idle time runs out.
-
-`length`, `model_length` and `content_filter` end the turn as a cut-off answer.
-
-An error in the stream ends the turn with the server's own message and code. If
-it is a rate limit or an overload, and no text, thinking or call came before it,
-Skel sends the request again after a wait, as it does for HTTP 429. After any
-output an error is final.
-
-Hosted Chat requires its own environment key and rejects redirects. It can
-use a configured HTTPS proxy. A real hosted endpoint may incur API charges.
-The local verifier supplies a synthetic key and needs no account.
-Neither Chat route falls back to Responses. The smaller of
-`request_max_retries` and `stream_max_retries` bounds retries before the answer
-begins, as [When a server is busy](#when-a-server-is-busy) describes. Skel waits
-for completion before releasing a tool batch.
-Remote thread configuration remains Responses-only. The retired
-`ollama-chat` alias stays invalid. Use a fresh thread for each route.
-Both Chat routes passed [crash recovery fixtures](phase-4.md#phase-4-qualification). Hosted
-Chat has not run against a live provider.
-
-## Models that Skel knows
-
-Model metadata comes from the bundled or explicitly selected file catalog.
-The bundled catalog holds limits and capabilities only. Besides the GPT models,
-it lists every model on the [Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard)
-by Hub ID, as of 23 December 2026.
-
-A second file, [popular-models.json](../../codex-rs/models-manager/popular-models.json),
-brings the total to 100 models. Each was added for its use: `reason` gives its
-rank and weekly tokens on [OpenRouter](https://openrouter.ai/rankings). Skel
-matches these by exact name: the OpenRouter ID, the Hub ID or the lab's own API
-name. The window is the one most hosts publish on [models.dev](https://models.dev),
-and `model_context_window` can change it. A model that Skel does not know is
-assumed to have 272,000 tokens until the profile says otherwise, up to any size. A
-host that serves a smaller window needs that setting too. An entry says what a
-model can take, not that Skel has been tested with it. To update the file, run
-the script and review the diff:
-
-```bash
-python3 scripts/update_model_catalog.py
-```
-
-A listed model that accepts images can open them with `read` on a hosted
-Responses route. On a device route only a catalog you select turns that on,
-because a local build may lack vision.
-
-With `skel_prompt` off, models in either file get the same general prompt as a
-model with no entry. A catalog file
-you select with `model_catalog_json` must still give each model a prompt.
-
-Skel runs every model with direct tools. It ignores catalog entries that select
-Code Mode, Responses Lite or extra model-specific tools, and replaces prompt
-lines that name `functions.exec`. Enabling a Code Mode feature in the
-configuration is still an error. `gpt-5.6-luna`, one of these models, passed
-[live repairs](phase-4.md#phase-4-qualification) this way through the ChatGPT route on
-macOS. The others have passed local fixtures only, and their quality with direct
-tools still needs a live run.
-
-## Servers on this machine
-
-Device inference requires `localhost` or a loopback address with an explicit
-port, over HTTP. The base path is the server's own, and `env_key` names a key if
-the server wants one, which commands never see. Requests bypass inherited proxies and reject redirects.
-
-Set the window to match the loaded model. Project configuration cannot change
-the provider, wire, model, catalog or window. [Project permissions](README.md#project-permissions)
-are limited on every route. Device routes reject WebSockets,
-remote compaction, incremental tools and hosted search. On both device APIs Skel joins only leading
-plain developer messages to the base instructions for templates that accept
-one opening system message. Later instructions stay in order, until a server refuses them: from then
-on they go into the user's message beside them, marked as Skel's. The host waits
-for a complete device response before processing tool calls. Leave `responses.process_mode`
-unset for Chat. Device Responses also accepts `"after_complete_response"`.
-The same rules hold for a server on your network.
-The [macOS network checks](device-nanbeige.md#device-network-checks) cover
-the host and local server during live reads and resume. The
-[live repair check](device-qwen.md#network-check-during-repair) samples
-Skel connections and probes the native shell sandbox while the model
-runs the test. Separate fixtures check both tool sandboxes. This build
-makes no air-gap guarantee.
-
-[Qwen3.5-4B](device-qwen.md) is the default local test model. Its page has
-the setup steps and the results on both protocols. The
-[earlier Nanbeige record](device-nanbeige.md) covers repeats under build
-pressure, the failed write-enabled inspection and its cause. Use a read-only
-profile for inspection. The macOS network fixture runs without a model.
-The optional live check starts and stops a dedicated offline server using
-the [pinned local files](device-qwen.md#reproduce).
-Skel's default prompt leaves little room in an 8,192-token window.
+Start your server with a model loaded, then:
 
 ```sh
-python3 scripts/verify_skel_device_network.py --binary "$agent"
-python3 scripts/verify_skel_device_live_network.py --binary "$agent" --server "$server" --model "$model"
-python3 scripts/verify_skel_device_live_network.py --binary "$agent" --server "$server" --model "$model" --repair --temperature 0
+skel init
+skel --profile local
 ```
+
+`skel init` finds the server and writes the profile. [Setup](setup.md#skel-init) says what it does if there
+are several models or the server requires a key. You can also write the profile by hand, starting from
+[`local.config.toml`](local.config.toml).
+
+- **Context window.** Set `model_context_window` to the size that the server was started with. Even 8,192
+  tokens leave little room for work, so 32,768 is better. When a session starts, Skel asks the server for its
+  size, and warns you if the profile has a larger one or none. It can't do that if the server requires a key.
+- **Address.** It needs `http://` and a port other than 80. Use `localhost`, not the address that this machine
+  has on your network.
+- **Connection.** Skel connects directly. It ignores proxy settings and refuses redirects.
+- **Key.** If the server requires one, name a variable for it, as described under [API keys](#api-keys).
+- **Cloud models.** Some local servers can pass a request on to a hosted service. Skel refuses model names
+  that say so: those that end in `:cloud` or `-cloud`, or start with `cloud/`. It can't notice a server that
+  does it under another name.
+
+Skel doesn't guarantee an air gap, and none of this keeps the rest of your machine offline. On macOS, [network
+checks](device-nanbeige.md#device-network-checks) found no connection from Skel to anywhere but the model
+server, in a few short runs.
+
+In tests, one small model sometimes edited files when it was only asked to look. Add
+[`--read-only`](exec.md#read-only) if nothing should change. Skel's own tests with a local model use
+[Qwen3.5-4B](device-qwen.md).
 
 ## A server on your network
 
-A model server on another machine of yours, such as a GPU box, needs its IP
-address written out, with a port:
+**Over plain HTTP, anyone on that network can read the conversation, the code in it and your API key.** Skel
+warns you each time a session starts, but `skel init` and `skel doctor` don't mention it. Use plain HTTP only
+on a network that you trust.
+
+For a model on another machine of yours, such as a GPU box, give its IP address and port:
+
+```sh
+skel init --profile gpu --url http://192.168.1.20:8080
+skel --profile gpu
+```
+
+This is the part of the profile that names the server:
 
 ```toml
 [model_providers.gpu]
 name = "GPU box"
 base_url = "http://192.168.1.20:8080/v1"
 wire_api = "responses"
-# env_key = "GPU_BOX_KEY"   # only if the server wants a key
+# env_key = "GPU_BOX_KEY"   # only if the server requires a key
 ```
 
-**Over plain HTTP anyone on that network can read the conversation, your code in
-it and the key.** Skel says so at each start. Use it only on a network you trust.
-Skel accepts `https://` too, if this machine trusts the server's certificate.
+- The address must be in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10 or fc00::/7.
+  Skel refuses public addresses. It also refuses `fe80::` addresses, because a URL can't hold their zone, and
+  port 80 for HTTP or 443 for HTTPS, because a URL drops them.
+- Write the IP address, not a host name. Over HTTP Skel refuses names, since a name can lead anywhere. Over
+  HTTPS, a name with a dot in it, such as `https://gpubox.lan:8443/v1`, counts as a [hosted
+  service](#hosted-service).
+- `https://` with an IP address works if this machine trusts the server's certificate.
 
-The address must be in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
-169.254.0.0/16, 100.64.0.0/10 or fc00::/7. A public address is refused, and so is
-a host name over plain HTTP, since a name can resolve anywhere. A link-local IPv6
-address (`fe80::`) is refused because a URL cannot carry its zone, and so are port
-80 over HTTP and port 443 over HTTPS, which are dropped from an address. For a
-server on this machine use `localhost`, not the machine's own network address.
+Everything else is as for a local server: Skel connects directly and checks the context window at each start.
+`/status` says that the model is on another machine, and so does `thread.started` in the [JSON
+output](exec.md#unattended-runs).
 
-Skel connects as it does to a device server: past inherited proxies, with no
-redirects and with no other service's key. A server on your network or on this
-device does not start with an `env_key` that a profile in the Skel home names for
-another host, or that a profile Skel cannot read may name. Ports do not count: the
-servers of one machine may share a variable. The model can open images only with a
-catalog that you select. Skel never calls such a server a device.
-`/status` says that it is another machine, and with `--json`
-`thread.started.data.server` says it. A session begun on this device, on your
-network or on a hosted service does not resume on another of them.
+## Hosted service
+
+**Your code goes to that company, and requests can cost money.** So Skel never picks a hosted service just
+because it is your only profile: name it with `--profile`, or make it the [default](README.md#profiles). Set a
+[limit](exec.md#limits) before you leave a session unattended.
+
+```toml
+# ~/.skel/example.config.toml
+model = "the-model-id"
+model_provider = "example"
+model_context_window = 131072    # leave this out if Skel knows the model
+sandbox_mode = "workspace-write"
+approval_policy = "on-request"
+
+[model_providers.example]
+name = "Example"
+base_url = "https://api.example.com/v1"
+env_key = "EXAMPLE_API_KEY"
+wire_api = "responses"           # or "chat"
+```
+
+1. Write the profile. `base_url` is the address from the service's documentation, without `/responses` or
+   `/chat/completions` at the end. Some models are [known to Skel](#models-that-skel-knows), with their
+   context window.
+2. Set the variable that `env_key` names to your [API key](#api-keys).
+3. Run `skel doctor --profile example`. It checks the provider's settings and that the key is set, but doesn't
+   contact the service.
+4. In your project's folder, run `skel --profile example`.
+
+If you start from the DeepSeek example, delete `model_reasoning_effort` for a Chat Completions service. Skel
+refuses that setting there, along with `model_reasoning_summary`, `model_verbosity`, `service_tier` and
+`[responses]`.
+
+Requests go through `HTTPS_PROXY` if it is set. Skel refuses redirects. Only DeepSeek has been tested with a
+real key. Nobody has tried another company's API, or any hosted service over Chat Completions.
+
+Profiles from before 27 December 2026 may call the provider `hosted_responses` or `hosted_chat`, with the
+variable `HOSTED_RESPONSES_API_KEY` or `HOSTED_CHAT_API_KEY`. They still work. Don't rename the provider or
+the variable in them, because their saved sessions can only be resumed under the same names.
+
+## Use DeepSeek
+
+**This sends your code to DeepSeek and costs money.**
+
+1. From the root of Skel's repository, copy the [example profile](deepseek.config.toml) into the Skel home,
+   which is `~/.skel` unless you set `SKEL_HOME`:
+
+   ```sh
+   mkdir -p -m 700 ~/.skel
+   cp -n docs/skel/deepseek.config.toml ~/.skel/
+   ```
+
+2. Enter your API key. These commands don't show it or save it in your shell's history:
+
+   ```sh
+   # zsh
+   read -s "DEEPSEEK_API_KEY?DeepSeek API key: " && export DEEPSEEK_API_KEY
+   # bash
+   read -rsp "DeepSeek API key: " DEEPSEEK_API_KEY && export DEEPSEEK_API_KEY
+   # fish
+   read -s -x -g -P "DeepSeek API key: " DEEPSEEK_API_KEY
+   ```
+
+3. In your project's folder, run `skel --profile deepseek`.
+
+[Repairs and resumes](deepseek-verification.md) with this profile have passed on macOS and Linux. DeepSeek
+keeps no conversation between requests, so Skel sends all of it each time, including the model's thinking. It
+leaves out the installation ID and Git details that Codex sends to OpenAI.
+
+**Long sessions cost more per request.** Skel knows that the model can hold 1,048,576 tokens, and
+[compacts](context.md#when-the-context-fills) at 943,718. These are the input costs of one request at the
+off-peak prices of 21 December 2026, $0.003 per million cached tokens and $0.15 per million others:
+
+| Tokens in the request | From DeepSeek's cache | Not cached |
+| ---: | ---: | ---: |
+| 200,000 | $0.0006 | $0.03 |
+| 900,000 | $0.0027 | $0.135 |
+
+To compact earlier, uncomment `model_auto_compact_token_limit = 244800` in the profile. That also leaves more
+room for a long answer, because input and output share the window.
+
+- `model_reasoning_effort` can be `none`, `low`, `high` or `max`. DeepSeek [explains
+  them](https://api-docs.deepseek.com/guides/thinking_mode/).
+- DeepSeek ignores the temperature unless you turn thinking off with `none`.
+- The model can look at images with `read`. DeepSeek [documents
+  this](https://api-docs.deepseek.com/guides/responses_api/), but nobody has tried it with Skel.
+
+<a id="keys-charges-and-time-limits"></a>
+
+## API keys
+
+A profile names the environment variable that holds the key, as `env_key`. Skel refuses a key that is written
+into the profile itself.
+
+You can export the variable in your terminal, or put a line such as `DEEPSEEK_API_KEY=…` into `.env` in the
+Skel home. **If `.env` has the variable, that value wins** over the one in your terminal, so change it there.
+Skel reads keys only when it starts. Keep the file private with `chmod 600 ~/.skel/.env`. [Sandboxed commands
+can't read it](sandbox.md#secrets).
+
+- **Use a separate variable for each service.** Skel refuses names that it knows to belong to another service,
+  such as `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`. If another of your profiles uses the same variable for a
+  different host, Skel warns you when the session starts, because one company's key may be going to the other.
+- **Local servers and servers on your network** are stricter: Skel doesn't start if another profile uses the
+  variable for a different host, or if a profile that it can't read may do so. Servers on the same machine can
+  share a variable, whatever their ports.
+- **Commands never see these keys.** A variable that any of your profiles names as `env_key` is removed for
+  every command, also outside the sandbox, and for your `alert_command` and `ssh`. So don't choose a variable
+  that your commands need. If a profile isn't valid TOML, Skel can't tell which variable it names.
 
 ## When a server is busy
 
-A request that fails is sent again unchanged: on Responses until its answer is
-whole, on Chat only until its answer has begun. One model step is sent again at
-most as often as the smaller of `request_max_retries` and `stream_max_retries`
-says, which is four times by default. Only Core retries, so the two limits do
-not multiply. The ChatGPT and Claude Code routes set the limit to zero.
+If a request fails for a reason that may pass, Skel waits and tries again, by default up to four times. The
+interface counts down, as in `api.example.com is busy · retrying in 28s (1/4)`. Esc stops the wait. In
+`skel exec`, so do Ctrl-C, SIGTERM and SIGHUP. The session is saved either way, and the model isn't told that
+you stopped.
 
-- **The server says how long.** Skel waits as long as `Retry-After` or
-  `retry-after-ms` asks, up to five minutes. If it asks for more, the turn ends
-  at once and the error says when to try again.
-- **It does not say,** or names a time that has passed. After a 429, a 5xx or
-  an overload Skel waits about 1, 2, 4, 8, 16 and then 30 seconds, each up to a
-  tenth shorter or longer. Four retries wait about 15 seconds in all. With both
-  limits at 6 it is about a minute.
-  Until 27 December 2026 a 429 without `Retry-After` ended the turn at once, and
-  four retries of a 503 took 3 seconds.
-- **A broken connection or a timeout** is tried again sooner, after 0.2 seconds
-  and then twice as long each time.
-- **Never sent again:** a rejected key, a bad request, a missing model, and a
-  quota, plan, spend limit or balance that is used up. That includes a 402, and
-  a 429, a 5xx or an error in a stream that says so in words that cannot mean a
-  rate limit, such as `insufficient_balance`. A bare "quota" can mean a limit
-  per minute, so it is tried again. OpenAI's code `insufficient_quota` in a 429
-  or a stream is final, though Alibaba Cloud uses it for such a limit.
+| What happened | What Skel does |
+| --- | --- |
+| The server says how long to wait, with `Retry-After` or `retry-after-ms` | Waits that long, up to five minutes. If it asks for more, the turn ends and the error says when to try again |
+| A 429, a 5xx or an overload, without a time or with one that has passed | Waits about 1, 2, 4, 8, 16 and then 30 seconds. Four retries take about 15 seconds in all |
+| The connection fails, breaks or times out | Tries again after 0.2 seconds, then waits twice as long each time |
+| The request is refused with 400, 401, 402, 403, 404 or 422 | Ends the turn |
+| Your quota, plan, spending limit or balance is used up | Ends the turn, whatever the status |
 
-While Skel waits, the terminal interface and the window count down, as in
-`api.example.com is busy · trying again in 28s (1/4)`. Esc ends the wait at
-once. So do Ctrl-C, SIGTERM and SIGHUP in `skel exec`. The session is saved
-either way. The model is not told that you interrupted a turn whose request failed.
+A message that only says "quota" can mean a limit per minute, so Skel retries it. OpenAI's code
+`insufficient_quota` ends the turn, even though Alibaba Cloud also uses it for a limit per minute.
 
-The stock application keeps its own policy.
+To allow more retries, raise both `request_max_retries` and `stream_max_retries` in the provider's table. The
+smaller one counts, up to 100. With 6 for both, Skel waits about a minute in all. It never retries with a
+ChatGPT or Claude plan.
+
+With the Responses API, Skel can retry until the whole answer has arrived. With Chat Completions it can't once
+the server has started to respond: if the connection then breaks or goes silent, the turn ends. The one
+exception is a rate limit or an overload that the server reports before any output.
+
+**If the server goes silent**, Skel waits five minutes for a response to start, and as long again between any
+two pieces of it. `stream_idle_timeout_ms` in the provider's table changes that time. A long answer is never
+cut off for being long. Keep-alive messages count as a sign of life: DeepSeek [sends
+them](https://api-docs.deepseek.com/quick_start/rate_limit) for up to ten minutes while a request waits in its
+queue. But if nothing else arrives for six times the limit, 30 minutes by default, the turn ends with
+`no event for 1800s, only keep-alive bytes`, and Skel doesn't retry.
 
 ## Run commands on another machine
 
-Commands, reads and edits run on this machine unless `environments.toml` in the Skel
-home names another. That one needs a Skel too, and the project at the same path.
+Commands, reads and edits normally happen on this machine. To have them happen on another one, such as a
+remote development machine, name it in `environments.toml` in the Skel home:
 
 ```toml
 default = "devbox"
@@ -268,177 +266,209 @@ program = "ssh"
 args = ["devbox", "skel", "exec-server"]
 ```
 
-The model connection, its key, approvals and the saved session stay here. The sandbox
-runs there. A session uses only the default environment, so with `devbox` no command or
-edit reaches this machine, and it resumes only with the same one. The interface says where
-commands run. Its Git line and `@` file list still read this machine's folder.
-`url` with a `ws://` or `wss://` address works in place of `program`, and so does the
-variable `CODEX_EXEC_SERVER_URL`. To run the whole of Skel elsewhere, use
-[`--ssh`](sessions.md#work-on-another-machine).
+That machine needs Skel too, and the project at the same path. The connection to the model, its key, your
+approvals and the saved session stay here. The sandbox runs there.
 
-`scripts/verify_skel_remote.py` checks this with a part of the same machine as the other one: on
-Linux a second mount namespace, on macOS a process that Skel reaches by a socket alone, while a
-sandbox keeps the project's files from Skel. It has not run between two real machines.
+- A session uses only the machine named as `default`, so no command or edit touches this one. Without that
+  line, everything stays on this machine. You can only resume the session with the same machine.
+- The interface says where commands run. Its Git line and the `@` file list still show the folder on this
+  machine.
+- Instead of `program` you can give a `url` with a `ws://` or `wss://` address. The variable
+  `CODEX_EXEC_SERVER_URL` does the same if there is no `environments.toml`.
 
-## Check a response before acting on it
+To run all of Skel on the other machine, use [`--ssh`](sessions.md#work-on-another-machine).
 
-Skel runs no tool call and installs no summary from a damaged Responses
-answer, over SSE or WebSocket. The turn fails with `Incomplete response
-returned` and a reason, without a retry, when
+This has never been tried between two real machines. The [test](../../scripts/verify_skel_remote.py) uses one
+machine for both parts, and keeps the project's files from the Skel that runs the session.
 
-- the response ends as interrupted or with a status other than `completed`,
-- its ID changes between creation and completion, or a second creation event
-  arrives,
-- an output item has a status other than `completed`, or an announced tool
-  call never finishes, finishes twice or changes type,
-- an event or output item cannot be read, such as a call without a `call_id`,
-- a completion event has no response, or its final output lists different
-  tool calls from the ones streamed, or
-- a tool call is of a type Skel does not run, such as `shell_call`.
+## Chat Completions
 
-Reported token usage still counts. Servers may omit statuses, the creation
-event's ID, the announcement of a call and the final output. Skel ignores
-unknown events and other unknown output item types. A stream that closes early is retried as before
-and discards everything from the abandoned attempt.
+Support for Chat Completions is experimental. Repairs with local models have passed. No hosted service has
+been tried. To change between the two APIs, start a new session. Skel doesn't switch by itself.
 
-A Chat answer is checked as a whole in the same way. It may carry thinking and
-fields Skel does not know, and [what fails it](#chat-completions) is listed with
-the route.
+**What Skel sends.** Each request goes to `/chat/completions` under the base URL, with the whole conversation
+as text and the tools as functions. `apply_patch` is a function that takes one string, `patch`. Skel can't
+send images here, and doesn't send `parallel_tool_calls`. It asks for token counts. If your server refuses
+that, [turn it off](context.md#token-counts-on-chat-servers).
 
-On both APIs, Skel then resolves every call in the group against the offered
-tools and parses it with the handler's own parser. If one is invalid, none
-run. Each call gets a recorded result, the invalid one with its error, so the
-model can send a corrected group. The
-[eighth such step in a row](sessions.md#when-a-model-repeats-itself) ends the turn.
-Missing files, permissions and command failures are still reported by the call
-itself.
+**What the server has to do.** It streams a single answer as `text/event-stream`, finishes it with `stop` or
+`tool_calls`, and sends `[DONE]`. Every tool call has its own ID, an index, a name, and arguments that form a
+JSON object. Fields that Skel doesn't know are ignored. Token counts can come at any point, and the last
+report counts. If its numbers don't add up, Skel uses the larger total and compacts a little earlier.
 
-Skel saves the whole step in the order the model sent it before the first
-call starts. Text between two calls stays between them in later requests, on
-disk and after resume. Compaction keeps the latest group's calls and results
-without the text between them.
+**Thinking.** Skel shows and saves thoughts that arrive as `reasoning_content` or `reasoning`. It sends each
+one back with its answer, under the same name, also after you resume. DeepSeek [refuses requests with
+tools](https://api-docs.deepseek.com/guides/thinking_mode) that leave them out. This has been tested with
+stand-ins and with Qwen3-4B on a local llama.cpp, but never with a hosted service. Thoughts that arrive after
+the answer's text has started are dropped. Sessions from before 31 December 2026 don't record the name, so
+their older thoughts aren't sent back. You can turn thinking off only on your own server, with
+[`thinking = false`](#sampling).
 
-## What a server of your own is sent
+**When a response is damaged,** the turn ends with `Incomplete response returned` and the reason, and none of
+its calls run. This happens if:
 
-- **The patch tool goes out as a function**, with two short examples. llama.cpp drops every other kind of tool
-  and says so only in its log. The session's record has the calls as before, so older sessions go on.
-- **It is asked how far it is with the prompt**, by `return_progress`. llama.cpp answers, and both interfaces
-  say "Reading 45% · about 12s left". If a server refuses the field, it is left out for the session.
-- **Chat markers are broken up.** A server reads a word such as `<|im_end|>` as the end of a message wherever it
-  stands, so a file or a page could pose as you or as Skel. The server gets `< |im_end|>` instead, in results,
-  messages, arguments and tool descriptions. In answers, commands and patches Skel takes the space out again, so
-  files keep what they had. It knows the markers of common model families, not every one. Hosted services get the
-  text as it is.
-- **How words are picked** is up to the server, unless a profile or your `config.toml` says otherwise:
+- the stream ends without `[DONE]`, or a part of it can't be read
+- it holds more than one choice, a whole `message`, a refusal, an old-style `function_call`, or a role other
+  than `assistant`
+- the finish reason doesn't fit, such as `stop` without any text or with a call still open, `tool_calls`
+  without a call, or one that Skel doesn't know
+- a call has no index, ID, name or arguments, two calls share an ID, or the calls aren't numbered from 0
+  without gaps
+- anything follows the finish reason, or the response's ID changes
+- a field that Skel needs has the wrong type or appears twice
+- it exceeds one of the [limits](#limits), or the model repeats itself endlessly
+
+`length`, `model_length` and `content_filter` mean that the answer was cut off, and also end the turn. If the
+server reports an error in the stream, the turn ends with the server's message and code. Before any output,
+though, Skel [retries](#when-a-server-is-busy) a rate limit or an overload, and compacts if the context window
+is full.
+
+<a id="check-a-response-before-acting-on-it"></a>
+
+## How Skel checks a response
+
+Skel waits until a response is complete before it runs a tool call from it or uses it as a summary. You see
+the text earlier, but nothing happens before that. A damaged response from the Responses API ends the turn
+with `Incomplete response returned` and a reason, without a retry. This happens if:
+
+- it ends as interrupted, or with a status other than `completed`
+- its ID changes, or it starts twice
+- an item isn't `completed`, or an announced tool call never finishes, finishes twice or changes its type
+- an event or item that matters can't be read, such as a call without a `call_id`
+- the final event has no response, or lists other tool calls than the ones that were streamed
+- it calls a type of tool that Skel doesn't have, such as `shell_call`
+
+The tokens it used still count. Servers may leave out the statuses, the ID in the first event, the
+announcement of a call and the final list. Skel ignores events and other items that it doesn't know. If the
+stream just breaks off, Skel discards what came and [retries](#when-a-server-is-busy).
+
+**Wrong tool calls.** Skel checks all calls of a response before it runs the first one, with either API. If
+one names an unknown tool, has invalid arguments or holds a patch that can't be read, none of them run. The
+model is told why and can send them again. After [eight such responses in a
+row](sessions.md#when-a-model-repeats-itself) the turn ends. Over Chat Completions, an argument that the tool
+would otherwise ignore counts as invalid too. Missing files, denied permissions and failed commands don't stop
+the other calls.
+
+With `--ephemeral` there is no such check. Over the Responses API the valid calls then run even if another one
+is wrong. Over Chat Completions a wrong call ends the turn before any call runs.
+
+**Order.** Skel saves the calls before it starts the first one. It runs them one after another, except that
+calls that can't change anything, such as `read`, can run together, up to eight at a time. Results are kept in
+the order of the calls. Text between two calls keeps its place, also after you resume. Compacting keeps the
+latest calls and their results, but not the text between them.
+
+<a id="what-a-server-of-your-own-is-sent"></a>
+
+## What your own server is sent
+
+Local servers and servers on your network often run small models on llama.cpp, so Skel adapts its requests to
+them. Hosted services get none of this.
+
+- **The patch tool** goes out as a function with two short examples, because llama.cpp drops other kinds of
+  tools and says so only in its log.
+- **Progress.** Skel asks how far the server is with reading the prompt. llama.cpp answers, and you see
+  `Reading 45% · about 12s left`. If a server refuses the field (`return_progress`), Skel leaves it out for
+  the rest of the session.
+- **Instructions.** Some models accept only one system message, so Skel puts its first instructions into one.
+  If the server refuses later ones, Skel sends them inside a user message instead, marked as its own.
+- **Chat markers.** A server treats a word such as `<|im_end|>` as the end of a message, wherever it stands. A
+  file or web page could use that to pose as you or as Skel. So Skel sends `< |im_end|>`, and takes the space
+  out again in answers, commands and patches. Your files don't change. It knows the markers of common models,
+  not all of them.
+- **Details of your project.** Over the Responses API, a server on *this* machine also receives an ID of your
+  Skel installation, and the project's path, Git remote addresses and current commit. Servers on your network
+  and hosted services don't. Keep it in mind if your local server passes requests on.
+
+Skel also handles some common mistakes of small models:
+
+- **Endless repetition.** If a reply keeps repeating itself, Skel [stops it](#limits) and ends the turn. This
+  also works with hosted services and ChatGPT plans, but not with Claude plans, or with `openai` over a
+  WebSocket.
+- **Tool calls written as text.** Skel never runs them. The first time in a turn it warns you, tells the model
+  and asks it again. If this keeps happening, the server may not know how the model calls tools. This applies
+  to every provider.
+- **`<think>` tags.** If an answer starts with thoughts between these tags, Skel shows them as thoughts. This
+  also applies to hosted services.
+
+### Sampling
+
+How the model picks its words is up to the server, unless you say otherwise in a profile or your
+`config.toml`. This works only with a server of your own, on this machine or your network. If the profile uses
+a hosted service, Skel refuses to start.
 
 ```toml
-[skel.sampling]      # leave out what you do not need
-temperature = 0.6    # 0 to 2
-top_p = 0.95
+[skel.sampling]            # keep only the lines you need
+temperature = 0.6          # 0 to 2
+top_p = 0.95               # 0 to 1
 top_k = 20
-min_p = 0.0
-presence_penalty = 0.0
-frequency_penalty = 0.0
-repeat_penalty = 1.0
-thinking = false     # for a chat template that knows enable_thinking
+min_p = 0.0                # 0 to 1
+presence_penalty = 0.0     # -2 to 2
+frequency_penalty = 0.0    # -2 to 2
+repeat_penalty = 1.0       # 0 to 2
+thinking = false           # only for a chat template that knows enable_thinking
 ```
 
-Each session start asks the server for its models, without a key, and warns if it runs yours with less context
-than the profile says. Skel makes room at 90% of the window, and keeps at least 4,096 tokens, or a quarter of a
-smaller window, for the answer.
+<a id="set-the-responses-temperature"></a>
 
-What a small model gets wrong:
+## Set the temperature
 
-- **A reply that goes round in a circle is stopped**: after 32 KB of thought or 256 KB of answer in one exact
-  cycle, or the same character 1,024 times in a thought and 32,768 times in an answer. This holds on every route.
-- **A tool call written as text is never run.** The first time in a turn the model is told so and asked again, and
-  you see a warning. The server may not know how that model calls tools.
-- **Thoughts between `<think>` tags** at the start of an answer are shown as thoughts, where the server left
-  them in. Hosted services at an address of your choice too.
-
-## Set the Responses temperature
-
-To hold the requested temperature fixed across prompt trials, add this to
-the selected profile in `SKEL_HOME`. If the file already has a `[responses]`
-table, add just the `temperature` line there.
+With the Responses API you can set the temperature for any provider, for example to compare prompts at the
+same value. Chat Completions and Claude plans refuse this setting. Add it to the profile. If that already has
+a `[responses]` table, add only the second line there:
 
 ```toml
 [responses]
 temperature = 0.0
 ```
 
-Skel accepts finite numbers from 0 through 2, including both endpoints.
-Omit the setting to use the server default. Explicit zero is sent on every
-Responses generation request, including tool follow-ups. Transient retries
-keep the same value. If the server rejects it, Skel reports the error and
-never retries without the field. Chat and Claude Code reject this setting
-before inference.
+It takes a number from 0 to 2. Skel sends it with every request to the model, including retries, and also if
+it is 0. If the server refuses it, you see the error, and Skel doesn't try again without it. Without the
+setting, the server uses its default. A project can't change it. For your own server you can use
+[`[skel.sampling]`](#sampling) instead, also over Chat Completions, but not both at once.
 
-Project files cannot override the value. Resume reads the current profile,
-so keep it unchanged during a trial. When set, `thread.started.data.temperature`
-records the requested value in JSONL. An accepted request alone cannot tell
-you whether a server used the value when sampling.
+A resumed session uses the profile's current value. The [JSON output](exec.md#unattended-runs) records the
+value in `thread.started`. A server can accept a temperature and still ignore it, as DeepSeek does while the
+model is thinking. The [Qwen record](device-qwen.md#responses-temperature-probes) shows how to test a server.
 
-To probe a server, use a read-only profile and an empty directory. Run once
-with the setting omitted and again with the trial value. Replace
-`device-responses` with the profile for each server. Hosted runs may incur
-charges. For ChatGPT, follow the [account checks](chatgpt.md#run-with-chatgpt) and
-supply the required account flag on each run.
+## Models that Skel knows
 
-```sh
-"$agent" --profile device-responses --cd "$(mktemp -d)" exec --ephemeral "Reply OK without tools."
-```
+Skel has a built-in list of 100 models: their context windows, whether they accept images, and for some their
+reasoning efforts. It covers OpenAI's GPT models, every model on the [Harness
+Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard) as of 23 December 2026, and the
+most used models on [OpenRouter](https://openrouter.ai/rankings). An entry says what a model can take, not
+that anyone has tried it with Skel.
 
-The [Qwen probes](device-qwen.md#responses-temperature-probes) also verify
-file reads and fresh-process resume.
+- **A model that isn't listed** counts as one with 272,000 tokens until you set `model_context_window`. For a
+  local model that is usually far too much.
+- **For a listed model**, `model_context_window` can lower the window, for a host that offers less, or raise
+  it up to the largest that any host publishes. Skel doesn't start with a higher number.
+- **Names have to match.** Skel knows a popular model by its OpenRouter ID, its Hugging Face ID or its maker's
+  name for it. The windows are those that most hosts publish on [models.dev](https://models.dev).
+- **Images.** If a listed model accepts them, `read` can open them for hosted services with the Responses API.
+  For your own server you have to select a catalog that says so, because a local build may not support images.
 
-## Use DeepSeek
+To use your own catalog, name its file as `model_catalog_json`. It has to contain a prompt for every model in
+it. If you turn off [Skel's prompt](tools.md#skels-prompt), the models in the built-in list get the same
+general prompt as a model that isn't listed.
 
-**Live repair and resume passed on 15 December 2026.** This route sends
-your prompts and code to DeepSeek and incurs API charges.
+Skel ignores catalog entries that ask for Codex's Code Mode, Responses Lite or other special tools, and gives
+every model its own tools directly. Turning on a Code Mode feature in your settings is an error. Of the OpenAI
+models that normally work that way, only `gpt-5.6-luna` has been tried with a real account.
 
-1. Copy [`deepseek.config.toml`](deepseek.config.toml) to `~/.skel/`.
-2. In zsh, enter the key without showing it or saving it to history:
+To update the list of popular models, run `python3 scripts/update_model_catalog.py` in Skel's repository and
+review the diff.
 
-   ```bash
-   read -s "DEEPSEEK_API_KEY?DeepSeek API key: " && export DEEPSEEK_API_KEY
-   ```
+## Limits
 
-3. From the project directory, run `skel --profile deepseek`.
+| What | Limit | Beyond it |
+| --- | --- | --- |
+| Silence | 5 minutes, or `stream_idle_timeout_ms` | [Retried, or the turn ends](#when-a-server-is-busy) |
+| Text of one response | 64 MiB, and 65,535 other events | The turn ends |
+| Chat Completions: the stream of one response | 64 MiB including its JSON, about 240,000 tokens. One event: 1 MiB | The turn ends |
+| Chat Completions: tool calls in one response | 64 calls, 2 MiB of arguments in total | The turn ends |
+| Chat Completions: one request | 8 MiB | The turn ends |
+| Repetition in a thought | 32 KB in one exact cycle, or one character 1,024 times | The turn ends |
+| Repetition in an answer or a tool call | 256 KB in one exact cycle, or one character 32,768 times | The turn ends |
 
-Skel sends every request to `https://api.deepseek.com/responses`, refuses to
-follow redirects and hides the key from shell commands. DeepSeek stores no
-history, so Skel resends the conversation and its thinking each time. It leaves
-out the installation ID and git details that Codex attaches for OpenAI. The
-prompt still includes the working directory and project instructions.
-
-The [catalog](../../codex-rs/models-manager/models.json) lists this model with the
-1,048,576 tokens that DeepSeek documents, so Skel compacts at 943,718. Until
-27 December 2026 the window was taken as 272,000 and the trigger was 244,800. A long
-session sends more tokens with each request now. At the off-peak prices of
-21 December 2026, $0.003 per million cached input tokens and $0.15 uncached, a
-step at 900,000 tokens costs about $0.0027 when the cache holds, against
-$0.0006 at 200,000. A request that misses the cache costs about $0.135
-against $0.03. To compact where it did before,
-uncomment `model_auto_compact_token_limit = 244800` in the
-[profile](deepseek.config.toml). Input and output share the window, so the
-higher trigger also leaves less room for a long answer. If DeepSeek refuses a
-request as too long, Skel [summarizes and tries once more](context.md#when-the-context-fills).
-The entry also says the model accepts images, so `read` opens them.
-DeepSeek [documents](https://api-docs.deepseek.com/guides/responses_api/) images
-in tool results, but no live run has sent one. Skel declares `apply_patch` as a tool, which DeepSeek
-accepted in a live repair on 18 December 2026. `model_reasoning_effort` accepts
-`none`, `low`, `high` or `max` on [DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode/).
-
-A profile copied before 27 December 2026 names the provider `hosted_responses`
-and the key `HOSTED_RESPONSES_API_KEY`. It works as before, and its sessions
-resume only with those names: a session keeps its provider and its key variable.
-
-Another company's Responses or Chat API takes a profile like this one. Give the
-provider a name, its `base_url`, its `wire_api` and a key variable of its own,
-and change `model`. Only DeepSeek's rules have a
-[fixture](../../scripts/verify_skel_custom_responses.py):
-
-```bash
-python3 scripts/verify_skel_custom_responses.py --binary codex-rs/target/debug/skel
-```
+Skel doesn't retry a response that went over one of these, except after silence. Spaces and line breaks don't
+count as a repeated character.

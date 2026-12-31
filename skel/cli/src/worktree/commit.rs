@@ -73,7 +73,7 @@ pub fn look(
     let git = own.git(&own.top);
     let Some(head) = bring::commit(&git)? else {
         return Ok(Uncommitted {
-            blocked: Some("There is no commit yet to go on from".into()),
+            blocked: Some("This repository has no commit yet. Make the first one yourself".into()),
             ..Uncommitted::default()
         });
     };
@@ -119,7 +119,7 @@ fn digest(own: Option<&Entry>) -> String {
 fn blocked(own: &Checkout, git: &Git<'_>) -> anyhow::Result<Option<String>> {
     if !own.is_known() {
         return Ok(Some(format!(
-            "{} and its repository do not name each other, so commit there yourself",
+            "The checkout {} and its repository do not refer to each other, so commit there yourself",
             own.top.display()
         )));
     }
@@ -128,14 +128,16 @@ fn blocked(own: &Checkout, git: &Git<'_>) -> anyhow::Result<Option<String>> {
         .find(|(name, _)| own.own.join(name).symlink_metadata().is_ok());
     if let Some((_, what)) = under_way {
         return Ok(Some(format!(
-            "There is {what} under way in this checkout. Finish it yourself first"
+            "This checkout is in the middle of {what}. Finish it yourself first"
         )));
     }
     if !git.say(&["ls-files", "--unmerged", "-z"])?.is_empty() {
-        return Ok(Some("Some files are in conflict. Settle that first".into()));
+        return Ok(Some("Some files have conflicts. Resolve them first".into()));
     }
     let locked = own.own.join("index.lock").symlink_metadata().is_ok();
-    Ok(locked.then(|| "Another Git works in this checkout. Try again when it is done".into()))
+    Ok(locked.then(|| {
+        "Another Git command is running in this checkout. Try again when it is done".into()
+    }))
 }
 
 fn setting(git: &Git<'_>, name: &str) -> anyhow::Result<Option<String>> {
@@ -178,27 +180,28 @@ fn notes(own: &Checkout, git: &Git<'_>) -> anyhow::Result<Vec<String>> {
         r"^hook\..*\.event$",
     ])?;
     if set.is_some_and(|set| !set.is_empty()) {
-        hooks.push("those of your Git configuration".into());
+        hooks.push("those in your Git configuration".into());
     }
     if !hooks.is_empty() {
         notes.push(format!(
-            "Hooks do not run: {}. Run what they check yourself, or commit in a terminal",
+            "These hooks do not run: {}. Run their checks yourself, or commit in a terminal",
             hooks.join(", ")
         ));
     }
     let signs = git.ask(&["config", "--type=bool", "--get", "commit.gpgSign"])?;
     if signs.as_deref() == Some(b"true\n") {
-        notes.push("The commit is not signed, though your Git signs yours".into());
+        notes
+            .push("The commit is not signed, although your Git configuration signs commits".into());
     }
     Ok(notes)
 }
 
 /// Commits what `wanted` names, just as it was shown, or changes nothing.
 pub fn commit(work: &Work, wanted: &Commit) -> anyhow::Result<Committed> {
-    ensure!(!wanted.files.is_empty(), "No file is chosen");
+    ensure!(!wanted.files.is_empty(), "No file is selected");
     let message = wanted.message.trim();
     ensure!(!message.is_empty(), "A commit needs a message");
-    ensure!(!message.contains('\0'), "The message is no text");
+    ensure!(!message.contains('\0'), "The message is not plain text");
     let _lock = brought::lock(&work.home)?;
     let (taken, _) = work.take()?;
     let own = &taken.checkout;
@@ -221,7 +224,7 @@ pub fn commit(work: &Work, wanted: &Commit) -> anyhow::Result<Committed> {
             fresh.clone()
         }
         (None, Some(branch)) => branch.clone(),
-        (None, None) => bail!("This checkout is on no branch. Name a new one for the commit"),
+        (None, None) => bail!("This checkout is not on a branch. Name a new one for the commit"),
     };
 
     let folder = work.folder.canonicalize()?;
@@ -236,7 +239,7 @@ pub fn commit(work: &Work, wanted: &Commit) -> anyhow::Result<Committed> {
         files.push(own.with_context(|| {
             let name = loose.path.file_name().unwrap_or_default();
             format!(
-                "You looked at another version of {}. Look at it again, then commit",
+                "The file {} has changed since you looked at it. Look at it again, then commit",
                 one_row(&name.to_string_lossy())
             )
         })?);
@@ -282,11 +285,11 @@ pub fn commit(work: &Work, wanted: &Commit) -> anyhow::Result<Committed> {
         && let Err(why) = git.say(&["symbolic-ref", "-m", &told, "HEAD", &name])
     {
         note = Some(format!(
-            "The commit is on {branch}, and the checkout could not go there: {why:#}"
+            "The commit is on {branch}, but the checkout could not switch to it: {why:#}"
         ));
     } else if let Err(why) = put(room, &git, &files) {
         note = Some(format!(
-            "The commit is there, and Git's index could not be brought up to it: {why:#}. Run: git reset"
+            "The commit was made, but Git's index could not be updated: {why:#}. Run: git reset"
         ));
     }
     let short = git.say(&["rev-parse", "--short", &new])?;
@@ -315,7 +318,7 @@ fn text(said: Vec<u8>) -> String {
 fn stands(git: &Git<'_>, head: &str, branch: Option<&str>) -> anyhow::Result<()> {
     ensure!(
         bring::commit(git)?.as_deref() == Some(head) && bring::branch(git)?.as_deref() == branch,
-        "The branch moved on since you looked at it. Look at the changes again"
+        "The branch has moved since you looked at it. Look at the changes again"
     );
     Ok(())
 }
@@ -339,7 +342,7 @@ fn is_free(git: &Git<'_>, branch: &str) -> anyhow::Result<()> {
         false => alike(git, branch)?,
     };
     match same {
-        Some(own) => bail!("There is a branch {own} already"),
+        Some(own) => bail!("A branch {own} already exists"),
         None => Ok(()),
     }
 }
@@ -365,7 +368,9 @@ fn keep(
     ensure!(made.status.success(), "git pack-objects failed: {why}");
     let mut file = pack.into_os_string();
     file.push(format!("-{}.pack", text(made.stdout)));
-    let file: Stdio = File::open(file).context("read the new objects")?.into();
+    let file: Stdio = File::open(file)
+        .context("could not read the new objects")?
+        .into();
     git.say_with(&["unpack-objects", "-q"], file)?;
     Ok(())
 }
@@ -392,7 +397,7 @@ fn push(git: &Git<'_>, own: &Checkout, branch: &str) -> anyhow::Result<String> {
 pub fn switch(work: &Work, head: &str, branch: &str) -> anyhow::Result<Committed> {
     let _lock = brought::lock(&work.home)?;
     let own = Checkout::around(&work.folder)?;
-    let own = own.context("the session's folder is in no Git checkout")?;
+    let own = own.context("the session's folder is not in a Git checkout")?;
     let top = own.top.clone();
     let mut git = own.git(&top);
     if let Some(why) = blocked(&own, &git)? {
@@ -403,9 +408,9 @@ pub fn switch(work: &Work, head: &str, branch: &str) -> anyhow::Result<Committed
     stands(&git, head, was.as_deref())?;
     is_name(&git, branch)?;
     let name = format!("refs/heads/{branch}");
-    ensure!(git.has_ref(&name)?, "There is no branch {branch}");
+    ensure!(git.has_ref(&name)?, "Could not find the branch {branch}");
     if let Some(there) = existing(&git, &name, (&own.common, &own.top))? {
-        bail!("{branch} is checked out in {}", there.display());
+        bail!("The branch {branch} is checked out in {}", there.display());
     }
     let to = text(git.say(&["rev-parse", "--verify", &format!("{name}^{{commit}}")])?);
 
@@ -428,7 +433,8 @@ pub fn switch(work: &Work, head: &str, branch: &str) -> anyhow::Result<Committed
         .collect();
     ensure!(
         mine.is_empty(),
-        "{branch} has other versions of files that you did not commit: {}. Commit those first",
+        "The branch {branch} has different versions of files that you have not committed: {}. Commit them \
+         first",
         some(&mine)
     );
     let goes = news.iter().filter(|own| own.is.is_none());
@@ -438,7 +444,7 @@ pub fn switch(work: &Work, head: &str, branch: &str) -> anyhow::Result<Committed
     for own in news {
         ensure!(
             !own.both().any(Entry::is_repository),
-            "{} is a Git repository of its own, so go there yourself: git -C {} switch {}",
+            "The folder {} is a Git repository of its own, so switch yourself: git -C {} switch {}",
             one_row(&own.name.to_string_lossy()),
             quoted(&top),
             skel_tui::quoted(branch)
@@ -463,11 +469,11 @@ pub fn switch(work: &Work, head: &str, branch: &str) -> anyhow::Result<Committed
     }
     ensure!(
         way.is_empty(),
-        "Something else is in the way: {}. Move it first",
+        "These paths are in the way: {}. Move them first",
         some(&way)
     );
     let puts = bring::stage(&wanted, &taken, own)?;
-    swap::all(&top, &own.common, &puts).context("The checkout stays where it was")?;
+    swap::all(&top, &own.common, &puts).context("The checkout was not switched")?;
     let told = format!("checkout: moving to {branch}");
     let files: Vec<_> = wanted
         .iter()
@@ -482,7 +488,8 @@ pub fn switch(work: &Work, head: &str, branch: &str) -> anyhow::Result<Committed
         files: files.len(),
         note: moved.err().map(|why| {
             format!(
-                "The files are those of {branch}, and Git's own record is not: {why:#}. Look at git status"
+                "The files are those of {branch}, but Git's own record could not be updated: \
+                 {why:#}. Check git status"
             )
         }),
     })

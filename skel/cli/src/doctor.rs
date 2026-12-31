@@ -68,7 +68,7 @@ pub async fn run(home: &AbsolutePathBuf, only: Option<ProfileV2Name>) -> anyhow:
     lines.extend(join_all(asked).await.into_iter().flatten());
     let keys = hygiene::warnings(home);
     if keys.is_empty() {
-        lines.push(ok("keys: none in a settings file"));
+        lines.push(ok("keys: none written into a settings file"));
     }
     lines.extend(keys.into_iter().map(warning));
     let asked = crate::extensions::Extensions::of(home).variables();
@@ -100,7 +100,7 @@ fn shown(lines: &[Line], secrets: &Secrets) -> String {
     let mut text: String = lines.iter().map(row).collect();
     let count = |wanted: Mark| lines.iter().filter(|Line(mark, _)| *mark == wanted).count();
     text.push_str(&match (count(Mark::Failed), count(Mark::Warning)) {
-        (0, 0) => "\nNothing is wrong.\n".to_string(),
+        (0, 0) => "\nNo problems found.\n".to_string(),
         (0, warnings) => format!("\nNothing failed. Warnings: {warnings}.\n"),
         (failed, warnings) => format!("\nFailed: {failed}. Warnings: {warnings}.\n"),
     });
@@ -124,7 +124,8 @@ fn variables(
     names.sort();
     (!names.is_empty()).then(|| {
         ok(format!(
-            "variables: commands do not see {}, unless commands_may_see under [skel] names them",
+            "variables: Skel hides {} from commands, as they may hold secrets, except those that \
+             commands_may_see under [skel] lists",
             names.join(", ")
         ))
     })
@@ -135,14 +136,14 @@ fn at_home(home: &Path) -> Line {
     let shown = home.display();
     if !home.is_dir() {
         return failed(format!(
-            "home: {shown} is not a folder. skel init makes one"
+            "home: {shown} is not a folder. skel init creates one"
         ));
     }
     let writes = hygiene::mode(home).map_or(0, |mode| mode & 0o022);
     if writes != 0 {
         return failed(format!(
-            "home: others on this machine can write to {shown}, and so change where Skel sends \
-             your code. Run: chmod go-w {}",
+            "home: the permissions of {shown} let other users write there, and so change where \
+             Skel sends your code. Run: chmod go-w {}",
             skel_tui::quoted(&shown.to_string())
         ));
     }
@@ -156,7 +157,7 @@ async fn settings(home: &AbsolutePathBuf) -> (Vec<Line>, Vec<(ProfileV2Name, Che
     for file in hygiene::settings_files(home) {
         if let Err(why) = parses(&home.join(&file)) {
             lines.push(failed(format!(
-                "{file}: {why}. Correct it, or move it away"
+                "{file}: {why}. Fix the file, or move it out of the Skel home"
             )));
             broken.push(file);
         }
@@ -194,7 +195,7 @@ async fn settings(home: &AbsolutePathBuf) -> (Vec<Line>, Vec<(ProfileV2Name, Che
         }
         if shared {
             lines.push(warning(format!(
-                "{file}: not checked, since a profile also reads {SHARED}"
+                "{file}: not checked, because every profile also uses {SHARED}"
             )));
             continue;
         }
@@ -325,7 +326,7 @@ async fn sandbox() -> anyhow::Result<Line> {
             let repair = system.repair().map(|own| format!(" Run: {own}"));
             failed(format!("sandbox: {why}{}", repair.unwrap_or_default()))
         }
-        None => ok("sandbox: bubblewrap is there, and no known problem was found with it"),
+        None => ok("sandbox: bubblewrap is installed, and no known problem was found"),
     })
 }
 
@@ -334,10 +335,10 @@ async fn sandbox() -> anyhow::Result<Line> {
     // The only one Skel takes, wherever PATH leads.
     const SEATBELT: &str = "/usr/bin/sandbox-exec";
     Ok(match Path::new(SEATBELT).is_file() {
-        true => ok(format!("sandbox: {SEATBELT} is there")),
+        true => ok(format!("sandbox: {SEATBELT} is installed")),
         false => failed(format!(
-            "sandbox: {SEATBELT} is missing, so commands cannot run in their sandbox. It is part \
-             of macOS"
+            "sandbox: {SEATBELT} is missing, so commands cannot run in their sandbox. It is \
+             normally part of macOS"
         )),
     })
 }
@@ -357,17 +358,18 @@ async fn server(client: &HttpClient, name: &str, own: &Checked) -> Vec<Line> {
     let missing = config::missing_key(settings);
     if let Some(key) = &missing {
         lines.push(failed(format!(
-            "{name}: {key} is not set, and a session does not start without it. Set it to \
-             that server's key in this terminal"
+            "{name}: the variable {key} is not set, and Skel does not start without it. Put the \
+             provider's API key into it, in your terminal or in .env in the Skel home"
         )));
     }
     let base = provider.and_then(|provider| provider.base_url.as_deref());
     let base = base.filter(|base| own.self_hosted && config::self_hosted(base));
     let Some(base) = base else {
         if missing.is_none() {
-            let key = key.map(|key| format!("{key} is set, and "));
+            let key = key.map(|key| format!("{key} is set. "));
             lines.push(ok(format!(
-                "{name}: {}{id} is a hosted service, which doctor does not contact",
+                "{name}: {}{id} is a hosted service, which doctor does not contact, so the key or \
+                 login was not tested",
                 key.unwrap_or_default()
             )));
         }
@@ -376,18 +378,20 @@ async fn server(client: &HttpClient, name: &str, own: &Checked) -> Vec<Line> {
     let model = settings.model.as_deref().unwrap_or_default();
     let line = match servers::ask(client, base).await {
         Said::Silent(why) => failed(format!(
-            "{name}: {base} does not answer ({why}). Start the server, or correct base_url"
+            "{name}: could not reach {base} ({why}). Start the server, or correct base_url in the \
+             profile"
         )),
         Said::Strange(why) => warning(format!(
-            "{name}: {base} answers, but {base}/models does not say which models it has ({why}). \
-             Is base_url right?"
+            "{name}: {base}/models did not return a list of models ({why}). Check base_url in the \
+             profile, or wait if the server is still loading its model"
         )),
         Said::WantsKey if key.is_none() => warning(format!(
-            "{name}: {base} answers but wants a key. Name a variable for it as env_key"
+            "{name}: {base} requires an API key. In the profile, set env_key to the name of the \
+             variable that holds it"
         )),
         Said::WantsKey => ok(format!(
-            "{name}: {base} answers but wants a key, which doctor does not send. So the model and \
-             its context were not checked"
+            "{name}: {base} is running. It requires an API key, which doctor does not send, so the \
+             model and its context window were not checked"
         )),
         Said::Models(models) => {
             let small = models.iter().find(|own| own.is(model));
@@ -406,36 +410,35 @@ async fn server(client: &HttpClient, name: &str, own: &Checked) -> Vec<Line> {
 fn has_model(name: &str, base: &str, model: &str, window: Option<i64>, has: &[Model]) -> Line {
     let Some(own) = has.iter().find(|own| own.is(model)) else {
         return warning(match has {
-            [] => format!("{name}: {base} answers, but has no model. Load {model} there"),
-            _ => format!(
-                "{name}: {base} answers, but does not list {model}. It has {}",
-                some(has)
-            ),
+            [] => format!("{name}: {base} has no models. Load {model} there"),
+            _ => format!("{name}: {base} does not list {model}. It has {}", some(has)),
         });
     };
-    let there = format!("{name}: {base} answers and has {model}");
+    let there = format!("{name}: {base} has {model}");
     match (own.context, window) {
         (Some(context), Some(window)) if context == window => {
-            ok(format!("{there} with a context of {context} tokens"))
+            ok(format!("{there} with a context window of {context} tokens"))
         }
         (Some(context), Some(window)) => {
             let so = match window > context {
-                true => "A long session will fail there",
-                false => "Skel leaves the rest unused",
+                true => "A long session can fail or lose its beginning",
+                false => "Skel does not use the rest",
             };
             warning(format!(
-                "{there}, with a context of {context} tokens and not {window}. {so}. Set \
-                 model_context_window = {context}"
+                "{there} with a context window of {context} tokens, but the profile says {window}. \
+                 {so}. Set model_context_window = {context}"
             ))
         }
         (Some(context), None) => warning(format!(
-            "{there}, with a context of {context} tokens, which the profile does not say. Set \
+            "{there} with a context window of {context} tokens, but the profile sets none. Set \
              model_context_window = {context}"
         )),
         (None, _) if own.loaded == Some(false) => ok(format!(
-            "{there}, which is not loaded now. So its context was not checked"
+            "{there}, but it is not loaded, so its context window was not checked"
         )),
-        (None, _) => ok(format!("{there}. It does not say with how large a context")),
+        (None, _) => ok(format!(
+            "{there}. The server does not report the size of the context window"
+        )),
     }
 }
 

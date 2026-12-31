@@ -44,7 +44,7 @@ const TURN: Duration = Duration::from_millis(160);
 const LOW: usize = 16;
 
 const PLACEHOLDER: &str = "What should Skel do?";
-const MEANWHILE: &str = "Add something while Skel works";
+const MEANWHILE: &str = "Send a message while Skel works";
 
 /// The live rows at `now`, and where the cursor goes among them.
 pub(crate) fn render(app: &App, now: Instant) -> (Vec<Line>, Option<Cursor>) {
@@ -168,7 +168,7 @@ fn retry(app: &App, retry: &Retry, left: Option<Duration>, room: usize) -> Strin
     // The rule under it says so as long as nothing is written there.
     let stop = match app.composer.is_empty() || app.typed_command().is_some() {
         true => "",
-        false => " · esc stops it",
+        false => " · esc stop",
     };
     let fits = |tail: &String| columns(&what) + columns(tail) <= room;
     let tail = Some(format!("{when}{stop}")).filter(fits).unwrap_or(when);
@@ -202,7 +202,7 @@ fn waiting(app: &App, now: Instant) -> Vec<Line> {
     }
     let words = app.told.len() + app.answered.len() + app.later.len();
     if low && words > 1 {
-        out.push(set_in(&format!("{words} messages wait"), style::dim()));
+        out.push(set_in(&format!("{words} messages queued"), style::dim()));
         return out;
     }
     // The words matter more than what becomes of them, which is said as long as they fit.
@@ -252,11 +252,11 @@ fn waiting(app: &App, now: Instant) -> Vec<Line> {
             text,
             match last && app.composer.is_empty() {
                 true => &[
-                    "sent when this is done · ↑ takes it back",
-                    "later · ↑ takes it back",
-                    "later",
+                    "queued until this is done · ↑ takes it back",
+                    "queued · ↑ takes it back",
+                    "queued",
                 ],
-                false => &["sent when this is done", "later"],
+                false => &["queued until this is done", "queued"],
             },
         );
     }
@@ -306,7 +306,7 @@ fn state(app: &App, now: Instant) -> Forms {
     let waits = !turn.stopping && !app.compacting && app.retrying.is_none();
     let silent = app.preview.as_ref().filter(|_| waits);
     if let Some(quiet) = silent.and_then(|preview| preview.silent(now)) {
-        let said = format!(" · nothing came for {}", clock(quiet.as_secs()));
+        let said = format!(" · no response for {}", clock(quiet.as_secs()));
         forms.insert(0, [whole, vec![Span::styled(said, style::dim())]].concat());
     }
     forms
@@ -404,10 +404,10 @@ fn open_list(app: &App) -> Option<(&'static str, &'static [&'static str])> {
     match app.panel.map(|open| open.list) {
         Some(List::Commands) => {
             return Some((
-                "In the background",
+                "Background commands",
                 &[
-                    "enter see its output · ctrl+x stop it · esc close",
-                    "enter see · ctrl+x stop · esc close",
+                    "enter show output · ctrl+x stop · esc close",
+                    "enter show · ctrl+x stop · esc close",
                     "ctrl+x stop",
                 ],
             ));
@@ -416,7 +416,7 @@ fn open_list(app: &App) -> Option<(&'static str, &'static [&'static str])> {
             return Some(("Effort", &["enter choose · esc close", "esc close"]));
         }
         Some(List::Folds) => {
-            return Some(("Folded", &["enter show all of it · esc close", "esc close"]));
+            return Some(("Folded", &["enter show in full · esc close", "esc close"]));
         }
         None => {}
     }
@@ -430,16 +430,16 @@ fn open_list(app: &App) -> Option<(&'static str, &'static [&'static str])> {
         Some(Offer::Command(..)) => Some((
             "Commands",
             &[
-                "enter run · tab fill in · esc close",
+                "enter run · tab complete · esc close",
                 "enter run · esc close",
             ],
         )),
         Some(Offer::File(_)) => Some((
             "Files",
             &[
-                "#2-4 after a name for its lines · enter put it in · esc close",
-                "enter put it in · esc close",
-                "enter put it in",
+                "add #2-4 for lines · enter insert · esc close",
+                "enter insert · esc close",
+                "enter insert",
             ],
         )),
         None => None,
@@ -450,25 +450,22 @@ fn open_list(app: &App) -> Option<(&'static str, &'static [&'static str])> {
 fn hints(app: &App) -> &'static [&'static str] {
     if let Some(name) = app.typed_command() {
         return match crate::keys::known(&name) {
-            true => &["enter run · esc drop it"],
-            false => &["esc drop it"],
+            true => &["enter run · esc clear"],
+            false => &["esc clear"],
         };
     }
     if app.makes_room() && !app.composer.is_empty() {
-        return &["enter sends it when this is done", "enter later"];
+        return &["enter queue until this is done", "enter queue"];
     }
     match (app.turn.is_some(), app.composer.is_empty()) {
         // An answer that is being written is not cut off for it.
         (true, false) if app.writing_answer() => &[
-            "enter after this answer · tab when all is done",
-            "enter next · tab later",
+            "enter send after this answer · tab queue",
+            "enter next · tab queue",
         ],
-        (true, false) => &[
-            "enter tell it now · tab when this is done",
-            "enter now · tab later",
-        ],
+        (true, false) => &["enter send now · tab queue", "enter now · tab queue"],
         (true, true) => match app.turn.as_ref().is_some_and(|turn| turn.stopping) {
-            true => &["ctrl+c twice leaves"],
+            true => &["ctrl+c twice leave"],
             false => &["esc stop"],
         },
         (false, false) if app.shift_enter() => &["enter send · shift+enter new line", "enter send"],

@@ -62,7 +62,7 @@ pub(crate) fn copy(
     if text.len() > MOST {
         return match remote {
             true => format!("too long to send through the terminal · {FILE}"),
-            false => format!("could not copy: none of these works ({names}) · {FILE}"),
+            false => format!("no clipboard tool worked ({names}) · {FILE}"),
         };
     }
     if !(set("TMUX") && runs(&["tmux", "load-buffer", "-w", "-"], text)) {
@@ -71,7 +71,7 @@ pub(crate) fn copy(
     match remote {
         true => SENT.into(),
         // With one of them it would be sure.
-        false => format!("{SENT} · none of these works ({names})"),
+        false => format!("{SENT} · no clipboard tool worked ({names})"),
     }
 }
 
@@ -142,7 +142,7 @@ mod tests {
         let (told, ran, sent) = copied("a", &[], &[]);
         assert_eq!(
             told,
-            format!("sent to your terminal · paste to check · none of these works ({names})")
+            format!("sent to your terminal · paste to check · no clipboard tool worked ({names})")
         );
         assert_eq!(ran.len(), TOOLS.len());
         assert_eq!(sent, "\x1b]52;c;YQ==\x07");
@@ -176,7 +176,7 @@ mod tests {
         let long = "x".repeat(MOST + 1);
         let (told, _, sent) = copied(&long, &[], &[]);
         assert!(
-            told.starts_with("could not copy: none of these works (")
+            told.starts_with("no clipboard tool worked (")
                 && told.ends_with(" · /copy FILE writes it to a file")
                 && sent.is_empty(),
             "{told}"

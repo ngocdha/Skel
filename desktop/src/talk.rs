@@ -189,7 +189,7 @@ impl Talk {
     pub fn doing(&self, now: i64) -> Option<&'static str> {
         let turn = self.turn?;
         Some(match turn.doing {
-            _ if turn.compacts => "Making room",
+            _ if turn.compacts => "Compacting",
             _ if let Some((_, left)) = self.retry(now) => Retry::doing(left),
             _ if self.reading().is_some() => "Reading",
             Some(doing) => doing,
@@ -315,7 +315,7 @@ impl Talk {
                 self.undone.extend(self.feed.made(&row, &file));
                 self.feed.undone(&row, &file);
                 let file = words::below(&file, &self.session.cwd);
-                format!("Undid what that turn did to {file}. The model was not told.")
+                format!("Undid that turn's changes to {file}. The model wasn't told.")
             }
         };
         self.feed.take(&Event::Note(said), now);
@@ -429,13 +429,13 @@ impl Talk {
             Event::Permissions(may) => {
                 let said = match (self.session.read_only, may.read_only) {
                     (false, true) => Some(format!(
-                        "Read-only from here on: commands change no file and reach no network, \
-                         and nothing is asked. {} turns it off.",
+                        "Read-only is on: no edits, no network and no approvals. Commands already \
+                         running keep their access. {} turns it off.",
                         keys::ALL[keys::READ_ONLY].written()
                     )),
-                    (true, false) => Some(
-                        "Read-only is off: the session may do what its profile says again.".into(),
-                    ),
+                    (true, false) => {
+                        Some("Read-only is off: the profile's permissions apply again.".into())
+                    }
                     _ => None,
                 };
                 self.session.may(may.clone());
@@ -528,7 +528,7 @@ impl Talk {
                 "exec_command" => Some("Writing a command"),
                 _ => None,
             },
-            Event::Compacting => Some("Making room"),
+            Event::Compacting => Some("Compacting"),
             // These say nothing of what the model does.
             Event::Usage(_)
             | Event::Parts(_)

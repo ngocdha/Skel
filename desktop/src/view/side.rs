@@ -249,7 +249,7 @@ fn said(p: &Pal, words: String) -> El {
 fn unlisted(app: &App, p: &Pal) -> Option<El> {
     match &app.known {
         Known::Asked => {
-            let own = status_row(p, "sessions-loading", "Looking for sessions");
+            let own = status_row(p, "sessions-loading", "Loading sessions");
             Some(col().px(EDGE).py(8.0).w_full().child(own))
         }
         Known::Failed(why) => {
@@ -260,13 +260,13 @@ fn unlisted(app: &App, p: &Pal) -> Option<El> {
                 })
                 .build(&kit(p))
                 .key("sessions-again");
-            let why = format!("The sessions could not be listed. {}", one_row(why));
+            let why = format!("Couldn't list your sessions. {}", one_row(why));
             Some(said(p, why).child(row().child(again)))
         }
         Known::Is(home) => home.sessions.is_empty().then(|| {
             let none = match home.archived {
-                true => "No sessions. What you start here is listed here.",
-                false => "No saved sessions yet. What you start here is listed here.",
+                true => "No sessions here. New sessions appear in this list.",
+                false => "No saved sessions yet. New sessions appear in this list.",
             };
             said(p, none.into()).children(archived(app, p).map(|own| own.px(0.0)))
         }),
@@ -303,18 +303,18 @@ fn saved(app: &App, p: &Pal, list: &Listing) -> El {
     if !list.pinned.is_empty() && list.shelves.is_empty() {
         // Those are all there are.
     } else if list.shelves.is_empty() && !list.searched {
-        rows = rows.child(said(p, "No others yet.".into()).key("saved-none"));
+        rows = rows.child(said(p, "No other sessions yet.".into()).key("saved-none"));
     } else if list.shelves.is_empty() {
         // One that has the words can be open, and stands above.
         let other = if list.open_has { "other " } else { "" };
         let words = format!(
-            "No {other}session matches. The filter looks at what was asked first, the project, the \
-             folder and the profile, in the {LISTED} newest sessions."
+            "No {other}session matches. The filter searches the name, first message, project, \
+             folder and profile of the {LISTED} newest sessions."
         );
         rows = rows.child(said(p, words).key("filter-none").role("status"));
     }
     if matches!(&app.known, Known::Is(home) if home.more) {
-        let older = "Older ones are listed by skel sessions --all.";
+        let older = "To list older ones, run skel sessions --all --most 500 in a terminal.";
         rows = rows.child(said(p, older.into()));
     }
     let rows = rows.children(archived(app, p).filter(|_| !list.searched));

@@ -2,6 +2,8 @@
 
 17 December 2026 · branch `refactor/phase-6-remove-apps` · base `b5821fcbb3`
 
+This is a record. It is not kept up to date: see [Testing](testing.md) for how the suite is now.
+
 **Phase 6 is complete.** The 46 unused crates are deleted, and the checks pass on
 [Linux](#linux-results) and [macOS](#macos-results). The
 [preparation](phase-6-prep.md) lists the crates and the rehearsal.
@@ -74,8 +76,8 @@ written. Git restores any of them if Skel takes up the feature.
 
 | Reason | Count | Tests |
 | --- | ---: | --- |
-| Need a remote executor. Skel refuses remote environments. | 41 | See below |
-| Need `codex sandbox` for MCP servers. Skel clears every MCP server. | 18 | `stdio_mcp_tool_call_includes_sandbox_state_meta` (16 cases), `mcp_server_enforces_sandbox_state_with_codex_sandbox`, and `sandbox_executable_requires_local_stdio_and_a_full_cli` in `codex-mcp` |
+| Need a remote executor. Skel refused remote environments then. It can [use one](routes.md#run-commands-on-another-machine) now. | 41 | See below |
+| Need `codex sandbox` for MCP servers. Skel cleared every MCP server then. It starts [those you approve](mcp.md) now. | 18 | `stdio_mcp_tool_call_includes_sandbox_state_meta` (16 cases), `mcp_server_enforces_sandbox_state_with_codex_sandbox`, and `sandbox_executable_requires_local_stdio_and_a_full_cli` in `codex-mcp` |
 | Test `codex exec`. Skel has its own. | 8 | All of `cli_stream.rs` except `integration_git_info_unit_test`, which stays |
 | Test plugin installs through the old app server or CLI. Skel turns plugins off. | 5 | `app_server.rs` and `cli.rs` in `codex-plugin-archive-verification` |
 | Already failed without the Code Mode host, and also started `codex` | 1 | `nested_command_metadata_considers_other_selected_environments` |

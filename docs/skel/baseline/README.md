@@ -1,5 +1,8 @@
 # Responses control record, 13 December 2026
 
+It is not kept up to date: see [Testing](../testing.md) for how Skel is checked now. The comparison with stock Codex that
+this was made for has been dropped.
+
 The source control is revision `e783d554bf5d22ceae0503ac223119072b65203e`.
 [Inventory](inventory.json) records rustc and Cargo 1.99.1, the original
 lock hash, all 181 workspace member paths, four root closures and the
@@ -18,10 +21,11 @@ ships a Code Mode host. Stock Astra traces check serialization only.
 
 ## Reproduce the build
 
-The measured binaries are in the ignored `.local-control/bin/` directory.
+The measured binaries were kept in `.local-control/bin/` on the machine that made
+them, a folder that Git ignores.
 The pinned archive, original lock (`base.lock`), projected manifest and lock
-(`stock.toml`, `stock.lock`) and direct-tool Cargo cache are there under
-`.local-control/` as well. Keep the control until live verification passes.
+(`stock.toml`, `stock.lock`) and direct-tool Cargo cache were there
+under `.local-control/` as well.
 To reproduce on macOS from the repository root, use a new isolated directory.
 
 ```sh
@@ -51,7 +55,7 @@ agent="$rs/target/release/local-agent"
 The first build of each projection allows Cargo to reconcile the member
 list. Check the resulting package identities against the original before
 using another build for comparisons. The [verification commands](../testing.md#verify-without-a-model)
-accept both paths. For a full workspace with V8 available, use the normal
+accepted both paths at the time. For a full workspace with V8 available, use the normal
 locked commands instead. The original graph was recorded with
 [freeze_agent_control.py](https://github.com/ngocdha/Skel/blob/c07787bb03/scripts/freeze_agent_control.py),
 which needs the stock CLI's crates and is no longer here.
@@ -111,4 +115,4 @@ are manifest analysis only.
 - The original scripted run used no hosted credential, paid inference or
   model download. The [subsequent live Studio run](nanbeige.md) used
   Nanbeige4.3-3B Q8_0 with both clients. Installed credential-store behavior,
-  optimized builds and Linux execution remain open.
+  optimized builds and Linux execution were open then.

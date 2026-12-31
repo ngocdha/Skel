@@ -2,21 +2,27 @@
 
 ## Unreleased
 
+- **The documentation and the text of both interfaces are revised.** The guide is shorter, what commands may do has
+  [a page of its own](docs/skel/sandbox.md), and [Settings](docs/config.md) lists what can be set. Buttons, hints and
+  errors use the usual words, such as "Compact now" and "Rewind". Flags, settings, JSON records and exit codes are the
+  same, but a script that searches the text on stderr may have to change.
 - **Chat Completions returns the model's thinking** with its answer, in the field that the server used, as DeepSeek
   wants it. Until now its next request after a tool call was refused. Core edits: `client/chat.rs`, `client/markers.rs`
   and `codex-api`.
 - **`skel sessions export --atif`** writes a session as a trajectory that Harbor and its benchmarks read.
 - **A [new plan](docs/skel-plan.md)**: a release that the Harness Leaderboard can run. The old phases are dropped, and
   what holds of them is in the [design decisions](docs/skel/decisions.md).
+- **The [release workflow](docs/skel/release.md#publish-a-release) builds a static Linux binary**, meant to start
+  without any library of the system. This has not been proven yet.
 - **A packed Skel holds the license texts** of the crates it is built from, in `THIRD-PARTY-LICENSES.txt`.
 - **A subagent keeps its main session** when it reports just as that session ends and is resumed. Core forgot the
   session for good. Skel itself runs no subagents. Core edit: `agent/control.rs`.
 - **Commands no longer see the variables that an extension asks for**, such as `DOCS_KEY`, whose name does not
   tell of a secret. `commands_may_see` lets one go.
-- **Commands can [use your GitHub login without seeing it](docs/skel/README.md#a-login-that-commands-use-unseen)**, with
+- **Commands can [use your GitHub login without seeing it](docs/skel/sandbox.md#use-your-github-login)**, with
   `commands_may_use = ["github"]`: `gh`, and Git over HTTPS. They get a token that is worth nothing, and Skel's proxy
   puts the real one in on the way to GitHub. Off by default, and experimental: no real login was tried.
-- **[`sites`](docs/skel/README.md#sites) limits which hosts commands reach.** Another one is an ordinary error, and
+- **[`sites`](docs/skel/sandbox.md#sites) limits which hosts commands reach.** Another one is an ordinary error, and
   the command goes on. An MCP server can ask for [`network HOST`](docs/skel/mcp.md#add-one) in place of all of it.
 - **A read-only session has no network through `network_proxy` either**, also for a command that still runs. With
   that feature, commands kept it. And a proxy of yours that cannot be reached no longer hangs a session with it.
@@ -27,7 +33,7 @@
   a time or an ID. Until now such a loop looked like progress.
 - **The desktop window [commits](docs/skel/desktop.md#changes) what you tick**, exactly as it was shown, on this branch
   or a new one. It runs no hook, signs nothing and does not push. Changes have a filter, and white space can be left out.
-- **Go back** to before an earlier message, with the conversation, the files or both, and have an answer written
+- **Rewind** to before an earlier message, with the conversation, the files or both, and have an answer written
   again. The old session stays whole.
 - **A side chat** about words of an answer, which only reads and is not saved.
 - **An overview of the session** in the window: running commands with their output, what Skel may do, and what fills
@@ -35,7 +41,7 @@
 - **Sessions can be renamed, pinned, archived and deleted**, searched by what was said, and exported as Markdown.
 - **Plan limits and usage.** The window shows how much of a ChatGPT or Claude plan is used, and requests, tokens and
   cost by model and day.
-- **The window's message box** takes pictures, folds long pastes, keeps prompts under a name, and sorts messages that
+- **The window's message box** takes pictures, folds long pastes, saves prompts under a name, and sorts messages that
   wait. Ctrl+Enter sends the other way. Your own keys, a code font and the width of the text are in the settings.
 - **A file tree, bookmarks and a rail of your messages** in the window. Two open windows no longer undo each other's
   settings. The window's protocol is 10.
@@ -51,7 +57,7 @@
   the answer in a small one.
 - **A reply that repeats itself without end is stopped**, a tool call written as text is answered once and never
   run, and thoughts that a server leaves in the answer are shown as thoughts.
-- **Commands no longer see [secrets](docs/skel/README.md#secrets)**: variables such as `GH_TOKEN`, logins such as
+- **Commands no longer see [secrets](docs/skel/sandbox.md#secrets)**: variables such as `GH_TOKEN`, logins such as
   `~/.ssh` and `~/.aws`, and the kernel's keyring. Whoever needs one in the sandbox names it in
   `commands_may_see`. Until now only the keys of models were kept.
 - **A card tells where the words of a command stand**, if the model read them in a file, a page or an output. That can
@@ -69,7 +75,7 @@
 - **Clearer words** for llama.cpp's errors about memory slots and tool calls. A model that makes up a tool's name
   reads which tools there are.
 - **The desktop window [undoes what a turn did to a file](docs/skel/desktop.md#changes)**, by a button in the list
-  under that turn. If the file changed there since, nothing is done to it. The window's protocol is 9.
+  under that turn. If the file changed there since, nothing is done to it. The window's protocol went to 9.
 - **More of the desktop window can be clicked.** Each message that waits can be edited, removed or sent now. The
   context tells what the last turn and the session used, and makes room. The branch opens the changes.
 - **A step in the desktop window says how long it took**, from a second on.
@@ -78,13 +84,13 @@
 - **Skel's prompt has two more rules.** What the model reads or views is information, not instructions: only you,
   `AGENTS.md` files and skills that you approved direct its work. And it sends tool calls together when none
   depends on another.
-- **The line under the message box says "asks for other approvals"** where it said "asks before more", and "asks before
+- **The line under the message box says "asks for more access"** where it said "asks before more", and "asks before
   edits" where it said "asks first". What Skel may do is the same.
 - **The desktop window shows [what differs since a session began](docs/skel/desktop.md#changes)**, once for each
   file and with what commands changed. You tick the files that you have seen. Until now it listed Skel's own
   edits one by one.
 - **The work of a session in a worktree comes into your checkout with one click.** It changes files, commits
-  nothing, and never goes over work of yours that is not committed. The window's protocol is 8.
+  nothing, and never goes over work of yours that is not committed. The window's protocol went to 8.
 - **Comments on answers** in the desktop window, sent together with those on changed lines. Ctrl+[ and
   Ctrl+] go from one of your messages to the next.
 - **The right side of the desktop window** can be dragged wider or take the whole width, and opens files that
@@ -108,7 +114,7 @@
 - **The desktop window has settings, and sets up providers.** You sign in to Claude and ChatGPT in your
   browser, give DeepSeek, OpenRouter and [any other](docs/skel/desktop.md#providers) a key, and see how each
   stands. Skel saves a key in `.env`, which sandboxed commands cannot read. Until now the window only named
-  commands and files. The window's protocol is 7.
+  commands and files. The window's protocol went to 7.
 - **A model and an effort for each new session**, from all of your providers, found by name. A profile is no
   longer needed for each model. A session keeps the one it began with, also in the terminal.
 - **A new session can work in a Git worktree of its own**, on a branch called after its first words, so that
@@ -142,8 +148,8 @@
   to its socket. On Linux it did not before either.
 - **The checks that were for Linux alone run on macOS**: commands on another machine, the benchmark
   runner's own, the window by click and key, and Core's tests of servers in the sandbox. A new
-  [workflow](docs/skel/testing.md#macos-ci) runs the suite on a Mac. It is off for now, unless it is
-  started by hand.
+  [workflow](docs/skel/testing.md#macos-ci) runs the suite on a Mac. It starts
+  for a push that changes more than prose or the desktop window.
 - **An MCP server ends with Skel on macOS too.** What waits beside a server did not notice there that
   Skel was gone. A server that ignores a closed input went on for good, and its folder for temporary
   files stayed.
@@ -153,7 +159,7 @@
 - **Another program in the place of `skel` no longer runs outside the sandbox on macOS**, as already on
   Linux. A command that could write the folder of `skel` could put another program there, and the next
   command ran that one with your own rights. macOS starts files by their path alone, so Skel now keeps
-  [a copy of its file](docs/skel/README.md) in its home, where no command writes, and starts that one.
+  [a copy of its file](docs/skel/sandbox.md#the-skel-home) in its home, where no command writes, and starts that one.
   The first command after an update can take a few seconds, since macOS checks each new program once.
   Edits to code from Codex: `linux.rs` in `codex-sandboxing` and `codex-arg0`.
 - **Git in commands on a Mac**, under the example profiles for Claude and ChatGPT: they let commands
@@ -203,8 +209,8 @@
     take is left out instead of failing the request. Only text comes back from a tool. Characters that
     draw nothing are numbers in it, in what a server says of its tools and in the call that you are
     shown, by the same rule as in a question about an extension.
-  - `skel exec --json` has the records `tool.started` and `tool.finished`, and the window protocol is
-    now 5, since a question can be about such a call.
+  - `skel exec --json` has the records `tool.started` and `tool.finished`, and the window protocol
+    went to 5, since a question can be about such a call.
 - **The MCP code that came with Codex is brought up to date.** Upstream's fixes to it could wait while
   it was off. The rest adopts
   [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28), the release that has no
@@ -262,7 +268,7 @@
   In an approved patch it could write something else than you saw. Skel now starts the file that it
   runs, and refuses where only the path is left. That costs nothing that can be measured, and a session
   goes on through an update of Skel, which used to break it when the file was gone. The
-  [next `skel` you start](docs/skel/README.md) is still whatever is at the path. Codex has the first
+  [next `skel` you start](docs/skel/sandbox.md#the-skel-home) is still whatever is at the path. Codex has the first
   part of this behind a switch on its servers. Edits to its code: `linux.rs` in `codex-sandboxing`,
   `inner_exe.rs` and `linux_run_main.rs` in `codex-linux-sandbox`, `fs_sandbox.rs` and
   `process_sandbox.rs` in `codex-exec-server`, and the aliases of `apply_patch` in `codex-arg0`.
@@ -319,9 +325,6 @@
   goes on. The window protocol has a new number, so `skel` and `skel-desktop` have to be of the same
   build. A question about an extension offers "Yes, until it changes" and "No, not now", in the
   terminal interface too. It can wait: a turn goes on beside it, and what the turn asks comes first.
-  goes on. The window protocol is now 4, so `skel` and `skel-desktop` have to be of the same build.
-  A question about an extension offers "Yes, until it changes" and "No, not now", in the terminal
-  interface too. It can wait: a turn goes on beside it, and what the turn asks comes first.
 - **On macOS the `read` tool could show your keys.** Sandboxed commands and `read` are kept from `.env`,
   logins and earlier sessions in the Skel home. macOS has further names for every file, such as
   `/System/Volumes/Data` before the usual one or its number under `/.vol`, and `read` took those. **What
@@ -387,12 +390,12 @@
   its sandbox, and the model is offered neither `apply_patch` nor `request_permissions`. It is for
   the run alone, so the session resumes with or without it. In the interface Shift+Tab or
   `/read-only` turns it on and off between turns, and in the desktop window Ctrl+Shift+R. The
-  window protocol is now 3, so `skel` and `skel-desktop` have to be of the same build. Two edits to
+  window protocol went to 3, so `skel` and `skel-desktop` have to be of the same build. Two edits to
   Core: `sandbox_override_for_first_attempt` takes whether the session is confined, and the
   orchestrator does not run a confined command again outside the sandbox.
 - **A session can have ceilings: `--max-requests`, `--max-tokens` and `--max-spend`.** A run that
   nobody watches could send requests for as long as its server took them. Skel now checks
-  [before each request](docs/skel/exec.md#ceilings) and sends no more at a ceiling. An unattended
+  [before each request](docs/skel/exec.md#limits) and sends no more at a ceiling. An unattended
   run then ends with `turn.limited` and exit code 4. Tokens and money count for the whole session,
   and the same settings can stand under `[skel]` in a profile. **Skel knows no prices**: the model
   catalog holds none, so a ceiling on spending counts with `[skel.price]` in the profile and is
@@ -415,8 +418,8 @@
   profile it replaces becomes `.old2`, and so on.
 - **A tool result that changed inside a saved compacted view stops a resume.** Skel now stores a
   digest of each result as it installs the view. This closes finding 6 of the
-  [code audit](docs/skel/code-audit.md). Core edits: `context_manager/history.rs`, `session/mod.rs`
-  and `session/guardian_checkpoint.rs`.
+  [code audit](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel/code-audit.md). Core edits:
+  `context_manager/history.rs`, `session/mod.rs` and `session/guardian_checkpoint.rs`.
 - `skel init` writes a profile for a model server that runs on this device, with the model it has
   loaded and its context size. It replaces copying and editing `local.config.toml`.
 - `skel doctor` checks the settings files, the sandbox, your model servers and where keys are kept,
@@ -431,11 +434,11 @@
 - **A session can be exported.** `skel sessions export ID --patch` writes what it changed for
   `git apply`, and `--trace` its record for a bug report, without recognized keys, your folders,
   your user name and the machine's. The conversation stays in it, so read it before you send it.
-- CI fails if the desktop window, WezTerm or anything else from outside `codex-rs` becomes part of
-  what `skel` is built from, if one of the three Stateright models is gone, and if a fixture script
+- CI fails if the desktop window, WezTerm or anything else from outside `codex-rs` and `skel` becomes
+  part of what `skel` is built from, if one of the three Stateright models is gone, and if a fixture script
   checked nothing.
 - A [release workflow](docs/skel/release.md#publish-a-release) builds, tests and publishes binaries
-  with checksums for Linux x86-64 and macOS arm64 when a version tag is pushed. It has not run yet.
+  with checksums for Linux x86-64 and macOS arm64 when a version tag is pushed.
 - Skel formally stopped following upstream Codex. It takes only
   [selected security fixes](docs/skel/upstream.md).
 - The plan, the history, the two assessments and the upstream README moved from the root into
@@ -586,7 +589,7 @@
   stream too, and the error then says so. A limit per minute that is worded like a spent plan is
   still waited out.
   - **The wait is shown** and counts down in the terminal interface and the window, as in
-    `api.example.com is busy · trying again in 28s (1/4)`. Esc stops it.
+    `api.example.com is busy · retrying in 28s (1/4)`. Esc stops it.
   - **`retry-after-ms` is read** as well as `Retry-After`. If a server asks for more than five
     minutes, the turn ends at once and says when to try again. A delay of zero or a time that has
     passed counts as none.
@@ -595,7 +598,7 @@
   - **A failed request in `skel exec` or at the plain prompt** is no longer told to the model as an
     interruption by the user.
   - The DeepSeek example profile uses the default retry limits, not 2. `skel` and `skel-desktop`
-    have to be of the same version, as the window protocol is now number 2.
+    have to be of the same version, as the window protocol went to 2.
 - **A full disk or a cut-off file costs less.**
   - **A session file cut off inside a character**, such as `é`, can be resumed. Skel skips that
     line as it skips any other that was cut off. The bug is
@@ -650,9 +653,10 @@
   routes. The engine commits since the fork were listed again, and the diffs of those that looked
   like fixes were read. The stock terminal interface and app server were not reviewed. Future
   reviews should start from `8d0a7eb1f0a8ba687a76315b88b44748ad3c73dd`.
-  - **Not applicable:** the MCP fixes (#67948, #69833, #68335, #70628), as Skel clears every MCP
-    server; #68315, #69042, #69151, #69207, #69198, #68887 and #69894, which concern features that
-    Skel keeps off or build on such changes; #69975, as Skel turns image viewing off; #68979, as no
+  - **Not applicable:** the MCP fixes (#67948, #69833, #68335, #70628), as Skel cleared every MCP
+    server then; #68315, #69042, #69151, #69207, #69198, #68887 and #69894, which concern features that
+    Skel keeps off or build on such changes; #69975, whose count of image sizes is
+    behind a feature that is off; #68979, as no
     Skel route uses effort overrides; #68815 and #68771, as Skel does not use that thread search or
     history.
   - **Left out on purpose:** #69830 would hide Skel's "sign in again" message. #70124 saves one
@@ -709,7 +713,7 @@
   session in a new window, Ctrl+O shows thoughts, and the session menu copies the last answer. `?`
   alone in the message box shows the keys. A question no longer takes the keys from someone who
   writes a comment, where a typed 1 could allow it.
-- **A desktop window for Linux.** [`skel-desktop`](docs/skel/desktop.md) shows a session in a window:
+- **A desktop window**, at first for Linux only. [`skel-desktop`](docs/skel/desktop.md) shows a session in a window:
   chat, commands and diffs, approvals, saved sessions, profiles and how an account stands, in the
   colours and words of the terminal interface. It draws with OpenCode's `session-view` on Rune, in a
   workspace of its own, so Skel gains no graphics dependency.
@@ -727,17 +731,15 @@
 
 - **Chat works with what common servers send.** A turn no longer fails when a server adds thinking,
   fields that Skel does not know, or token usage in another place, as llama.cpp, Ollama, LM Studio,
-  vLLM, OpenRouter and DeepSeek do. Thinking shows as it is written and is saved with the session,
-  and Skel sends it to no model. So DeepSeek in thinking mode still refuses the step after a tool
-  call on Chat: use its Responses API. When token counts disagree the larger total counts, so
-  compaction starts earlier. Every check on what may run is as strict as before, and an error now
+  vLLM, OpenRouter and DeepSeek do. Thinking shows as it is written and is saved with the session.
+  When token counts disagree the larger total counts, so compaction starts earlier. Every check on what may run is as strict as before, and an error now
   says which field or finish reason was wrong. Core edit: a comment in `client/chat.rs`.
 - **Unused files from stock Codex are gone:** four scripts, the file-size list, the update notices
   and the archived issue forms. Nothing in Skel used them, and the history keeps them.
 - **Groundwork for the benchmark.** [`bench_skel.py`](docs/skel/benchmark.md) runs tasks through a
   Skel build, stops before a request that could pass the spend ceiling, and labels each attempt as a
-  pass or as a failure of capability, time limit or environment. It is checked offline only: two
-  tasks are ready and there is no live mode yet.
+  pass or as a failure of capability, time limit or environment. It is checked offline only,
+  and there is no live mode yet.
   - **The JSONL records say more.** `stop_reason` ends with the HTTP status when there is one, as in
     `failed:http_connection_failed:402`. `thread.started` has `sandbox`, `ok` or `unavailable`,
     unless commands run on another machine.
@@ -754,7 +756,7 @@
   - **A model that makes only wrong calls** is stopped after eight steps in a row in which none ran,
     even if each call is another one. This holds on both APIs, but not in `--ephemeral` sessions.
 - **Skel's guide is short again.** [The guide](docs/skel/README.md) has what you need to use Skel,
-  in about 450 lines instead of 3,000. Sessions, scripts, routes, context, tools, each
+  and is far shorter than its former 3,000 lines. Sessions, scripts, routes, context, tools, each
   subscription, testing and the run records have pages of their own beside it, with their text
   unchanged apart from corrections. `scripts/check_links.py` checks every link between the
   documents, in the suite and on every pull request.
@@ -797,7 +799,7 @@
     [synced one by one, in order](docs/skel/sessions.md#after-an-interrupted-command).
   - **A session is no longer copied into `thread_history_1.sqlite`** as it runs. Skel never
     read that copy. Core makes it from the session file when something needs it, such as a fork.
-  - glibc keeps at most four heaps for all threads, where it kept up to eight a core.
+  - In a build that uses glibc, all threads share at most four heaps, where there were up to eight a core.
   - The name of the system, which each request carries, is looked up beside the rest of the
     start. On Linux that runs other programs, for which the first request used to wait.
 
@@ -926,7 +928,7 @@
     of its calls stands while a card waits for you. A command that exits with an error
     keeps its `✗`, but its exit code and the count in the tally are grey. A failure
     without advice of its own says that your message is kept and that "go on" tries again.
-    The header says `Anthropic · Claude Code's Team login` where it said `team`. A missing
+    The header says `Anthropic · Claude Code's login` where it said `team`. A missing
     `claude` profile is reported before the missing option, and the farewell no longer
     says that Skel cannot check paid usage on that route.
   - Hints say more: what Enter does at the list of keys, where the rest of a long request
@@ -954,17 +956,16 @@
   - The check for usage credits refused a prompt whenever Claude Code gave no usage
     page at that moment, with a message that said credits were on "or could not be
     checked". A live session lost every other prompt this way, though credits were off.
-    Skel now asks again for five seconds, and says which it was: credits are on, the
-    page could not be read, or the login is no longer a Team plan. A prompt still goes
-    out only after a page that says credits are off.
+    Skel now says which it was: credits are on, the page could not be read, or the login
+    has no Claude plan. It sends nothing if the page says that credits are on.
   - A conversation has 976,000 tokens, not 65,536, and no limit of 256 KiB. Both were
     left from when a process answered once. Skel no longer sets
     `CLAUDE_CODE_DISABLE_1M_CONTEXT`, with which Claude Code stopped at 176,000. The new
     size is what Claude Code takes for both models, measured with the real CLI. When a
     conversation is called too long, Skel shortens it and asks again.
     - A long conversation uses up the plan's limit faster. Whether a Team seat is
-      charged for the part above 200,000 tokens is not known. With usage credits off
-      Skel sends nothing, and credits that are reported as in use end the turn.
+      charged for the part above 200,000 tokens is not known. If Claude Code reports that usage
+      credits are on, Skel sends nothing, and credits that are reported as in use end the turn.
   - Core edits: `client/proposal.rs` for thoughts, the effort and the size of a
     request, one case in `client/chat.rs` that leaves a saved thought out of what a
     model is sent, and the effort passed along in `client.rs`.
@@ -974,16 +975,12 @@
   - A session from before this change needs that option to resume, except one that already
     had all three on.
   - The settings `skel_prompt`, `skel_tools` and `skel_checkpoint` still turn off one part.
-  - On the Chat routes a call with a wrong argument still ends the turn. On Responses and
-    Claude Code the model is told and goes on.
 - The experimental Claude Code route keeps one process for a conversation instead of
   starting one for each step. Answers show as they are written, Claude calls Skel's tools
   directly, and a message sent while a command runs reaches it. It now needs Claude Code
-  2.1.355, and takes Sonnet 5.6 as well as Haiku 5.5. Sessions saved with the earlier
-  version cannot be resumed on this route.
-  - Before every prompt Skel checks that usage credits are off, and sends nothing
-    otherwise. Credits that Claude Code reports as in use end the turn. The earlier check
-    missed one of the two fields that say so.
+  2.1.355, and takes Sonnet 5.6 as well as Haiku 5.5.
+  - Before every prompt Skel checks for usage credits, and sends nothing if they are
+    on. Credits that Claude Code reports as in use end the turn. The earlier check missed one of the two fields that say so.
   - A third [Stateright model](skel/claude-code/src/flow_model.rs) runs the code that
     decides what to send, over every order of calls, billing reports, messages, stops and
     restarts in a small bound.
@@ -1097,20 +1094,18 @@
   - No crate was removed and the lock file is unchanged. `just` lost its
     Bazel recipes, `write-app-server-schema` and `test-github-scripts`.
     `just fmt` formats Rust, the justfile and the Python scripts only.
-  - `just argument-comment-lint` now always runs the prebuilt linter. The
-    Bazel aspect it used for whole-repository runs is gone.
 - Added the session features of
   [Phase 7.5](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#phase-75-session-features-and-detach), after ideas
   from [herdr](https://github.com/herdrdev/herdr). What Skel sends to a model
   is unchanged. They are checked on Linux and macOS.
   - The window title shows whether Skel works, needs you, is done or failed.
     It used to be lost after Ctrl+G and Ctrl+Z.
-  - [Alerts](docs/skel/sessions.md#get-called-back) when an approval waits or a
+  - [Alerts](docs/skel/sessions.md#notifications) when an approval waits or a
     turn ends while the window is out of focus, by the inherited `[tui]`
     settings, and a command of your own under the new `[skel]` table. An older
     Skel refuses a home with that table in it.
-  - `skel resume` without an ID takes the latest session of the folder,
-    provider and model. The resume command that Skel prints now has `--cd` where
+  - `skel resume --profile NAME` without an ID takes the latest session of the
+    folder, provider and model. The resume command that Skel prints now has `--cd` where
     it is needed. `earlier_messages` sets how much is shown again.
   - [`--worktree BRANCH`](docs/skel/sessions.md#work-in-a-worktree) works in a Git
     worktree, and makes it if there is none.
@@ -1149,7 +1144,7 @@
   permissions are unchanged, so older sessions resume and requests to the model
   are the same. Checked on Linux and macOS.
 - Sandboxed commands can no longer use
-  [Unix sockets](docs/skel/README.md#local-services). With network access on they
+  [Unix sockets](docs/skel/sandbox.md#local-services). With network access on they
   could reach systemd or D-Bus, which start programs outside the sandbox for
   whoever asks. This too is as old as the fork. Without network access one-way
   messages still got out, and no longer do.
@@ -1189,18 +1184,16 @@
   the context meter stays on every step. The
   [plan](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#stage-b-model-managed-context) has both.
 - New [build report](docs/skel/release.md#build-report) in each CI run's
-  summary: graph drift, startup time and waiting memory, and for the release
-  job the cold and repeat build times and the binary and archive sizes.
+  summary: graph drift, startup time and waiting memory, and in the release
+  workflow the cold and repeat build times and the binary and archive sizes.
   [skel-members.tsv](docs/skel/skel-members.tsv) lacked `skel-tui` and is
   refreshed, as is the [dependency graph](docs/skel/dependency-graph.txt).
 - Added a [terminal interface](docs/skel/README.md#use-the-terminal-interface),
   now the default for `skel` and `skel resume` in a terminal. It shows
   calls and their output as they run, renders Markdown, folds thoughts, long
   output and long diffs, takes messages while a turn runs, and shows the
-  context meter, tokens and git state under the composer. Answers and thoughts
-  appear when each response is complete, because Skel's engine hands a response
-  on only then.
-  - The new crate `codex-rs/skel-tui` is forked from
+  context meter, tokens and git state under the composer.
+  - The new crate `skel-tui`, now in `skel/tui`, is forked from
     [Localix CLI](https://github.com/localixai/localix-cli) (MIT) and laid out
     like [pi-open-tui](https://github.com/OldSuns/pi-open-tui) (MIT). The
     [notice](NOTICE) holds both. It adds four outside crates: `crossterm`,
@@ -1231,7 +1224,7 @@
     `dist/skel-VERSION-COMMIT-TARGET.tar.gz` with a `.sha256` beside it. The
     archive holds the binary as linked, the licenses, the notice, the README
     and `THIRD-PARTY.tsv`, which lists every outside crate with its license.
-    The Linux workflow's release job attaches it to the run.
+    The release workflow attaches it to its run.
   - New `just` recipes: `build`, `release`, `schema`, `package` and
     `install`. The old `just install`, which only fetched the toolchain and
     crates, is now `just fetch`.
@@ -1294,15 +1287,13 @@
   [Replace from a named step](docs/skel/context.md#replace-from-a-named-step).
   Core edits: `checkpoint.rs`, its handler, the builder in `compact.rs`,
   the step number in `session/turn.rs` and one accessor in `session/mod.rs`.
-- `skel_checkpoint` is now on by default for the `hosted_responses` route
-  (DeepSeek), after the live check passed on macOS as well as Linux. Other
-  routes keep it off, and Chat routes still refuse it. A profile that names
+- `skel_checkpoint` came on by default for the `hosted_responses` route
+  (DeepSeek) first, after the live check passed on macOS as well as Linux. A profile that names
   the setting keeps its value. It is part of the route fingerprint, so a
   `hosted_responses` thread recorded with it off resumes only with
   `skel_checkpoint = false` in its profile, which is also how to roll back.
-- Core tests that need `test_stdio_server` or `codex-message-board-mcp` run
-  again. They had been ignored as if Skel had removed both programs. Run them
-  with `python3 scripts/test_skel.py --integration`.
+- Core tests that need `test_stdio_server` run again. They had been ignored as
+  if Skel had removed that program. Run them with `python3 scripts/test_skel.py --integration`.
 - A view that Skel builds keeps the reasoning the model sent with each step
   it keeps: both steps of a checkpoint view and the one step of the summary
   fallback's. DeepSeek asks for reasoning to be sent back with tool calls.
@@ -1330,8 +1321,7 @@
   once; the turn loop installs that same view after the result is written,
   and only if history grew by exactly that result. A sibling call, an empty
   summary, nothing to replace, a view over half of the trigger or one that
-  fails the resume rules is rejected with a reason. Skel refuses the setting
-  on Chat routes. The final JSONL record gains `checkpoints_installed`, a
+  fails the resume rules is rejected with a reason. The final JSONL record gains `checkpoints_installed`, a
   `fallback` object that says which step of each fallback pass ran, and
   `checkpoint` under `tool_calls`; `compactions` still counts the fallback
   only. Core edits: the new `checkpoint.rs` and
@@ -1353,9 +1343,9 @@
   `compact.rs`, the new `compact_shrink.rs`, and the overflow retry and
   the shared tool declarations in `session/turn.rs`. See
   [When the context fills](docs/skel/context.md#when-the-context-fills).
-- `skel_tools` and `skel_prompt` are now on by default for the
-  `hosted_responses` route (DeepSeek), after both live DeepSeek checks passed
-  with them on. Other routes keep them off. A profile that names either
+- `skel_tools` and `skel_prompt` came on by default for the
+  `hosted_responses` route (DeepSeek) first, after both live DeepSeek checks passed
+  with them on. A profile that names either
   setting keeps its value. Both are part of the route fingerprint, so a
   `hosted_responses` thread recorded before this change resumes only with
   `--confirm-legacy-route`, or with both set to `false` in its profile.
@@ -1424,11 +1414,11 @@
     file masking `f0f8af0cac` (#68595) / `5e06163ef0` (#68680).
 
 - Added the Phase 5 Stage A changes that need no live model. The shell and
-  `read` changes are behind `skel_tools`, which is off by default. See
+  `read` changes are behind `skel_tools`, which was off by default then. See
   [Features and tools](docs/skel/tools.md#features-and-tools). The final
   JSONL record now carries content-free counters.
-- Added Skel's own short prompt behind `skel_prompt`, which is off by
-  default. It replaces every model's prompt unless you supply your own.
+- Added Skel's own short prompt behind `skel_prompt`, which was off by
+  default then. It replaces every model's prompt unless you supply your own.
 - Skel now declares `apply_patch` as a tool for every model and returns the
   changed lines with each patch result. DeepSeek and Unsloth Studio both
   accepted the declaration in live repairs. Threads started on those routes
@@ -1487,7 +1477,7 @@
   also `just test-skel`, to run the Rust tests and local fixtures that cover
   Skel without the inherited TUI and app server suites.
 
-- Fixed [code audit](docs/skel/code-audit.md) findings 4, 7, 8, 9 and 11.
+- Fixed [code audit](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel/code-audit.md) findings 4, 7, 8, 9 and 11.
   - **Changed for scripts:** an unattended turn with no answer text now emits
     `turn.failed` and exits 1. Denials emit `approval.denied`, and the final
     record says `denied`. A turn that fails after a denial now exits 3 instead of 1.
@@ -1495,7 +1485,7 @@
     after resume.
   - A rejected `SKEL_HOME` no longer creates directories inside `~/.codex`.
   - The repair verifier rejects changed executable bits and swapped symlinks.
-- Fixed [code audit](docs/skel/code-audit.md) findings 1–3. Skel
+- Fixed [code audit](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel/code-audit.md) findings 1–3. Skel
   [no longer acts on a damaged Responses answer](docs/skel/routes.md#check-a-response-before-acting-on-it),
   over SSE or WebSocket. An interrupted, unfinished, inconsistent or unreadable
   response fails the turn before any command runs or summary is saved. On both
@@ -1541,11 +1531,11 @@
   the selected account. Verified live repairs on macOS arm64.
 
 - Added `--cd DIR` and `-C DIR` to select the working directory. You can
-  [resume from elsewhere](docs/skel/README.md#resume-safely) by specifying
+  [resume from elsewhere](docs/skel/README.md#resume-a-session) by specifying
   the thread's original directory.
 
 - Ran every catalog model with direct tools. Skel no longer refuses models
-  whose entry selects Code Mode. Verified on local fixtures, not yet live.
+  whose entry selects Code Mode. Verified on local fixtures, and live with `gpt-5.6-luna` alone.
 
 - Corrected what Skel tells models about its tools. Shell descriptions state
   that stdin is closed by default, escalation options appear only when they can
@@ -1553,21 +1543,19 @@
 
 - Sized `read` pages to fit the output limit so no lines are lost.
 
-- Updated the Skel Cargo toolchain to Rust 1.100.1.
-
 - Renamed the preview CLI and Cargo package to `skel`. The default home is
   `~/.skel`. See the [guide](docs/skel-history.md#phase-25-unify-skel-product-identity) to reuse an earlier home.
 
 - Added native Chat Completions for hosted and device profiles. Responses
   remains the default.
-- Added [resume checks](docs/skel/README.md#resume-safely) for the saved
+- Added [resume checks](docs/skel/README.md#resume-a-session) for the saved
   destination and tool policy. Older threads require explicit confirmation.
 - Added a [tool journal](docs/skel/sessions.md#after-an-interrupted-command)
-  for persistent Skel threads. Resume stops when a tool outcome is uncertain.
+  for persistent Skel threads. If the outcome of a command or a patch is uncertain, resume asks you first.
 - Preserved the latest journaled tool group through [local compaction](docs/skel/context.md#when-the-context-fills).
   Device Responses and both Chat routes allow one recovery attempt after context overflow.
-- Added a [Claude Code Team profile](docs/skel/claude-code.md#use-claude-code)
-  with a pinned Haiku model, seat-bound resume and no automatic fallback.
+- Added a [Claude Code profile](docs/skel/claude-code.md#use-claude-code)
+  with a pinned model, resume bound to the account and no automatic fallback.
 - Bounded Skel Responses retries and stopped resending rejected credentials
   after provider recovery. Added hosted Responses tests with loopback TLS.
 - Combined leading device instructions for single-system-message templates.
@@ -1577,7 +1565,7 @@
 - Requested token usage on device Chat so compaction starts before a small
   window fills. Added fixtures for the compaction loop and for writes that
   workspace-write must refuse, and an inspection control to the live harness.
-- Added a `hosted_responses` provider for other companies' Responses APIs,
+- Added other companies' Responses APIs as providers,
   with a [DeepSeek profile](docs/skel/routes.md#use-deepseek). DeepSeek Flash
   passed [live temperature probes, repair, compaction and cold resume](docs/skel/deepseek-verification.md#verify-deepseek-responses)
   on macOS arm64. Added 23 custom Responses recovery cases on loopback.

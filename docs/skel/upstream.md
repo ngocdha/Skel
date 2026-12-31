@@ -1,18 +1,18 @@
 # Upstream Codex
 
-Skel forked from [OpenAI Codex](https://github.com/openai/codex) at `e783d554bf`. **Since
-27 December 2026 it formally follows upstream for nothing but security.** Features, refactors,
-performance work and changes to upstream's model catalog are neither merged nor tracked. Skel has
-never merged upstream's branch, and no script or workflow does it.
+Skel was forked from [OpenAI Codex](https://github.com/openai/codex) at `e783d554bf`. **Since 27 December 2026
+it takes only security fixes from upstream.** It neither merges nor tracks features, refactoring, performance
+work or changes to upstream's model catalog. Skel has never merged upstream's branch, and no script or
+workflow does it.
 
-**What is still taken:** a fix for a security fault in code that Skel kept, picked one at a time.
-First come the sandbox, the approvals, the network proxy, the handling of credentials, and what
-reads files or a model's answer.
+A fix qualifies if it repairs a security fault in code that Skel kept. Fixes are picked one at a time. The
+sandbox, approvals, the network proxy and the handling of credentials come first, along with whatever reads
+files or a model's answer.
 
 ## Find a fix
 
-- **Upstream's commits.** The latest review in the [changelog](../../CHANGELOG.md) names the commit
-  to start from, on 28 December 2026 `966b4b198f`. Look at the crates that enforce the sandbox first:
+- **Upstream's commits.** The latest review in the [changelog](../../CHANGELOG.md) names the commit to start
+  from. On 28 December 2026 that was `966b4b198f`. Read the crates that enforce the sandbox in full:
 
   ```sh
   git remote add upstream https://github.com/openai/codex.git
@@ -22,40 +22,44 @@ reads files or a model's answer.
     codex-rs/process-hardening codex-rs/network-proxy codex-rs/arg0
   ```
 
-  Then go through the subjects of the rest, limited to the folders Skel still has:
+  Then read the subjects of the rest, limited to the folders that Skel still has:
 
   ```sh
   git log --oneline --no-merges LAST_REVIEWED..upstream/main -- \
     $(git ls-tree -d --name-only --full-tree HEAD codex-rs/)
   ```
 
-- **Upstream's [security advisories](https://github.com/openai/codex/security/advisories).** A fix
-  does not always say in its commit that it is one.
-- **Crates from elsewhere** do not come through upstream. Dependabot
-  [proposes updates](../../.github/dependabot.yaml), and `cargo deny`
-  [checks the lock file](release.md#audit-dependencies-and-security-fixes) for known faults.
+- **Upstream's [security advisories](https://github.com/openai/codex/security/advisories).** A commit doesn't
+  always say that it fixes a security fault.
+- **Third-party crates** don't come through upstream. Dependabot [proposes
+  updates](../../.github/dependabot.yaml), and `cargo deny` [checks the lock
+  file](release.md#audit-dependencies-and-security-fixes) for known vulnerabilities.
 
 ## Bring it over
 
-1. Check that Skel can reach the fault. Port a fix to linked code that it cannot reach today if
-   that is cheap, and say so. Skel uses Codex's MCP code for the tools of local servers
-   ([mcp.md](mcp.md)): a fix to that is one to reachable code. One to HTTP, sign-in, apps or
-   elicitations can wait.
-2. `git cherry-pick -x COMMIT` keeps the author and the message, and adds
-   `(cherry picked from commit ...)`. If Skel needs it otherwise, add a paragraph that begins
-   "Adapted for Skel:". A fix ported in part or written again names its upstream commit in the
-   message.
-3. Bring its tests, and run the [suite](testing.md#verify-without-a-model), with `--integration`
-   as well for a change to Core.
-4. Record the review in the changelog: the range that was read, each fix with its commit, what was
-   left out and why, and the commit to start from next time.
+1. Check whether Skel can reach the fault. Port a fix to code that Skel links but cannot reach only if that is
+   cheap, and say so. Skel uses Codex's MCP code for the tools of [local servers](mcp.md), so faults there are
+   reachable. Fixes to MCP over HTTP, sign-in, apps or elicitations can wait.
+2. Run `git cherry-pick -x COMMIT`. This keeps the author and the message, and adds
+   `(cherry picked from commit ...)`. If you have to change the fix, add a paragraph that begins "Adapted for
+   Skel:". If you port only part of it or rewrite it, name the upstream commit in the message.
+3. Bring its tests, and run the [suite](testing.md#verify-without-a-model). For a change to Core, add
+   `--integration`.
+4. Record the review in the changelog: the range you read, each fix with its commit, what you left out and
+   why, and the commit to start from next time.
 
-`git log --grep 'cherry picked'` lists the commits that came over whole.
+`git log --grep 'cherry picked'` lists the commits that were picked, including those adapted for Skel.
 
-## When Skel's code is another
+## When Skel's code differs
 
-- **Skel deleted the file.** The cherry-pick stops with "deleted by us". Keep it deleted with
-  `git rm FILE` and port the rest. The stores for goals, logs, memories and the message queue in
-  `codex-rs/state` are such files. If code that stayed has the same fault, fix it by hand.
-- **Skel rewrote the code.** Find out whether the fault is there too, with a test that shows it. Then
-  write the fix for Skel's code. If the fault is gone, the changelog says so.
+- **Skel deleted the file.** The cherry-pick stops with "deleted by us". Keep the file deleted with
+  `git rm FILE` and port the rest. This happens with the stores for goals, logs, memories and the message
+  queue in `codex-rs/state`. If code that Skel kept has the same fault, fix it by hand.
+- **Skel rewrote the code.** Write a test that shows whether the fault is there too, then fix it in Skel's
+  version. If the fault is gone, say so in the changelog.
+
+## What was removed
+
+Skel removed upstream's CI workflows, Bazel files, npm workspace and SDKs. The last commit that has them is
+[`bdd6510c89`](https://github.com/ngocdha/Skel/tree/bdd6510c89). The issue forms and ownership rules went
+later, and are in [`85a2f29688`](https://github.com/ngocdha/Skel/tree/85a2f29688/.github/upstream).

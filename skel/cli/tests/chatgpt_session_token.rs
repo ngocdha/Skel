@@ -68,6 +68,6 @@ fn session_token_prints_only_the_saved_token() -> anyhow::Result<()> {
     let output = session_token(root.path(), "other")?;
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("active sign-in"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("another account is in use"));
     Ok(())
 }

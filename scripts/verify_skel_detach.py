@@ -263,7 +263,7 @@ def alone(begin, start):
     s.say("one")
     s.until("Working")
     s.key("two\t")
-    s.until("two · sent when")
+    s.until("two · queued until")
     # Else the session would end once both are done.
     s.key("a draft")
     s.until("a draft")
@@ -339,18 +339,19 @@ def key(begin, start):
     s.say("first")
     s.until("Working")
     s.key("second\t")
-    s.until("second · sent when")
+    s.until("second · queued until")
     s.key("a draft")
     s.until("a draft")
     s.key(DETACH)
     s.exit()
     require(
-        "Skel works on without this terminal." in s.text, "no word of how to come back"
+        "The session keeps running in the background." in s.text,
+        "no word of how to come back",
     )
     s.clean()
     thread = re.findall(rf"skel stop ({UUID})", s.text)[-1]
     require(thread == the_socket(s)[0], f"another session: {thread}")
-    back_to = f"Come back: skel resume --profile freehand --detachable {thread}"
+    back_to = f"Resume: skel resume --profile freehand --detachable {thread}"
     require(back_to in s.text, f"{s.text[-400:]!r}")
     # `Working` is drawn before the message is saved, and the model is asked after it.
     end = time.monotonic() + 15
@@ -366,7 +367,7 @@ def key(begin, start):
         timeout=60,
         check=True,
     ).stdout
-    require("first · running without a terminal" in said and thread in said, said)
+    require("first · running in the background" in said and thread in said, said)
     # The kept message is sent with nobody there, and its command waits.
     b = back(start, s, thread)
     b.until("╱ first", "One.", "╱ second", "Run this command?")
@@ -374,7 +375,7 @@ def key(begin, start):
     b.exit()
     b = back(start, s, thread)
     # With a draft that waits below, no key answers before an arrow was pressed.
-    b.until("Run this command?", "kept for after")
+    b.until("Run this command?", "kept as a draft")
     b.pump(0.8)
     b.key("1\r")
     b.pump(0.8)
@@ -448,7 +449,7 @@ def second(begin, start):
     b.exit(1)
     d = back(start, s, thread, profile="other")
     d.exit(2)
-    require("runs with --profile freehand" in d.text, f"{d.text!r}")
+    require("is running with --profile freehand" in d.text, f"{d.text!r}")
     c.leave()
     gone(s)
     require(not path.exists(), "the socket is still there")
@@ -463,7 +464,7 @@ def crash(begin, start):
     s.pump(0.3)
     os.kill(host(s), signal.SIGKILL)
     s.exit(1)
-    require("ended without a word" in s.text, f"{s.text[-300:]!r}")
+    require("ended unexpectedly" in s.text, f"{s.text[-300:]!r}")
     log = re.findall(r"is in (\S+\.log)", s.text)[-1]
     require(Path(log).stat().st_mode & 0o777 == 0o600, "others can read the log")
     # The socket is left over, and is no session.
@@ -489,25 +490,25 @@ def crash(begin, start):
     time.sleep(0.3)
     # It asks before it goes on. A no leaves everything as it is.
     b = back(start, s, "--detachable")
-    b.until("ended while a command ran", "echo ran >> ran.txt", "outcome", "No")
+    b.until("ended while a command was running", "echo ran >> ran.txt", "outcome", "No")
     b.pump(0.8)
     b.key("2")
     b.exit()
     gone(b)
     b = back(start, s)
-    b.until("ended while a command ran", "Yes, this once")
+    b.until("ended while a command was running", "Yes, just this once")
     b.pump(0.8)
     # The Enter that comes without a thought is no yes.
     b.key("\r")
     b.exit()
     # The plain prompt asks as well.
     b = back(start, s, "--plain", thread, "go on")
-    b.until("ended while a command ran", "echo ran >> ran.txt", "[y/N]")
+    b.until("ended while a command was running", "echo ran >> ran.txt", "[y/N]")
     b.key("n\n")
     b.exit(3)
     require(len(s.server.requests) == 1, "the model was asked before the person")
     b = back(start, s)
-    b.until("ended while a command ran", "Yes, this once")
+    b.until("ended while a command was running", "Yes, just this once")
     b.pump(0.8)
     b.key("1")
     b.until(READY)
@@ -626,8 +627,10 @@ def rest(begin, start):
     server = pid_in_host(s, "server")
     s.key(DETACH)
     s.exit()
-    require("Skel works on without this terminal." in s.text, f"{s.text[-400:]!r}")
-    require("End it:    skel stop " in s.text, "no word of how to end it")
+    require(
+        "The session keeps running in the background." in s.text, f"{s.text[-400:]!r}"
+    )
+    require("Stop:   skel stop " in s.text, "no word of how to end it")
     stays(s)
     require(alive(server), "the server went with the terminal")
     os.kill(server, signal.SIGTERM)
@@ -721,7 +724,10 @@ def versions(begin, start):
     finally:
         listener.close()
         path.unlink()
-    require("runs in Skel 9.9.9" in b.text and "It goes on" in b.text, f"{b.text!r}")
+    require(
+        "is running in Skel 9.9.9" in b.text and "It keeps running" in b.text,
+        f"{b.text!r}",
+    )
 
 
 # Tries each way to a socket, and says what came of it.
@@ -884,7 +890,7 @@ def slow(begin, start):
     s.key("\x04")
     time.sleep(1.5)
     s.exit()
-    require("Come back" in s.text, f"{s.text[-300:]!r}")
+    require("Resume: " in s.text, f"{s.text[-300:]!r}")
     gone(s)
     # And one whose editor is open.
     s = begin(["Unused."], editor="sleep 2;:")
@@ -994,7 +1000,7 @@ def unnamed(begin, start):
     s.key(DETACH)
     s.exit()
     home = Path(s.env["SKEL_HOME"])
-    began = f"Profile freehand: session {thread} began with it"
+    began = f"Profile freehand: session {thread} started with it"
     # It runs, so a mistake that its profile's file has by now does not keep anyone out.
     file = home / "freehand.config.toml"
     own = file.read_text()

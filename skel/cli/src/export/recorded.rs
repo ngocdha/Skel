@@ -58,7 +58,7 @@ pub async fn read(file: &Path, top: &Path) -> anyhow::Result<Recorded> {
             Some(PatchApplyStatus::Failed) => {
                 let names = changes.iter().map(|(path, _)| path.to_string_lossy());
                 files.notes.push(format!(
-                    "Left out: a patch that failed. Some of it may have been written to {}",
+                    "Left out: a patch that failed. Parts of it may have been written to {}",
                     names.collect::<Vec<_>>().join(", ")
                 ));
             }
@@ -123,10 +123,10 @@ impl Files {
             *to != path && self.files.iter().any(|own| own.now.as_ref() == Some(to))
         });
         let done = if taken {
-            Err(anyhow::anyhow!("it took the place of another file"))
+            Err(anyhow::anyhow!("it replaced another file"))
         } else if unseen {
             Err(anyhow::anyhow!(
-                "something else made it again once it was gone"
+                "something else recreated it after it was deleted"
             ))
         } else {
             file.change(&path, change)
@@ -173,9 +173,8 @@ impl File {
         match change {
             FileChange::Add { content } => {
                 let texts = self.texts.as_mut();
-                let (_, now) = texts.context(
-                    "it was written anew, and the record does not have the text it had until then",
-                )?;
+                let (_, now) = texts
+                    .context("it was overwritten, and the record does not have its earlier text")?;
                 *now = content;
                 self.now = Some(path.into());
             }
@@ -196,7 +195,7 @@ impl File {
                 // Core takes a lone carriage return for the end of a line, and Git does not.
                 ensure!(
                     !unified_diff.replace("\r\n", "\n").contains('\r'),
-                    "its lines end in a way that Git does not know"
+                    "it uses line endings that Git does not support"
                 );
                 match &mut self.texts {
                     Some((_, now)) => *now = step(now, &unified_diff, '-', '+')?,
@@ -267,7 +266,7 @@ impl File {
 /// `text` after the hunks of `diff`, which take the lines with `from` out and put those with `to`
 /// in. The other way round it is the text before them. Fails where `text` does not have the lines.
 fn step(text: &str, diff: &str, from: char, to: char) -> anyhow::Result<String> {
-    let changed = "something else changed it between two patches";
+    let changed = "something else changed it between two edits";
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let mut out = String::new();
     let mut at = 0;
@@ -276,7 +275,7 @@ fn step(text: &str, diff: &str, from: char, to: char) -> anyhow::Result<String> 
         // `@@ -8,2 +8,2 @@`
         let place = row
             .strip_prefix("@@ ")
-            .context("a diff on record is broken")?;
+            .context("a diff on the record is damaged")?;
         let place = place.split(' ').find_map(|range| range.strip_prefix(from));
         let mut place = place
             .unwrap_or_default()
@@ -285,7 +284,7 @@ fn step(text: &str, diff: &str, from: char, to: char) -> anyhow::Result<String> 
         let first = place
             .next()
             .and_then(Result::ok)
-            .context("a diff on record is broken")?;
+            .context("a diff on the record is damaged")?;
         // Where no line is taken out, it is the one before.
         let none = place.next().is_some_and(|count| count == Ok(0));
         let first = if none { first } else { first.saturating_sub(1) };

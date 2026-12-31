@@ -556,7 +556,7 @@ fn an_earlier_conversation_is_over() {
     let told = told_by(&feed);
     assert_eq!(
         told[0],
-        "note: 1 earlier message is saved and not shown here"
+        "note: 1 earlier message is saved but not shown here"
     );
     assert_eq!(told[1..], ["person: q", "text: a", "text: b"]);
     assert!(!feed.transcript.busy());

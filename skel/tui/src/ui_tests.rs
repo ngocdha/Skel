@@ -390,7 +390,7 @@ fn an_ordinary_session_goes_with_its_terminal() {
     terminal.shows("/ commands ·");
     let detach = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
     terminal.up(Up::Key(detach));
-    terminal.shows("start it with --detachable");
+    terminal.shows("only a session started with --detachable");
     terminal.up(Up::Gone);
     assert_eq!(hosted.next(), Request::Lost);
 }
@@ -748,8 +748,8 @@ fn a_file_is_written_by_a_terminal_that_knows_how() {
     terminal.shows("✓ wrote the last answer to ~/a\\u{1b}]52;c;eA==\\u{7}.md, 7 characters");
     terminal.enter("/copy notes/out.md");
     terminal.until(|down| matches!(down, Down::Write { .. }));
-    terminal.up(Up::Copied("not written: ~/out.md is there already".into()));
-    terminal.shows("not written: ~/out.md is there already");
+    terminal.up(Up::Copied("not written: ~/out.md already exists".into()));
+    terminal.shows("not written: ~/out.md already exists");
 }
 
 /// A Skel from before `/copy FILE` would end at the message, and its person would be told that
@@ -766,7 +766,7 @@ fn a_terminal_from_before_files_is_not_sent_one() {
     terminal.until(|down| {
         sent.push(matches!(down, Down::Write { .. }));
         matches!(down, Down::Frame { text, .. }
-            if text.contains("not written: the Skel in this terminal is from before /copy FILE"))
+            if text.contains("not written: the Skel in this terminal is too old for /copy FILE"))
     });
     assert!(!sent.contains(&true));
     // What was typed is back to be changed, and Ctrl+U takes it away.

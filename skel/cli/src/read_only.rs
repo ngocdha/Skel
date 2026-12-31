@@ -30,9 +30,8 @@ pub(crate) struct ReadOnly {
 
 /// `own` with nothing to write and no network. What it keeps commands from reading stays so.
 fn narrowed(own: &PermissionProfile) -> anyhow::Result<PermissionProfile> {
-    own.intersect_with_read_only().context(
-        "read-only needs a sandbox that Skel makes itself, and this profile leaves it to another program",
-    )
+    own.intersect_with_read_only()
+        .context("read-only needs Skel's own sandbox, but this profile relies on an external one")
 }
 
 impl ReadOnly {

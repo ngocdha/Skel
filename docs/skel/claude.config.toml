@@ -1,9 +1,11 @@
-# Your Claude plan. Check in Claude's settings that usage credits are off before every launch.
+# Your Claude plan, through Claude Code. This sends your code to Anthropic.
+# Before every start, check in your Claude account that usage credits are off.
 model = "claude-haiku-5-5"
 model_provider = "claude_code"
-# Medium unless set: "low", "medium" or "high".
+# How hard the model thinks: low, medium or high. Medium is the default.
 # model_reasoning_effort = "high"
-# Tools must not read Claude Code's login in ~/.claude or ~/.claude.json.
+# Commands can read the project and change nothing. Skel won't start if they could also read Claude Code's login, in
+# ~/.claude and ~/.claude.json.
 default_permissions = "project"
 approval_policy = "on-request"
 check_for_update_on_startup = false
@@ -11,11 +13,11 @@ check_for_update_on_startup = false
 [permissions.project.filesystem]
 ":minimal" = "read"
 ":workspace_roots" = "read"
-# On a Mac this gives commands git and Apple's other developer tools.
+# On a Mac, this lets commands use git and Apple's other developer tools.
 # "/Library/Developer/CommandLineTools" = "read"
 
 [model_providers.claude_code]
 name = "Claude Code"
-# Chat selects Skel's history projection. This URI has no HTTP transport.
+# Leave these two as they are. The address is only a marker, because Claude Code makes the connection.
 base_url = "claude-code://team"
 wire_api = "chat"

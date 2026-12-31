@@ -181,7 +181,7 @@ fn what_the_record_does_not_say_is_left_out_and_said() {
             ("a", moved("b", "")),
             ("b", updated(LAST)),
         ],
-        "does not have the text",
+        "does not have its earlier text",
     );
     says(
         vec![("a", made("1\n")), ("a", updated("@@ -1 +1 @@\n-2\n+3\n"))],
@@ -189,11 +189,11 @@ fn what_the_record_does_not_say_is_left_out_and_said() {
     );
     says(
         vec![("a", moved("b", "")), ("c", moved("b", ""))],
-        "the place of another file",
+        "replaced another file",
     );
     says(
         vec![("a", updated("@@ -1 +1 @@\n-1\r+2\r"))],
-        "Git does not know",
+        "Git does not support",
     );
     says(vec![("../a", made("x"))], "outside /w");
 
@@ -203,7 +203,7 @@ fn what_the_record_does_not_say_is_left_out_and_said() {
         ("b", made("b\n")),
     ]);
     assert!(
-        notes[0].contains("something else made it again"),
+        notes[0].contains("something else recreated it"),
         "{notes:?}"
     );
     assert!(patches.contains("b/b\n@@ -0,0 +1,1 @@\n+b\n"), "{patches}");

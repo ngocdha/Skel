@@ -34,14 +34,14 @@ const LONGEST: usize = 200;
 /// The most that are pinned and listed for that alone.
 const PINNED: usize = 100;
 
-const BUSY: &str = "It is open. Leave it first, here or where it runs";
+const BUSY: &str = "It is open. Close it first, here or where it is running";
 
 /// The store with its database, which has the names and the pins. Without it the files would move and
 /// the list would not know.
 async fn store(home: &AbsolutePathBuf) -> anyhow::Result<LocalThreadStore> {
     let config = sessions::saved_in(home);
     let db = codex_rollout::state_db::try_init(&config).await;
-    let db = db.context("cannot open the database of the sessions")?;
+    let db = db.context("could not open the session database")?;
     let config = LocalThreadStoreConfig::from_config(&config);
     Ok(LocalThreadStore::new(config, Some(db)))
 }
@@ -155,7 +155,7 @@ pub async fn tidy(home: &AbsolutePathBuf, id: &str, what: &Tidy) -> anyhow::Resu
     }
     let root = home.canonicalize()?;
     if let Some(name) = prune::linked(&root) {
-        anyhow::bail!("{name} in the Skel home is a link to another place");
+        anyhow::bail!("{name} in the Skel home is a link to another folder");
     }
     if *what == Tidy::Delete {
         let params = ReadThreadParams {

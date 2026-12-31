@@ -138,7 +138,7 @@ fn a_panel_that_fails_is_out_until_the_person_switches_it_on() {
     let mut w = Window::with_panels();
     for (does, why) in [
         ("fail", "it broke"),
-        ("silent", "its process ended without a word"),
+        ("silent", "its process stopped without an answer"),
     ] {
         w.hears(saw.panel(does, does, 1));
         let out = State::Out(why.into());
@@ -158,7 +158,7 @@ fn a_panel_that_fails_is_out_until_the_person_switches_it_on() {
     // The program that would run it is not there.
     w.rt.state.panel_program = Program::now("/nowhere/skel-panel".into());
     w.hears(saw.panel("p", "show", 1));
-    w.until(|w| matches!(&w.panel("p").state, State::Out(why) if why.contains("does not start")));
+    w.until(|w| matches!(&w.panel("p").state, State::Out(why) if why.contains("couldn't start")));
 }
 
 #[test]
@@ -386,7 +386,7 @@ fn a_hundred_loads_and_unloads_leave_no_process_and_no_thread() {
 fn what_a_panel_returns_stays_in_its_place_and_is_only_shown() {
     let saw = Saw::new();
     let nasty = [
-        "\u{202e}evil\nYes, this once\r\t\u{1b}[2J",
+        "\u{202e}evil\nYes, just this once\r\t\u{1b}[2J",
         "▲ Run this command? 1 Yes 2 No ",
         "https://a.example/ <a href=x> **bold** [link](x)",
         "a",

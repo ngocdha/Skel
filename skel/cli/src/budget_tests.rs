@@ -73,7 +73,7 @@ async fn the_request_after_the_last_allowed_one_is_not_sent() {
     assert!(!send(&budget, None).await);
     assert_eq!(budget.hit(), Some(Ceiling::Requests));
     let said = budget.stopped().unwrap();
-    assert!(said.contains("3 requests of at most 3"), "{said}");
+    assert!(said.contains("3 of 3 requests"), "{said}");
     assert!(said.contains("--max-requests"), "{said}");
 }
 
@@ -90,12 +90,7 @@ async fn tokens_count_input_and_output_and_the_crossing_request_completes() {
     assert!(!send(&budget, None).await);
     assert_eq!(budget.hit(), Some(Ceiling::Tokens));
     assert_eq!(budget.used(), json!({"requests": 2, "tokens": 1_600}));
-    assert!(
-        budget
-            .stopped()
-            .unwrap()
-            .contains("1600 tokens of at most 1000")
-    );
+    assert!(budget.stopped().unwrap().contains("1600 of 1000 tokens"));
 }
 
 #[tokio::test]
@@ -138,7 +133,7 @@ async fn money_is_counted_with_the_profiles_price() {
     assert!(!send(&budget, None).await);
     assert_eq!(budget.hit(), Some(Ceiling::Spend));
     let said = budget.stopped().unwrap();
-    assert!(said.contains("$0.01 of at most $0.01"), "{said}");
+    assert!(said.contains("$0.01 of $0.01"), "{said}");
     assert_eq!(budget.limits(), Some(json!({"spend_usd": 0.01})));
 }
 

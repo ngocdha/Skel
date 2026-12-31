@@ -212,7 +212,7 @@ impl App {
 }
 
 fn ended() -> String {
-    "The engine ended without an answer".into()
+    "The engine stopped without an answer".into()
 }
 
 #[cfg(test)]
@@ -278,7 +278,7 @@ mod tests {
         let mut w = page();
         let found = w.rt.a11y_audit();
         assert!(found.is_empty(), "{found:#?}");
-        assert!(w.reads("Signed out") && w.reads("The key is missing"));
+        assert!(w.reads("Signed out") && w.reads("API key missing"));
         assert!(w.has("sign-in-claude") && w.has("key-for-keyed"));
         assert!(!w.has("key") && w.has("add-deepseek"));
         // A sign-in that is given up or fails leaves the button there, and says why.
@@ -327,7 +327,7 @@ mod tests {
         }))
         .unwrap();
         w.waits(0.1);
-        assert!(w.reads("The key is set") && !w.has("key"));
+        assert!(w.reads("API key set") && !w.has("key"));
         // One that was begun and left is gone too.
         w.click("key-for-keyed");
         w.types("half");

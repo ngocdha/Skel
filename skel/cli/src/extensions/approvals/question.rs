@@ -198,7 +198,7 @@ impl Unshown {
         match self {
             Self::NotText => "not text",
             Self::TooLong => "too long",
-            Self::TooMany => "one file too many",
+            Self::TooMany => "too many files",
         }
     }
 }
@@ -266,9 +266,9 @@ impl Row<'_> {
             return None;
         }
         let what = match (was.is_some_and(File::runs), is.runs()) {
-            (false, true) => "can be run as a program",
-            (true, false) => "can no longer be run",
-            _ => "has other permission bits",
+            (false, true) => "is executable",
+            (true, false) => "is no longer executable",
+            _ => "has a new mode",
         };
         let was = was.map_or(String::new(), |was| format!("{:o} → ", was.mode));
         Some(format!("{} {what}: {was}{:o}", self.path, is.mode))
@@ -289,18 +289,18 @@ impl Row<'_> {
             (None, _) => None,
             // A yes to a file that only lay there was none to running it.
             (Some(_), Some(part)) if self.began => {
-                Some(format!("it is {part} now and was not before"))
+                Some(format!("it is {part} now, and was not before"))
             }
             (Some(was), _) => match lines(was).map(|old| changed(&old, &new, until)) {
                 Some(Ok(shown)) => return Ok(shown),
                 Some(Err(why)) => Some(why.to_string()),
-                None => Some("it was no text before".to_string()),
+                None => Some("it was not text before".to_string()),
             },
         };
         let edit = Edit::Added(whole(&new).ok_or(Unshown::TooLong)?);
         let mut remarks = look_closely(&new, 0..new.len());
         if let Some(why) = why {
-            let from = self.from.map(|from| format!(". It was {from}"));
+            let from = self.from.map(|from| format!(". Its name was {from}"));
             let whole = format!("{why}, so all of it is shown{}", from.unwrap_or_default());
             remarks.insert(0, whole);
         }
@@ -397,7 +397,7 @@ fn changed(old: &[&[u8]], new: &[&[u8]], until: Instant) -> Result<Shown, &'stat
             _ => ("CR LF", "LF"),
         };
         remarks.push(format!(
-            "every line ends in {is} now and did in {was}, which is not shown line by line"
+            "every line now ends in {is} instead of {was}, which is not shown line by line"
         ));
     }
     let bare = |line: &&[u8]| match line.strip_suffix(b"\r\n") {
@@ -436,9 +436,11 @@ fn changed(old: &[&[u8]], new: &[&[u8]], until: Instant) -> Result<Shown, &'stat
                 }
                 if out.len() > MOST_SHOWN {
                     return Err(match line.len() > MOST_SHOWN / 4 {
-                        true => "what changed is in a line too long to show the old one beside it",
+                        true => {
+                            "the change is in a line that is too long to show beside the old one"
+                        }
                         false if late => "it took too long to compare",
-                        false => "too much of it changed to show the old beside it",
+                        false => "too much has changed to show it beside the old text",
                     });
                 }
             }
@@ -478,11 +480,11 @@ fn changed(old: &[&[u8]], new: &[&[u8]], until: Instant) -> Result<Shown, &'stat
         0 => {}
         1 => remarks.insert(
             0,
-            format!("line {first} looks the same as before and is not"),
+            format!("line {first} looks the same as before, but is not"),
         ),
         more => remarks.insert(
             0,
-            format!("{more} lines look the same as before and are not, the first is line {first}"),
+            format!("{more} lines look the same as before, but are not. The first is line {first}"),
         ),
     }
     let edit = Edit::Changed(out);
@@ -526,8 +528,8 @@ fn new_part(was: &[char], is: &[char]) -> Option<(usize, String)> {
     let new = &is[same..is.len() - end];
     let part: String = new.iter().take(LONG).collect();
     let part = match new.len() {
-        0 => "nothing, a part of it is gone".to_string(),
-        size if size > LONG => format!("{part} … and {} characters more", size - LONG),
+        0 => "nothing, but a part of it was removed".to_string(),
+        size if size > LONG => format!("{part} … and {} more characters", size - LONG),
         _ => part,
     };
     Some((new.len(), part))
@@ -549,7 +551,7 @@ fn look_closely(lines: &[&[u8]], new: impl Iterator<Item = usize>) -> Vec<String
         let text = String::from_utf8_lossy(lines[at]);
         unseen = unseen.or_else(|| {
             let number = unseen::first(&text)?;
-            Some(format!("line {next} has {number}, which does not show"))
+            Some(format!("line {next} has {number}, which is invisible"))
         });
         if text.chars().all(is_blank) {
             empty += 1;
@@ -560,14 +562,14 @@ fn look_closely(lines: &[&[u8]], new: impl Iterator<Item = usize>) -> Vec<String
             let end = text.chars().find(|c| ENDS.contains(c))?;
             let end = end.escape_unicode();
             Some(format!(
-                "line {next} has {end}, where some programs begin a new line"
+                "line {next} has {end}, which some programs treat as a line break"
             ))
         });
         mixed = mixed.or_else(|| {
-            let told = || format!("a word on line {next} has letters of two alphabets");
+            let told = || format!("a word on line {next} mixes letters of two alphabets");
             mixes(&text).then(told)
         });
-        let told = || format!("more follows on line {next}, after {empty} empty ones");
+        let told = || format!("there is more on line {next}, after {empty} empty lines");
         gap = gap.or_else(|| (empty > GAP).then(told));
         empty = 0;
         longest = longest.max((written(lines[at]).chars().count(), next));
@@ -694,7 +696,7 @@ impl Proposal {
             });
             if !row.path.is_ascii() {
                 let name: String = row.path.chars().map(plainly).collect();
-                remarks.push(format!("{}: its name is {name}", row.path));
+                remarks.push(format!("{}: its name is not plain ASCII: {name}", row.path));
             }
             match shown {
                 Ok(own) => {
@@ -717,7 +719,7 @@ impl Proposal {
         }
 
         if late > 0 {
-            let all = "took too long to compare, so lines that stayed the same may read as changed";
+            let all = "took too long to compare, so unchanged lines may be shown as changed";
             remarks.insert(0, format!("{late} of the files {all}"));
         }
 
@@ -735,12 +737,12 @@ impl Proposal {
         list("not shown", unshown);
         list("look closely", remarks);
         list("elsewhere", elsewhere);
-        list("permissions", rows.iter().filter_map(Row::mode).collect());
+        list("file modes", rows.iter().filter_map(Row::mode).collect());
         let gone = rows.iter().filter(|row| row.is.is_none());
         list("removed", gone.map(|row| row.path.to_string()).collect());
         let description = now.description();
         if !description.is_empty() {
-            fact("says of itself", description);
+            fact("description", description);
         }
         fact("files", counted(&rows, before.is_some(), now));
         fact("folder", self.folder.display().to_string());
@@ -789,8 +791,7 @@ impl Proposal {
         let mut gained = allowed(now.difference(before), now);
         gained.extend(unseen);
         if gained.is_empty() {
-            let nothing = "nothing that it could not do before";
-            gained.push((Harm::Least, nothing.to_string()));
+            gained.push((Harm::Least, "nothing new".to_string()));
         }
         let mut facts = vec![("also allows".to_string(), in_order(gained))];
         for (name, rows) in [
@@ -818,8 +819,8 @@ impl Proposal {
                 Some(None) => ", new",
                 Some(Some(was)) if was != own => {
                     remarks.push(match &leads {
-                        Some(end) => format!("{path} leads to {end} now"),
-                        None => format!("{path} changed, and Skel cannot show how"),
+                        Some(end) => format!("{path} now leads to {end}"),
+                        None => format!("{path} changed, but Skel cannot show how"),
                     });
                     ", changed"
                 }
@@ -832,9 +833,9 @@ impl Proposal {
             rows.push(format!("{path}, {what}{news}"));
         }
         let gone = before.into_iter().flat_map(|was| named::gone(was, now));
-        remarks.extend(gone.map(|path| format!("{} is gone", unseen::written_out(path))));
+        remarks.extend(gone.map(|path| format!("{} was removed", unseen::written_out(path))));
         if !rows.is_empty() {
-            let rest = "What is in these is not shown here. When one changes, Skel asks again";
+            let rest = "You do not see what is in these files. If one changes, Skel asks again";
             rows.push(rest.to_string());
         }
         (rows, remarks)
@@ -867,7 +868,11 @@ fn cut(mut rows: Vec<String>, most: usize) -> Vec<String> {
 /// As in `1 added, 2 changed. Now 5 files, 55 B`.
 fn counted(rows: &[Row], again: bool, now: &Extension) -> String {
     let size = now.files().values().map(|file| file.bytes.len() as u64);
-    let all = format!("{} files, {}", now.files().len(), bytes(size.sum()));
+    let files = match now.files().len() {
+        1 => "1 file".to_string(),
+        more => format!("{more} files"),
+    };
+    let all = format!("{files}, {}", bytes(size.sum()));
     if !again {
         return all;
     }
@@ -881,7 +886,7 @@ fn counted(rows: &[Row], again: bool, now: &Extension) -> String {
             count(|row| row.was.is_some() && row.is.is_some() && row.bytes_differ()),
         ),
         (
-            "with other permissions only",
+            "with only a new mode",
             count(|row| row.from.is_none() && !row.bytes_differ() && row.mode().is_some()),
         ),
     ];
@@ -889,7 +894,11 @@ fn counted(rows: &[Row], again: bool, now: &Extension) -> String {
     let kinds: Vec<_> = kinds
         .map(|(name, count)| format!("{count} {name}"))
         .collect();
-    format!("{}. Now {all}", kinds.join(", "))
+    match kinds.is_empty() {
+        // Then it is a file elsewhere that changed.
+        true => format!("none changed. {all}"),
+        false => format!("{}. Now {all}", kinds.join(", ")),
+    }
 }
 
 #[cfg(test)]

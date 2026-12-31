@@ -377,7 +377,7 @@ def turn(start):
     s.until("row 15")
     s.leave()
     s.clean()
-    require("Come back: skel resume --profile freehand " in s.text, "no resume")
+    require("Resume: skel resume --profile freehand " in s.text, "no resume")
 
 
 ESCALATED = {
@@ -663,7 +663,7 @@ def broken_off(start):
     s.say("why")
     s.until("It stops at the")
     begun.set()
-    s.until("Trying again")
+    s.until("Retrying")
     again.set()
     s.until("It stops at the last newline.", OVER)
     s.pump(0.3)
@@ -788,7 +788,7 @@ def copied(start):
     s.until("a.txt has one line", OVER)
     s.forget()
     s.say("/copy")
-    s.until("sent to your terminal · paste to check · none of these works (")
+    s.until("sent to your terminal · paste to check · no clipboard tool worked (")
     # The answer is base64 in the one sequence that is not the interface's own.
     asked = b"\x1b]52;c;" + base64.b64encode(answer.encode()) + b"\x07"
     require(s.raw.count(asked) == 1, f"the terminal was not asked: {s.raw[-300:]!r}")
@@ -802,19 +802,19 @@ def copied(start):
     require((odd / "out.md").read_text() == answer + "\n", "not the answer's source")
     s.forget()
     s.say("/copy out.md")
-    s.until("out.md is there already")
+    s.until("out.md already exists")
     require((odd / "out.md").read_text() == answer + "\n", "the file was replaced")
     # The command is back, to be given another name.
     home = Path(s.env["HOME"])
     (home / "mine.md").write_text("mine")
     s.say("\x7f" * len("out.md") + "~/mine.md")
-    s.until("not written: ~/mine.md is there already")
+    s.until("not written: ~/mine.md already exists")
     require((home / "mine.md").read_text() == "mine", "a file was replaced")
     s.say("\x7f" * len("mine.md") + "kept.md")
     s.until(f"wrote the last answer to ~/kept.md, {count} characters")
     require((home / "kept.md").read_text() == answer + "\n", "not in the home")
     s.say("/copy none/out.md")
-    s.until("not written: there is no folder ")
+    s.until("not written: could not find the folder ")
     s.key("\x15")
     s.pump(0.3)
     # What is too long for a terminal has the file as its way out.
@@ -822,7 +822,7 @@ def copied(start):
     s.until("word word", OVER)
     s.forget()
     s.say("/copy")
-    s.until("could not copy: none of these works (", "· /copy FILE writes it to a file")
+    s.until("no clipboard tool worked (", "· /copy FILE writes it to a file")
     require(b"\x1b]52" not in s.raw, "a long answer was sent to the terminal")
     s.say("/copy long.md")
     s.until(f"long.md, {len(long)} characters")
@@ -870,7 +870,7 @@ def low(start):
     s.pump(0.3)
     s.forget()
     s.say("go")
-    s.until("echo precious > yes.txt", "Yes, this once")
+    s.until("echo precious > yes.txt", "Yes, just this once")
     s.key("\x03")
     s.until(STOPPED)
     require(not (s.cwd / "yes.txt").exists(), "a denied command ran")
@@ -1154,7 +1154,7 @@ def latest(start):
     other.exit(2)
     require("resume the latest session, " in other.text, f"{other.text[-400:]!r}")
     require(
-        "open elsewhere; leave it there first" in other.text, f"{other.text[-400:]!r}"
+        "open elsewhere; close it there first" in other.text, f"{other.text[-400:]!r}"
     )
     s.leave()
 
@@ -1258,7 +1258,7 @@ def worktree(start):
     s.until("Made.", OVER)
     s.leave()
     # The hint is one command that a shell takes back.
-    hint = re.findall(r"Come back: skel (resume [^\r\n]*)", s.text)[-1]
+    hint = re.findall(r"Resume: skel (resume [^\r\n]*)", s.text)[-1]
     arguments = shlex.split(hint)
     require("--cd" in arguments, f"no folder in the hint: {hint}")
     place = Path(arguments[arguments.index("--cd") + 1])
@@ -1270,13 +1270,13 @@ def worktree(start):
     for again in (arguments, ("resume", "--worktree", "fix/one")):
         s = start(["Unused."], arguments=again)
         s.until("Made.", "resumed", READY)
-        require("Making a worktree" not in s.text, "another worktree was made")
+        require("Creating a worktree" not in s.text, "another worktree was made")
         s.leave()
     # From the worktree itself no folder is needed.
     s = start(["Again."], arguments=("resume",), cwd=place)
     s.until("Made.", READY)
     s.leave()
-    require("--cd" not in s.text.split("Come back")[-1], "a folder too many")
+    require("--cd" not in s.text.split("Resume: ")[-1], "a folder too many")
     subprocess.run(
         ["git", "config", "filter.x.smudge", "touch ran"],
         cwd=s.cwd,
@@ -1500,14 +1500,14 @@ def unused(start):
     s.exit()
     home = Path(s.env["SKEL_HOME"])
     require(not list(home.rglob("*.jsonl")), "a session no one used was saved")
-    require("Come back" not in s.text and not s.server.requests, "it was used")
+    require("Resume: " not in s.text and not s.server.requests, "it was used")
     # Looking around leaves nothing to come back to either.
     s = start(["Unused."])
     s.until(READY)
     s.say("/help")
     s.until("Commands")
     s.leave()
-    require("Come back" not in s.text, "a session that was never saved can be resumed")
+    require("Resume: " not in s.text, "a session that was never saved can be resumed")
 
 
 def still(start):
@@ -1624,7 +1624,7 @@ def lasting(start):
     # A sentence that ends in Enter allows nothing, and is kept.
     s.key("wait a moment\r")
     s.pump(0.8)
-    s.until("wait a moment · kept for after")
+    s.until("wait a moment · kept as a draft")
     require(not (s.cwd / "asked.txt").exists(), "typed words approved a command")
     s.key("\x1b[B\x1b[A")
     s.pump(0.2)
@@ -1640,7 +1640,7 @@ def lasting(start):
     require("Run this command?" not in s.text, "it asked again")
     require((s.cwd / "asked.txt").read_text() == "again\n" * 3, "it did not run again")
     s.say("/status")
-    s.until("allowed", "Come back")
+    s.until("allowed", "Leave and resume")
     s.leave()
     thread = re.findall(r"--profile freehand ([0-9a-f-]{36})", s.text)[-1]
     s = start(
@@ -1682,8 +1682,8 @@ def drafted(start):
     s.say("do it")
     s.until("Working")
     s.key("leave the tests alone")
-    s.until("enter tell it now")
-    s.until("Run this command?", "leave the tests alone · kept for after")
+    s.until("enter send now")
+    s.until("Run this command?", "leave the tests alone · kept as a draft")
     s.pump(0.8)
     s.key("\r")
     s.key("4")
@@ -1756,7 +1756,7 @@ def effort(start):
     s.leave()
     thread = re.findall(r"--profile freehand ([0-9a-f-]{36})", s.text)[-1]
     s = start(["Still quick."], arguments=("resume", thread))
-    s.until("effort low, as you chose; the profile says high", READY)
+    s.until("effort low, which you chose; the profile sets high", READY)
     s.say("and now")
     s.until("Still quick.")
     require(asked(s.server.requests[-1]) == "low", "a resume lost the effort")
@@ -1765,7 +1765,7 @@ def effort(start):
     batch(s, "resume", thread, "on your own")
     require(asked(s.server.requests[-1]) == "high", "a choice was sent for it")
     s = start(["Quick."], arguments=("resume", thread))
-    s.until("effort low, as you chose", READY)
+    s.until("effort low, which you chose", READY)
     s.leave()
     # A profile that was changed since says the last word.
     (home / "freehand.config.toml").write_text(
@@ -1773,7 +1773,7 @@ def effort(start):
     )
     s = start(["In between."], arguments=("resume", thread))
     s.until("resumed", "fixture-model · medium", READY)
-    require("as you chose" not in s.text, "an old choice won over the profile")
+    require("which you chose" not in s.text, "an old choice won over the profile")
     s.leave()
 
 
@@ -1792,12 +1792,12 @@ def processes(start):
     s.until("Both are up.", "2 running", OVER)
     one, two = pid_in(s, "one", runs="sleep 61"), pid_in(s, "two", runs="sleep 62")
     s.say("/ps")
-    s.until("In the background", "ctrl+x stop")
+    s.until("Background commands", "ctrl+x stop")
     s.key("\r")
-    s.until("its latest output", "│ ticking")
+    s.until("latest output", "│ ticking")
     s.forget()
     s.say("/ps")
-    s.until("In the background")
+    s.until("Background commands")
     s.key("\x18")
     s.until("□ Run ", "1 running")
     stopped(one)
@@ -1826,7 +1826,7 @@ def left_behind(start):
     s.until("Both are up.", "2 running", OVER)
     one, two = pid_in(s, "one", runs="sleep 63"), pid_in(s, "two", runs="sleep 64")
     s.say("/ps")
-    s.until("In the background", "ctrl+x stop")
+    s.until("Background commands", "ctrl+x stop")
     s.forget()
     s.key("\x18")
     s.until("□ Run ", "1 running")
@@ -1860,7 +1860,7 @@ def anew(start):
     s.until("Noted.", OVER)
     s.forget()
     s.say("/new")
-    s.until("Come back: skel resume --profile freehand ", READY)
+    s.until("Resume: skel resume --profile freehand ", READY)
     s.say("what was it?")
     s.until("Nothing.", OVER)
     history = json.dumps(s.server.requests[-1]["input"])
@@ -1888,7 +1888,7 @@ def anew(start):
     s.until("Noted.", OVER)
     s.forget()
     s.say("/new")
-    s.until("Come back: skel resume --profile freehand ", READY)
+    s.until("Resume: skel resume --profile freehand ", READY)
     s.say("what was it?")
     s.until("Nothing.", OVER)
     require(name_of(s.proc.pid) == "skel", f"the process is called {name_of(s.proc.pid)!r}")
@@ -1933,7 +1933,7 @@ def sessions(start):
     require(f"--cd {s.cwd} " in everywhere, everywhere)
     # What the model said finds its session, and shows where, with nothing of it let through.
     found = listed("--find", "LEDGER")
-    require('that say "LEDGER"' in found and "first of them" not in found, found)
+    require('that contain "LEDGER"' in found and "first of them" not in found, found)
     said = "The ledger balances.\\u{1b}]52;c;aG9zdGlsZQ==\\u{7}\\u{1b}[2Jhostile"
     rows = [row.strip() for row in found.splitlines()]
     at = rows.index("now      then unattended")
@@ -1950,12 +1950,16 @@ def sessions(start):
     require(listed("--find", "LEDGER", RIPGREP_CONFIG_PATH=str(own)) == found, "ripgreprc")
     # What Skel told the model is in every session, and nobody said it.
     for told in ("environment_context", s.cwd.name, "fixture-model"):
-        require("no saved session says" in listed("--all", "--find", told), told)
-    require("no saved session in this folder says" in listed("--find", "ledger", cwd=home), "")
+        require("no saved session contains" in listed("--all", "--find", told), told)
+    require(
+        "no saved session in this folder contains"
+        in listed("--find", "ledger", cwd=home),
+        "",
+    )
     require(f"--cd {s.cwd} " in listed("--all", "--find", "ledger", cwd=home), "everywhere")
     require("no saved session" in listed("--find", "ledger", "--profile", "other"), "")
     refused = batch(s, "sessions", "--find", " ", code=2)
-    require("--find takes the words to look for" in refused.stderr, refused.stderr)
+    require("--find needs some text to look for" in refused.stderr, refused.stderr)
     # A session that is only a file, as one copied from another machine, is found as well.
     (file,) = (file for file in s.saved() if "ledger" in file.read_text())
     old, new = file.name[-42:-6], "01a2b5b2-a441-7f63-ba1f-1dabb83dcfe1"
@@ -1976,7 +1980,12 @@ def refused(start):
     s = start([(401, body), "Now it works."])
     s.until(READY)
     s.say("hello")
-    s.until("wants a key", "only to Unsloth Studio", "Bad key.", FAILED)
+    s.until(
+        "requires an API key",
+        "In freehand.config.toml, set env_key",
+        "Bad key.",
+        FAILED,
+    )
     s.say("go on")
     s.until("Now it works.", OVER)
     s.leave()
@@ -2075,7 +2084,7 @@ def read_only(start):
     require((s.cwd / "one.txt").exists(), "the profile lets it write")
     require("apply_patch" in offered(s.server.requests[-1]), "no patch tool")
     s.key("\x1b[Z")
-    s.until("Read-only from here on", "read-only · changes nothing")
+    s.until("Read-only is on", "read-only · no edits")
     s.forget()
     s.say("write more")
     s.until("Could not.", OVER)
@@ -2087,7 +2096,7 @@ def read_only(start):
     refused = ("read-only file system", "operation not permitted")
     require(any(words in said for words in refused), "the command was not stopped")
     s.say("/status")
-    s.until("shift+tab turns it off", "commands change no file")
+    s.until("shift+tab turns it off", "commands cannot change files")
     # Typed, it does the same as the key.
     s.say("/read-only")
     s.until("Read-only is off", "edits this folder")

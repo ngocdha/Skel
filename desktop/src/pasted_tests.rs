@@ -139,11 +139,11 @@ fn what_cannot_be_a_picture_says_why() {
     assert!(why(&mut fits, b"GIF89a".to_vec()).contains("PNG and JPEG"));
     let mut large = PNG.to_vec();
     large.resize(LARGEST + 1, 0);
-    assert!(why(&mut fits, large).contains("up to 10 MB"));
+    assert!(why(&mut fits, large).contains("limit is 10 MB"));
     let mut blind = window(false, folder);
-    assert!(why(&mut blind, PNG.to_vec()).contains("takes no images"));
+    assert!(why(&mut blind, PNG.to_vec()).contains("doesn't accept images"));
     let mut shut = window(true, None);
-    assert!(why(&mut shut, PNG.to_vec()).contains("cannot read"));
+    assert!(why(&mut shut, PNG.to_vec()).contains("can't read"));
     assert!(!own.path().join("t").exists());
 }
 

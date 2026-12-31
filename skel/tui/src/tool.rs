@@ -322,7 +322,7 @@ pub(crate) fn peek(
     let took = cells::clock(took.as_secs());
     let said = match latest.len() {
         0 => format!("nothing printed yet · {took}"),
-        _ => format!("its latest output · {took}"),
+        _ => format!("latest output · {took}"),
     };
     let outcome = vec![Span::styled(said, style::dim())];
     let mut rows = headed(
@@ -467,7 +467,7 @@ fn folded(printed: &[&str], (head, tail): (usize, usize), width: usize, open: bo
         let mut out: Vec<Line> = printed.iter().map(row).collect();
         let wide = |row: &&str| columns(&output_row(row)) > width.saturating_sub(4);
         if printed.iter().any(wide) {
-            out.push(behind("… whole rows · ctrl+o", quiet, width));
+            out.push(behind("… full rows · ctrl+o", quiet, width));
         }
         return out;
     }
@@ -845,7 +845,7 @@ mod tests {
             Finish::Done("x".repeat(90)),
         ] {
             let rows = plain(&finished(&run("a"), &finish, Path::new("/w"), 60, false));
-            assert!(rows.ends_with("… whole rows · ctrl+o"), "{rows}");
+            assert!(rows.ends_with("… full rows · ctrl+o"), "{rows}");
         }
     }
 
@@ -888,7 +888,7 @@ mod tests {
         };
         let shown = |open| plain(&finished(&run("a"), &finish, Path::new("/w"), 60, open));
         assert!(
-            shown(false).ends_with("… whole rows · ctrl+o"),
+            shown(false).ends_with("… full rows · ctrl+o"),
             "{}",
             shown(false)
         );

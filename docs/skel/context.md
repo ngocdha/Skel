@@ -2,43 +2,86 @@
 
 Part of [Skel's guide](README.md).
 
+A model can hold only so much text at once: its context window. When a session gets close to that, Skel
+compacts it. The older conversation is replaced with a summary, and the session continues. By default:
+
+- Skel compacts when the session reaches 90% of the window. With a local server, or one on your network, and a
+  window under 40,960 tokens it does so [earlier](#change-when-skel-compacts).
+- The model sees how full the context is, and from 85% of that point on it is asked to write [its own
+  summary](#model-chosen-checkpoints).
+- `/compact` compacts at once.
+
+Nothing is lost from the session file, but the model no longer sees the original messages and results. You can
+change these settings in a profile:
+
+| Setting | What it changes |
+| --- | --- |
+| `model_context_window` | The size of the window, in tokens. Set it to what your server really has |
+| `model_auto_compact_token_limit` | Compact earlier, at this number of tokens |
+| `compact_prompt` | The instructions for the summary |
+| `skel_checkpoint` under `[features]` | `false` turns off the reading and the model's own summaries |
+| `skel_from_step` under `[features]` | `true` lets the model [keep earlier steps](#replace-from-a-named-step) |
+| `stream_usage` for a provider | `false` if a Chat server [refuses to report token usage](#token-counts-on-chat-servers) |
+
+## Change when Skel compacts
+
+The **compaction threshold** is the number of tokens at which Skel compacts. It is 90% of the window. On a
+local server or one on your network whose window the profile states, it is also at least 4,096 tokens below
+the window, or a quarter of the window if that is less, so that an answer still fits. A window of 8,192 tokens
+gives 6,144, and one of 32,768 gives 28,672.
+
+To compact earlier, set `model_auto_compact_token_limit`. A number above 90% of the window is lowered to that
+without a message. Don't use `model_context_window` for this: it tells Skel that the model is smaller than it
+is.
+
+The threshold is this high because the model didn't forget more in a long context. In one test, DeepSeek V4.1
+Flash gave back 84 of 84 planted facts at each of 60,000, 250,000 and 900,000 tokens. The repository doesn't
+hold the results of that test.
+
 ## When the context fills
 
-Device Responses, custom hosted Responses, Claude Code and both Chat routes
-use the selected model to summarize history. On the stateless routes a
-summary started by the compaction trigger declares the same tools as a model
-step, so its prefix matches the provider's cache, but a tool call in the
-reply is refused. A summary that recovers from an overflow leaves the tools
-out, since the request that overflowed carried them.
-The prompt has sections for the task, user rules, decisions, files, state and
-next step. It says to carry over what still holds from an earlier summary, to
-mark what nothing later confirms as unconfirmed and to call no tool. After an
-overflow a shorter prompt leaves more room. `compact_prompt` in a profile
-replaces both.
-In live DeepSeek compaction trials on 21 December 2026, 21–80% of the
-summary request's input was cached without the tools and 96–98% with
-them. The last rows of the [live results](deepseek-live.jsonl) hold the
-records, with each request's token counts in `usage_sequence`.
-Built-in OpenAI Responses uses native remote compaction.
-In a persistent thread with journaled calls, both paths keep the original
-task and the last complete group of calls and results alongside recent user
-messages. Chat also keeps the assistant text associated with that group.
-A view that Skel builds itself [can hold more](#what-a-view-keeps-when-there-is-room).
-Earlier groups can be summarized. Tool output limits still apply, so recheck
-older evidence before relying on it.
-If the latest journal group is incomplete or invalid, compaction stops
-without installing a checkpoint. On restart, Skel checks each checkpoint
-against the original journal up to that point. Resume stops before inference
-if the latest group or its journal metadata is missing, or if retained call
-IDs or argument digests differ. This does not authenticate a modified rollout.
+With OpenAI and an API key, OpenAI's own service compacts the conversation. If that request is too large, or
+OpenAI says that a normal one is, the turn ends and Skel keeps the results. With every other provider, the
+session's model writes the summary, and the rest of this section is about them: local servers, servers on your
+network, hosted Chat and Responses services such as DeepSeek, and ChatGPT and Claude plans.
 
-On device Responses, custom hosted Responses and both Chat routes, Skel can
-compact and retry a model step once if the provider reports context overflow
-before accepted output and there is previous model work. It recognizes
-OpenAI's `context_length_exceeded` code, llama.cpp's
-`exceed_context_size_error` type and OpenRouter's `context_length_exceeded`
-error type. Since 27 December 2026 it also reads the message, when the status
-is 400, 413 or 422 or the error opens a stream:
+The new context holds the summary, your first message, your recent ones up to 20,000 tokens, and the last
+complete group of tool calls with its results. If there is room, [some
+more](#what-a-view-keeps-when-there-is-room) stays. Results in it can be shortened, so the model may have to
+read a file again.
+
+### If compacting is not enough
+
+An automatic compaction aims for half of the threshold, so that it isn't needed again a few steps later. It
+goes on to the next step only as far as it has to:
+
+1. The model writes a summary.
+2. If that fails or the summary isn't valid, Skel replaces older tool results with a one-line note, oldest
+   first. The note says that the call already ran. The session file still has the original, and an accepted
+   `checkpoint` keeps its result.
+3. If the context is still too large, Skel cuts the middle out of the results of the newest group, the longest
+   first. A short failing test next to a long log stays whole, and the group keeps at least an eighth of the
+   threshold, unless that would end the turn.
+4. If the context is still over 90% of the threshold, Skel shortens the new summary, but to no less than 1,024
+   bytes.
+
+If that isn't enough either, or there is nothing left to shorten, the turn ends, and Skel keeps the
+conversation as it was. Start a new session then. The terminal and the window say that the context window is
+full. `exec`, `--json` and `--plain` show Codex's message instead, which tells you to clear earlier history.
+Skel has no way to do that.
+
+If the server counts more tokens than Skel estimates, these limits shrink in proportion. A summary that failed
+because of the connection or a busy server is requested again as usual, but one that was too long or not valid
+is not. If you stop the turn, or your quota, plan or spending limit is used up, the turn ends without the
+other steps.
+
+### If the server says the request is too long
+
+Skel then compacts once and sends the step again, provided that the model has already done some work and no
+part of its answer has arrived. If the second request is too long as well, the turn ends. Skel recognizes the
+error codes of OpenAI (`context_length_exceeded`), llama.cpp (`exceed_context_size_error`) and OpenRouter
+(`context_length_exceeded` as the error type). It also looks for these texts, in any case, when the status is
+400, 413 or 422 or the error opens a stream:
 
 | Text in the message | Sent by |
 | --- | --- |
@@ -52,236 +95,179 @@ is 400, 413 or 422 or the error opens a stream:
 | `maximum prompt length` | xAI |
 | `exceeds the maximum number of tokens allowed` | Gemini |
 
-Capitals do not matter. A message over 2,000 bytes is not read, because some
-servers repeat the whole request in it, and neither is a rate or quota limit.
-Any other 400 is an invalid request as before and ends the turn with the
-server's text. So does Groq's 413 for tokens per minute. A match that is
-wrong costs one summary request and one retry, because the passes below are
-bounded. The turn then ends with Skel's context-full message, not the
-server's text. No live server
-has been tried: unit tests cover each message, and a
-[fixture](../../scripts/verify_skel_recovery.py) sends the first one. What
-DeepSeek's Responses API sends has not been observed.
-Its Chat API sends the first. Built-in OpenAI
-Responses can compact at the usage
-threshold, but a context error ends the turn. If the remote compaction request
-is too large, Skel leaves the journaled results intact and stops the turn.
-Chat can also detect an oversized request locally, including its tool
-catalog. A fresh prompt that exceeds the estimate fails before dispatch.
-Both Chat routes request token usage with `stream_options.include_usage`, so
-the meter and compaction go by the server's count. llama.cpp reports usage only
-on request. Without it, the estimate of four bytes per token trailed the
-Nanbeige tokenizer by about half and a looping turn filled the window first.
-If a server refuses the option, the turn fails and the error says so. Skel does
-not ask again by itself. To leave the option out for that server, set
+Unit tests cover each text, and a [fixture](../../scripts/verify_skel_recovery.py) sends the first one, but no
+live server has been tried. Nobody has seen what DeepSeek's Responses API sends.
+
+Messages over 2,000 bytes aren't searched, because some servers repeat the whole request in them. Rate and
+quota limits don't count, and neither does Groq's 413 for tokens per minute. Any other 400 ends the turn with
+the server's text. If a text matches by mistake, that costs one summary and one more request, and the turn
+then ends with the message that the context is full instead of the server's text.
+
+With a Chat server, Skel also checks the size itself. A first message that is too large isn't sent at all.
+
+### Token counts on Chat servers
+
+Skel asks Chat servers to report token usage (`stream_options.include_usage`), so that the reading and the
+threshold follow the server's count. llama.cpp reports it only when asked. Without a report, Skel estimates
+four bytes per token. For the Nanbeige model that was too low by about half, and a session filled the window
+before Skel compacted.
+
+If a server refuses the option, the turn fails and the error says so. Turn it off for that provider, under the
+name it has in your profile:
 
 ```toml
 [model_providers.hosted_chat.capabilities]
 stream_usage = false
 ```
 
-Some servers report usage all the same. For the others the estimate stands, so set
-`model_auto_compact_token_limit` low. No hosted provider has been tried with it.
+Unless the server reports usage anyway, also set a low `model_auto_compact_token_limit`, because only the
+estimate is left. No hosted service has been tried with this setting.
 
-On those routes every automatic pass makes the request smaller or ends the
-turn. A pass aims for half of the compaction trigger, the low-water mark, so
-the fallback does not fire again a few steps later.
+### What the summary request contains
 
-1. Skel asks the model for a summary, as above.
-2. If the summary request fails, overflows or returns no valid summary, Skel
-   masks older tool results instead, oldest first, until the request is
-   under the mark. A masked result keeps its call and becomes a one-line
-   note, which says that the call already ran. The rollout still holds the
-   original. A note from an earlier pass is not rewritten, and the result of
-   an accepted `checkpoint` call is not masked. When the server counted more
-   tokens than the estimate of four bytes each, the mark and the limits below
-   shrink by the same ratio. If there is nothing left to mask or cut, the
-   turn ends.
-3. If the view is still over the mark, the results of the newest group are
-   cut, head and tail, as shell output is. The largest results shrink
-   first, so a short failing test beside a long log stays whole. The group
-   keeps at least an eighth of the trigger, so a small diff is not erased to
-   chase a mark that the instructions alone may exceed on a small window.
-   The floor gives way only when keeping it would end the turn at step 4.
-4. If it is still over 90% of the trigger, Skel cuts the new summary, head and
-   tail, when that alone brings the view under and leaves at least 1,024 bytes
-   of it. Otherwise the turn ends with a context-full error and the earlier
-   history stays.
+The prompt asks for the task, your rules, decisions, files, the state of the work and the next step. It tells
+the model to carry over what still holds from an earlier summary, to mark what nothing later confirms, and to
+call no tool. If the server said that a request was too long, Skel uses a shorter prompt, which leaves more
+room. `compact_prompt` replaces both.
 
-No summary request is retried. A view that misses the mark but ends under
-90% of the trigger is still installed. A step that overflows again after a
-pass ends the turn. Skel does not retry by dropping one call at a time.
+An automatic summary request declares the same tools as other requests, although a call in the reply is
+refused. The start of the request then matches the provider's cache. In trials with DeepSeek on 21 December
+2026, 96–98% of its input was cached with the tools and 21–80% without them (lines 33 to 47 of the [live
+results](deepseek-live.jsonl)). The tools are left out if the server said that a request was too long.
 
-Skel checks every checkpoint against the resume rules before installing it.
-If one would not survive a restart, the turn fails and the earlier history
-stays in place.
+Before Skel uses the shortened context, it checks it against the [record of tool
+calls](sessions.md#what-is-saved-and-when), and again when you resume. If the last group of calls is
+incomplete or was changed, Skel doesn't compact, or refuses to resume. This finds damage. It doesn't prove
+that nobody edited the file.
 
-The trigger is 90% of the model's window. To compact earlier, set
-`model_auto_compact_token_limit` in the profile to a number of tokens. A
-number above 90% of the window is lowered to that without a message.
-`model_context_window` moves the trigger too, but it also tells Skel that the
-model is smaller than it is, so use it only when the server's window differs.
-It stays at 90% because recall did not fall with length: DeepSeek V4.1 Flash
-gave back 84 of 84 planted facts at each of 60,000, 250,000 and 900,000 tokens.
+<a id="what-a-view-keeps-when-there-is-room"></a>
+### What else stays if there is room
 
-### What a view keeps when there is room
+After an automatic compaction or a checkpoint, Skel adds three things if the context with all of them is no
+more than half the threshold. Otherwise it adds none of them. A checkpoint also counts what the server
+reported beyond Skel's estimate.
 
-On an automatic pass Skel adds three extras to the fallback's summary view, its
-masked view or a checkpoint's view. They are added all together, and only if
-the view with them is at or under half of the trigger. A checkpoint also counts
-what the server reported beyond Skel's estimate. So an extra never ends a pass,
-rejects a checkpoint or cuts a result, and a view with extras is never over the
-low-water mark.
+- **Earlier summaries**, newest first, up to 16,000 tokens or a sixteenth of the threshold, whichever is less.
+- **Short older messages of yours.** Of those beyond the 20,000 tokens, messages of up to 1,000 tokens stay,
+  newest first, up to 5,000 tokens or a sixteenth of the threshold. Skel stops at the first one that doesn't
+  fit, so none of these is older than one it dropped.
+- **The last step that did something**, if the latest one ran nothing, as when a `checkpoint` call was
+  rejected.
 
-- **Earlier summaries.** Fallback summaries and accepted `checkpoint` calls
-  stay in place, newest first, within 16,000 tokens or a sixteenth of the
-  trigger, whichever is less. Skel adds the first line below to a summary, and
-  the second replaces the result of a `checkpoint` call.
-- **Short older user messages.** Of the messages that the 20,000-token budget
-  drops, those of at most 1,000 tokens stay whole, newest first, within 5,000
-  tokens or a sixteenth of the trigger, whichever is less. Skel stops at the
-  first one that does not stay, so none is older than a dropped one.
-- **The work before a step that ran nothing.** When the latest step ran
-  nothing, as with a rejected `checkpoint` call or a refused group, the
-  fallback also keeps the newest step in which something ran.
+Older summaries are marked, so that the model doesn't take them for the current state. The first line is added
+to a summary, and the second replaces the result of a `checkpoint` call:
 
 ```text
 [Older record, kept as written. Later records and later user messages override it; its open items, running commands and next step may be out of date.]
 checkpoint accepted: an older record, kept as written. Later records and later user messages override it; its open items, running commands and next step may be out of date.
 ```
 
-There are no extras on a manual `/compact`, on a pass that recovers from an
-overflow, under `skel_from_step`, or when a saved session without a stored
-view is rebuilt.
+Nothing extra stays after `/compact`, after the server said that a request was too long, with
+`skel_from_step`, or when an old session without a stored context is rebuilt.
 
-In live runs of four to five compactions on a 12,000-token trigger, the stale
-cue went from every fallback view to none, and a changed file was still in the
-request at the end in 4 of 5 checkpoint runs, against 3 of 5 before. What the
-model's own summary carries still varies from run to run. The
-[plan](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#stage-b-model-managed-context) has the other figures.
+In live runs with four to five compactions at a threshold of 12,000 tokens, an outdated request for a
+checkpoint was gone from every context that Skel had compacted by itself. A changed file was still in the
+context at the end of 4 of 5 checkpoint runs, against 3 of 5 before. Five runs show only large effects, and
+what the model's own summary carries over varies. The [plan of that
+time](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#stage-b-model-managed-context) has the
+other figures.
 
 ## Model-chosen checkpoints
 
-`skel_checkpoint` is on by default since 25 December 2026, and before that it was for
-`hosted_responses` (DeepSeek) only. On builds with the meter's cue it passed
-[twenty-three of twenty-three live runs](deepseek-verification.md#check-the-checkpoint-and-the-meter) on
-DeepSeek Flash, nineteen on a small window and four on the default one. On the
-other routes it has passed local fixtures and no live run in which a model called
-it. It adds two things. To turn it off, or to resume a thread started with it off, use
+With `skel_checkpoint`, which is on by default, the model can summarize the conversation itself before Skel
+has to. It has passed [twenty-three of twenty-three live
+runs](deepseek-verification.md#check-the-checkpoint-and-the-meter) on DeepSeek Flash, nineteen with a small
+window and four with the default one. With other providers it has passed local fixtures, and no live run in
+which a model used it. To turn it off:
 
 ```toml
 [features]
 skel_checkpoint = false
 ```
 
-**A context meter.** The last tool result of every model step ends with one
-line, `context: 41,200 of 244,800 tokens (17%)`. The first number is Skel's
-count of the request: the provider's last reported usage plus an estimate, at
-four bytes a token, of what was added since. The second is the fallback's
-trigger above, which does not move. The line states tokens in use and never
-tokens left. From 85% on it also asks for the tool, as
-`context: 208,100 of 244,800 tokens (85%). Past 85%: call checkpoint.` The
-cue is left off the result of a `checkpoint` call and on a thread that
-cannot take one. The fallback removes the outdated line from the results it
-keeps, except before the first masked result, where the request is unchanged
-for the provider's cache. A result that is not plain text gets the line as a trailing text
-part. A result that history cuts when it is recorded can read high for one
-step. A thread whose compaction limit counts only the tokens after the prefix
-has no meter and no checkpoint.
+A session resumes only with the setting it started with. The default changed on 25 December 2026, so an older
+session needs it off, or [`--codex-defaults`](tools.md#use-codexs-prompt-and-tools). The exception is a
+session with the provider `hosted_responses` (DeepSeek) from after 23 December, which had it on.
+`--confirm-legacy-route` doesn't override that.
 
-**A `checkpoint(summary)` tool.** The model calls it, alone in its step, to
-replace the conversation before the call with its own summary. The new view
-keeps the user's messages within the usual 20,000-token budget, the
-[extras](#what-a-view-keeps-when-there-is-room) when there is room, the project
-instructions rendered again, the last step before the call in which
-something ran, and the call with its result, each with the reasoning the
-model sent with it. A rejected `checkpoint` call is not such a step, so a second
-attempt keeps the same work as the first. Nor is a call or a group that was
-refused, or calls that a message kept from starting. The summary stays in the call's arguments and is never
-a user message. The tool's description also asks for decisions with their
-reasons and for what was tried and failed. It tells the model to consider it only
-once the reading passes about 80%, and the meter's cue starts at 85%. In live
-runs the cue is what the model acted on.
+**The reading.** The last tool result of every step ends with a line such as
+`context: 41,200 of 244,800 tokens (17%)`. The first number is what the provider last reported plus an
+estimate of what was added since. The second is the compaction threshold. From 85% on, the line also asks for
+a checkpoint:
 
-An accepted call answers with the size of the view it built:
+```text
+context: 208,100 of 244,800 tokens (85%). Past 85%: call checkpoint.
+```
+
+The request is left out after a `checkpoint` call and in a session that can't take one. An automatic
+compaction removes outdated readings from the results it keeps, except those before the first result it
+changed, so that the provider's cache still matches. A result that is shortened when it is saved can make the
+reading too high for one step. If the compaction limit of a session counts only the tokens after the
+instructions, it has neither the reading nor checkpoints.
+
+**The `checkpoint(summary)` tool.** The model calls it alone in a step, and its summary replaces the
+conversation before that. The new context keeps your first message, your recent ones up to 20,000 tokens, the
+project instructions, the last step that did something, the call itself and, [if there is
+room](#what-a-view-keeps-when-there-is-room), some more. Steps in which nothing ran, such as a rejected
+checkpoint, don't count as the last one. Kept steps also keep the model's reasoning. The summary stays part of
+the call, and never looks like a message from you. The tool's description asks for decisions with their
+reasons and for what was tried and failed. It tells the model to consider a checkpoint from about 80%, but in
+live runs the request at 85% is what it acted on.
+
+The result tells the model how large the new context is:
 
 ```text
 checkpoint accepted: your summary in this call replaces the earlier conversation; continue from its next step. context: 9,800 of 244,800 tokens (4%)
 ```
 
-Skel builds and checks the view while the call runs, and installs that same
-view once the result is written, before the next request and ahead of the
-fallback. It installs only if the history grew by exactly that result since
-the view was built. Otherwise the view is dropped and the thread goes on
-with its full history. A crash or an interrupt before the install loses only
-the checkpoint: the thread resumes with everything, and the next reading
-shows the real size.
+Skel uses the new context only if nothing except this result was added in the meantime. Otherwise, or if Skel
+crashes or you stop the turn first, the session continues with its full history.
 
-A call is rejected, with the reason in its result and the view unchanged, when:
+Skel rejects a call, says why in its result and changes nothing if:
 
-- it shares its step with another call, in which case no call of the step runs;
+- another call is in the same step, in which case none of them runs;
 - the summary is empty;
-- nothing older than the last two steps exists to replace;
-- the new view would still be over half of the trigger, the same low-water
-  mark the fallback aims for;
-- the view would not pass the resume rules;
-- the thread cannot compact or keeps no tool journal, as an `--ephemeral`
-  thread does.
+- there is nothing older than the last two steps to replace;
+- the new context would still be over half of the threshold;
+- the new context couldn't be resumed;
+- the session can't compact or isn't saved, as with `--ephemeral`.
 
-When the cause is one the model cannot fix, such as user messages and
-instructions that alone pass the mark, the result says not to call again.
-
-The setting is part of the thread's route. A thread started with it on
-resumes only with it on, and the rollout still holds everything a
-checkpoint replaced. A thread recorded before the default changed has it off,
-and [an option](tools.md#use-codexs-prompt-and-tools) resumes it. `--confirm-legacy-route` does not override that.
+If the model can't fix the cause, as when your messages and the instructions alone are too large, the result
+tells it not to try again.
 
 ### Replace from a named step
 
-`skel_from_step` is a separate setting, off on every route. It has passed
-the unit tests, the [fixture](testing.md#verify-without-a-model) and the model check,
-and no live run. It needs `skel_checkpoint`, and Skel refuses it alone.
+`skel_from_step` is off by default. It has passed the unit tests, the
+[fixture](testing.md#verify-without-a-model) and the model check, but no live run. It needs `skel_checkpoint`,
+and Skel refuses to start without that:
 
 ```toml
 [features]
 skel_from_step = true
 ```
 
-With it on, every model step has a number. The meter shows it after the
-reading, ahead of the cue:
+Every step then has a number, which the reading shows:
 
 ```text
 context: 208,100 of 244,800 tokens (85%), step 31. Past 85%: call checkpoint.
 ```
 
-The tool becomes `checkpoint(summary, from_step)`. A call that names a step
-replaces only the steps from that one on. Everything before it stays exactly
-as recorded, the instructions included, so the next request starts with the
-same items as the last one and the provider's cache still covers them. From
-the named step on, the usual rules choose what stays: the user's messages
-within the budget, the last step before the call in which something ran, and
-the call with its result. Context that Skel recorded after the named step,
-such as a settings change, stays too, because nothing renders the
-instructions again. The summary of an earlier fallback stays too, since it stands
-for steps before the named one. A call without `from_step` works as before.
+The tool becomes `checkpoint(summary, from_step)`. If the call names a step, only that step and later ones are
+replaced. All earlier ones stay exactly as they were, so the provider's cache still covers them. From the
+named step on, the usual rules decide what is kept. Context that Skel recorded after that step, such as a
+change of settings, stays too, and so does the summary of an earlier automatic compaction. A call without
+`from_step` works as before.
 
 ```text
 checkpoint accepted: your summary in this call replaces the conversation from step 12 on, and earlier steps stay; continue from its next step. context: 61,400 of 244,800 tokens (25%), step 31
 ```
 
-A step keeps its number for as long as it is in the context. A later
-checkpoint names it by the same number, however many steps a view has
-dropped in between, and a number is never given to a second step. Three more
-rejections apply:
+A step keeps its number as long as it is in the context, and no number is used twice. Skel also rejects a call
+if:
 
-- no step in the context has the number, as after a view replaced it;
-- the step is one of the last two, which stay whole, so nothing from it on
-  can be replaced;
-- the view would be over half of the trigger with the earlier steps kept.
-  The result says to name an earlier step or to leave `from_step` out.
+- no step in the context has that number;
+- the step is one of the last two, which always stay;
+- the new context would be over half of the threshold with the earlier steps. The result then says to name an
+  earlier step or to leave `from_step` out.
 
-The setting is part of the thread's route, like the others. The number is
-stored with each step's records in the rollout and is never part of the
-journal's digest, so a thread recorded with the setting off resumes with it
-off as before. Steps recorded before the setting was on have no number and
-cannot be named.
+A session resumes only with the setting it started with.

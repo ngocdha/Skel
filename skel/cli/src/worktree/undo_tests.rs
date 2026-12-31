@@ -144,7 +144,7 @@ fn a_file_is_as_it_was_before_the_turn() {
         assert_eq!(mode & 0o777, 0o750);
         // It cannot be undone twice.
         let why = own.undo(&changes).unwrap();
-        assert_eq!(why, "Nothing was undone: a.txt changed since");
+        assert_eq!(why, "Nothing was undone: a.txt has changed since");
 
         // One that is new goes, whatever was done to it after.
         let changes = [own.adds("new.txt", "a\n"), own.edits("new.txt", "b\n")];
@@ -174,7 +174,7 @@ fn what_is_not_the_turns_own_stays() {
         std::fs::write(own.path("a.txt"), "mine\n").unwrap();
         assert_eq!(
             own.undo(std::slice::from_ref(&edit)).unwrap(),
-            "Nothing was undone: a.txt changed since"
+            "Nothing was undone: a.txt has changed since"
         );
         assert_eq!(own.has("a.txt").as_deref(), Some("mine\n"));
 
@@ -184,7 +184,7 @@ fn what_is_not_the_turns_own_stays() {
         std::fs::write(own.path("new.txt"), "b\n").unwrap();
         assert_eq!(
             own.undo(&[other, edit]).unwrap(),
-            "Nothing was undone: new.txt changed since"
+            "Nothing was undone: new.txt has changed since"
         );
         assert_eq!(own.has("a.txt").as_deref(), Some("uno\n"));
 

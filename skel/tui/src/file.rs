@@ -43,12 +43,12 @@ pub(crate) fn write(
                     shown(&path)
                 )),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(format!(
-                    "{} is there already · choose another name",
+                    "{} already exists · choose another name",
                     shown(&path)
                 )),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     let folder = path.parent().unwrap_or(&path);
-                    Err(format!("there is no folder {}", shown(folder)))
+                    Err(format!("could not find the folder {}", shown(folder)))
                 }
                 Err(error) => Err(format!("{}: {error}", shown(&path))),
             }
@@ -66,13 +66,17 @@ fn place(to: &str, cwd: Option<&Path>, home: Option<&Path>) -> Result<PathBuf, &
         && rest.starts_with(std::path::is_separator)
     {
         let rest = rest.trim_start_matches(std::path::is_separator);
-        return Ok(home.ok_or("no home folder is known for ~/")?.join(rest));
+        return Ok(home
+            .ok_or("your home folder is not known, so use a full path")?
+            .join(rest));
     }
     let to = Path::new(to);
     if to.is_absolute() {
         return Ok(to.to_path_buf());
     }
-    Ok(cwd.ok_or("the folder of this terminal is gone")?.join(to))
+    Ok(cwd
+        .ok_or("the folder of this terminal no longer exists")?
+        .join(to))
 }
 
 /// A new file with `text` in it and a line's end after it.
@@ -160,7 +164,7 @@ mod tests {
         assert_eq!(
             write("new", "kept.md"),
             format!(
-                "not written: {} is there already · choose another name",
+                "not written: {} already exists · choose another name",
                 cwd.join("kept.md").display()
             )
         );
@@ -170,13 +174,13 @@ mod tests {
         );
         // A folder has the name, or a link, which is not followed to what it names.
         std::fs::create_dir(cwd.join("folder")).unwrap();
-        assert!(write("new", "folder").contains("is there already"));
+        assert!(write("new", "folder").contains("already exists"));
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(cwd.join("kept.md"), cwd.join("link.md")).unwrap();
             std::os::unix::fs::symlink(cwd.join("nowhere.md"), cwd.join("loose.md")).unwrap();
-            assert!(write("new", "link.md").contains("is there already"));
-            assert!(write("new", "loose.md").contains("is there already"));
+            assert!(write("new", "link.md").contains("already exists"));
+            assert!(write("new", "loose.md").contains("already exists"));
             assert_eq!(
                 std::fs::read_to_string(cwd.join("kept.md")).unwrap(),
                 "mine"
@@ -192,17 +196,17 @@ mod tests {
         assert_eq!(
             write("a", "none/out.md", None, Some(cwd), None),
             format!(
-                "not written: there is no folder {}",
+                "not written: could not find the folder {}",
                 cwd.join("none").display()
             )
         );
         assert_eq!(
             write("a", "~/out.md", None, Some(cwd), None),
-            "not written: no home folder is known for ~/"
+            "not written: your home folder is not known, so use a full path"
         );
         assert_eq!(
             write("a", "out.md", None, None, None),
-            "not written: the folder of this terminal is gone"
+            "not written: the folder of this terminal no longer exists"
         );
         assert!(!cwd.join("out.md").exists());
         // A home that is no whole path is none, and is not taken for the start of every path.
@@ -226,7 +230,7 @@ mod tests {
         let told = write("a", "~/out.md", Some("box"), None, Some(cwd));
         assert_eq!(
             told,
-            "not written: ~/out.md on box is there already · choose another name"
+            "not written: ~/out.md on box already exists · choose another name"
         );
     }
 

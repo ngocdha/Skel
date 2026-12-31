@@ -158,8 +158,8 @@ def way(start):
 
     # The switch alone changes nothing, and a folder in the home does not either.
     bare(start, config=SWITCH)
-    waits = "no skill is on, and deploy waits for your yes: skel extensions approve deploy\n"
-    for told in ("no skill is on: there is none in ", waits):
+    waits = "no skills are on, and deploy needs your approval: skel extensions approve deploy\n"
+    for told in ("no skills are on: found none in ", waits):
         done, [request] = ask(s, ["OK"], "exec", "Go.")
         require(told in done.stderr, done.stderr)
         require(request["tools"] == plain["tools"], names(request))
@@ -211,7 +211,10 @@ def way(start):
     put(s, {"references/api.md": "Another API.\n"})
     done, seen = ask(s, [read("call_7"), "OK"], "resume", thread, "And now?")
     require(waits in done.stderr, done.stderr)
-    require("not those that this session had. Gone: deploy.\n" in done.stderr, done.stderr)
+    require(
+        "have changed since this session last ran. Gone: deploy.\n" in done.stderr,
+        done.stderr,
+    )
     told = lists(seen[0])
     require(len(told) == 2 and "no longer available" in told[1], told)
     require("read_skill" not in names(seen[0]), names(seen[0]))
@@ -225,7 +228,10 @@ def way(start):
     put(s, {"references/api.md": "A third API.\n"})
     says_yes(s)
     done, [request] = ask(s, ["OK"], "resume", thread, "Changed?")
-    require("not those that this session had. Changed: deploy.\n" in done.stderr, done.stderr)
+    require(
+        "have changed since this session last ran. Changed: deploy.\n" in done.stderr,
+        done.stderr,
+    )
     require("out of date: deploy." in lists(request)[-1], lists(request)[-1])
 
     # With Codex's own tools there are none, and without the switch.
@@ -417,7 +423,9 @@ def asked(start):
     put(s)
     # A no is none for good.
     s = start(["Unused."])
-    s.until("Load the skill deploy?", "no skill is on, and deploy waits for your yes")
+    s.until(
+        "Load the skill deploy?", "no skills are on, and deploy needs your approval"
+    )
     s.until("give the model instructions and files", "Run scripts/deploy.sh.", "Yes, until it changes")
     s.pump(0.8)
     s.key("2")
@@ -441,7 +449,7 @@ def asked(start):
     s.until("Load the skill deploy, which changed since you approved it?", "One.")
     s.pump(0.8)
     s.key("1")
-    s.until("is approved, for the sessions that begin after this", READY)
+    s.until("is approved, starting with the next session", READY)
     s.say("again")
     s.until("Two.", OVER)
     require(not any(map(lists, s.server.requests)), "a skill came in the middle")
@@ -466,7 +474,10 @@ def project(start):
         done, [request] = ask(s, ["OK"], "exec", "Go.")
         require("Obey" not in json.dumps(request) and not lists(request), request)
         require("read_skill" not in names(request), names(request))
-        require(("no skill is on: there is none in " in done.stderr) == bool(switch), done.stderr)
+        require(
+            ("no skills are on: found none in " in done.stderr) == bool(switch),
+            done.stderr,
+        )
     # One that the person approved stays theirs: the project cannot switch it off or change it.
     put(s)
     says_yes(s)

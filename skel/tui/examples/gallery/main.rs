@@ -101,8 +101,8 @@ pub const SHOTS: [Shot; 18] = [
         headed: true,
         session: |session| {
             session.notes = vec![
-                "/work/skel/.codex is not read, because this project is not trusted. To use its \
-                 config.toml, put this in ~/.skel/config.toml:\n[projects.\"/work/skel\"]\n\
+                "/work/skel/.codex is ignored because this project is not trusted. To use its \
+                 config.toml, add this to ~/.skel/config.toml:\n[projects.\"/work/skel\"]\n\
                  trust_level = \"trusted\""
                     .into(),
             ]
@@ -188,7 +188,7 @@ pub const SHOTS: [Shot; 18] = [
             session.writable = Some(vec!["/work/skel".into(), "/srv/site".into(), "/tmp".into()]);
             session.instructions = vec!["/work/skel/AGENTS.md".into()];
             session.unread =
-                Some("/work/skel/.codex is not read: you marked this project as untrusted".into());
+                Some("/work/skel/.codex is ignored: you marked this project as untrusted".into());
             session.key = Some("DEEPSEEK_API_KEY".into());
             session.features = vec!["skel_tools".into(), "skel_checkpoint".into()];
             session.window = Some(272_000);
@@ -434,7 +434,7 @@ fn asks(s: &mut Stills) {
             ("in", "/srv/site"),
             ("why", "the service has to start again"),
         ],
-        Some("this same command in /srv/site, outside the sandbox,"),
+        Some("this command in /srv/site, outside the sandbox,"),
     ));
     s.pass(1_000);
     s.take("a command that leaves the sandbox, in another folder");

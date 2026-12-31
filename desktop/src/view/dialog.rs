@@ -56,20 +56,20 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         (true, ..) => "Stop what Skel is doing?",
         (_, true, _) => "Stop what runs in the background?",
         (.., Next::Quit) => "Skel is done. Close the window?",
-        _ => "Skel is done. Leave this session?",
+        _ => "Skel is done. Close this session?",
     };
     let what = match next {
         Next::Quit => "Closing the window stops",
-        Next::Home | Next::Open(_) | Next::Bring(_) => "Leaving this session stops",
+        Next::Home | Next::Open(_) | Next::Bring(_) => "Closing this session stops",
     };
-    let saved = "What was said and done is saved, and you can go on from there.";
+    let saved = "The conversation is saved, and you can resume it later.";
     let what = match works {
         true if many => {
             let count = app.at_work();
             let word = if count == 1 { "session" } else { "sessions" };
-            format!("{what} {count} {word} with every command they run. {saved}")
+            format!("{what} {count} {word} and every command that they run. {saved}")
         }
-        true => format!("{what} its turn and every command it runs. {saved}"),
+        true => format!("{what} its turn and every command that it runs. {saved}"),
         false => saved.to_owned(),
     };
     let stay = |app: &mut App, tx: &mut Tx| {
@@ -82,13 +82,13 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     };
     let next = next.clone();
     let leave = button(
-        if works { "Stop and leave" } else { "Leave" },
+        if works { "Stop and close" } else { "Close" },
         ButtonVariant::Danger,
     )
     .on_press(move |app: &mut App, tx: &mut Tx| app.leave(next.clone(), tx))
     .build(k)
     .key("leave-stop");
-    let stay_button = button("Stay", ButtonVariant::Ghost)
+    let stay_button = button("Cancel", ButtonVariant::Ghost)
         .on_press(stay)
         .build(k)
         .key("leave-stay")
@@ -161,10 +161,11 @@ fn undo(app: &App, p: &Pal, file: &str, cx: &Cx<App>) -> Vec<El> {
     let works = talk.running();
     let what = match works {
         true => format!(
-            "Skel works, and can change {file} again. Wait until it is done, or stop it first."
+            "Skel is working and may change {file} again. Wait until it is done, or stop it first."
         ),
         false => format!(
-            "{file} will be as it was before that turn. If it changed since, nothing is done to it."
+            "This restores {file} to how it was before this turn. If the turn's lines have \
+             changed since, nothing happens."
         ),
     };
     let what = text(what).font(BODY).color(p.muted).wrap_anywhere();
@@ -174,20 +175,20 @@ fn undo(app: &App, p: &Pal, file: &str, cx: &Cx<App>) -> Vec<El> {
         .on_press(App::undo)
         .build(&kit(p))
         .key("undo-yes");
-    let title = "Undo what this turn did to the file?";
+    let title = "Undo this turn's changes to the file?";
     question(p, "undo", title, what, danger_surface(p, yes), cx)
 }
 
 /// Before a side chat is gone.
 fn end_chat(p: &Pal, number: u64, cx: &Cx<App>) -> Vec<El> {
-    let what = "Nothing of it is saved. The session beside it goes on as it is.";
+    let what = "Nothing in it is saved. The session itself isn't affected.";
     let what = text(what).font(BODY).color(p.muted).wrap();
-    let yes = button("End it", ButtonVariant::Danger)
+    let yes = button("Close side chat", ButtonVariant::Danger)
         .on_press(move |app: &mut App, tx: &mut Tx| app.shut_tab(number, tx))
         .build(&kit(p))
         .key("end-chat-yes");
     let what = what.key("end-chat-address");
-    let title = "End this side chat?";
+    let title = "Close this side chat?";
     question(p, "end-chat", title, what, danger_surface(p, yes), cx)
 }
 

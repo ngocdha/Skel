@@ -16,10 +16,10 @@ use rune_theme_opencode::icons;
 use crate::app::App;
 use crate::news::Mark;
 
-const WORDS: &str = "New since you looked";
+const WORDS: &str = "New since you last looked";
 /// How high the line with its words is, and the button.
 const HIGH: f32 = 16.0;
-const BUTTON: [f32; 2] = [184.0, 28.0];
+const BUTTON: [f32; 2] = [204.0, 28.0];
 
 pub fn view(app: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     let of = app.new_from()?;

@@ -202,10 +202,12 @@ impl App {
         let talk = self.talk.as_ref()?;
         let commit = &talk.review.commit;
         match () {
-            () if commit.works => Some("Git is at it"),
-            () if talk.running() => Some("Skel works. Wait until it is done, or stop it first"),
-            () if talk.to_commit().is_empty() => Some("Choose a file"),
-            () if commit.message.trim().is_empty() => Some("Write what the commit is about"),
+            () if commit.works => Some("Git is working"),
+            () if talk.running() => {
+                Some("Skel is working. Wait until it is done, or stop it first")
+            }
+            () if talk.to_commit().is_empty() => Some("Choose at least one file"),
+            () if commit.message.trim().is_empty() => Some("Write a commit message"),
             () if commit
                 .fresh
                 .as_ref()
@@ -267,7 +269,7 @@ impl App {
         talk.review.commit.works = true;
         talk.review.commit.said = None;
         if is_too_long(&up) {
-            let why = "It is too large".into();
+            let why = "The commit is too large".into();
             talk.review.commit.hears(Committed::Refused { why });
         } else if let Some(engine) = &self.engine {
             engine.say(up);
@@ -316,7 +318,7 @@ pub fn committed_words(own: &Committed) -> String {
             ..
         } => {
             let (count, branch, commit) = (files(count), one_row(branch), one_row(commit));
-            format!("{count} committed on {branch} as {commit}.{}", also(note))
+            format!("{count} committed to {branch} as {commit}.{}", also(note))
         }
         Committed::Switched {
             branch,
@@ -324,8 +326,8 @@ pub fn committed_words(own: &Committed) -> String {
             note,
         } => {
             let (count, branch) = (files(count), one_row(branch));
-            format!("On {branch} now, where {count} differ.{}", also(note))
+            format!("Switched to {branch}, which changed {count}.{}", also(note))
         }
-        Committed::Refused { why } => format!("Nothing was done. {}", printable(why)),
+        Committed::Refused { why } => format!("Nothing was changed. {}", printable(why)),
     }
 }

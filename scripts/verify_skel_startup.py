@@ -427,8 +427,9 @@ def check_unnamed(binary, server, root):
 
     # The only profile is a hosted service, which has to be named.
     hosted = (
-        f"--profile deepseek is required. The only profile in {home} is for a hosted "
-        "service, which has to be named. To go without the option, set default_profile "
+        f"--profile deepseek is required. The only profile in {home} uses a hosted "
+        "service, which can cost money, so you have to name it. To leave the option out, "
+        "set default_profile "
         f'= "deepseek" under [skel] in {home / "config.toml"}'
     )
 
@@ -465,7 +466,7 @@ def check_unnamed(binary, server, root):
     proc = run(binary, env, cwd, "exec", "Begin.")
     require(proc.returncode == 0, "begin", (proc.stdout + proc.stderr)[-900:])
     thread = json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
-    began = f"Profile deepseek: session {thread} began with it\n"
+    began = f"Profile deepseek: session {thread} started with it\n"
     said, profile, again = unnamed("resume", thread, "Confirm.")
     require(began in said and (profile, again) == ("deepseek", thread), "resume", said)
 
@@ -473,8 +474,8 @@ def check_unnamed(binary, server, root):
     own = (home / "deepseek.config.toml").read_text()
     (home / "second.config.toml").write_text(own)
     choice = (
-        "--profile NAME is required. There are: deepseek, second. To go without "
-        f"the option, set default_profile under [skel] in {home / 'config.toml'}"
+        "--profile NAME is required. There are: deepseek, second. To leave "
+        f"the option out, set default_profile under [skel] in {home / 'config.toml'}"
     )
     require(choice in unnamed("exec", "Unused.", code=2), "two profiles", choice)
     project = cwd / ".codex"
@@ -522,17 +523,17 @@ REFUSED = [
     (
         "required-mcp",
         '\n[mcp_servers.needed]\ncommand = "/bin/true"\nrequired = true\n',
-        "required MCP servers are unsupported",
+        "Skel does not start the MCP servers in your settings",
     ),
     (
         "unlisted-feature",
         "\n[features]\nmemories = true\n",
-        "skel does not support features.memories",
+        "Skel does not support features.memories",
     ),
     (
         "stateless-feature",
         "\n[features]\nimage_generation = true\n",
-        "stateless routes cannot enable features.image_generation",
+        "features.image_generation does not work with this provider",
     ),
     (
         "relative-alert-command",

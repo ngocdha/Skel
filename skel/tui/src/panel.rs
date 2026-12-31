@@ -117,9 +117,9 @@ impl App {
         };
         if none {
             let why = match list {
-                List::Commands => "nothing runs in the background",
-                List::Folds => "nothing is folded yet",
-                List::Efforts => "no effort levels are known for this model",
+                List::Commands => "no background commands",
+                List::Folds => "nothing folded yet",
+                List::Efforts => "no known effort levels for this model",
             };
             self.refuse(why.into(), now);
             return;

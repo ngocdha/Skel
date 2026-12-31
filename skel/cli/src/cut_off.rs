@@ -29,16 +29,16 @@ impl CutOff {
     pub(crate) fn new(what: String, was: Was) -> Self {
         let (title, look) = match was {
             Was::Patch => (
-                "This session ended while a patch was applied. Go on?",
-                "the files it names. A .skel-*.tmp beside one is a write that did not finish: delete it",
+                "This session ended while a patch was being applied. Continue it?",
+                "the files it names. If one has a .skel-*.tmp file beside it, that write did not finish: delete the .tmp file",
             ),
             Was::Command => (
-                "This session ended while a command ran. Go on?",
-                "the files, and what it did elsewhere",
+                "This session ended while a command was running. Continue it?",
+                "the files, and anything it changed elsewhere",
             ),
             Was::Tool => (
-                "This session ended while a tool of an MCP server ran. Go on?",
-                "what the tool works on: the files, or the service that its server is for",
+                "This session ended while an MCP tool was running. Continue it?",
+                "what the tool works on: files, or the service its server connects to",
             ),
         };
         Self {
@@ -47,9 +47,9 @@ impl CutOff {
             facts: [
                 (
                     "outcome",
-                    "unknown: it ran in whole, in part or not at all. Skel does not run it again",
+                    "unknown: it may have finished, stopped partway or never started. Skel does not run it again",
                 ),
-                ("look at", look),
+                ("check", look),
             ],
         }
     }

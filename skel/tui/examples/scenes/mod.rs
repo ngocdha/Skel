@@ -289,7 +289,7 @@ impl<S: Stage> Play<S> {
     /// Asks the person and waits for a yes or a no.
     fn ask(&mut self, title: &'static str, subject: Subject, reason: &str) -> Result<bool, Over> {
         let lasting = match &subject {
-            Subject::Command(_) => Some("this same command in this folder".to_string()),
+            Subject::Command(_) => Some("this command in this folder".to_string()),
             _ => None,
         };
         let ask = Ask {
@@ -457,7 +457,7 @@ fn error<S: Stage>(play: &mut Play<S>) -> Result<(), Over> {
         limit: Some(4),
     }));
     play.wait(2_000)?;
-    play.stage.moment("trying again");
+    play.stage.moment("retrying");
     play.show(Event::Error {
         text: "Connection failed: error sending request for url (https://api.example.com/v1/responses)".into(),
         cause: Cause::NoAnswer,

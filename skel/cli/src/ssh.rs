@@ -55,7 +55,7 @@ const REACHED: &str = "SKEL_SSH_REACHED";
 /// from its start on, and the `trap` does until then: a program that a signal ends has the status of a
 /// lost connection for `ssh`. The login shell becomes this one for the same reason. One that waits
 /// for it, as dash and zsh can, gets Ctrl+C too and ends by it, whatever Skel ended with.
-const FIND: &str = r#"trap "exit 130" INT; for skel in "$(command -v skel)" "$HOME/.local/bin/skel" "$HOME/.cargo/bin/skel" /opt/homebrew/bin/skel /usr/local/bin/skel; do if [ -f "$skel" ] && [ -x "$skel" ]; then exec "$skel" "$@"; fi; done; echo "skel: there is no skel on this machine, in PATH or the usual folders" >&2; exit 127"#;
+const FIND: &str = r#"trap "exit 130" INT; for skel in "$(command -v skel)" "$HOME/.local/bin/skel" "$HOME/.cargo/bin/skel" /opt/homebrew/bin/skel /usr/local/bin/skel; do if [ -f "$skel" ] && [ -x "$skel" ]; then exec "$skel" "$@"; fi; done; echo "skel: could not find skel on this machine, in PATH or the usual folders" >&2; exit 127"#;
 
 /// What to run there.
 #[derive(Clone, Debug, Default)]
@@ -90,7 +90,7 @@ fn known(host: &str) -> anyhow::Result<()> {
         !host.is_empty()
             && !host.starts_with('-')
             && !host.chars().any(|c| c.is_whitespace() || c.is_control()),
-        "{host:?} is not the name of a host"
+        "{host:?} is not a valid host name"
     );
     Ok(())
 }
@@ -100,7 +100,7 @@ fn known(host: &str) -> anyhow::Result<()> {
 fn quoted(word: &str) -> anyhow::Result<String> {
     ensure!(
         !word.chars().any(char::is_control),
-        "{word:?} cannot be sent to another machine"
+        "{word:?} cannot be sent to another machine, because it contains control characters"
     );
     let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:,@+".contains(c);
     if !word.is_empty() && word.chars().all(plain) {
@@ -354,7 +354,7 @@ impl Before {
             let mut modes: libc::termios = std::mem::zeroed();
             ensure!(
                 libc::tcgetattr(0, &mut modes) == 0,
-                "read the terminal's modes"
+                "could not read the terminal's modes"
             );
             Ok(Self(modes))
         }
@@ -455,7 +455,7 @@ pub async fn run(remote: Remote) -> anyhow::Result<()> {
             Err(err) => {
                 before.restore();
                 if reached {
-                    complain(&format!("Come back: {}", remote.again(thread)));
+                    complain(&format!("Resume: {}", remote.again(thread)));
                 }
                 return Err(err);
             }
@@ -469,20 +469,20 @@ pub async fn run(remote: Remote) -> anyhow::Result<()> {
                 // Skel ends so when it refuses to begin, and also for an option it does not know.
                 if code == 2 {
                     complain(&format!(
-                        "skel: if that is about an option, the Skel on {} is older than this one",
+                        "skel: if this is about an option, the Skel on {} may be older than this one",
                         remote.host
                     ));
                 }
                 if visit > 1 {
-                    complain(&format!("Come back: {}", remote.again(thread)));
+                    complain(&format!("Resume: {}", remote.again(thread)));
                 }
                 return Err(Exit { code, error: None }.into());
             }
-            Verdict::Never => bail!("no session was opened on {}", remote.host),
+            Verdict::Never => bail!("could not open a session on {}", remote.host),
             Verdict::Stopped => {
                 before.restore();
                 if reached {
-                    complain(&format!("Come back: {}", remote.again(thread)));
+                    complain(&format!("Resume: {}", remote.again(thread)));
                 }
                 return Err(Outcome::Cancelled.into());
             }
@@ -491,7 +491,7 @@ pub async fn run(remote: Remote) -> anyhow::Result<()> {
         visit += 1;
         failed = if lasted >= STEADY { 1 } else { failed + 1 };
         if let Err(stop) = pause(&remote.host, wait(failed), &mut signals).await {
-            complain(&format!("Come back: {}", remote.again(thread)));
+            complain(&format!("Resume: {}", remote.again(thread)));
             return Err(stop.into_error());
         }
         forget_typed();
@@ -508,10 +508,10 @@ async fn settings(host: &str) -> anyhow::Result<Settings> {
         // Something of the person's own takes its time, and may do so for the connection too.
         return Ok(Settings::default());
     };
-    let said = said.context("start ssh")?;
+    let said = said.context("could not start ssh")?;
     ensure!(
         said.status.success(),
-        "ssh cannot connect to {host}: {}",
+        "ssh cannot use {host}: {}",
         String::from_utf8_lossy(&said.stderr).trim()
     );
     Ok(Settings::read(&String::from_utf8_lossy(&said.stdout)))
@@ -525,7 +525,7 @@ async fn connection(
     mark: &Path,
     reached: &mut bool,
 ) -> anyhow::Result<(ExitStatus, bool)> {
-    let mut child = ssh.spawn().context("start ssh")?;
+    let mut child = ssh.spawn().context("could not start ssh")?;
     let pid = child.id();
     let mut interrupted: Option<Instant> = None;
     let mut looks = tokio::time::interval(Duration::from_millis(300));
@@ -572,8 +572,8 @@ async fn connection(
 async fn pause(host: &str, wait: Duration, signals: &mut Signals) -> Result<(), Stop> {
     let seconds = wait.as_secs_f32();
     complain(&format!(
-        "Lost the connection to {host}. The session goes on there. Trying again in {seconds} s · \
-         enter tries now · ctrl+c gives up"
+        "Lost the connection to {host}. The session keeps running there. Retrying in {seconds}s · \
+         enter retry now · ctrl+c give up"
     ));
     let until = Instant::now() + wait;
     while Instant::now() < until {
@@ -603,7 +603,7 @@ async fn there(host: &str, words: Vec<String>, failed: &str) -> anyhow::Result<(
         .stdin(Stdio::null())
         .status()
         .await
-        .context("start ssh")?;
+        .context("could not start ssh")?;
     match status.code().map(u8::try_from) {
         Some(Ok(0)) => Ok(()),
         Some(Ok(code)) if i32::from(code) != FAILED => Err(Exit { code, error: None }.into()),
@@ -627,7 +627,7 @@ pub async fn stop(host: &str, thread: Option<ThreadId>, cd: Option<PathBuf>) -> 
     let mut words: Vec<String> = folder(cd)?.into_iter().collect();
     words.push("stop".into());
     words.extend(thread.map(|thread| thread.to_string()));
-    there(host, words, "nothing was stopped").await
+    there(host, words, "could not stop a session").await
 }
 
 /// Lists the sessions on `host`: `skel sessions` there. With `find`, those that say it.
@@ -641,7 +641,7 @@ pub async fn sessions(
 ) -> anyhow::Result<()> {
     let looks = find.is_some();
     let words = listing(host, all, most, find, profile, cd)?;
-    let done = there(host, words, "nothing was listed").await;
+    let done = there(host, words, "could not list the sessions").await;
     done.map_err(|err| older(host, looks, err))
 }
 
@@ -678,7 +678,7 @@ fn older(host: &str, looks: bool, err: anyhow::Error) -> anyhow::Error {
         Some(Exit { code: UNKNOWN, .. }) if looks => Exit {
             code: UNKNOWN,
             error: Some(format!(
-                "the Skel on {host} did not take --find: it may be older than this one"
+                "the Skel on {host} did not accept --find; it may be older than this one"
             )),
         }
         .into(),
@@ -704,7 +704,7 @@ pub fn chosen(
         match file.persist_noclobber(&path) {
             Ok(_) => return Ok(Some(thread)),
             Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(err.error).context("remember which session was chosen"),
+            Err(err) => return Err(err.error).context("could not save which session was chosen"),
         }
     }
     match std::fs::read_to_string(&path) {
@@ -716,7 +716,7 @@ pub fn chosen(
             Ok(Some(ThreadId::from_string(&text)?))
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err).context("read which session was chosen"),
+        Err(err) => Err(err).context("could not read which session was chosen"),
     }
 }
 

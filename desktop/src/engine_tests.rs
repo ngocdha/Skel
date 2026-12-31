@@ -54,19 +54,19 @@ fn an_engine_says_hello_first() {
     let home = || Down::Home(Home::default());
     assert_eq!(heard(&format!("{HELLO}\n{HOME}\n")), (vec![home()], None));
     let (downs, why) = heard(&format!("{HOME}\n{HELLO}\n"));
-    assert!(downs.is_empty() && why.unwrap().contains("hello"));
+    assert!(downs.is_empty() && why.unwrap().contains("as this window expects"));
     // An old Skel knows no such option, and says so in words.
     let (downs, why) = heard("error: unexpected argument '--window'\n");
-    assert!(downs.is_empty() && why.unwrap().contains("not the engine"));
+    assert!(downs.is_empty() && why.unwrap().contains("isn't the engine"));
     let other = HELLO.replace("\"window\":10", "\"window\":1");
     let (downs, why) = heard(&format!("{other}\n{HOME}\n"));
-    assert!(downs.is_empty() && why.unwrap().contains("not of the same version"));
+    assert!(downs.is_empty() && why.unwrap().contains("are different versions"));
 }
 
 #[test]
 fn a_word_that_is_cut_off_is_not_heard() {
     let (downs, why) = heard(&format!("{HELLO}\n{HOME}"));
-    assert!(downs.is_empty() && why.unwrap().contains("middle of a word"));
+    assert!(downs.is_empty() && why.unwrap().contains("middle of a message"));
 }
 
 #[test]

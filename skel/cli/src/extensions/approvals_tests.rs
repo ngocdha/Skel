@@ -119,7 +119,7 @@ fn tamper(path: &Path, bytes: &[u8]) {
 #[test]
 fn an_extension_waits_until_it_is_approved_and_stays_so_while_nothing_changes() {
     let home = Home::new();
-    assert_eq!(home.why(), "you have not approved it");
+    assert_eq!(home.why(), "you have not approved it yet");
     let proposal = home.proposal().unwrap();
     assert_eq!(proposal.before, None);
     // To look at it writes nothing.
@@ -204,8 +204,9 @@ fn the_same_files_are_another_extension_under_another_name_or_kind() {
         let all = found.waiting.into_iter();
         all.map(|own| (own.kind, own.name, own.why)).collect()
     };
-    let gone = "you approved it, and its folder is gone. Revoke it to forget that".to_string();
-    let new = "you have not approved it".to_string();
+    let gone =
+        "you approved it, but its folder is gone. Revoke it to clear the approval".to_string();
+    let new = "you have not approved it yet".to_string();
     assert_eq!(
         whys(&home),
         [
@@ -237,15 +238,15 @@ fn a_yes_is_one_for_the_bytes_that_were_shown() {
     // The number of one question with what another one showed, and a number that was never given.
     let answer = |id, digest: &str| all.answer(id, digest).map_err(|err| err.to_string());
     let refused = answer(later.id, old).unwrap_err();
-    assert!(refused.contains("another version"), "{refused}");
+    assert!(refused.contains("for another version"), "{refused}");
     let refused = answer(7, new).unwrap_err();
-    assert!(refused.contains("answered already, or never asked"));
+    assert!(refused.contains("already answered, or never asked"));
     // A question is answered once, whatever came of it, and one that was dropped is not.
     assert!(answer(later.id, new).is_err());
     let dropped = all.ask(Kind::Skill, "notes").unwrap().id;
     all.forget(dropped);
     assert!(answer(dropped, new).is_err());
-    assert_eq!(home.why(), "you have not approved it");
+    assert_eq!(home.why(), "you have not approved it yet");
 
     // Neither does it count for what the folder holds by the time of the answer.
     let own = answer(shown.id, old).unwrap();
@@ -256,7 +257,7 @@ fn a_yes_is_one_for_the_bytes_that_were_shown() {
     assert_eq!(home.why(), "it changed since you approved it");
     home.write("SKILL.md", "Take notes.\n");
     let refused = all.ask(Kind::Skill, "notes").unwrap_err().to_string();
-    assert_eq!(refused, "skill/notes is approved already");
+    assert_eq!(refused, "skill/notes is already approved");
 }
 
 #[test]
@@ -289,7 +290,7 @@ fn a_copy_that_changed_or_is_gone_is_no_approval() {
         tamper(&copy, bad);
         assert_eq!(
             home.why(),
-            "what you approved cannot be used: the approved copy was changed"
+            "the approval you gave cannot be used: the approved copy was changed"
         );
         // It can be approved again, and that mends the copy.
         home.approve();
@@ -350,7 +351,7 @@ fn a_record_that_is_damaged_unknown_or_of_another_extension_is_no_approval() {
         tamper(&home.record(), bad.as_bytes());
         let why = home.why();
         assert!(
-            why.starts_with("what you approved cannot be used: "),
+            why.starts_with("the approval you gave cannot be used: "),
             "{bad}: {why}"
         );
         // The question shows it whole then, and a yes mends it.
@@ -365,7 +366,7 @@ fn a_record_that_is_damaged_unknown_or_of_another_extension_is_no_approval() {
     std::fs::create_dir(&servers).unwrap();
     std::fs::rename(home.at(""), servers.join("notes")).unwrap();
     assert!(
-        home.why().contains("that of another extension"),
+        home.why().contains("belongs to another extension"),
         "{}",
         home.why()
     );
@@ -442,7 +443,7 @@ fn a_yes_counts_for_this_user_on_this_machine_alone() {
     // A home from another machine or of another user, with every permission bit as it was.
     let other = bundle::digest(b"another place");
     tamper(&home.record(), good.replace(&place, &other).as_bytes());
-    let elsewhere = "what you approved cannot be used: the yes was given on another machine or by \
+    let elsewhere = "the approval you gave cannot be used: it was given on another machine or by \
                      another user";
     assert_eq!(home.why(), elsewhere);
     home.approve();
@@ -694,7 +695,7 @@ fn a_revoked_extension_asks_as_a_new_one() {
             .revoke(Kind::Skill, "../records/skill.notes")
             .unwrap()
     );
-    assert_eq!(home.why(), "you have not approved it");
+    assert_eq!(home.why(), "you have not approved it yet");
     assert_eq!(home.proposal().unwrap().before, None);
     assert_eq!(home.copies(), Vec::<PathBuf>::new());
 
@@ -833,27 +834,28 @@ fn what_cannot_be_read_honestly_refuses_the_whole_extension() {
 
     type Case = (&'static str, fn(&Home));
     let cases: [Case; 25] = [
-        ("SKILL.md: anyone on this machine can write to it", |home| {
-            mode(&home.at("SKILL.md"), 0o666)
-        }),
-        ("scripts/a.sh: anyone on this machine can write", |home| {
+        (
+            "SKILL.md: everyone on this machine can write to it",
+            |home| mode(&home.at("SKILL.md"), 0o666),
+        ),
+        ("scripts/a.sh: everyone on this machine can write", |home| {
             mode(&home.at("scripts/a.sh"), 0o757)
         }),
-        ("SKILL.link: a link", |home| {
+        ("SKILL.link: it is a link", |home| {
             symlink("SKILL.md", home.at("SKILL.link")).unwrap()
         }),
-        ("scripts/up: a link", |home| {
+        ("scripts/up: it is a link", |home| {
             symlink("/etc", home.at("scripts/up")).unwrap()
         }),
-        ("socket: neither", |home| {
+        ("socket: it is neither", |home| {
             drop(UnixListener::bind(home.at("socket")).unwrap())
         }),
-        ("pipe: neither", |home| {
+        ("pipe: it is neither", |home| {
             let path = std::ffi::CString::new(home.at("pipe").as_os_str().as_bytes()).unwrap();
             // SAFETY: the path ends in a zero and outlives the call.
             assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
         }),
-        ("hard.md: a hard link", |home| {
+        ("hard.md: it is a hard link", |home| {
             std::fs::write(home.path().join(".env"), "KEY=1").unwrap();
             std::fs::hard_link(home.path().join(".env"), home.at("hard.md")).unwrap()
         }),
@@ -864,40 +866,42 @@ fn what_cannot_be_read_honestly_refuses_the_whole_extension() {
             std::fs::write(home.at("").join(OsStr::from_bytes(b"a\xff")), "x").unwrap()
         }),
         (
-            "another name there differs from it only in case or accents",
+            "another name differs from this one only in case or accents",
             |home| home.write("skill.md", "x"),
         ),
         (
-            "another name there differs from it only in case or accents",
+            "another name differs from this one only in case or accents",
             |home| home.write("Scripts/c.sh", "x"),
         ),
         (
-            "another name there differs from it only in case or accents",
+            "another name differs from this one only in case or accents",
             |home| {
                 home.write("\u{e9}.md", "x");
                 home.write("e\u{301}.md", "x");
             },
         ),
-        ("characters that do not show", |home| {
+        ("invisible or misleading characters", |home| {
             home.write("a\u{202e}b", "x")
         }),
-        ("characters that do not show", |home| {
+        ("invisible or misleading characters", |home| {
             home.write("a\nb", "x")
         }),
-        ("characters that do not show", |home| {
+        ("invisible or misleading characters", |home| {
             home.write("a\u{1b}[2J", "x")
         }),
-        ("characters that do not show", |home| {
+        ("invisible or misleading characters", |home| {
             home.write("a\u{200d}b", "x")
         }),
-        ("characters that do not show", |home| {
+        ("invisible or misleading characters", |home| {
             home.write("a\u{a0}b", "x")
         }),
-        ("characters that do not show", |home| home.write("a ", "x")),
-        ("characters that do not show", |home| {
+        ("invisible or misleading characters", |home| {
+            home.write("a ", "x")
+        }),
+        ("invisible or misleading characters", |home| {
             home.write("a  b", "x")
         }),
-        ("characters that do not show", |home| {
+        ("invisible or misleading characters", |home| {
             home.write("a\u{2800}b", "x")
         }),
         ("more than 2000 files and folders", |home| {
@@ -905,12 +909,13 @@ fn what_cannot_be_read_honestly_refuses_the_whole_extension() {
                 std::fs::create_dir(home.at(&format!("d{nth}"))).unwrap();
             }
         }),
-        ("large: larger than 8 MB", |home| {
+        ("large: it is larger than 8 MB", |home| {
             home.write("large", vec![0; (8 << 20) + 1])
         }),
-        ("with it the extension is larger than 32 MB", |home| {
-            (0..5).for_each(|nth| home.write(&format!("large{nth}"), vec![0; 8 << 20]))
-        }),
+        (
+            "with this file, the extension is larger than 32 MB",
+            |home| (0..5).for_each(|nth| home.write(&format!("large{nth}"), vec![0; 8 << 20])),
+        ),
         ("its folder is a link", |home| {
             std::fs::rename(home.at(""), home.path().join("work")).unwrap();
             symlink(
@@ -919,7 +924,7 @@ fn what_cannot_be_read_honestly_refuses_the_whole_extension() {
             )
             .unwrap();
         }),
-        ("there is no file in it", |home| {
+        ("it has no files", |home| {
             std::fs::remove_dir_all(home.at("")).unwrap();
             std::fs::create_dir(home.at("")).unwrap();
         }),
@@ -927,7 +932,7 @@ fn what_cannot_be_read_honestly_refuses_the_whole_extension() {
     // The disk of a Mac takes no name of the first kind, and two of the other are one file there.
     let never = [
         "the name is not UTF-8",
-        "another name there differs from it only in case or accents",
+        "another name differs from this one only in case or accents",
     ];
     for (why, spoil) in cases {
         if cfg!(target_os = "macos") && never.contains(&why) {
@@ -968,9 +973,9 @@ fn files_that_the_group_can_write_are_as_good_and_a_changed_bit_asks_again() {
     }
     mode(&home.at("scripts/a.sh"), 0o775);
     let ask = home.proposal().unwrap().ask(1);
-    let permissions = ask.facts.iter().find(|(name, _)| name == "permissions");
-    let told = "scripts/a.sh can be run as a program: 775";
-    assert_eq!(permissions.unwrap().1, told);
+    let modes = ask.facts.iter().find(|(name, _)| name == "file modes");
+    let told = "scripts/a.sh is executable: 775";
+    assert_eq!(modes.unwrap().1, told);
     let own = home.approve();
     assert!(home.is_approved());
     // On the disk only this user has them.
@@ -1063,8 +1068,8 @@ fn each_kind_asks_only_for_what_something_enforces() {
         ] {
             let refused = asking(kind, &[right]).unwrap_err();
             let why = match (kind, right.starts_with("network")) {
-                (Kind::Mcp, true) => "has to name one host alone",
-                _ => "is nothing that a",
+                (Kind::Mcp, true) => "is not a host name",
+                _ => "is not a permission for",
             };
             assert!(refused.contains(why), "{kind:?} {right}: {refused}");
         }
@@ -1082,7 +1087,7 @@ fn each_kind_asks_only_for_what_something_enforces() {
     ] {
         let refused = asking(kind, &[right]).unwrap_err();
         assert!(
-            refused.contains("is nothing that a"),
+            refused.contains("is not a permission for"),
             "{kind:?} {right}: {refused}"
         );
     }
@@ -1106,33 +1111,36 @@ fn each_kind_asks_only_for_what_something_enforces() {
     assert_eq!(asking(Kind::Mcp, &more), Ok(all));
     for (right, why) in [
         // Looked up somewhere, or in the project.
-        ("run node server.js", "by its whole path"),
-        ("run server.js", "by its whole path"),
-        ("run bin/server", "by its whole path"),
-        ("run ../server", "by its whole path"),
-        ("run ./bin/../server.js", "by its whole path"),
-        ("run /usr/../bin/sh", "by its whole path"),
-        ("run //bin/sh", "by its whole path"),
-        ("run /", "by its whole path"),
-        ("run", "by its whole path"),
+        ("run node server.js", "the whole path of the program"),
+        ("run server.js", "the whole path of the program"),
+        ("run bin/server", "the whole path of the program"),
+        ("run ../server", "the whole path of the program"),
+        ("run ./bin/../server.js", "the whole path of the program"),
+        ("run /usr/../bin/sh", "the whole path of the program"),
+        ("run //bin/sh", "the whole path of the program"),
+        ("run /", "the whole path of the program"),
+        ("run", "the whole path of the program"),
         // What reads like something else.
         ("run  /bin/sh", "one space between them"),
         ("run /bin/sh  x", "one space between them"),
         ("run /bin/sh ", "one space between them"),
-        ("run /bin/\u{455}h", "signs of ASCII"),
-        ("run /bin/sh a\tb", "signs of ASCII"),
+        ("run /bin/\u{455}h", "other than ASCII"),
+        ("run /bin/sh a\tb", "other than ASCII"),
         // No shell reads it, and the person sees the words between two quotes.
-        ("run /bin/sh -c \"a", "there are no quotes"),
-        ("run /bin/sh 'a'", "there are no quotes"),
-        ("run /bin/sh a\\", "there are no quotes"),
-        ("run ./gone", "it has no file gone"),
-        ("run /bin/sh ./gone.js", "it has no file gone.js"),
-        ("run ./server.js", "is no file that is marked as a program"),
-        ("run ./bin", "is no file that is marked as a program"),
+        (
+            "run /bin/sh -c \"a",
+            "quotes and backslashes are not allowed",
+        ),
+        ("run /bin/sh 'a'", "quotes and backslashes are not allowed"),
+        ("run /bin/sh a\\", "quotes and backslashes are not allowed"),
+        ("run ./gone", "the extension has no file gone"),
+        ("run /bin/sh ./gone.js", "the extension has no file gone.js"),
+        ("run ./server.js", "is not an executable file"),
+        ("run ./bin", "is not an executable file"),
         // What leads out of the copy, or to whatever a command put there.
-        ("run /bin/sh ../server.sh", "no two dots in a row"),
-        ("run /bin/sh ./bin/../../x", "no two dots in a row"),
-        ("run ./bin/server --root=../x", "no two dots in a row"),
+        ("run /bin/sh ../server.sh", "two dots in a row"),
+        ("run /bin/sh ./bin/../../x", "two dots in a row"),
+        ("run ./bin/server --root=../x", "two dots in a row"),
         // Another program does the work, and its name is looked up.
         (
             "run /usr/bin/env node ./server.js",
@@ -1148,34 +1156,34 @@ fn each_kind_asks_only_for_what_something_enforces() {
             "/usr/bin/python3 is given code here",
         ),
         // Node would find a file with another ending, which nobody compares.
-        ("run /usr/bin/node /opt/gone", "there is no file /opt/gone"),
-        ("run /usr/bin/node server", "there is no file server"),
-        ("run /usr/bin/node /tmp", "there is no file /tmp"),
+        ("run /usr/bin/node /opt/gone", "no such file: /opt/gone"),
+        ("run /usr/bin/node server", "no such file: server"),
+        ("run /usr/bin/node /tmp", "no such file: /tmp"),
         (
             "run /usr/bin/timeout 9 node",
             "timeout starts another program",
         ),
-        ("variable A=B", "the name of a variable"),
-        ("variable A B", "the name of a variable"),
-        ("variable 1A", "the name of a variable"),
-        ("variable \u{410}", "the name of a variable"),
-        ("variable", "the name of a variable"),
-        ("variable OPENAI_API_KEY", "the key of a model"),
-        ("variable openai_api_key", "the key of a model"),
-        ("variable OWN_KEY", "holds the key of a model"),
-        ("tool", "that the server gives a tool"),
-        ("tool a b", "that the server gives a tool"),
-        ("tool \u{430}", "that the server gives a tool"),
-        ("unsandboxed yes", "takes nothing after it"),
-        ("session ", "is nothing that a"),
+        ("variable A=B", "The name of a variable"),
+        ("variable A B", "The name of a variable"),
+        ("variable 1A", "The name of a variable"),
+        ("variable \u{410}", "The name of a variable"),
+        ("variable", "The name of a variable"),
+        ("variable OPENAI_API_KEY", "the API key of a model"),
+        ("variable openai_api_key", "the API key of a model"),
+        ("variable OWN_KEY", "holds the API key of a model"),
+        ("tool", "is not the name of a tool"),
+        ("tool a b", "is not the name of a tool"),
+        ("tool \u{430}", "is not the name of a tool"),
+        ("unsandboxed yes", "Write only \"unsandboxed\""),
+        ("session ", "is not a permission for MCP servers"),
     ] {
         let refused = asking(Kind::Mcp, &[right]).unwrap_err();
         assert!(refused.contains(why), "{right:?}: {refused}");
     }
     let refused = asking(Kind::Panel, &["session x"]).unwrap_err();
-    assert!(refused.contains("takes nothing after it"), "{refused}");
+    assert!(refused.contains("Write only \"session\""), "{refused}");
     let two = asking(Kind::Mcp, &["run /bin/sh", "run /bin/cat"]).unwrap_err();
-    assert!(two.contains("it can start one program"), "{two}");
+    assert!(two.contains("only one run line is allowed"), "{two}");
 }
 
 #[test]
@@ -1246,7 +1254,7 @@ fn a_server_asks_again_when_a_file_elsewhere_changes() {
         own.map(|(_, value)| value.clone()).unwrap_or_default()
     };
     let tool = other("tool.js").display().to_string();
-    let rest = "What is in these is not shown here. When one changes, Skel asks again";
+    let rest = "You do not see what is in these files. If one changes, Skel asks again";
     let (ask, first) = approve();
     assert_eq!(says(&ask, "elsewhere"), format!("{tool}, 3 B\n{rest}"));
     assert_eq!(waits(), "");
@@ -1256,8 +1264,10 @@ fn a_server_asks_again_when_a_file_elsewhere_changes() {
     program("tool.js", "two");
     assert_eq!(waits(), format!("{tool} changed since you approved it"));
     let (ask, second) = approve();
-    let changed = format!("{tool} changed, and Skel cannot show how");
+    let changed = format!("{tool} changed, but Skel cannot show how");
     assert_eq!(says(&ask, "look closely"), changed);
+    // Of its own files, none is another one.
+    assert!(says(&ask, "files").starts_with("none changed. 1 file, "));
     let row = format!("{tool}, 3 B, changed\n{rest}");
     assert_eq!(says(&ask, "elsewhere"), row);
     assert_ne!(first.digest(), second.digest());
@@ -1270,9 +1280,12 @@ fn a_server_asks_again_when_a_file_elsewhere_changes() {
     let rows = format!("{config}, 2 B, new\n{tool}, 3 B\n{rest}");
     assert_eq!(says(&ask, "elsewhere"), rows);
     std::fs::remove_file(other("a.json")).unwrap();
-    assert_eq!(waits(), format!("{config} is gone since you approved it"));
+    assert_eq!(
+        waits(),
+        format!("{config} was removed since you approved it")
+    );
     let (ask, _) = approve();
-    assert_eq!(says(&ask, "look closely"), format!("{config} is gone"));
+    assert_eq!(says(&ask, "look closely"), format!("{config} was removed"));
     assert_eq!(waits(), "");
     // A link to a program of the system is shown by where it leads, but to root, who can change it.
     symlink("/bin/cat", other("a.json")).unwrap();
@@ -1371,7 +1384,7 @@ fn a_panel_is_one_script_that_a_person_can_read() {
         ),
         (
             vec![script, ("more.js", b"1")],
-            "more.js: a panel has panel.js and",
+            "more.js: a panel can only have the files panel.js and",
         ),
         (vec![("panel.js", &long[..])], "at most 64 KB"),
         (vec![("panel.js", &returns[..])], "at most 64 KB"),
@@ -1392,8 +1405,8 @@ fn folders_that_are_not_the_persons_own_are_named_and_not_followed() {
     symlink(home.path().join("work"), root.join("skill")).unwrap();
     let found = home.all().look();
     assert!(found.approved.is_empty() && found.waiting.is_empty());
-    assert!(found.problems[0].starts_with("extensions/plugins is not looked at"));
-    assert!(found.problems[1].ends_with("extensions/skill is a link, and is not followed"));
+    assert!(found.problems[0].starts_with("extensions/plugins is ignored"));
+    assert!(found.problems[1].ends_with("extensions/skill is a link, so Skel ignores it"));
 
     std::fs::remove_file(root.join("skill")).unwrap();
     std::fs::rename(home.path().join("work"), root.join("skill")).unwrap();
@@ -1401,7 +1414,7 @@ fn folders_that_are_not_the_persons_own_are_named_and_not_followed() {
     let [bad, notes] = &found.waiting[..] else {
         panic!("{found:?}");
     };
-    assert!(!bad.asks && bad.why.contains("its name has to be"));
+    assert!(!bad.asks && bad.why.contains("its name can only have"));
     // What an interface shows of it cannot steer a terminal.
     assert_eq!(bad.name, "Bad\\u{1b}");
     assert!(notes.asks);

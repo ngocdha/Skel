@@ -65,7 +65,7 @@ async fn a_profile_that_fits_its_server_passes() {
     let base = format!("{}/v1", server.uri());
     let Line(mark, text) = about_server(&base, "").await;
     assert_eq!(mark, Mark::Ok, "{text}");
-    assert!(text.contains("context of 16384 tokens"), "{text}");
+    assert!(text.contains("context window of 16384 tokens"), "{text}");
 }
 
 #[tokio::test]
@@ -234,7 +234,10 @@ fn it_names_the_variables_that_commands_do_not_get_and_no_value() {
     let Some(Line(Mark::Ok, text)) = of(&["PATH", "NPM_TOKEN", "GH_TOKEN", "DOCS_KEY"]) else {
         panic!("a line");
     };
-    assert!(text.contains("DOCS_KEY, GH_TOKEN, NPM_TOKEN,"), "{text}");
+    assert!(
+        text.contains("hides DOCS_KEY, GH_TOKEN, NPM_TOKEN from commands"),
+        "{text}"
+    );
     assert!(
         !text.contains("planted") && !text.contains("PATH"),
         "{text}"

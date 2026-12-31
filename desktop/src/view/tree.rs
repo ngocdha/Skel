@@ -21,28 +21,28 @@ use crate::tree::ROWS;
 use crate::tree::Row;
 use crate::tree::row_key;
 
-pub const ABOUT: &str = "The files of the folder, without what Git ignores";
+pub const ABOUT: &str = "Files in the session's folder, without those that Git ignores";
 /// How far each folder is moved in, and how high a row is.
 const STEP: f32 = 14.0;
 const HIGH: f32 = 26.0;
 
 /// What is in the tab, which `own` is around.
 pub fn body(app: &App, p: &Pal, own: El) -> El {
-    let own = own.label("Files of the folder");
+    let own = own.label("Files in the session's folder");
     let Some((tree, rows)) = app.tree_rows() else {
         return own;
     };
     if rows.is_empty() {
         let said = match app.knows_files() {
-            true => "There is no file.",
-            false => "Reading the files",
+            true => "This folder has no files.",
+            false => "Loading files",
         };
         let words = text(said).key("tree-none").role("status").font(WORDS);
         return own.center().px(24.0).child(words.color(p.muted));
     }
     let marked = tree.marked(&rows);
     let more = (rows.len() >= ROWS).then(|| {
-        let words = format!("The first {ROWS} rows. Close a folder to see more.");
+        let words = format!("Only the first {ROWS} rows are shown. Close a folder to see more.");
         let words = text(words).key("tree-more").font(style::UI_SMALL);
         words.color(p.muted).px(8.0).py(6.0)
     });

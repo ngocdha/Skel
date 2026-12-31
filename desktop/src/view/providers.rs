@@ -47,9 +47,11 @@ use crate::words;
 pub fn page(app: &App, p: &Pal) -> El {
     let mut all = col().key("providers").w_full().gap(20.0);
     let list = match &app.known {
-        Known::Asked => status_row(p, "providers-loading", "Looking for profiles"),
-        Known::Failed(why) => trouble(p, "Skel does not answer", why, "providers-again"),
-        Known::Is(home) if home.profiles.is_empty() => quiet(p, "There is none yet."),
+        Known::Asked => status_row(p, "providers-loading", "Loading your profiles"),
+        Known::Failed(why) => trouble(p, "Couldn't load your profiles", why, "providers-again"),
+        Known::Is(home) if home.profiles.is_empty() => {
+            quiet(p, "No profiles yet. Add a provider below.")
+        }
         Known::Is(home) => {
             let rows = home.profiles.iter().map(|own| provider(app, p, own));
             col().w_full().gap(8.0).children(rows)
@@ -65,7 +67,7 @@ pub fn page(app: &App, p: &Pal) -> El {
     let head = row()
         .w_full()
         .center_y()
-        .child(label(p, "Yours"))
+        .child(label(p, "Your providers"))
         .child(spacer())
         .child(again);
     all = all.child(col().w_full().gap(8.0).child(head).child(list));
@@ -88,7 +90,11 @@ pub fn first(app: &App, p: &Pal) -> El {
                         .font(super::home::TITLE)
                         .color(p.text),
                 )
-                .child(quiet(p, "Models on this device keep your code here.")),
+                .child(quiet(
+                    p,
+                    "With a model on this machine, Skel sends your code only to that model's \
+                     server.",
+                )),
         );
     col().gap(20.0).child(head).children(more(app, p))
 }
@@ -101,17 +107,17 @@ fn more(app: &App, p: &Pal) -> Vec<El> {
         None | Some(Known::Asked) => here.child(status_row(
             p,
             "servers-loading",
-            "Looking for model servers on this device",
+            "Looking for model servers on this machine",
         )),
         Some(Known::Failed(why)) => here.child(notice(
             p,
             p.danger,
-            "The search did not work",
+            "Couldn't search for model servers",
             &skel_events::printable(why),
         )),
         Some(Known::Is(servers)) if servers.is_empty() => here.child(quiet(
             p,
-            "No model server runs here. Start llama.cpp, Ollama, LM Studio, vLLM or Unsloth Studio \
+            "No model server found. Start llama.cpp, Ollama, LM Studio, vLLM or Unsloth Studio \
              with a model, then look again.",
         )),
         Some(Known::Is(servers)) => here.children(servers.iter().map(|own| server(app, p, own))),
@@ -127,7 +133,7 @@ fn more(app: &App, p: &Pal) -> Vec<El> {
     let head = row()
         .w_full()
         .center_y()
-        .child(label(p, "Add one on this device"))
+        .child(label(p, "Add a local model"))
         .child(spacer())
         .child(again);
     let here = col().w_full().gap(8.0).child(head).child(here);
@@ -146,10 +152,11 @@ fn more(app: &App, p: &Pal) -> Vec<El> {
             hosted = hosted.child(adding(app, p, writes));
         }
     }
-    let hosted = hosted.child(quiet(p, "A service gets your prompts and code.").key("hosted-note"));
+    let hosted =
+        hosted.child(quiet(p, "A service receives your prompts and code.").key("hosted-note"));
     let refused = app.not_added.as_ref().map(|why| {
         let why = skel_events::printable(why);
-        notice(p, p.danger, "It was not added", &why).key("not-added")
+        notice(p, p.danger, "Couldn't add the profile", &why).key("not-added")
     });
     let mut all = vec![here, hosted];
     all.extend(refused);
@@ -162,18 +169,14 @@ fn about(service: Service) -> (&'static str, &'static str, &'static str) {
         Service::ClaudeCode => (
             "claude",
             "Claude",
-            "Your Claude plan, through Claude Code. You sign in with your browser.",
+            "Uses your Claude plan through Claude Code. You sign in with your browser.",
         ),
         Service::Chatgpt => (
             "chatgpt",
             "ChatGPT",
-            "Your ChatGPT plan. You sign in with your browser.",
+            "Uses your ChatGPT plan. You sign in with your browser.",
         ),
-        Service::Deepseek => (
-            "deepseek",
-            "DeepSeek",
-            "It costs money, and wants an API key.",
-        ),
+        Service::Deepseek => ("deepseek", "DeepSeek", "Costs money. Needs an API key."),
         Service::Openrouter => (
             "openrouter",
             "OpenRouter",
@@ -181,7 +184,7 @@ fn about(service: Service) -> (&'static str, &'static str, &'static str) {
         ),
         Service::Other => (
             "other",
-            "Another one",
+            "Other service",
             "Any service with Chat Completions or the Responses API, or a server of your own.",
         ),
     }
@@ -190,18 +193,16 @@ fn about(service: Service) -> (&'static str, &'static str, &'static str) {
 /// How a profile stands, in a color and a few words.
 fn state(app: &App, p: &Pal, profile: &Profile) -> (Color, String) {
     if profile.fault.is_some() {
-        return (p.danger, "Its file has a mistake".into());
+        return (p.danger, "Its file has an error".into());
     }
     let (ink, words) = match app.standings.get(&profile.name) {
         None => (p.muted, "Not checked"),
         Some(Known::Asked) => (p.muted, "Checking"),
-        Some(Known::Failed(_)) => (p.danger, "Could not be checked"),
+        Some(Known::Failed(_)) => (p.danger, "Couldn't check it"),
         Some(Known::Is(own)) => match own {
-            Standing::None { missing: Some(_) } => (p.warning, "The key is missing"),
-            Standing::None { missing: None } if profile.key.is_some() => {
-                (p.success, "The key is set")
-            }
-            Standing::None { missing: None } => (p.success, "Needs no key"),
+            Standing::None { missing: Some(_) } => (p.warning, "API key missing"),
+            Standing::None { missing: None } if profile.key.is_some() => (p.success, "API key set"),
+            Standing::None { missing: None } => (p.success, "No API key needed"),
             Standing::Ready { labels } => {
                 let who = labels
                     .first()
@@ -209,10 +210,10 @@ fn state(app: &App, p: &Pal, profile: &Profile) -> (Color, String) {
                 return (p.success, who.unwrap_or_else(|| "Signed in".into()));
             }
             Standing::SignedOut { .. } => (p.warning, "Signed out"),
-            Standing::NotInstalled { .. } => (p.warning, "Claude Code is not ready"),
-            Standing::WrongAccount { .. } => (p.warning, "This account does not fit"),
+            Standing::NotInstalled { .. } => (p.warning, "Claude Code isn't ready"),
+            Standing::WrongAccount { .. } => (p.warning, "This account can't be used as it is"),
             Standing::CreditsOn { .. } => (p.danger, "Usage credits are on"),
-            Standing::Unknown { .. } => (p.danger, "Could not be checked"),
+            Standing::Unknown { .. } => (p.danger, "Couldn't check it"),
         },
     };
     (ink, words.into())
@@ -319,7 +320,7 @@ fn provider(app: &App, p: &Pal, profile: &Profile) -> El {
 }
 
 fn not_installed(app: &App, p: &Pal, profile: &Profile, why: &str, words: &str) -> El {
-    let own = notice(p, p.warning, "Claude Code is not ready", &one_row(why));
+    let own = notice(p, p.warning, "Claude Code isn't ready", &one_row(why));
     install(app, p, profile, own, words)
 }
 
@@ -365,7 +366,7 @@ fn sign_in(app: &App, p: &Pal, profile: &Profile, own: El) -> El {
             .build(&kit(p))
             .key("sign-in-cancel");
         return own
-            .child(status_row(p, "signing-in", "Go on in your browser"))
+            .child(status_row(p, "signing-in", "Continue in your browser"))
             .child(row().child(cancel));
     }
     let word = match profile.confirms {
@@ -412,8 +413,8 @@ fn key(app: &App, p: &Pal, profile: &Profile) -> El {
         .child(field)
         .child(quiet(
             p,
-            "Skel saves it in .env in its home, for you alone. Sandboxed commands cannot read it \
-             there, and this window keeps nothing of it.",
+            "Skel saves the key in .env in the Skel home, where only you can read it and \
+             sandboxed commands cannot. This window keeps no copy.",
         ))
         .children(refused(app, p, &profile.name))
         .child(row().gap(8.0).child(save).children(cancel))
@@ -427,14 +428,15 @@ fn server(app: &App, p: &Pal, own: &Server) -> El {
         return notice(
             p,
             p.warning,
-            &format!("{name} wants a key"),
-            "Nothing was sent to it. Name its model yourself, in a terminal:",
+            &format!("{name} requires an API key"),
+            "Skel sent it nothing. To write a profile, run this in a terminal with your model's \
+             ID:",
         )
         .child(command(app, p, &how, "init-copy"));
     }
     if own.models.is_empty() {
-        let why = "It has no model that runs on this device. Load one there, then look again.";
-        return notice(p, p.warning, &format!("{name} runs"), why);
+        let why = "It has no model that runs on this machine. Load one there, then look again.";
+        return notice(p, p.warning, &format!("{name} is running"), why);
     }
     let models = own.models.iter().map(|model| {
         let mut under = name.clone();
@@ -522,14 +524,19 @@ fn adding(app: &App, p: &Pal, writes: &Writes) -> El {
             ));
     }
     if matches!(writes.service, Service::Other | Service::Openrouter) {
-        own = own.child(field(app, p, "add-model", "Model", "its ID there", |own| {
-            &mut own.model
-        }));
+        own = own.child(field(
+            app,
+            p,
+            "add-model",
+            "Model",
+            "The model's ID there",
+            |own| &mut own.model,
+        ));
     }
     if writes.service == Service::Openrouter {
         own = own.child(quiet(
             p,
-            "Any model ID from openrouter.ai/models that can use tools.",
+            "Any model from openrouter.ai/models that can use tools.",
         ));
     }
     if writes.service == Service::Other {
@@ -543,19 +550,24 @@ fn adding(app: &App, p: &Pal, writes: &Writes) -> El {
             .build(k)
             .key("add-wire");
         own = own
-            .child(col().gap(6.0).child(label(p, "API")).child(row().child(wires)))
+            .child(
+                col()
+                    .gap(6.0)
+                    .child(label(p, "API"))
+                    .child(row().child(wires)),
+            )
             .child(quiet(
                 p,
-                "Chat is Chat Completions, which most services have. A service on the internet needs https:// and a \
-                 key, which you are asked for next. A server on this device looks like \
-                 http://127.0.0.1:8080/v1.",
+                "Chat means Chat Completions, which most services have. A service on the \
+                 internet needs https:// and an API key, which you enter next. A server on this \
+                 machine has an address like http://127.0.0.1:8080/v1.",
             ))
             .child(tick(
                 p,
                 "add-key",
                 writes.key,
-                "My own server wants a key",
-                "Leave this for a service on the internet. That always has one.",
+                "My own server requires a key",
+                "Not needed for a service on the internet, which always requires one.",
                 |app, tx| {
                     if let Some(writes) = &mut app.writes {
                         writes.key = !writes.key;
@@ -615,7 +627,7 @@ pub fn account(app: &App, p: &Pal, profile: &Profile) -> Option<El> {
         let own = notice(
             p,
             p.danger,
-            "This profile cannot be read",
+            "Couldn't read this profile",
             &skel_events::printable(fault),
         );
         return Some(own.child(row().child(again_button(p, "profile-again"))));
@@ -623,12 +635,7 @@ pub fn account(app: &App, p: &Pal, profile: &Profile) -> Option<El> {
     let standing = match app.standings.get(&profile.name)? {
         Known::Asked => return Some(status_row(p, "account-loading", "Checking the account")),
         Known::Failed(why) => {
-            let own = notice(
-                p,
-                p.danger,
-                "The account could not be checked",
-                &one_row(why),
-            );
+            let own = notice(p, p.danger, "Couldn't check the account", &one_row(why));
             return Some(own.child(row().child(check_again(p, profile))));
         }
         Known::Is(standing) => standing,
@@ -643,13 +650,18 @@ pub fn account(app: &App, p: &Pal, profile: &Profile) -> Option<El> {
                 p,
                 p.warning,
                 "You are signed out",
-                "You sign in on the service's own page, in your browser. This window never sees your \
-                 password or the login.",
+                "You sign in on the service's own page in your browser. This window never sees \
+                 your password or login.",
             );
             sign_in(app, p, profile, own)
         }
         Standing::WrongAccount { why, .. } => {
-            let own = notice(p, p.warning, "This account does not fit", &one_row(why));
+            let own = notice(
+                p,
+                p.warning,
+                "This account can't be used as it is",
+                &one_row(why),
+            );
             sign_in(app, p, profile, own)
         }
         Standing::CreditsOn { why } => {
@@ -657,12 +669,7 @@ pub fn account(app: &App, p: &Pal, profile: &Profile) -> Option<El> {
             own.child(row().child(check_again(p, profile)))
         }
         Standing::Unknown { why } => {
-            let own = notice(
-                p,
-                p.danger,
-                "The account could not be checked",
-                &one_row(why),
-            );
+            let own = notice(p, p.danger, "Couldn't check the account", &one_row(why));
             own.child(row().child(check_again(p, profile)))
         }
     })
@@ -682,8 +689,9 @@ fn ready(app: &App, p: &Pal, profile: &Profile, labels: &[String]) -> El {
         _ => (
             "Signed in to a Claude plan".to_owned(),
             "Usage credits are off for this account",
-            "I checked that paid usage is off. Skel also asks Claude Code before each message, \
-             and sends nothing while credits are on.",
+            "I checked that paid usage is off. Skel also asks Claude Code before each turn, \
+             and sends nothing if credits are reported as on. That report can be out of date or \
+             missing.",
         ),
     };
     let account = app.account(profile);
@@ -697,7 +705,7 @@ fn ready(app: &App, p: &Pal, profile: &Profile, labels: &[String]) -> El {
         .center_y()
         .child(text("✓").font(BODY_MED).color(p.success).a11y_hidden())
         .child(label(p, &title));
-    let once = quiet(p, "You are asked for each session.").font(style::UI_SMALL);
+    let once = quiet(p, "Skel asks this for every session.").font(style::UI_SMALL);
     let again = row().child(check_again(p, profile));
     framed(p).child(head).child(tick).child(once).child(again)
 }

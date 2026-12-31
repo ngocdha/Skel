@@ -145,7 +145,10 @@ async fn one_that_a_process_has_stays() {
     let lock = acquire_skel_output_lock(&own.home, &thread).unwrap();
     for what in [Tidy::Archive, Tidy::Delete] {
         let why = own.tidy(0, what).await.unwrap_err();
-        assert!(why.contains("open") || why.contains("runs now"), "{why}");
+        assert!(
+            why.contains("open") || why.contains("seems to be running"),
+            "{why}"
+        );
         assert!(!why.contains("one"), "it says the prompt again: {why}");
     }
     assert!(own.files[0].exists());

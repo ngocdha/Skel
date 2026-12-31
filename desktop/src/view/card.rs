@@ -51,7 +51,7 @@ pub fn view(app: &App, p: &Pal, run: &Run, card: &Card, more: usize, cx: &Cx<App
                 .color(p.text),
         );
     if let Some(long) = app.asked_for() {
-        let long = text(format!("waits {long}")).key("ask-waits");
+        let long = text(format!("waiting {long}")).key("ask-waits");
         head = head.child(long.font(style::UI_SMALL).color(p.muted));
     }
     if more > 0 {
@@ -105,8 +105,8 @@ pub fn view(app: &App, p: &Pal, run: &Run, card: &Card, more: usize, cx: &Cx<App
     // The number is in the key of what is around it, and the run that counts it, so that a press on
     // one question is over when the next one takes its place, or another session.
     let unsent = card.unsent.then(|| {
-        let words = "Your answer could not be sent: the engine of this session does not listen any \
-                     more. Nothing was allowed.";
+        let words = "Couldn't send your answer: this session's engine no longer responds. \
+                     Nothing was approved.";
         let words = text(words).key("ask-unsent").role("alert").font(style::UI);
         words.color(p.danger).wrap().w_full()
     });
@@ -277,22 +277,22 @@ fn choices(p: &Pal, run: &Run, card: &Card, settling: bool) -> El {
 /// under a hand that is about to click.
 fn hint(app: &App, p: &Pal, card: &Card, settling: bool) -> El {
     let words = match () {
-        () if card.saying => "enter says no and sends this · esc goes back",
-        () if settling => "answers count in a moment",
+        () if card.saying => "enter says no and sends this text · esc goes back",
+        () if settling => "you can answer in a moment",
         // From the message box a page further on is one of the session.
         () if !card.is_seen() && !app.card_has_keys => {
-            "to allow it, read to its end: scroll, or tab to this card"
+            "to say yes, read to the end: scroll, or tab to this request"
         }
-        () if !card.is_seen() => "to allow it, read to its end: page down, or scroll",
+        () if !card.is_seen() => "to say yes, read to the end: page down, or scroll",
         // Escape is for what is written there, or stops the turn.
         () if app.comments()
             || app.filter.focused
             || !app.card_has_keys && !app.escape_says_no() =>
         {
-            "click an answer, or tab to this card"
+            "click an answer, or tab to this request"
         }
-        () if !app.card_has_keys => "esc says no · click an answer, or tab to this card",
-        () if app.has_draft() && !card.moved => "↑ ↓, then enter answers · esc says no",
+        () if !app.card_has_keys => "esc says no · click an answer, or tab to this request",
+        () if app.has_draft() && !card.moved => "press ↑ or ↓, then enter · esc says no",
         () if card.ask.takes_enter() => "↑ ↓ or a number, then enter · esc says no",
         () => "↑ ↓ and enter, or a number · esc says no",
     };
@@ -322,13 +322,13 @@ fn reason(app: &App, p: &Pal) -> El {
         .border(1.0, p.border)
         .wrap_anywhere()
         .color(p.text)
-        .placeholder("what to do instead", p.faint)
+        .placeholder("Tell Skel what to do instead", p.faint)
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)
         .on_edit(|app: &mut App| &mut app.why)
         .on_escape(back)
         .on_submit(App::refuse);
-    let send = button("Say no and send this", ButtonVariant::Contrast)
+    let send = button("Say no and send", ButtonVariant::Contrast)
         .on_press(App::refuse)
         .build(k)
         .key("why-send");

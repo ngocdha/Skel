@@ -538,7 +538,7 @@ fn the_hint_names_only_keys_that_work_from_where_they_are() {
     assert!(hint(&w).contains("page down"), "{}", hint(&w));
     w.rt.update(|app, tx| app.write(tx));
     w.waits(0.5);
-    assert!(hint(&w).contains("tab to this card"), "{}", hint(&w));
+    assert!(hint(&w).contains("tab to this request"), "{}", hint(&w));
     // While a turn runs beside a question about an extension, Escape is no answer from there.
     let mut w = Window::live();
     w.happens(panels::loads());
@@ -888,7 +888,7 @@ fn a_confirmation_does_not_go_over_to_another_profile() {
         }
         app.standings.insert("opus".into(), ready());
         app.choose("opus");
-        assert_eq!(app.wanted(), Err("Confirm the box above first"));
+        assert_eq!(app.wanted(), Err("Tick the box above first"));
         app.toggle_confirmed();
         assert!(app.wanted().is_ok_and(|open| open.team_credits_disabled));
         app.choose("claude");
@@ -902,7 +902,7 @@ fn a_confirmation_does_not_go_over_to_another_profile() {
         app.settle_form(&home);
         app.known = Known::Is(home);
         assert_eq!(app.form.profile.as_deref(), Some("chatgpt"));
-        assert_eq!(app.wanted(), Err("Confirm the box above first"));
+        assert_eq!(app.wanted(), Err("Tick the box above first"));
     });
 }
 
@@ -924,7 +924,7 @@ fn a_session_goes_on_with_its_own_profile_or_not_at_all() {
         app.settle_form(&home);
         app.known = Known::Is(home);
         assert_eq!(app.form.profile.as_deref(), Some("strict"));
-        assert!(app.wanted().unwrap_err().contains("not there any more"));
+        assert!(app.wanted().unwrap_err().contains("no longer exists"));
     });
 }
 
@@ -966,17 +966,20 @@ fn the_form_says_what_is_missing() {
         app.choose("p");
         assert_eq!(app.wanted().unwrap().folder, Path::new("/"));
         app.form.folder = TextEdit::new("here");
-        assert_eq!(app.wanted(), Err("Name a folder, from / or ~"));
+        assert_eq!(
+            app.wanted(),
+            Err("Enter a folder path that starts with / or ~")
+        );
         app.form.folder = TextEdit::new("/no/such/folder");
-        assert_eq!(app.wanted(), Err("There is no such folder"));
+        assert_eq!(app.wanted(), Err("This folder doesn't exist"));
         app.form.folder = TextEdit::new("/");
         let missing = Standing::None {
             missing: Some("KEY".into()),
         };
         app.standings.insert("p".into(), Known::Is(missing));
-        assert_eq!(app.wanted(), Err("The key is missing"));
+        assert_eq!(app.wanted(), Err("Add the API key first"));
         app.form.profile = Some("gone".into());
-        assert_eq!(app.wanted(), Err("Choose a profile"));
+        assert_eq!(app.wanted(), Err("Choose a model"));
     });
 }
 
@@ -2722,7 +2725,7 @@ fn a_window_without_a_profile_finds_a_model_and_adds_it_once() {
     says.send(Word::Says(Down::Found(vec![llama(), locked])))
         .unwrap();
     frames(&mut rt, 10);
-    assert!(reads(&rt, "llama.cpp · loaded") && reads(&rt, "Unsloth Studio wants a key"));
+    assert!(reads(&rt, "llama.cpp · loaded") && reads(&rt, "Unsloth Studio requires an API key"));
     asked.try_iter().for_each(drop);
     let key = "add-http://127.0.0.1:8080/v1-qwen";
     rt.click(key);

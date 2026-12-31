@@ -226,7 +226,12 @@ class Person:
     def allow_panel(self):
         """Reads the question to its end and says yes to it, by keys."""
         self.there("ask-card")
-        self.until(lambda: self.shown(text="read to its end") or self.shown(text="or a number"), "a card")
+        self.until(
+            lambda: (
+                self.shown(text="read to the end") or self.shown(text="or a number")
+            ),
+            "a card",
+        )
 
         def read():
             self.keys("PageDown")
@@ -383,7 +388,7 @@ def panels(p):
     p.start()
     p.there("ask-card")
     p.sees("Load the panel usage?")
-    p.sees("read to its end")
+    p.sees("read to the end")
     require(p.shown(label="1 Yes, until it changes"), "the words of the yes")
     require(not p.shown(key="answer-3"), "an answer that is told to nobody")
     p.pictures("panel-question")
@@ -449,7 +454,7 @@ def panels(p):
     p.sees("My limits")
     p.picture("panel-changed")
     require(not p.shown(key="panel-usage"), "a panel that changed was loaded")
-    p.sees("read to its end")
+    p.sees("read to the end")
     p.keys("Escape")
     p.gone(key="ask-card")
     require(not p.shown(key="panel-usage"), "a no loaded it")
@@ -465,7 +470,7 @@ def panels(p):
     p.say("go on")
     p.sees("Back.")
     p.gone(key="panel-usage")
-    p.sees("your yes to it no longer counts")
+    p.sees("its approval no longer counts")
     p.picture("panel-revoked")
     p.quits(lambda: p.keys("cmd+q"))
 
@@ -492,7 +497,7 @@ def stuck_panel(p):
         slowest = max(slowest, time.monotonic() - before)
     require(time.monotonic() - begun < 5, "it was let run")
     require(slowest < 0.5, f"a key took {slowest:.2f} seconds beside a script that hangs")
-    p.sees("Taken out: it took too long")
+    p.sees("Switched off: it took too long")
     p.picture("panel-stuck")
     p.keys("cmd+a", "Backspace")
     p.until(lambda: not p.written(), "an empty box")
@@ -505,9 +510,9 @@ def stuck_panel(p):
     p.sees("Done all the same.")
     require(p.made("one.txt"), "what was allowed")
     # It is not run again by itself, whatever there is to see. The person can.
-    require(p.shown(text="Taken out: it took too long"), "it ran once more")
+    require(p.shown(text="Switched off: it took too long"), "it ran once more")
     p.tap("panel-stuck")
-    p.gone(text="Taken out: it took too long")
+    p.gone(text="Switched off: it took too long")
     # The other panel takes a moment for each run.
     time.sleep(0.3)
     [script] = p.scripts()
@@ -581,7 +586,7 @@ def skills(p):
     p.start()
     p.there("ask-card")
     p.sees("Load the skill notes?")
-    p.sees("read to its end")
+    p.sees("read to the end")
     require(p.shown(label="1 Yes, until it changes"), "the words of the yes")
     require(not p.shown(key="answer-3"), "an answer that is told to nobody")
     p.pictures("skill-question")
@@ -664,7 +669,7 @@ def background(p):
     p.sees("stopped after")
     p.picture("background-ended")
     p.tap("context")
-    p.sees("by an estimate")
+    p.sees("(estimates)")
     p.picture("context")
     p.keys("Escape")
 
@@ -694,7 +699,7 @@ def lost(p):
     asked = len(p.server.requests)
     p.tap("over-resume")
     p.asked()
-    p.sees("This session ended while a command ran. Go on?")
+    p.sees("This session ended while a command was running. Continue it?")
     p.picture("cut-off")
     p.server.script = ["Back."]
     p.say("go on")
@@ -810,7 +815,7 @@ def tidy(p):
     p.gone(text="Working")
     p.keys("cmd+k")
     p.there("palette-input")
-    p.keys("text:End this session", "Enter")
+    p.keys("text:Close this session", "Enter")
     p.there("start")
     p.until(lambda: "The parser" in rows(), "the name of a session that is left")
     key = rows()["The parser"]
@@ -829,8 +834,8 @@ def tidy(p):
     p.there("archived-list")
     p.sees("The parser")
     p.picture("tidy-archived")
-    p.sees("Bring back")
-    p.w.tap(p.shown(text="Bring back")[0]["path"])
+    p.sees("Unarchive")
+    p.w.tap(p.shown(text="Unarchive")[0]["path"])
     p.there("archived-none")
     p.keys("Escape")
     p.there(key)
@@ -978,7 +983,7 @@ def menus(p):
     p.gone(key="keys-close")
     # A command that there is not stays, and the model gets none of it.
     p.keys("cmd+l", "text:/usage", "Enter")
-    p.sees("There is no /usage")
+    p.sees("There is no command /usage")
     require(len(p.server.requests) == 1, "a command went to the model")
     p.quits(lambda: p.keys("cmd+q"))
 
@@ -1016,7 +1021,7 @@ def folders(p):
     # It is among those that were used from here on.
     p.tap("new-session")
     p.tap("folder-button")
-    p.sees("Used before")
+    p.sees("Recent folders")
     p.sees("~/other/deep")
     p.quits(lambda: p.keys("Escape", "cmd+q"))
 
@@ -1043,7 +1048,7 @@ def providers(p):
     require("quote" not in env.read_text(), "a key that was refused was saved")
     p.tap("key")
     p.keys("text:sk-fixture-1", "Enter")
-    p.sees("The key is set")
+    p.sees("API key set")
     require(env.read_text() == "MINE=1\nDEEPSEEK_API_KEY='sk-fixture-1'\n", "the key is not in .env")
     require(env.stat().st_mode & 0o777 == 0o600, "others can read the key")
     require(not p.shown(key="add-deepseek"), "it is offered twice")
@@ -1109,9 +1114,9 @@ def apart(p):
     p.gone(text="Working")
     # What a command made is among the changes, and goes into the checkout on a yes that was meant.
     p.keys("cmd+d")
-    p.sees("0 of 1 seen")
+    p.sees("0 of 1 viewed")
     p.keys("v")
-    p.sees("1 of 1 seen")
+    p.sees("1 of 1 viewed")
     p.pictures("apart-changes")
     p.tap("bring")
     p.sees("1 file will change in ~/work")
@@ -1124,7 +1129,7 @@ def apart(p):
     time.sleep(0.8)
     p.tap("bring-yes")
     p.until(lambda: (p.cwd / "here.txt").exists(), "the file in the checkout")
-    p.sees("nothing new to bring back")
+    p.sees("nothing new to apply")
     p.picture("apart-brought")
     status = subprocess.check_output(["git", "status", "--porcelain"], cwd=p.cwd, env=p.env, text=True)
     require(status == "?? here.txt\n", f"the checkout has {status!r}")
@@ -1166,7 +1171,9 @@ def undo(p):
     p.sees("2 Changed files")
     p.gone(text="Working")
     named = {own["label"]: own["key"] for own in p.shown(role="button")}
-    first, second = (named[f"Undo what this turn did to {name}"] for name in ("a.txt", "b.txt"))
+    first, second = (
+        named[f"Undo this turn's changes to {name}"] for name in ("a.txt", "b.txt")
+    )
     p.keys("cmd+o")
     p.sees("1s")
     p.pictures("undo")
@@ -1179,14 +1186,16 @@ def undo(p):
     p.tap(first)
     p.tap("undo-yes")
     p.until(lambda: (p.cwd / "a.txt").read_text() == "one\n", "the file as it was")
-    p.sees("Undid what that turn did to a.txt")
+    p.sees("Undid that turn's changes to a.txt")
     require(p.made("b.txt"), "the other file is gone too")
     # Somebody goes on with the other one, which stays as they left it.
     (p.cwd / "b.txt").write_text("mine\n")
-    second = {own["label"]: own["key"] for own in p.shown(role="button")}["Undo what this turn did to b.txt"]
+    second = {own["label"]: own["key"] for own in p.shown(role="button")}[
+        "Undo this turn's changes to b.txt"
+    ]
     p.tap(second)
     p.tap("undo-yes")
-    p.sees("b.txt changed since")
+    p.sees("b.txt has changed since")
     require((p.cwd / "b.txt").read_text() == "mine\n", "it wrote over what somebody did")
     p.picture("undo-done")
     p.tap("context")
@@ -1246,8 +1255,8 @@ def failures(p):
     p.server.script = [(401, b'{"error":{"message":"bad key"}}'), "Fine now."]
     p.open()
     p.settings("Providers")
-    p.sees("Its file has a mistake")
-    p.sees("The key is missing")
+    p.sees("Its file has an error")
+    p.sees("API key missing")
     p.picture("providers-trouble")
     p.keys("Escape")
     p.gone(key="settings-close")
@@ -1260,18 +1269,18 @@ def failures(p):
     p.gone(key="settings-close")
     p.start()
     p.say("hi")
-    p.sees("does not accept")
+    p.sees("rejected the login or API key")
     p.picture("failure")
     p.say("go on")
     p.sees("Fine now.")
     p.w.close()
     # No engine at all, and one that is something else.
     p.open(engine="/nowhere/skel")
-    p.sees("There is no /nowhere/skel")
+    p.sees("Couldn't find /nowhere/skel")
     p.picture("no-engine")
     p.w.close()
     p.open(engine="/bin/echo")
-    p.sees("not the engine")
+    p.sees("isn't the engine")
 
 
 def themes(p):
@@ -1352,7 +1361,7 @@ def zoom(p):
             require(fits, f"{key} at {own['rect']} in {across} by {down}")
     require(not p.made("one.txt"), "it ran before the answer")
     # Another size can put the question before their eyes anew.
-    p.gone(text="answers count in a moment")
+    p.gone(text="you can answer in a moment")
     p.tap("answer-2")
     p.sees("Left as it was.")
     p.gone(text="Working")
@@ -1471,7 +1480,7 @@ def filter_(p):
     # Nothing matches: it says where it looked, and names no session.
     narrowed("nothing like this")
     p.sees("No session matches.")
-    p.sees("in the 100 newest sessions")
+    p.sees("of the 100 newest sessions")
     p.picture("filter-none")
     p.keys("Escape")
     p.until(lambda: len(rows()) == 10, "all of them again")
@@ -1608,12 +1617,12 @@ def commits(p):
     p.sees("Done.")
     p.gone(text="Working")
     p.keys("cmd+d")
-    p.sees("0 of 3 seen")
+    p.sees("0 of 3 viewed")
     p.pictures("commit-closed")
     p.tap("changes-narrow")
     p.picture("changes-narrow-menu")
     p.w.tap([own["path"] for own in p.shown(text="Hide white-space changes")][0])
-    p.sees("1 file differs in white space alone")
+    p.sees("1 file differs only in white space")
     p.picture("changes-narrowed")
     p.tap("commit-open")
     p.has_keys("commit-message")
@@ -1622,7 +1631,7 @@ def commits(p):
     p.sees("Commit 2 files")
     p.pictures("commit-form")
     p.tap("commit-yes")
-    p.sees("committed on")
+    p.sees("committed to")
     p.picture("commit-done")
     require(git("log", "-1", "--format=%an %s") == "Ada Say two", git("log", "-3"))
     p.tap("commit-place")
@@ -1654,8 +1663,8 @@ def goes_back(p):
     p.there("rewind-here")
     p.picture("rewind-offered")
     p.keys("text:/rewind", "Enter")
-    p.sees("What commands and tools changed")
-    p.sees("As they were before it")
+    p.sees("changed by these commands and tools")
+    p.sees("These files will be restored")
     p.picture("rewind")
     p.w("window.resize", width=480, height=760)
     p.picture("rewind-narrow")
@@ -1718,7 +1727,7 @@ def goes_back(p):
     p.keys("text:loop never")
     p.picture("search-offered")
     p.keys("Enter")
-    p.sees("They say it")
+    p.sees("Matching sessions")
     p.picture("search-found")
     p.keys("Escape")
     p.gone(key="palette")
@@ -1906,7 +1915,7 @@ def extras(p):
     p.keys("Escape")
     p.gone(key="palette-input")
     p.tap("prompt")
-    p.keys("text:Look at it twice", "cmd+k", "text:under a name", "Enter")
+    p.keys("text:Look at it twice", "cmd+k", "text:as a prompt", "Enter")
     p.there("prompt-name")
     p.keys("text:twice")
     p.picture("prompt-name")
@@ -2110,7 +2119,13 @@ def account(p, case):
         # The only profile there is, so it is the chosen one, and the settings say the same of it.
         p.settings("Providers")
         p.there("provider-claude")
-        p.sees({"signed_out": "Signed out", "api_key": "does not fit", "credits": "credits are on"}[case])
+        p.sees(
+            {
+                "signed_out": "Signed out",
+                "api_key": "can't be used",
+                "credits": "credits are on",
+            }[case]
+        )
         p.picture(f"claude-{case}-settings")
         p.keys("Escape")
         p.gone(key="settings-close")
@@ -2123,14 +2138,14 @@ def account(p, case):
         p.tap("check-again")
         p.sees("You are signed out")
     elif case == "api_key":
-        p.sees("This account does not fit")
+        p.sees("This account can't be used")
         p.pictures("claude-wrong-account")
     elif case == "credits":
         p.sees("Usage credits are on")
         p.pictures("claude-credits-on")
     else:
         p.sees("Usage credits are off for this account")
-        p.sees("Confirm the box above first")
+        p.sees("Tick the box above first")
         p.pictures("claude-ready")
         p.tap("start")
         require(not p.shown(key="place"), "it started without the person's word")
@@ -2149,7 +2164,7 @@ def account(p, case):
                 p.gone(text=word)
             # The next session is another one, and has to be confirmed anew.
             p.tap("new-session")
-            p.sees("Confirm the box above first")
+            p.sees("Tick the box above first")
     if case not in ("ok", "personal", "credits_on"):
         require(not p.shown(key="place"), "there is a session")
         p.tap("start")

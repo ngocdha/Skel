@@ -33,23 +33,23 @@ const KEYS: [(&str, &[Pair]); 5] = [
         &[
             (
                 "enter",
-                "send; while Skel works, it reads this next, after an answer it is writing",
+                "send; while Skel works, it reads this next, after any answer it is writing",
             ),
-            ("tab", "while Skel works, send this when it is done"),
+            ("tab", "while Skel works, queue this until it is done"),
             NEW_LINE,
             (
                 "@name",
-                "put in a file or folder of the project, or lines: @name#2-4",
+                "insert a file or folder of the project, or lines: @name#2-4",
             ),
             (
                 "↑ ↓",
-                "go through your earlier messages in this folder, a waiting one first",
+                "go through earlier messages from this folder; ↑ first takes back a queued one",
             ),
-            ("ctrl+r", "find an earlier message with the words typed"),
-            ("ctrl+g", "write in your own editor"),
+            ("ctrl+r", "search earlier messages for what you typed"),
+            ("ctrl+g", "write the message in your editor"),
             (
                 "shift+tab",
-                "read-only on or off, between turns: no edits, no network, nothing asked",
+                "turn read-only on or off, between turns: no edits, network or approvals",
             ),
         ],
     ),
@@ -58,34 +58,37 @@ const KEYS: [(&str, &[Pair]); 5] = [
         &[
             (
                 "ctrl+a ctrl+e",
-                "go to the start or the end of the line (also home, end)",
+                "go to the start or end of the line (also home, end)",
             ),
-            ("alt+b alt+f", "go back or on by a word (also alt+← alt+→)"),
+            (
+                "alt+b alt+f",
+                "go back or forward by a word (also alt+← alt+→)",
+            ),
             ("shift+← →", "select (also shift+home, shift+end)"),
-            ("ctrl+u ctrl+k", "cut to the start or the end of the line"),
-            ("ctrl+w alt+d", "cut the word before or after"),
-            ("ctrl+y ctrl+_", "put back what was cut; undo"),
+            ("ctrl+u ctrl+k", "cut to the start or end of the line"),
+            ("ctrl+w alt+d", "cut the word before or after the cursor"),
+            ("ctrl+y ctrl+_", "paste what you cut; undo"),
         ],
     ),
     (
-        "Answer",
+        "Approvals",
         &[
             (
                 "enter, 1 to 4",
-                "take the marked answer, or one by its number",
+                "choose the marked answer, or one by its number",
             ),
-            ("esc", "say no, and Skel goes on"),
-            ("ctrl+c", "say no, and Skel stops"),
+            ("esc", "answer no; the turn continues"),
+            ("ctrl+c", "answer no and stop the turn"),
         ],
     ),
     (
-        "Look",
+        "View",
         &[
             (
                 "ctrl+o",
-                "show or fold thoughts, long output, long changes and the source of a diagram",
+                "show or fold thoughts, long output, long changes and diagram sources",
             ),
-            ("ctrl+l", "clear the screen and draw the last turn again"),
+            ("ctrl+l", "clear the screen and redraw the last turn"),
         ],
     ),
     (
@@ -93,26 +96,26 @@ const KEYS: [(&str, &[Pair]); 5] = [
         &[
             (
                 "esc",
-                "close a list, drop a command or a search, or stop Skel",
+                "close a list, clear a command, leave a search or stop the turn",
             ),
             ("ctrl+x", "stop the marked command in /ps"),
             ("ctrl+c twice", "leave (also ctrl+d)"),
-            ("ctrl+z", "suspend, until fg"),
+            ("ctrl+z", "suspend Skel; fg resumes it"),
         ],
     ),
 ];
-const DETACH: Pair = ("ctrl+q", "leave, and what runs goes on");
+const DETACH: Pair = ("ctrl+q", "leave the session running in the background");
 
 /// The keys that matter most, first.
 const SHORT: [Pair; 10] = [
-    ("enter", "send, or tell Skel now"),
-    ("tab", "send when it is done"),
+    ("enter", "send"),
+    ("tab", "queue until it is done"),
     NEW_LINE_SHORT,
-    ("esc", "stop"),
-    ("ctrl+o", "show what is folded"),
+    ("esc", "stop the turn"),
+    ("ctrl+o", "show folded parts"),
     ("/ @", "commands, files"),
     ("↑ ctrl+r", "earlier messages"),
-    ("ctrl+g", "your own editor"),
+    ("ctrl+g", "write in your editor"),
     ("ctrl+l", "clear the screen"),
     ("ctrl+c twice", "leave"),
 ];

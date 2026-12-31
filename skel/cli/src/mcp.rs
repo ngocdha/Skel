@@ -50,7 +50,7 @@ use crate::extensions::not_loaded;
 
 /// What Core puts before the ID of a call to name the question about it.
 pub(crate) const QUESTION: &str = "mcp_tool_call_approval_";
-const REFUSED: &str = "your organization's policy refuses these MCP servers";
+const REFUSED: &str = "your organization's policy does not allow these MCP servers";
 /// The tools that a server also has and that are told by their names. The rest is only counted.
 const MOST_NAMES: usize = 20;
 
@@ -159,7 +159,7 @@ impl Servers {
         for waiting in &found.waiting {
             let name = &waiting.name;
             let next = match waiting.asks {
-                true => format!(". Look at it with: skel extensions approve mcp/{name}"),
+                true => format!(". To review and approve it: skel extensions approve mcp/{name}"),
                 false => String::new(),
             };
             own.stays_out(name, &format!("{}{next}", waiting.why));
@@ -172,14 +172,14 @@ impl Servers {
             return Ok(own);
         }
         let none = [
-            (!about.recorded, "nothing would record its calls"),
-            (about.read_only, "it begins read-only"),
+            (!about.recorded, "it keeps no record of their calls"),
+            (about.read_only, "it started read-only"),
             (about.away, "its commands and files are on another machine"),
         ];
         if let Some((_, why)) = none.iter().find(|(is, _)| *is) {
             own.waiting.clear();
             if !approved.is_empty() {
-                let note = format!("this session has no MCP servers, as {why}");
+                let note = format!("this session has no MCP servers, because {why}");
                 own.notes.push(note);
             }
             return Ok(own);
@@ -209,9 +209,10 @@ impl Servers {
         let slips: Vec<_> = named.iter().flatten().filter(|tool| !has(tool)).collect();
         for tool in slips {
             let tool = row(tool);
-            let note =
-                format!("`mcp_unattended` names {tool}, which no server that starts here has");
-            own.notes.push(note);
+            own.notes.push(format!(
+                "`mcp_unattended` names {tool}, but no server that starts here has it in its \
+                 extension.toml"
+            ));
         }
         config.mcp_servers.set(servers).context(REFUSED)?;
         Ok(own)
@@ -219,7 +220,7 @@ impl Servers {
 
     fn stays_out(&mut self, name: &str, why: &str) {
         self.notes
-            .push(format!("MCP server {name} is not started: {why}"));
+            .push(format!("MCP server {name} was not started: {why}"));
     }
 
     /// The settings that start `server`. `None` if nobody is asked and no setting names a tool of it.
@@ -242,7 +243,7 @@ impl Servers {
             }
         }
         if !runs {
-            anyhow::bail!("its extension.toml names no program: \"run PROGRAM\"");
+            anyhow::bail!("its extension.toml has no \"run PROGRAM\" line");
         }
         if let Some(named) = named {
             let may = |tool: &String| named.contains(&format!("{name}/{tool}"));
@@ -257,13 +258,13 @@ impl Servers {
             .extract_if(.., |tool| !self.offered.add(name, tool));
         for tool in twice.collect::<Vec<_>>() {
             self.notes.push(format!(
-                "the tool {tool} of the MCP server {name} is left out: another one has its name"
+                "the tool {tool} of the MCP server {name} is left out: another tool has the same name"
             ));
         }
         for variable in &variables {
             if std::env::var_os(variable).is_none() {
                 self.notes.push(format!(
-                    "MCP server {name} does not get {variable}, which is not set"
+                    "MCP server {name} starts without {variable}, which is not set"
                 ));
             }
         }
@@ -284,7 +285,7 @@ impl Servers {
         let name = server.name();
         let (settings, told) = match self.add(server, config, named.as_ref()) {
             Ok(Some(settings)) => {
-                let text = format!("the MCP server {name} starts");
+                let text = format!("MCP server {name} is starting");
                 (Some(settings), Event::Note(text))
             }
             Ok(None) => (None, Event::Note(nobody_asks(&[name]))),
@@ -354,25 +355,25 @@ impl Servers {
         let ready: Vec<_> = named.intersection(&has).copied().collect();
         let mut text = format!("MCP server {server} is ready and speaks MCP {version}");
         text += &match ready.is_empty() {
-            true => ". The model is offered none of its tools".to_string(),
-            false => format!(". The model is offered {}", listed(&ready)),
+            true => ". The model may use none of its tools".to_string(),
+            false => format!(". The model may use {}", listed(&ready)),
         };
         let also = has.difference(&named).copied();
         let (unasked, unnamed): (Vec<_>, Vec<_>) = also.partition(|tool| kept.contains(tool));
         if !unasked.is_empty() {
-            text += &format!(", and not {}, as nobody is asked here", listed(&unasked));
+            text += &format!(
+                ". It cannot use {}, as nobody can be asked here",
+                listed(&unasked)
+            );
         }
         if !unnamed.is_empty() {
-            text += &format!(
-                ". It also has {}, which its extension.toml does not name",
-                listed(&unnamed)
-            );
+            text += &format!(". Its extension.toml does not list {}", listed(&unnamed));
         }
         let mut told = vec![Event::Note(text)];
         let missing: Vec<_> = named.difference(&has).copied().collect();
         if !missing.is_empty() {
             told.push(Event::Warning(format!(
-                "MCP server {server} has no tool {}, which its extension.toml names",
+                "MCP server {server} has no tool {}, which its extension.toml lists",
                 listed(&missing)
             )));
         }
@@ -407,12 +408,12 @@ impl Servers {
         };
         Some(Question {
             call_id: id.strip_prefix(QUESTION)?.to_string(),
-            title: format!("Use {tool} of the MCP server {server}?"),
+            title: format!("Use {tool} from the MCP server {server}?"),
             arguments: unseen::written_out(&format!("{arguments:#}")).into_owned(),
             facts: facts.into_iter().collect(),
             // Core keeps it for this tool as long as the tool says the same of itself.
             lasting: (meta[approval::PERSIST_KEY] == approval::PERSIST_SESSION)
-                .then(|| format!("any call of {tool} of {server}")),
+                .then(|| format!("any use of {tool} from {server}")),
         })
     }
 }
@@ -432,7 +433,7 @@ fn found(config: &Config) -> Found {
 
 fn nobody_asks(servers: &[&str]) -> String {
     format!(
-        "these MCP servers are not started, as nobody is asked about their calls here and \
+        "these MCP servers were not started, because nobody can be asked about their calls here and \
          `mcp_unattended` under [skel] names none of their tools: {}",
         servers.join(", ")
     )
@@ -454,7 +455,9 @@ pub(crate) async fn start(
             ConfigRefreshOutcome::Published => return Ok(()),
             // Something else of the session's settings changed meanwhile.
             ConfigRefreshOutcome::Stale => {}
-            ConfigRefreshOutcome::Rejected => anyhow::bail!("the session's settings refuse it"),
+            ConfigRefreshOutcome::Rejected => {
+                anyhow::bail!("the settings of this session do not allow it")
+            }
         }
     }
 }
@@ -553,8 +556,8 @@ fn settings(
     // The person's own settings said yes to these.
     let modes = modes.map(|tool| (tool.clone(), json!({ "approval_mode": "approve" })));
     let settings = json!({
-        "command": text(skel.map(|own| own.as_os_str())).context("cannot tell where this Skel is")?,
-        "args": [serve::WORD, serde_json::to_string(&launch).context("its sandbox")?],
+        "command": text(skel.map(|own| own.as_os_str())).context("could not find Skel's own file")?,
+        "args": [serve::WORD, serde_json::to_string(&launch).context("could not describe its sandbox")?],
         "env": environment,
         "env_vars": variables,
         "cwd": text(Some(config.codex_home.as_os_str())),

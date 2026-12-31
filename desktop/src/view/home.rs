@@ -83,18 +83,13 @@ pub fn form(app: &App, p: &Pal, cx: &Cx<App>) -> El {
                 col()
                     .shrink()
                     .min_w(0.0)
-                    .child(
-                        text("Go on with a session")
-                            .role("heading")
-                            .font(TITLE)
-                            .color(p.text),
-                    )
+                    .child(text("Skel").role("heading").font(TITLE).color(p.text))
                     .child(text(LINE).font(BODY).color(p.muted)),
             ),
     );
     match &app.known {
         Known::Asked => {
-            let own = status_row(p, "home-loading", "Looking what there is to open");
+            let own = status_row(p, "home-loading", "Loading your sessions and profiles");
             return page(app, p, "home", column.child(own));
         }
         Known::Failed(why) => {
@@ -102,7 +97,12 @@ pub fn form(app: &App, p: &Pal, cx: &Cx<App>) -> El {
                 app,
                 p,
                 "home",
-                column.child(trouble(p, "Skel does not answer", why, "home-again")),
+                column.child(trouble(
+                    p,
+                    "Couldn't load your sessions and profiles",
+                    why,
+                    "home-again",
+                )),
             );
         }
         Known::Is(home) if home.profiles.is_empty() => {
@@ -132,7 +132,7 @@ pub fn form(app: &App, p: &Pal, cx: &Cx<App>) -> El {
     if let Some(profile) = app.chosen().filter(|_| !settings) {
         column = column.children(account(app, p, profile));
     }
-    page(app, p, "home", column.child(begin(app, p, "Go on")))
+    page(app, p, "home", column.child(begin(app, p, "Resume")))
 }
 
 /// The button that opens what the form says, and what is in the way.
@@ -220,7 +220,7 @@ pub fn chosen(app: &App, p: &Pal) -> Vec<El> {
     let of = app.form.profile.as_deref().map(one_row).unwrap_or_default();
     let with = parts::choice_button(p, "model-button", "Model", model)
         .on_press(App::open_models)
-        .help(format!("The model, of {of}"));
+        .help(format!("Model, from profile {of}"));
     let mut all = vec![at, with];
     if let (Some(own), Some(effort)) = (app.chosen_model(), app.chosen_effort())
         && !own.efforts.is_empty()
@@ -236,7 +236,7 @@ pub fn chosen(app: &App, p: &Pal) -> Vec<El> {
         } else {
             "This folder"
         };
-        let own = parts::short_choice(p, "place-button", "Works in", place.into())
+        let own = parts::short_choice(p, "place-button", "Work in", place.into())
             .expanded(app.popup.open_at("place-button"))
             .menu_button("place-button", places);
         all.insert(1, own);
@@ -248,9 +248,9 @@ pub fn chosen(app: &App, p: &Pal) -> Vec<El> {
 fn places(app: &mut App, tx: &mut Tx) {
     let own = Item::new("folder", "This folder").radio(!app.form.apart);
     let apart = Item::new("apart", "New worktree").radio(app.form.apart);
-    let menu = Menu::new("Works in")
-        .item(own.note("with the files as they are"))
-        .item(apart.note("a branch of its own, from the last commit"));
+    let menu = Menu::new("Work in")
+        .item(own.note("including uncommitted changes"))
+        .item(apart.note("on its own branch, from the last commit"));
     popup::open(app, menu, "place-button", tx, |app: &mut App, id, tx| {
         if let Some(id) = id {
             app.form.apart = id == "apart";
@@ -286,7 +286,7 @@ fn efforts(app: &mut App, tx: &mut Tx) {
 /// What a profile runs, in a few words.
 pub fn under(profile: &Profile) -> String {
     let under = match (&profile.fault, &profile.model, &profile.provider) {
-        (Some(_), ..) => "its file has a mistake".to_owned(),
+        (Some(_), ..) => "its file has an error".to_owned(),
         (None, Some(model), Some(provider)) => format!("{model} · {provider}"),
         (None, Some(own), None) | (None, None, Some(own)) => own.clone(),
         (None, None, None) => String::new(),
@@ -303,8 +303,8 @@ fn shared(app: &App, p: &Pal) -> Option<El> {
     };
     if app.is_apart() {
         return Some(said(
-            "It works on a new branch from the last commit, in a folder of its own. What is not \
-             committed stays behind.",
+            "Skel will work in a folder of its own, on a new branch from the last commit. \
+             Uncommitted changes aren't included.",
             p.muted,
         ));
     }
@@ -369,7 +369,7 @@ pub fn failed(app: &App, p: &Pal, why: &str) -> El {
     let own = notice(
         p,
         p.danger,
-        "The session did not start",
+        "Couldn't start the session",
         &skel_events::printable(&why),
     );
     page(
@@ -411,7 +411,7 @@ pub fn welcome(app: &App, p: &Pal, talk: &Talk) -> El {
                 .gap(4.0)
                 .child(fact("profile", one_row(&session.profile)))
                 .child(fact("sends to", one_row(&session.route)))
-                .child(fact("works in", folder(app, &session.cwd))),
+                .child(fact("folder", folder(app, &session.cwd))),
         )
         .children(talk.notes.iter().map(|note| {
             let note = quiet(p, skel_events::printable(note));
@@ -432,15 +432,15 @@ pub fn over(app: &App, p: &Pal, why: Option<&str>) -> El {
         .key("over-new");
     let head = match why {
         Some(_) => "The session ended",
-        None => "You left this session",
+        None => "You closed this session",
     };
     let said = match why {
         Some(why) => format!(
-            "{}\nWhat was said is saved. Whatever still ran was stopped, and nothing that waited was \
-             allowed.",
+            "{}\nEverything said so far is saved. Running commands were stopped, and nothing \
+             that was waiting for your approval was run.",
             skel_events::printable(why)
         ),
-        None => "It is saved, and you can go on from here.".into(),
+        None => "It is saved, and you can resume it.".into(),
     };
     let mut own = col()
         .key("over")
@@ -461,7 +461,7 @@ pub fn over(app: &App, p: &Pal, why: Option<&str>) -> El {
         .child(label(p, head))
         .child(quiet(p, said).selectable(true));
     if !app.edit.text.trim().is_empty() {
-        own = own.child(quiet(p, "What you wrote last is kept for when you resume."));
+        own = own.child(quiet(p, "Your unsent message is kept for when you resume."));
     }
     own.child(row().gap(8.0).child(resume).child(new))
 }

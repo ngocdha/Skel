@@ -109,8 +109,8 @@ pub fn warnings(home: &Path) -> Vec<String> {
         };
         let wanted = if path.is_dir() { "700" } else { "600" };
         found.push(format!(
-            "{name} is for keys or a login, and its mode {mode:o} opens it to others on this \
-             machine. Run: chmod {wanted} {}",
+            "{name} is for keys or a login, but its permissions ({mode:o}) give other users access. \
+             Run: chmod {wanted} {}",
             quoted(&path)
         ));
     }
@@ -125,20 +125,20 @@ fn in_the_clear(path: &Path, key: &Key) -> String {
         None => String::new(),
     };
     let away =
-        "move the key into an environment variable, which a provider names as env_key".to_string();
+        "move the key into an environment variable. A provider names it as env_key".to_string();
     let (readable, first) = match mode(path) {
         Some(mode) if mode & 0o044 != 0 => (
-            format!(", and its mode {mode:o} lets others on this machine read it"),
+            format!(", and its permissions ({mode:o}) let other users read it"),
             format!("Run: chmod 600 {}. Better, {away}", quoted(path)),
         ),
         Some(_) => (
-            ", which only you can read".to_string(),
+            ", though only you can read the file".to_string(),
             format!("Better, {away}"),
         ),
         None => (String::new(), format!("Better, {away}")),
     };
     format!(
-        "{name} holds a key in the clear in {}{end}{readable}. {first}",
+        "{name} has a key written into {}{end}{readable}. {first}",
         key.setting
     )
 }

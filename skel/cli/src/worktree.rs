@@ -415,7 +415,7 @@ pub fn open(branch: &str, from: &Path, home: &Path, create: bool) -> anyhow::Res
     // Without a repository there is no need to start Git, for which macOS may offer to install it.
     ensure!(
         from.ancestors().any(|dir| dir.join(".git").exists()),
-        "--worktree needs a Git repository, and {} is in none",
+        "--worktree needs a Git repository, but {} is not in one",
         from.display()
     );
     let git = at(&from);
@@ -427,21 +427,21 @@ pub fn open(branch: &str, from: &Path, home: &Path, create: bool) -> anyhow::Res
         named.is_some_and(|said| said.strip_suffix(b"\n") == Some(branch.as_bytes()))
             && !branch.starts_with("refs/")
             && branch != "@",
-        "{branch:?} cannot name a branch"
+        "{branch:?} is not a valid branch name"
     );
     let (Some(common), Some(top)) = (git.common()?, git.top()?) else {
         // Such as an owner Git does not trust.
         let why = git.run(&["rev-parse", "--show-toplevel"].map(OsStr::new))?;
         let why = String::from_utf8_lossy(&why.stderr).trim().to_string();
-        bail!("Git finds no checkout at {}: {why}", from.display());
+        bail!("Git could not find a checkout at {}: {why}", from.display());
     };
     if git.head()?.as_ref() == Some(&wanted) {
         return Ok(from);
     }
     ensure!(
         git.belongs(&top, &common)?,
-        "--worktree needs a checkout that its own repository knows of, and {} is a submodule, \
-         is kept apart from its repository or names one that is not its own",
+        "--worktree needs a checkout that its repository lists. {} is a submodule, is kept apart \
+         from its repository, or points to one that is not its own",
         top.display()
     );
     let folder = match existing(&git, &wanted, (&common, &top))? {
@@ -474,7 +474,7 @@ fn existing(
 ) -> anyhow::Result<Option<PathBuf>> {
     let listed = git
         .ask(&["worktree", "list", "--porcelain", "-z"])?
-        .context("Git cannot list the worktrees, which takes version 2.36 or later")?;
+        .context("Git could not list the worktrees, which needs version 2.36 or later")?;
     let top = quoted(top);
     // Each attribute ends in a NUL, and each worktree in an empty one.
     let mut folder = None;
@@ -499,7 +499,7 @@ fn existing(
     };
     ensure!(
         locked.as_deref() != Some("initializing"),
-        "{} is being made, or was left unfinished. If nothing makes it, run: \
+        "{} is being made, or was left unfinished. If no other Skel is making it, run: \
          git -C {top} worktree remove -f -f {}",
         folder.display(),
         quoted(&folder)
@@ -546,12 +546,12 @@ fn make(
     let folder = place(home, common, branch)?;
     ensure!(
         !folder.starts_with(top) && !folder.starts_with(main(common)),
-        "worktrees go beside the Skel home, which is inside this repository; move SKEL_HOME"
+        "Skel creates worktrees next to the Skel home, which is inside this repository; move SKEL_HOME out of it"
     );
     let taken = std::fs::read_dir(&folder).is_ok_and(|mut held| held.next().is_some());
     ensure!(
         !taken && !folder.is_file(),
-        "{} is in the way of the worktree for {branch}",
+        "could not create a worktree for {branch}: {} already exists",
         folder.display()
     );
     let mut args: Vec<OsString> = vec!["worktree".into(), "add".into()];
@@ -571,7 +571,7 @@ fn make(
                 format!(" for a new branch that follows {one}/{branch}"),
             ),
             more => bail!(
-                "{} have a branch {branch}; make your own from one of them first",
+                "{} have a branch {branch}; create your own from one of them first",
                 more.join(" and ")
             ),
         };
@@ -588,7 +588,7 @@ fn make(
         let args = args.iter().map(|arg| quoted(Path::new(arg)));
         let args = args.collect::<Vec<_>>().join(" ");
         format!(
-            "make the worktree yourself, then run Skel again: git -C {} {args}",
+            "create the worktree yourself, then run Skel again: git -C {} {args}",
             quoted(top)
         )
     };
@@ -596,7 +596,10 @@ fn make(
     let mut add = at(git.at);
     add.settings.extend(hooks);
 
-    complain(&format!("Making a worktree{what} at {}", folder.display()));
+    complain(&format!(
+        "Creating a worktree{what} at {}",
+        folder.display()
+    ));
     let output = add.run(&args.iter().map(OsString::as_os_str).collect::<Vec<_>>())?;
     if !output.status.success() {
         // Git makes a new branch first and leaves it there. Files that a partial clone has yet to
@@ -653,7 +656,7 @@ fn programs(git: &Git<'_>, which: &str) -> anyhow::Result<Vec<(String, String)>>
     // It ends with 1 and prints nothing when nothing matches.
     ensure!(
         output.status.success() || output.status.code() == Some(1) && output.stdout.is_empty(),
-        "Git cannot read the repository's configuration: {}",
+        "Git could not read the repository's configuration: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     );
     // A name read wrong would leave the hook with the right one on.
@@ -689,7 +692,7 @@ fn programs(git: &Git<'_>, which: &str) -> anyhow::Result<Vec<(String, String)>>
             || !name.starts_with("include") && found.iter().any(same);
         ensure!(
             !own(scope) || harmless,
-            "this repository's own Git configuration sets {name}, by which a checkout can run a \
+            "this repository's own Git configuration sets {name}, which lets a checkout run a \
              program"
         );
     }

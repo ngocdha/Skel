@@ -1,10 +1,12 @@
-# DeepSeek over its Responses API. This sends your prompts and code to DeepSeek and costs money.
-# Set DEEPSEEK_API_KEY in the terminal. Keep the key out of this file.
+# DeepSeek, through its Responses API. This sends your code to DeepSeek and costs money.
+# Put your API key into the variable DEEPSEEK_API_KEY, in your terminal or in .env in the Skel home, not into this file.
 model = "deepseek-flash"
 model_provider = "deepseek"
+# How hard the model thinks: none, low, high or max.
 model_reasoning_effort = "high"
-# Skel summarizes at 90% of the window, about 944,000 tokens. Uncomment to do it where builds before 27 December 2026 did.
+# Skel compacts at about 944,000 tokens. To compact earlier, so that long sessions cost less, uncomment this:
 # model_auto_compact_token_limit = 244800
+# Commands can edit the project and temporary folders. Skel asks before one does more, such as use the network.
 sandbox_mode = "workspace-write"
 approval_policy = "on-request"
 check_for_update_on_startup = false

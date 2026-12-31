@@ -370,7 +370,7 @@ fn an_answer_that_is_being_written_takes_no_comment() {
     w.waits(1.0);
     // Not the one before it either: that is not what they see.
     w.chord(COMMENT, false);
-    assert!(!w.has("remark-box") && w.reads("can be commented once it is whole"));
+    assert!(!w.has("remark-box") && w.reads("can comment on an answer once it is finished"));
     w.waits(6.0);
     assert!(!w.has("no-comment"), "it is said for a while only");
     selects(&mut w, "Half of a", "Half of a");
@@ -422,7 +422,7 @@ fn an_aside_of_skels_is_no_answer() {
     selects(&mut w, "Skel · An aside", "Skel · An aside");
     assert!(w.rt.text_selection().is_some() && !w.has("comment-selection"));
     w.chord(COMMENT, false);
-    assert!(!w.has("remark-box") && w.reads("Only what the model said"));
+    assert!(!w.has("remark-box") && w.reads("only comment on the model's answers"));
     w.rt.update(|_, tx| tx.clear_text_selection());
     w.waits(0.1);
     w.chord(COMMENT, false);
@@ -636,7 +636,7 @@ Keep it.";
     writes(&mut w, "And now");
     hits(&mut w, "comments-send");
     assert_eq!(w.told(), []);
-    assert!(w.reads("waits for the answer"));
+    assert!(w.reads("queued"));
     w.happens(Event::Answer("And now it is done.".into()));
     let said = said.replace("Keep it.", "Both of them.");
     assert_eq!(w.told(), sent(&said));
@@ -689,7 +689,7 @@ fn escape_is_the_comments_in_its_box_and_the_questions_after_that() {
     w.chord(COMMENT, false);
     w.types("x");
     w.is_asked(1, &[]);
-    assert!(w.reads("click an answer, or tab to this card"));
+    assert!(w.reads("click an answer, or tab to this request"));
     w.key(Key::Escape);
     assert!(!w.has("remark-box") && w.told().is_empty());
     w.waits(1.0);
@@ -880,9 +880,9 @@ fn every_part_of_it_can_be_read_out() {
                     .any(|own| own.accessible_name.as_deref() == Some(name))
             };
             for name in [
-                "Comments that are not sent",
+                "Unsent comments",
                 "Your comment on: 1. First point",
-                "Add the comment",
+                "Add comment",
                 "Remove the comment: One.",
                 "Comment on this answer",
                 "Send 2 comments",
@@ -917,7 +917,7 @@ fn a_comment_that_has_no_room_beside_a_question_answers_nothing() {
     assert!(w.rt.state.card_has_keys);
     // What they type next was meant for the comment, also when it is a key that answers.
     w.chord(COMMENT, false);
-    assert!(!w.has("remark-box") && w.reads("Answer the question first"));
+    assert!(!w.has("remark-box") && w.reads("Answer Skel's question first"));
     w.types("1");
     assert!(has_written(&w, "1") && w.told().is_empty());
     let down = w.rt.viewport().1;
@@ -932,7 +932,7 @@ fn a_comment_that_has_no_room_beside_a_question_answers_nothing() {
     w.waits(0.3);
     selects(&mut w, "one", "one");
     hits(&mut w, "comment-selection");
-    assert!(!w.has("remark-box") && w.reads("Answer the question first"));
+    assert!(!w.has("remark-box") && w.reads("Answer Skel's question first"));
     w.types("1");
     assert!(has_written(&w, "1") && w.told().is_empty());
     assert_eq!(w.rt.state.talk.as_ref().unwrap().front(), Some(1));
@@ -1331,7 +1331,7 @@ fn the_palette_does_what_it_says_of_a_comment() {
     w.chord('k', false);
     w.waits(0.2);
     w.types("comment on the last answer");
-    let says = w.reads("or on what is selected");
+    let says = w.reads("or on what you selected");
     w.key(Key::Enter);
     w.waits(0.3);
     assert_eq!(quoted(&w) == ["2. Second point"], says);

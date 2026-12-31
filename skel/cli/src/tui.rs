@@ -176,9 +176,9 @@ fn efforts(info: &CatalogModel, config: &Config) -> Vec<(String, String)> {
 /// cache.
 pub fn claude_efforts() -> Vec<(String, String)> {
     let said = |effort: &str| match effort {
-        "low" => "quick, with little thought",
-        "medium" => "what Skel asks for unless told",
-        _ => "more thought, and more of the plan's usage",
+        "low" => "quick, with little thinking",
+        "medium" => "Skel's default",
+        _ => "more thinking, and uses more of your plan",
     };
     let all = codex_claude_code::protocol::EFFORTS.iter();
     all.map(|effort| ((*effort).to_owned(), said(effort).to_owned()))
@@ -212,7 +212,7 @@ pub fn offered(
         // The person's own can always be chosen again.
         let own = own.to_string();
         if !out.iter().any(|(effort, _)| *effort == own) {
-            out.insert(0, (own, "as the profile says".into()));
+            out.insert(0, (own, "set in the profile".into()));
         }
     }
     out
@@ -229,11 +229,11 @@ fn unread(config: &Config) -> Option<String> {
             let own = own.split_once(" as a trusted project in ");
             Some(match own {
                 Some((project, file)) => format!(
-                    "{folder} is not read, because this project is not trusted. To use its \
-                     config.toml, put this in {}:\n[projects.{project:?}]\ntrust_level = \"trusted\"",
+                    "{folder} is ignored because this project is not trusted. To use its \
+                     config.toml, add this to {}:\n[projects.{project:?}]\ntrust_level = \"trusted\"",
                     file.trim_end_matches('.')
                 ),
-                None => format!("{folder} is not read: you marked this project as untrusted"),
+                None => format!("{folder} is ignored: you marked this project as untrusted"),
             })
         }
         _ => None,
@@ -252,9 +252,9 @@ fn rules(config: &Config) -> usize {
 fn asked_for(policy: AskForApproval) -> Vec<String> {
     match policy {
         AskForApproval::Granular(own) => [
-            (own.sandbox_approval, "leaving the sandbox"),
-            (own.rules, "what your rules say"),
-            (own.request_permissions, "permissions"),
+            (own.sandbox_approval, "commands outside the sandbox"),
+            (own.rules, "commands your rules ask about"),
+            (own.request_permissions, "more permissions"),
         ]
         .into_iter()
         .filter(|(asks, _)| *asks)
@@ -305,7 +305,7 @@ pub(crate) fn describe(config: &Config, profile: &str, recall: &Recall) -> Sessi
     // A server on the person's network is theirs, and is not on this device.
     let nearby = crate::config::nearby(provider);
     let route = match (provider.is_device(), nearby) {
-        (true, _) => format!("{place} · device"),
+        (true, _) => format!("{place} · this machine"),
         (false, Some(plain)) => format!("{place} · {}", skel_events::terms::nearby(plain).0),
         (false, None) => place,
     };
@@ -515,7 +515,7 @@ async fn prepared(
             .as_ref()
             .and_then(|budget| budget.told())
             .map(|told| {
-                format!("this session {told}: nothing more is sent to the model after that")
+                format!("this session {told}; after that, Skel sends nothing more to the model")
             }),
     );
     let sources = thread.instruction_sources().await.into_iter();
@@ -903,7 +903,7 @@ async fn perform(
                 Err(err) => {
                     // The interface shows what it asked for until it is told.
                     ui.send(Event::Warning(format!(
-                        "the effort stays as it is: {err:#}"
+                        "could not change the effort: {err:#}"
                     )));
                     let now = thread.config_snapshot().await.reasoning_effort;
                     Event::Effort(now.map(|now| now.to_string()).unwrap_or_default())
@@ -913,12 +913,14 @@ async fn perform(
                 // A turn keeps the permissions it began with, so one that runs would go on
                 // writing under a sign that says it cannot.
                 let changed = match bridge.running() {
-                    true => Err(anyhow::anyhow!("a turn runs; stop it first")),
+                    true => Err(anyhow::anyhow!("a turn is running; stop it first")),
                     false => mode.set(thread, on).await,
                 };
                 if let Err(err) = changed {
                     let stays = if mode.is_on() { "on" } else { "off" };
-                    ui.send(Event::Warning(format!("read-only stays {stays}: {err:#}")));
+                    ui.send(Event::Warning(format!(
+                        "read-only is still {stays}: {err:#}"
+                    )));
                 }
                 // The interface shows what it asked for until it is told.
                 ui.send(Event::Permissions(permissions(thread, mode, folder).await));

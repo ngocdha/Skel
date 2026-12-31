@@ -254,7 +254,7 @@ pub(crate) fn compacted(
     let what = match how {
         Compacted::Checkpoint => "the model's own summary replaced the older conversation",
         Compacted::Summary => "a summary replaced the older conversation",
-        Compacted::Masked => "older command output was left out",
+        Compacted::Masked => "older command output was removed",
         Compacted::Shortened => "the newest command output was shortened",
     };
     let more = match summary {

@@ -42,35 +42,40 @@ pub fn run(home: &Path, file: Option<&Path>, user: Option<&Path>) -> anyhow::Res
     let mut wrote = false;
     for file in &files {
         let text = std::fs::read_to_string(file)
-            .with_context(|| format!("read {}", file.display()))?;
+            .with_context(|| format!("could not read {}", file.display()))?;
         // The file can hold keys, so what is wrong with it is told without its words.
-        let all = all(file, &text)
-            .with_context(|| format!("{} is not as its program writes it", file.display()))?;
+        let all = all(file, &text).with_context(|| {
+            format!("{} is not in the format that Skel expects", file.display())
+        })?;
         for (name, server) in all {
             let written = server.and_then(|own| Ok((write(home, &own, &search)?, own.name)));
             let line = match written {
                 Ok((more, name)) => {
                     wrote = true;
-                    format!("mcp/{name} waits for you.{more}\n")
+                    format!("Added mcp/{name}.{more}\n")
                 }
-                Err(why) => format!("{name} is left out: {why:#}\n"),
+                Err(why) => format!("Left out {name}: {why:#}\n"),
             };
             said.push_str(&line);
         }
     }
     if said.is_empty() {
         said = match file {
-            Some(file) => format!("{} has no MCP server\n", file.display()),
-            None => "Neither Claude Code nor Codex has an MCP server in your home. To take those of \
-                     another file, name it\n"
-                .into(),
+            Some(file) => format!("No MCP servers in {}\n", file.display()),
+            None => {
+                "No MCP servers in ~/.claude.json or ~/.codex/config.toml. Skel does not import \
+                 those that Claude Code has for a single project. To import from another file, name it\n"
+                    .into()
+            }
         };
     }
     if wrote {
         said.push_str(
-            "\nLook at each and answer with: skel extensions approve mcp/NAME\n\
-             A session then tells which tools it has. Add those that the model may use to its \
-             extension.toml, as \"tool NAME\", and \"network\" if it needs that.\n",
+            "\nFor each one:\n\
+             1. Add \"network\" to its extension.toml if it needs the network.\n\
+             2. Review and approve it: skel extensions approve mcp/NAME\n\
+             3. Start a session, which names its tools. Add \"tool NAME\" for each that the model may \
+             use, and approve it again.\n",
         );
     }
     Ok(said)
@@ -95,16 +100,21 @@ fn all(file: &Path, text: &str) -> Option<Vec<Found>> {
         return Some(vec![]);
     };
     let servers = servers.as_object()?.iter();
-    Some(servers.map(|(name, own)| (name.clone(), server(name, own, from))).collect())
+    Some(
+        servers
+            .map(|(name, own)| (name.clone(), server(name, own, from)))
+            .collect(),
+    )
 }
 
 fn server(name: &str, own: &Value, from: &'static str) -> anyhow::Result<Server> {
     let program = own["command"].as_str().filter(|own| !own.trim().is_empty());
-    let program = program.context("it is reached over HTTP, and Skel only starts programs here")?;
+    let program = program.context("it has no command. Skel does not support servers over HTTP")?;
     let arguments = own["args"].as_array().into_iter().flatten();
-    let arguments: Option<Vec<String>> =
-        arguments.map(|own| own.as_str().map(str::to_owned)).collect();
-    let arguments = arguments.context("its arguments are not all text")?;
+    let arguments: Option<Vec<String>> = arguments
+        .map(|own| own.as_str().map(str::to_owned))
+        .collect();
+    let arguments = arguments.context("not all of its arguments are text")?;
     let given = own["env"].as_object().into_iter().flatten();
     let mut variables: Vec<String> = given.map(|(name, _)| name.clone()).collect();
     // Codex names those that it passes on in a list of their own.
@@ -119,7 +129,7 @@ fn server(name: &str, own: &Value, from: &'static str) -> anyhow::Result<Server>
         })
         .collect();
     let name = name.trim_matches(['-', '_']).to_owned();
-    ensure!(is_name(&name), "its name cannot be that of a folder here");
+    ensure!(is_name(&name), "Skel cannot use its name for a folder");
     Ok(Server {
         name,
         from,
@@ -132,44 +142,52 @@ fn server(name: &str, own: &Value, from: &'static str) -> anyhow::Result<Server>
 /// Makes the folder of the extension. Returns what the person has to do beside the yes.
 fn write(home: &Path, own: &Server, search: &OsString) -> anyhow::Result<String> {
     let program = whole(&own.program, search)
-        .with_context(|| format!("there is no program {} here", own.program))?;
-    let words = std::iter::once(program.to_str().context("its path is not all text")?);
+        .with_context(|| format!("could not find its program {}", own.program))?;
+    let words = std::iter::once(
+        program
+            .to_str()
+            .context("the path of its program is not UTF-8")?,
+    );
     let words: Vec<&str> = words
         .chain(own.arguments.iter().map(String::as_str))
         .collect();
     // The line in the file has no quotes, so that nobody has to wonder what they do.
     ensure!(
-        words
-            .iter()
-            .all(|word| !word.is_empty() && !word.contains(|c: char| c.is_whitespace() || c.is_control())),
-        "its command has a space in a word, which a run line cannot have. Put the command into a \
-         script of the extension"
+        words.iter().all(|word| !word.is_empty()
+            && !word.contains(|c: char| c.is_whitespace() || c.is_control())),
+        "a word in its command is empty or contains a space, which a run line cannot have. Add the \
+         server by hand, with the command in a script"
     );
     ensure!(
         !crate::export::holds_key(&own.arguments.join(" ")),
-        "its arguments seem to have a key in them, which would be written where commands read it. Give \
-         the server that value in a variable, if it takes one"
+        "its arguments seem to contain a key, which commands could then read in its extension.toml. If \
+         the server can take the key from a variable, add it by hand that way"
     );
     let mut may = vec![format!("run {}", words.join(" "))];
     may.extend(own.variables.iter().map(|name| format!("variable {name}")));
     let text = |own: &str| TomlValue::String(own.to_owned()).to_string();
-    let rows: String = may.iter().map(|own| format!("  {},\n", text(own))).collect();
+    let rows: String = may
+        .iter()
+        .map(|own| format!("  {},\n", text(own)))
+        .collect();
     let about = format!(
         "description = {}\nmay = [\n{rows}]\n",
-        text(&format!("{}, as {} has it", own.name, own.from))
+        text(&format!("{}, imported from {}", own.name, own.from))
     );
     let folder = home.join("extensions/mcp").join(&own.name);
     ensure!(
         !folder.exists() && !folder.is_symlink(),
-        "{} is there already",
+        "{} already exists",
         folder.display()
     );
-    std::fs::create_dir_all(&folder).with_context(|| format!("make {}", folder.display()))?;
-    std::fs::write(folder.join("extension.toml"), about).context("write its extension.toml")?;
+    std::fs::create_dir_all(&folder)
+        .with_context(|| format!("could not create {}", folder.display()))?;
+    std::fs::write(folder.join("extension.toml"), about)
+        .context("could not write its extension.toml")?;
     Ok(match own.variables.as_slice() {
         [] => String::new(),
         names => format!(
-            " Set {} in {}: the value was not copied.",
+            " Set {} in {}: Skel does not copy values.",
             names.join(", "),
             home.join(".env").display()
         ),
@@ -221,13 +239,13 @@ mod tests {
         .unwrap();
         let said = run(home.path(), None, Some(user.path())).unwrap();
         for words in [
-            "mcp/my-tracker waits for you. Set TRACKER_TOKEN in ",
-            "far is left out: it is reached over HTTP",
-            "gone is left out: there is no program",
-            "spaced is left out: its command has a space",
-            "mcp/docs waits for you.",
+            "Added mcp/my-tracker. Set TRACKER_TOKEN in ",
+            "Left out far: it has no command",
+            "Left out gone: could not find its program",
+            "Left out spaced: a word in its command is empty or contains a space",
+            "Added mcp/docs.",
             "Set DOCS_KEY in ",
-            "keyed is left out: its arguments seem to have a key",
+            "Left out keyed: its arguments seem to contain a key",
         ] {
             assert!(said.contains(words), "{words}: {said}");
         }
@@ -243,7 +261,7 @@ mod tests {
         assert!(waits("my-tracker") && waits("docs"), "{:?}", found.problems);
         // Once more changes nothing of what is there.
         let again = run(home.path(), None, Some(user.path())).unwrap();
-        assert!(again.contains("is there already"), "{again}");
+        assert!(again.contains("already exists"), "{again}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
     }
 
@@ -256,6 +274,6 @@ mod tests {
         assert!(why.contains("x.json") && !why.contains("planted"), "{why}");
         std::fs::write(&file, "{}").unwrap();
         let said = run(home.path(), Some(&file), None).unwrap();
-        assert!(said.contains("has no MCP server"), "{said}");
+        assert!(said.starts_with("No MCP servers in "), "{said}");
     }
 }

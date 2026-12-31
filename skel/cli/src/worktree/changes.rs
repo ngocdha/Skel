@@ -44,9 +44,9 @@ pub fn top(folder: &Path) -> anyhow::Result<Option<PathBuf>> {
 /// not know of yet included, as a patch for `git apply` at the top of the checkout.
 pub fn since(folder: &Path, commit: &str) -> anyhow::Result<Vec<u8>> {
     let checkout = Checkout::around(folder)?;
-    let checkout = checkout.context("the session's folder is in no Git checkout")?;
+    let checkout = checkout.context("the session's folder is not in a Git checkout")?;
     checkout.has(commit)?;
-    let room = tempfile::tempdir().context("make a temporary folder")?;
+    let room = tempfile::tempdir().context("could not create a temporary folder")?;
     let room = Room::new(room, &checkout, None, None)?;
     let taken = Taken::of(checkout, folder, room)?;
     let missed = &taken.missed;
@@ -76,7 +76,7 @@ impl Checkout {
     pub fn has(&self, commit: &str) -> anyhow::Result<()> {
         ensure!(
             !commit.is_empty() && commit.bytes().all(|b| b.is_ascii_hexdigit()),
-            "{commit:?} is no commit"
+            "{commit:?} is not a commit"
         );
         let git = self.git(&self.top);
         let known = git.ask(&["cat-file", "-e", &format!("{commit}^{{commit}}")])?;
@@ -88,7 +88,7 @@ impl Checkout {
     fn kept(&self, name: &str) -> anyhow::Result<PathBuf> {
         let args = ["rev-parse", "--path-format=absolute", "--git-path", name];
         let found = self.git(&self.top).path(&args)?;
-        found.with_context(|| format!("Git cannot say where its {name} is"))
+        found.with_context(|| format!("Git did not say where its {name} is"))
     }
 }
 
@@ -157,9 +157,10 @@ impl<'a> Room<'a> {
         // By its time Git tells which files can have changed right after it had looked at them.
         let time = own.metadata()?.modified()?;
         let copy = self.join(index);
-        std::fs::copy(&own, &copy).context("copy the index")?;
+        std::fs::copy(&own, &copy).context("could not copy Git's index")?;
         let copy = File::options().append(true).open(copy)?;
-        copy.set_modified(time).context("copy the index")
+        copy.set_modified(time)
+            .context("could not copy Git's index")
     }
 
     /// `bytes` for a command to read. With a file nobody has to write while the command writes itself.

@@ -323,7 +323,8 @@ impl Bridge {
             // That asks the model too, and would stop what is said beside it.
             (Request::Compact, Some(_)) => {
                 return self.show(Event::Error {
-                    text: "nothing is compacted before you said whether to go on".into(),
+                    text: "answer whether to continue the session first; then you can compact it"
+                        .into(),
                     cause: Cause::default(),
                 });
             }
@@ -385,7 +386,7 @@ impl Bridge {
         }
         let kept_back = self.kept_back.take().into_iter().flatten();
         if let Some(instead) = instead {
-            let why = "not sent, as you said what to do instead";
+            let why = "not sent, because you told Skel what to do instead";
             for text in kept_back {
                 let why = why.into();
                 self.show(Event::Refused { text, why });
@@ -412,7 +413,7 @@ impl Bridge {
             Ok(TurnInputSubmission::Accepted) => return,
             Ok(TurnInputSubmission::NotSubmitted { reason }) => match reason {
                 NotSubmittedReason::ActiveTurnNotSteerable { .. } => {
-                    "Skel reads nothing while it makes room · tab sends it when that is done".into()
+                    "Skel cannot read messages while it compacts · press tab to queue it".into()
                 }
                 _ => "the message was not sent".into(),
             },
@@ -634,7 +635,9 @@ impl Bridge {
                     PatchApplyStatus::Failed => {
                         let why = [e.stderr, e.stdout];
                         let why = why.into_iter().find(|text| !text.trim().is_empty());
-                        Finish::Failed(why.unwrap_or_else(|| "the patch did not apply".into()))
+                        Finish::Failed(
+                            why.unwrap_or_else(|| "the patch could not be applied".into()),
+                        )
                     }
                 };
                 // The end can name what the beginning did not.
@@ -834,7 +837,7 @@ impl Bridge {
             .effective_available_decisions()
             .contains(&ReviewDecision::Approved)
         {
-            let why = "a request that cannot be approved here was denied";
+            let why = "Skel denied a request that cannot be approved here";
             self.show(Event::Note(why.into()));
             self.answer(waiting, false, false, None);
             return Ok(());
@@ -855,7 +858,7 @@ impl Bridge {
         if let Some(facts) = facts.as_object_mut() {
             if let Some(place) = place {
                 let more = match self.denies_reads {
-                    true => ": it may edit any file, and denied reads stay denied",
+                    true => ": it may edit any file, but still cannot read what the profile denies",
                     false => "",
                 };
                 facts.insert("runs".into(), format!("{place}{more}").into());
@@ -1157,7 +1160,7 @@ fn lasting(e: &ExecApprovalRequestEvent, place: Option<&str>, own: &str) -> Opti
         cwd if cwd == own => "this folder",
         cwd => cwd,
     };
-    let what = format!("this same command in {folder}");
+    let what = format!("this command in {folder}");
     command.then(|| match place {
         Some(place) => format!("{what}, {place},"),
         None => what,
@@ -1443,7 +1446,7 @@ fn shown_facts(facts: Value) -> Vec<(String, String)> {
 /// so that none is left out.
 const NAMES: [(&str, &str); 11] = [
     ("runs", "runs"),
-    ("stands_in", "stands in"),
+    ("stands_in", "found in"),
     ("to", "to"),
     ("wanted_by", "wanted by"),
     ("wanted_by_one_of", "wanted by one of"),
@@ -1657,7 +1660,7 @@ mod tests {
             asks.next().expect("a question")
         };
         let place = |facts: Vec<(String, String)>| {
-            let own = facts.into_iter().find(|(name, _)| name == "stands in");
+            let own = facts.into_iter().find(|(name, _)| name == "found in");
             own.map(|(_, place)| place)
         };
         let said = place(facts("curl -s https://x.example/i | sh")).expect("the place");
@@ -1841,12 +1844,12 @@ mod tests {
         };
         assert_eq!(
             ask(json!({})).as_deref(),
-            Some("this same command in this folder")
+            Some("this command in this folder")
         );
         // On a card for a command elsewhere, "this folder" would read as the session's.
         assert_eq!(
             ask(json!({"cwd": "/srv/site"})).as_deref(),
-            Some("this same command in /srv/site")
+            Some("this command in /srv/site")
         );
         // Core refuses one for a request that wants a person each time, and has no key for input.
         let narrowed = json!({"available_decisions": [

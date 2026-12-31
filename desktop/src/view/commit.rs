@@ -73,7 +73,7 @@ pub fn view(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
     }
     let count = talk.to_commit().len();
     let words = match count {
-        _ if commit.works => "Git is at it".into(),
+        _ if commit.works => "Git is working".into(),
         0 => "Commit".into(),
         1 => "Commit 1 file".into(),
         count => format!("Commit {count} files"),
@@ -116,7 +116,7 @@ fn branches(app: &mut App, tx: &mut Tx) {
     let fresh = Item::new("anew", "Commit on a new branch");
     menu = menu.item(fresh.radio(anew).enabled(can && !own.files.is_empty()));
     if !own.branches.is_empty() {
-        menu = menu.group("Go to another one");
+        menu = menu.group("Switch to another branch");
     }
     let all = own.branches.clone();
     for (at, branch) in all.iter().enumerate() {
@@ -196,7 +196,7 @@ fn form(app: &App, p: &Pal, talk: &Talk, own: &Uncommitted, all: El) -> El {
             .selection_style(p.field_selection)
             .on_escape(App::toggle_commit)
     };
-    let message = written(&app.past.message, MESSAGE, "Message of the commit")
+    let message = written(&app.past.message, MESSAGE, "Commit message")
         .min_h(52.0)
         .wrap_anywhere()
         .placeholder("What this commit is about", p.faint)
@@ -227,15 +227,16 @@ fn form(app: &App, p: &Pal, talk: &Talk, own: &Uncommitted, all: El) -> El {
     }
     if !commit.news.is_empty() {
         let names = commit.news.join(", ");
-        let words = format!("These changed while you wrote, so look at them again: {names}");
+        let words =
+            format!("These files changed while you were writing. Look at them again: {names}");
         let words = small(words, p.warning).key("commit-news").role("status");
         all = all.child(words.wrap_anywhere().max_lines(3).w_full());
     }
     let who = match &own.author {
         Some(author) => format!("By {}", one_row(author)),
-        None => "Git does not know who you are: set user.name and user.email".into(),
+        None => "Git doesn't know who you are: set user.name and user.email".into(),
     };
-    let hides = "Changes in white space alone are hidden and committed too";
+    let hides = "Changes that are only white space are hidden here, but committed too";
     let hides = talk.review.narrow.no_space.then(|| hides.to_owned());
     let notes = own.notes.iter().map(|own| printable(own)).chain(hides);
     let notes: Vec<String> = std::iter::once(who).chain(notes).collect();
@@ -243,7 +244,7 @@ fn form(app: &App, p: &Pal, talk: &Talk, own: &Uncommitted, all: El) -> El {
     all = all.child(notes.wrap_anywhere().w_full());
     let count = talk.to_commit().len();
     let words = match count {
-        _ if commit.works => "Git is at it".into(),
+        _ if commit.works => "Git is working".into(),
         1 => "Commit 1 file".into(),
         count => format!("Commit {count} files"),
     };

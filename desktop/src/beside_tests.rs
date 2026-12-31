@@ -1011,10 +1011,10 @@ fn a_file_that_cannot_be_shown_says_why_and_comes_once_it_can() {
     p.write("big.txt", &"x".repeat((2 << 20) + 1));
     for (path, why) in [
         ("none.rs", "There is no such file."),
-        ("b.bin", "It is no text."),
+        ("b.bin", "This file isn't text."),
         (
             "big.txt",
-            "It has 2.1 MB. Files of up to 2 MB are shown here.",
+            "This file has 2.1 MB. Files of up to 2 MB are shown here.",
         ),
     ] {
         p.opens(path, None);
@@ -1023,7 +1023,7 @@ fn a_file_that_cannot_be_shown_says_why_and_comes_once_it_can() {
     }
     p.write("empty.txt", "");
     p.opens("empty.txt", None);
-    assert!(p.w.reads("It is empty."));
+    assert!(p.w.reads("This file is empty."));
     // The keys are in there also while there is no line, and Escape is no stop of the turn.
     p.w.happens(Event::TurnStarted);
     p.opens("none.rs", Some((2, 2)));
@@ -1122,7 +1122,7 @@ fn a_step_that_names_a_file_opens_it() {
     let all = p.w.rt.elements();
     let changed = all
         .iter()
-        .filter(|own| own.label.as_deref() == Some("Open new.rs beside the session"));
+        .filter(|own| own.label.as_deref() == Some("Open new.rs on the right"));
     let changed: Vec<_> = changed.filter_map(|own| own.key.clone()).collect();
     // In the card of the step, and in what the turn changed.
     assert_eq!(changed.len(), 2, "{changed:?}");
@@ -1557,7 +1557,7 @@ fn the_changes_are_where_they_were_left_and_not_where_they_once_were() {
             "palette" => {
                 p.w.chord('k', false);
                 p.w.waits(0.2);
-                p.w.types("show every step");
+                p.w.types("show all steps");
                 p.w.key(Key::Enter);
             }
             "find" => {

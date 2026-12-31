@@ -258,7 +258,7 @@ impl Memory {
 
     /// Remembers what is about to be written, with the new `objects` that Git needs of it.
     pub fn begin(&mut self, bring: Bring, objects: &Path) -> anyhow::Result<()> {
-        gather(objects, &self.objects()).context("keep what is brought back")?;
+        gather(objects, &self.objects()).context("could not save what is applied")?;
         self.record.brings.push(bring);
         self.save()
     }
@@ -293,7 +293,7 @@ impl Memory {
             new.persist(self.folder.join(RECORD))?;
             Ok(())
         };
-        write().context("remember what is brought back")
+        write().context("could not record what is applied")
     }
 }
 
@@ -356,7 +356,7 @@ pub fn room(home: &Path) -> anyhow::Result<tempfile::TempDir> {
         }
         tempfile::Builder::new().prefix(NEW).tempdir_in(&around)
     };
-    new().with_context(|| format!("make a folder in {}", around.display()))
+    new().with_context(|| format!("could not create a folder in {}", around.display()))
 }
 
 /// Lets one session of all bring something at a time.
@@ -368,7 +368,7 @@ pub fn lock(home: &Path) -> anyhow::Result<File> {
         own.write(true).create(true).truncate(false);
         own.open(around.join("lock"))
     };
-    let file = open().with_context(|| format!("write in {}", around.display()))?;
+    let file = open().with_context(|| format!("could not write in {}", around.display()))?;
     let until = Instant::now() + PATIENCE;
     loop {
         match file.try_lock() {
@@ -377,9 +377,11 @@ pub fn lock(home: &Path) -> anyhow::Result<File> {
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(TryLockError::WouldBlock) => {
-                bail!("another session brings its work back just now. Try again in a moment")
+                bail!("another session is applying its changes right now. Try again in a moment")
             }
-            Err(TryLockError::Error(err)) => return Err(err).context("lock what was brought back"),
+            Err(TryLockError::Error(err)) => {
+                return Err(err).context("could not lock the record of applied changes");
+            }
         }
     }
 }

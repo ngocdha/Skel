@@ -315,13 +315,15 @@ def versions(binary, root):
         saved(address, version)
         done = run("--json", "resume", thread, step("AGAIN-35"))
         require(done.returncode == 0 and "AGAIN-35" in done.stdout, address, done.stderr)
-        said = f"began under Claude Code {version or '2.1.346'} and goes on under {now}"
+        said = (
+            f"started with Claude Code {version or '2.1.346'} and continues with {now}"
+        )
         require(done.stderr.count(said) == 1, address, done.stderr)
     (root / "env.json").write_text(json.dumps(env))
     cli = SimpleNamespace(binary=binary)
     s = Session(cli, root, None, [FLAG, "resume", thread], profile="claude", cwd=cwd)
     try:
-        s.until(READY, "began under Claude Code 2.1.354")
+        s.until(READY, "started with Claude Code 2.1.354")
         s.leave()
     finally:
         s.close()

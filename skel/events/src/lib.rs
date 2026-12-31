@@ -33,7 +33,7 @@ pub struct Session {
     /// The efforts that the person can choose from while the session runs, the least first, each
     /// with what the model's catalog says of it.
     pub efforts: Vec<(String, String)>,
-    /// Where requests go: `api.deepseek.com`, `127.0.0.1:8001 · device`,
+    /// Where requests go: `api.deepseek.com`, `127.0.0.1:8001 · this machine`,
     /// `192.168.1.20:8080 · your network, not encrypted`.
     pub route: String,
     pub sandbox: String,
@@ -490,7 +490,7 @@ impl Retry {
     pub fn doing(left: Option<std::time::Duration>) -> &'static str {
         match left {
             Some(left) if !left.is_zero() => "Waiting",
-            _ => "Trying again",
+            _ => "Retrying",
         }
     }
 
@@ -501,7 +501,7 @@ impl Retry {
         match self.cause {
             Cause::Busy => format!("{host} is busy"),
             Cause::NoAnswer => format!("No answer from {host}"),
-            Cause::Broke => format!("{host} failed while it answered"),
+            Cause::Broke => format!("{host} failed while answering"),
             _ => match one_row(self.why.trim()) {
                 why if why.is_empty() => format!("The request to {host} failed"),
                 why => why,
@@ -509,14 +509,14 @@ impl Retry {
         }
     }
 
-    /// When it is sent again and which try that is, as "trying again in 28s (1/4)". `left` is
+    /// When it is sent again and which try that is, as "retrying in 28s (1/4)". `left` is
     /// what remains of the wait: none once it is over, or where the engine did not say.
     pub fn when(&self, left: Option<std::time::Duration>) -> String {
         // A second that has begun is still to wait.
         let seconds = left.map_or(0, |left| left.as_millis().div_ceil(1000) as u64);
         let mut when = match seconds {
-            0 => "trying again".to_string(),
-            seconds => format!("trying again in {}", clock(seconds)),
+            0 => "retrying".to_string(),
+            seconds => format!("retrying in {}", clock(seconds)),
         };
         match (self.attempt, self.limit) {
             (Some(attempt), Some(limit)) => when.push_str(&format!(" ({attempt}/{limit})")),
@@ -673,24 +673,24 @@ impl Parts {
         let (what, helps) = match name {
             "Instructions" => (
                 "The instructions take",
-                "Shorten the files that the session follows, such as AGENTS.md.",
+                "Shorten your instruction files, such as AGENTS.md.",
             ),
             "Tools" => (
-                "The descriptions of Skel's tools take",
+                "The descriptions of Skel's own tools take",
                 "The model needs a larger context window.",
             ),
             "MCP tools" => (
                 "The descriptions of the MCP tools take",
-                "Leave out servers that this work does not need.",
+                "Use fewer MCP servers for this work.",
             ),
-            "Messages" => ("The messages take", "Say or paste less at once."),
+            "Messages" => ("The messages take", "Send shorter messages."),
             _ => (
-                "What commands printed and the files that were read take",
-                "Ask for a part of a long file or output.",
+                "Command output and the files that were read take",
+                "Ask for only part of a long file or output.",
             ),
         };
         Some(format!(
-            "{what} the most of it, by an estimate {share}%. {helps}"
+            "{what} the most room, an estimated {share}%. {helps}"
         ))
     }
 }
@@ -703,7 +703,7 @@ pub struct Ask {
     pub subject: Subject,
     /// Everything else the request says, each under its name.
     pub facts: Vec<(String, String)>,
-    /// What a yes can hold for until the session ends, as in "a yes for this same command".
+    /// What a yes can hold for until the session ends, as in "a yes for this command".
     /// `None` where it is for this once only.
     pub lasting: Option<String>,
 }
@@ -750,7 +750,7 @@ impl Ask {
     /// What a yes is called that is not [`Self::lasting`]: it says how long it holds.
     pub fn yes(&self) -> &'static str {
         match self.subject {
-            Subject::Command(_) | Subject::Call(_) | Subject::Changes(_) => "Yes, this once",
+            Subject::Command(_) | Subject::Call(_) | Subject::Changes(_) => "Yes, just this once",
             // Only a request for permissions says all in its facts, and it asks for the turn.
             Subject::Facts => "Yes, for this turn",
             Subject::Extension { .. } => "Yes, until it changes",
@@ -847,12 +847,12 @@ mod tests {
             said.starts_with("The descriptions of the MCP tools take"),
             "{said}"
         );
-        assert!(said.contains("estimate 60%"), "{said}");
+        assert!(said.contains("estimated 60%"), "{said}");
         let parts = Parts {
             results: u64::MAX / 8,
             ..parts
         };
-        assert!(parts.fullest().unwrap().contains("commands printed"));
+        assert!(parts.fullest().unwrap().contains("Command output"));
     }
 
     #[test]
@@ -867,20 +867,23 @@ mod tests {
         };
         let left = |millis| Some(Duration::from_millis(millis));
         assert_eq!(busy.what("api.deepseek.com"), "api.deepseek.com is busy");
-        assert_eq!(busy.what("127.0.0.1:1 · device"), "127.0.0.1:1 is busy");
-        assert_eq!(busy.when(left(28_000)), "trying again in 28s (1/4)");
+        assert_eq!(
+            busy.what("127.0.0.1:1 · this machine"),
+            "127.0.0.1:1 is busy"
+        );
+        assert_eq!(busy.when(left(28_000)), "retrying in 28s (1/4)");
         // A second that has begun still counts, and minutes are read as minutes.
-        assert_eq!(busy.when(left(27_001)), "trying again in 28s (1/4)");
-        assert_eq!(busy.when(left(1)), "trying again in 1s (1/4)");
-        assert_eq!(busy.when(left(300_000)), "trying again in 5m 00s (1/4)");
+        assert_eq!(busy.when(left(27_001)), "retrying in 28s (1/4)");
+        assert_eq!(busy.when(left(1)), "retrying in 1s (1/4)");
+        assert_eq!(busy.when(left(300_000)), "retrying in 5m 00s (1/4)");
         // The wait is over, or nobody said how long it is.
-        assert_eq!(busy.when(left(0)), "trying again (1/4)");
-        assert_eq!(busy.when(None), "trying again (1/4)");
+        assert_eq!(busy.when(left(0)), "retrying (1/4)");
+        assert_eq!(busy.when(None), "retrying (1/4)");
         assert_eq!(Retry::doing(left(1)), "Waiting");
-        assert_eq!(Retry::doing(left(0)), "Trying again");
-        assert_eq!(Retry::doing(None), "Trying again");
+        assert_eq!(Retry::doing(left(0)), "Retrying");
+        assert_eq!(Retry::doing(None), "Retrying");
         let bare = Retry::default();
-        assert_eq!(bare.when(None), "trying again");
+        assert_eq!(bare.when(None), "retrying");
         assert_eq!(bare.what("h"), "The request to h failed");
         let own = |cause, why: &str| {
             let why = why.into();
@@ -897,7 +900,7 @@ mod tests {
         );
         assert_eq!(
             own(Cause::Broke, "500"),
-            "127.0.0.1:8080 failed while it answered"
+            "127.0.0.1:8080 failed while answering"
         );
         // Whatever else broke has only the server's words, on one row and without controls.
         assert_eq!(
@@ -1151,7 +1154,7 @@ mod tests {
                 limit: Some(4),
             }),
             Event::Retrying(Retry::default()),
-            ask(Subject::Command("ls".into()), Some("this same command")),
+            ask(Subject::Command("ls".into()), Some("this command")),
             ask(Subject::Call("{}".into()), Some("this tool")),
             ask(Subject::Changes(changes()), None),
             ask(Subject::Facts, None),
@@ -1280,8 +1283,8 @@ mod tests {
             lasting: None,
         };
         for (subject, yes) in [
-            (Subject::Command("ls".into()), "Yes, this once"),
-            (Subject::Changes(vec![]), "Yes, this once"),
+            (Subject::Command("ls".into()), "Yes, just this once"),
+            (Subject::Changes(vec![]), "Yes, just this once"),
             (Subject::Facts, "Yes, for this turn"),
         ] {
             let ask = of(subject);

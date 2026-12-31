@@ -779,9 +779,9 @@ fn a_project_whose_folder_is_gone_says_so() {
     w.key(Key::Enter);
     w.waits(0.3);
     let said = w.rt.take_announcements();
-    let own = "There is no folder /no/such/parser";
+    let own = "The folder /no/such/parser doesn't exist";
     assert!(said.iter().any(|(words, _)| words == own), "{said:?}");
-    assert!(w.reads("There is no such folder") && has_keys(&w) == "prompt");
+    assert!(w.reads("This folder doesn't exist") && has_keys(&w) == "prompt");
     // Nothing begins there, and what was written stays.
     w.types("do it");
     w.key(Key::Enter);

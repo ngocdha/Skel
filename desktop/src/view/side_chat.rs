@@ -27,7 +27,7 @@ use crate::app::Line;
 
 /// What is told of it in the row under the tabs.
 pub fn about(p: &Pal, chat: &Chat) -> Vec<El> {
-    let words = "Read-only. Nothing of it gets into the session, and it is gone with its tab.";
+    let words = "Read-only. Not part of the session, and gone once you close it.";
     let words = text(words).font(style::UI_SMALL).color(p.muted).truncate();
     let any = chat.lines.iter().any(|own| matches!(own, Line::Skel(_)));
     let copy = any.then(|| {
@@ -131,7 +131,7 @@ fn foot(app: &App, p: &Pal, chat: &Chat) -> El {
         .py(8.0)
         .wrap_anywhere()
         .color(p.text)
-        .placeholder("Ask about it", p.faint)
+        .placeholder("Ask a question", p.faint)
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)
         .on_edit(|app: &mut App| &mut app.past.ask)
