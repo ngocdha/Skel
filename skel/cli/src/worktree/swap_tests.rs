@@ -219,42 +219,45 @@ fn no_link_is_followed_and_nothing_goes_to_git() {
     assert!(error.to_string().contains("has been replaced"), "{error}");
 }
 
+/// Somebody writes a file anew right after Skel did, and then a later one fails.
 #[test]
 fn what_cannot_be_put_back_is_not_called_untouched() {
-    let own = Checkout::new();
-    let mut slow = own.wants("b", Some("new"));
-    // The copy waits here for a writer, and meanwhile somebody writes the file before it anew.
-    let pipe = own.path("new/pipe");
-    let name = CString::new(pipe.as_os_str().as_bytes()).unwrap();
-    // SAFETY: the name ends in a zero.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    slow.new = New::File(pipe.clone(), false);
-    let mut missing = own.wants("c", Some("new"));
-    missing.new = New::File(own.path("new/none"), false);
-    let puts = [own.wants("a", Some("new")), slow, missing];
-    let why = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let writer = File::options().write(true).open(&pipe).unwrap();
-            std::fs::remove_file(own.path("top/a")).unwrap();
-            std::fs::write(own.path("top/a"), "theirs").unwrap();
-            drop(writer);
+    // The same file with other words in it, and another file. A new one can also get the number of
+    // the one that was there, which reads like the first.
+    for in_place in [true, false] {
+        let own = Checkout::new();
+        let mut slow = own.wants("b", Some("new"));
+        // The copy waits here for a writer.
+        let pipe = own.path("new/pipe");
+        let name = CString::new(pipe.as_os_str().as_bytes()).unwrap();
+        // SAFETY: the name ends in a zero.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        slow.new = New::File(pipe.clone(), false);
+        let mut missing = own.wants("c", Some("new"));
+        missing.new = New::File(own.path("new/none"), false);
+        let puts = [own.wants("a", Some("new")), slow, missing];
+        let why = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let writer = File::options().write(true).open(&pipe).unwrap();
+                let at = own.path(if in_place { "top/a" } else { "outside/a" });
+                std::fs::write(&at, "theirs").unwrap();
+                std::fs::rename(&at, own.path("top/a")).unwrap();
+                drop(writer);
+            });
+            own.all(&puts).unwrap_err()
         });
-        own.all(&puts).unwrap_err()
-    });
-    let said = format!("{:#}", unless_lost(why, "Nothing was applied"));
-    assert!(!said.contains("Nothing was applied"), "{said}");
-    assert!(
-        said.starts_with("not everything could be restored. The previous content of a is in "),
-        "{said}"
-    );
-    // It is there.
-    let aside = said.split(" is in ").nth(1).unwrap();
-    let aside = Path::new(aside.split(": ").next().unwrap());
-    assert_eq!(std::fs::read_to_string(aside.join("0")).unwrap(), "a");
-    assert_eq!(
-        std::fs::read_to_string(own.path("top/a")).unwrap(),
-        "theirs"
-    );
+        let said = format!("{:#}", unless_lost(why, "Nothing was applied"));
+        assert!(
+            said.starts_with("not everything could be restored. The previous content of a is in "),
+            "{in_place}: {said}"
+        );
+        // Both are there.
+        let aside = said.split(" is in ").nth(1).unwrap();
+        let aside = Path::new(aside.split(": ").next().unwrap());
+        assert_eq!(std::fs::read_to_string(aside.join("0")).unwrap(), "a");
+        let theirs = std::fs::read_to_string(own.path("top/a")).unwrap();
+        assert_eq!(theirs, "theirs");
+    }
 
     // Where all went back, nothing was done.
     let own = Checkout::new();

@@ -18,6 +18,8 @@
   `--recorded` with `--atif` or `--markdown`.
 - **Skel no longer says that nothing was applied** if it could not put all files back after a failure. It says where
   their previous content is.
+- **A failed apply keeps what you wrote meanwhile.** If you wrote a file anew right after Skel did, and a later file
+  then failed, Skel could take yours for its own and delete it.
 - **When Up shows a copy of a message that Skel has yet to read**, the terminal interface says so: Enter sends it again.
 - **Chat Completions returns the model's thinking** with its answer, in the field that the server used, as DeepSeek
   wants it. Until now its next request after a tool call was refused. Core edits: `client/chat.rs`, `client/markers.rs`
