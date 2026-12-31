@@ -1,6 +1,7 @@
 # Reporting security issues in Skel
 
-Contact the repository owner privately about suspected vulnerabilities in Skel.
+Report a suspected vulnerability in Skel privately, with
+[GitHub's form](https://github.com/ngocdha/Skel/security/advisories/new). Do not open an issue for it.
 Include the affected revision, the permissions granted and a minimal reproduction
 using synthetic data. Keep credentials, session files and private code out of reports.
 

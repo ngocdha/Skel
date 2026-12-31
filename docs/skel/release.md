@@ -86,10 +86,13 @@ skel-VERSION-COMMIT-TARGET.tar.gz.sha256
 ```
 
 The archive holds `skel`, [LICENSE](../../LICENSE),
-[LICENSE-MITNC](../../LICENSE-MITNC), [NOTICE](../../NOTICE), the README and
-`THIRD-PARTY.tsv`. That table names every crate from outside this repository
-that the build uses, with its version, license and repository, as Cargo
-reports them. It lists licenses and does not copy their texts.
+[LICENSE-MITNC](../../LICENSE-MITNC), [NOTICE](../../NOTICE), the README,
+`THIRD-PARTY.tsv` and `THIRD-PARTY-LICENSES.txt`. The table names every crate from
+outside this repository that the build uses, with its version, license and repository, as
+Cargo reports them. The other file has the license texts that come with those crates.
+A crate that comes without one is used under the Apache License if it may be, and otherwise needs
+its text in [license_texts](../../scripts/license_texts), or nothing is packed. A package of the
+window lacks the texts of some of its crates.
 
 - The binary is packed as Cargo linked it, neither stripped nor signed, so
   its SHA-256 is the one the qualification records cite.
