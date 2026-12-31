@@ -43,6 +43,7 @@ from verify_skel import (
     check_temperature,
     checkout,
     file_entry,
+    loads_libraries,
     patch_prompt,
     regular,
     require,
@@ -1301,7 +1302,7 @@ def check_cut_off(cli, server, root, env, cwd):
     proc = subprocess.run(
         cli.args(TASK),
         cwd=cwd,
-        env={**env, **journal_fault_env(server.ca.parent, "crash-before")},
+        env={**env, **journal_fault_env(cli, server.ca.parent, "crash-before")},
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -1349,7 +1350,13 @@ def check_cut_off(cli, server, root, env, cwd):
     )
 
 
-def journal_fault_env(root, case):
+class Unloadable(Exception):
+    """The case needs a library in the program, and a static one takes none."""
+
+
+def journal_fault_env(cli, root, case):
+    if not loads_libraries(cli.binary):
+        raise Unloadable
     # Load only in the disposable first process. Resume uses an ordinary binary.
     mac = sys.platform == "darwin"
     library = root / "journal-fault.so"
@@ -1383,7 +1390,7 @@ def check_journal(cli, server, root, env, cwd):
         faults = {}
     else:
         count, effects, posts = WRITE_FAULTS[case]
-        faults = journal_fault_env(server.ca.parent, case)
+        faults = journal_fault_env(cli, server.ca.parent, case)
 
     def run(thread=None):
         return subprocess.run(
@@ -2573,7 +2580,7 @@ def check_checkpoint(cli, server, root, env, cwd):
 
     if case == "checkpoint-crash":
         # The process dies after the result is durable and before the install.
-        faults = journal_fault_env(server.ca.parent, case)
+        faults = journal_fault_env(cli, server.ca.parent, case)
         proc = subprocess.run(
             cli.args(TASK),
             cwd=cwd,
@@ -3224,7 +3231,11 @@ def run_suite(cli, args, parser):
             for case in cases:
                 with tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp).resolve()
-                    check(cli, server, case, root)
+                    try:
+                        check(cli, server, case, root)
+                    except Unloadable:
+                        print(f"{route} {case} skipped: the binary is static")
+                        continue
                     check_traffic(server, root)
                 print(f"{route} {case} passed", flush=True)
 

@@ -11,6 +11,7 @@ import shlex
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -93,6 +94,23 @@ def require(condition, category, detail):
 OWN_TERMINAL = """import fcntl, os, sys, termios
 fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 os.execv(sys.argv[1], sys.argv[1:])"""
+
+
+def loads_libraries(binary):
+    """Whether LD_PRELOAD works on this program. The system loads none into a static one, as the
+    Linux binary of a release is."""
+    with open(binary, "rb") as file:
+        head = file.read(64)
+        if head[:4] != b"\x7fELF":
+            return True
+        offset = int.from_bytes(head[32:40], "little")
+        size, count = struct.unpack_from("<HH", head, 54)
+        file.seek(offset)
+        table = file.read(size * count)
+    # An entry of type 3 names the program that loads the libraries.
+    return any(
+        struct.unpack_from("<I", table, at)[0] == 3 for at in range(0, len(table), size)
+    )
 
 
 def approves(command, env, answer=b"yes\n", cwd=None, early=b"", timeout=90):

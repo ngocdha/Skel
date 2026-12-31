@@ -49,7 +49,9 @@ do this themselves. Add `--offline` to any command once the crates are downloade
 
 Each command builds for the host, unless `CARGO_BUILD_TARGET` names another target. The release workflow
 uses that for its static Linux binary, with an OpenSSL that a
-[script](../../.github/scripts/install-musl-openssl.sh) of upstream's builds.
+[script](../../.github/scripts/install-musl-openssl.sh) of upstream's builds. No library
+can be loaded into a static program, so the fixtures that watch connections or break a write that way are
+skipped there. CI runs them on the ordinary build.
 
 ## Schemas
 
