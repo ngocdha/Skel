@@ -657,7 +657,7 @@ impl ModelClientSession {
         );
         let trace = inference.start_attempt();
         if route == codex_model_provider_info::ValidatedRoute::ClaudeCode {
-            // Only Claude Code takes an effort. The Chat wire carries none.
+            // Claude Code takes the effort as an argument.
             let effort = sampling.reasoning_effort.as_ref();
             let input = proposal::encode(&request, effort, budget)?;
             trace.record_started(
@@ -683,6 +683,11 @@ impl ModelClientSession {
                 http_completed: None,
             });
         }
+        // The model's own default is left to its server, so a profile that names none sends none.
+        request.reasoning_effort = sampling
+            .reasoning_effort
+            .clone()
+            .map(|effort| model.resolve_reasoning_effort(effort));
         let setup = client
             .current_client_setup(ClientRouting::ConfiguredProvider)
             .await?;

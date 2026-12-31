@@ -121,7 +121,7 @@ message box also has the usual editing keys of a shell, such as Ctrl+W, Ctrl+K a
 | --- | --- |
 | `/help` | Shows all keys and commands |
 | `/status` | Shows what Skel may do, what it used, what it is running and how to resume |
-| `/effort` | Sets the reasoning effort from the next message on, from a list or directly, as in `/effort low`. It works with Responses providers, if Skel knows the model's levels or the profile sets one, and with [Claude](claude-code.md). A resumed session keeps your choice until the profile's own value changes. `exec`, `--json` and `--plain` always use the profile's |
+| `/effort` | Sets the reasoning effort from the next message on, from a list or directly, as in `/effort low`. It works with Responses providers, if Skel knows the model's levels or the profile sets one, with Chat Completions if the profile sets one, and with [Claude](claude-code.md). A resumed session keeps your choice until the profile's own value changes. `exec`, `--json` and `--plain` always use the profile's |
 | `/read-only` | Turns read-only on or off, like Shift+Tab. Stop Skel first if it is working, because a turn keeps the permissions it started with. `--read-only` starts a session this way |
 | `/ps` | Lists the commands in the background. Enter shows the latest output, and Ctrl+X stops one |
 | `/open` | Lists what was folded, newest first. Enter prints it in full |

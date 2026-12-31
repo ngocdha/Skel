@@ -802,9 +802,14 @@ def check(cli, server, case, root):
             check=False,
         )
         require(
-            all("temperature" not in r for r in server.requests),
+            # The profile names neither, and a server may refuse a field that it does not know.
+            all(
+                field not in request
+                for request in server.requests
+                for field in ("temperature", "reasoning_effort")
+            ),
             case,
-            "unexpected Chat temperature",
+            "unexpected Chat temperature or effort",
         )
         events = [json.loads(line) for line in proc.stdout.splitlines()]
         kinds = [event["type"] for event in events]

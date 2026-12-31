@@ -139,9 +139,9 @@ wire_api = "responses"           # or "chat"
    contact the service.
 4. In your project's folder, run `skel --profile example`.
 
-If you start from the DeepSeek example, delete `model_reasoning_effort` for a Chat Completions service. Skel
-refuses that setting there, along with `model_reasoning_summary`, `model_verbosity`, `service_tier` and
-`[responses]`.
+If you start from the DeepSeek example, check `model_reasoning_effort` for a Chat Completions service: a server
+that doesn't know the field may refuse every request. Skel itself refuses `model_reasoning_summary`,
+`model_verbosity`, `service_tier` and `[responses]` there.
 
 Requests go through `HTTPS_PROXY` if it is set. Skel refuses redirects. Only DeepSeek has been tested with a
 real key. Nobody has tried another company's API, or any hosted service over Chat Completions.
@@ -290,6 +290,9 @@ been tried. To change between the two APIs, start a new session. Skel doesn't sw
 as text and the tools as functions. `apply_patch` is a function that takes one string, `patch`. Skel can't
 send images here, and doesn't send `parallel_tool_calls`. It asks for token counts. If your server refuses
 that, [turn it off](context.md#token-counts-on-chat-servers).
+
+**Reasoning effort.** If the profile sets `model_reasoning_effort`, Skel sends it as `reasoning_effort` with
+every request, summaries included. Without the setting it sends none, and `/effort` offers nothing to choose.
 
 **What the server has to do.** It streams a single answer as `text/event-stream`, finishes it with `stop` or
 `tool_calls`, and sends `[DONE]`. Every tool call has its own ID, an index, a name, and arguments that form a

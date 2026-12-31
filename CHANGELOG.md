@@ -24,11 +24,15 @@
 - **Chat Completions returns the model's thinking** with its answer, in the field that the server used, as DeepSeek
   wants it. Until now its next request after a tool call was refused. Core edits: `client/chat.rs`, `client/markers.rs`
   and `codex-api`.
+- **[Reasoning effort](docs/skel/routes.md#chat-completions) over Chat Completions.** `model_reasoning_effort` goes out as
+  `reasoning_effort` if the profile sets it, and `/effort` can then change it. Until now Skel refused the setting.
+  Core edits: `client/chat.rs` and `codex-api`.
+- **An [entry for the Harness Leaderboard](docs/skel/leaderboard/README.md)**, with a check that runs it by its manifest.
 - **`skel sessions export --atif`** writes a session as a trajectory that Harbor and its benchmarks read.
 - **A [new plan](docs/skel-plan.md)**: a release that the Harness Leaderboard can run. The old phases are dropped, and
   what holds of them is in the [design decisions](docs/skel/decisions.md).
-- **The [release workflow](docs/skel/release.md#publish-a-release) builds a static Linux binary**, meant to start
-  without any library of the system. This has not been proven yet.
+- **The [release workflow](docs/skel/release.md#publish-a-release) builds a static Linux binary**, which
+  needs no library of the system. It started in bare Debian, Ubuntu 18.04 and Alpine.
 - **A packed Skel holds the license texts** of the crates it is built from, in `THIRD-PARTY-LICENSES.txt`.
 - **A subagent keeps its main session** when it reports just as that session ends and is resumed. Core forgot the
   session for good. Skel itself runs no subagents. Core edit: `agent/control.rs`.

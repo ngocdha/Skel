@@ -1084,25 +1084,25 @@ impl Route {
                 | Self::Device(WireApi::Chat)
                 | Self::Network(WireApi::Chat)
         ) {
-            // Claude Code takes an effort as an argument of its own. The Chat wire has none.
-            let effort = cfg.model_reasoning_effort.as_ref();
-            let (who, also) = match self {
-                Self::ClaudeCode => ("Claude Code", ""),
-                _ => ("Chat Completions", "model_reasoning_effort, "),
+            let who = match self {
+                Self::ClaudeCode => "Claude Code",
+                _ => "Chat Completions",
             };
             ensure!(
                 cfg.responses.is_none()
                     && cfg.responses_api_metadata.is_none()
                     && cfg.model_reasoning_summary.is_none()
-                    && (effort.is_none() || self == Self::ClaudeCode)
                     && cfg.model_verbosity.is_none()
                     && cfg.service_tier.is_none(),
-                "{who} does not support settings of the Responses API. Remove {also}model_reasoning_summary, model_verbosity, service_tier, responses_api_metadata and [responses] from your settings"
+                "{who} does not support settings of the Responses API. Remove model_reasoning_summary, model_verbosity, service_tier, responses_api_metadata and [responses] from your settings"
             );
+            // It takes the effort as an argument of its own. A Chat server says itself which it knows.
+            let effort = cfg.model_reasoning_effort.as_ref();
             ensure!(
-                effort.is_none_or(|effort| {
-                    codex_claude_code::protocol::EFFORTS.contains(&effort.to_string().as_str())
-                }),
+                self != Self::ClaudeCode
+                    || effort.is_none_or(|effort| {
+                        codex_claude_code::protocol::EFFORTS.contains(&effort.to_string().as_str())
+                    }),
                 "with a Claude plan, model_reasoning_effort can be low, medium or high"
             );
         }

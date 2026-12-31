@@ -78,8 +78,8 @@ install -m 755 skel-*/skel ~/.local/bin/skel
 
 - **macOS** blocks a program that a browser downloaded if no known developer signed it. Allow this one with
   `xattr -d com.apple.quarantine ~/.local/bin/skel`. Downloads made with `curl` or `gh` aren't blocked.
-- **Linux** needs bubblewrap, with unprivileged user namespaces allowed. The binary is built to be static, so
-  that it needs no library of the system, but this has not been proven yet.
+- **Linux** needs bubblewrap, with unprivileged user namespaces allowed. The binary is static and
+  needs no library of the system.
 - `gh attestation verify skel-*.tar.gz --repo ngocdha/Skel` shows that this repository's release workflow made
   the archive.
 
@@ -89,7 +89,7 @@ install -m 755 skel-*/skel ~/.local/bin/skel
 | --- | --- |
 | `aarch64-apple-darwin` | Built and tested on an M4 Mac, including live repairs, and by [CI](testing.md#macos-ci) |
 | `x86_64-unknown-linux-gnu` | Built and tested by [CI](testing.md#linux-ci) on Ubuntu 24.04 with glibc, dynamically linked |
-| `x86_64-unknown-linux-musl` | The static binary for releases. Only the [release workflow](#publish-a-release) builds it, and it is not proven yet |
+| `x86_64-unknown-linux-musl` | The static binary for releases. Only the [release workflow](#publish-a-release) builds it. It passed the fixtures and Skel's release tests on 31 December 2026, and started in bare Debian, Ubuntu 18.04 and Alpine |
 | `aarch64-unknown-linux-gnu` | The suite [passed once](phase-4.md#phase-4-qualification) in an Ubuntu 24.04 container. No CI and no run with a real model |
 | Windows | Not built or tested |
 
@@ -164,7 +164,8 @@ made. Look at them before you commit. On Linux it needs `kwin_wayland` and `dbus
 
 The [release workflow](../../.github/workflows/release.yml) starts when a tag `v*` is pushed. It builds the
 binary for Linux x86-64 and macOS arm64, packs both and runs the fixtures against them. On Linux it also runs
-Skel's release tests and starts the binary in three bare containers. If everything passes, it publishes the
+Skel's release tests and starts the binary in three bare containers, where it also follows the
+[leaderboard's manifest](leaderboard/README.md). If everything passes, it publishes the
 two archives, a `SHA256SUMS` for both, the [build reports](#build-report) and a signed record that this
 workflow published them. A version with a hyphen, such as `0.2.0-alpha.1`, becomes a prerelease.
 
