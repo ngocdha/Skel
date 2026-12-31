@@ -589,7 +589,7 @@ pub(crate) fn network_policy(
 }
 
 /// Resolve a path that may not exist yet through its nearest existing ancestor.
-fn resolve_missing(path: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) fn resolve_missing(path: &Path) -> anyhow::Result<PathBuf> {
     for ancestor in path.ancestors() {
         let mut resolved = match ancestor.canonicalize() {
             Ok(resolved) => resolved,

@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::bail;
@@ -656,7 +657,13 @@ impl Bridge {
                     1 => "Change this file?",
                     _ => "Change these files?",
                 };
-                let subject = Subject::Changes(changes(&e.changes));
+                let changes = changes(&e.changes);
+                let beyond = goes_outside(&changes, Path::new(&self.cwd));
+                let mut facts = shown_facts(facts);
+                if beyond {
+                    facts.insert(0, ("writes".into(), "outside this folder".into()));
+                }
+                let subject = Subject::Changes(changes);
                 // Core asks about a change that comes with a reason each time.
                 let moved = |change: &&FileChange| {
                     matches!(
@@ -674,7 +681,7 @@ impl Bridge {
                     _ => "these files".to_string(),
                 });
                 let waiting = Waiting::Patch { id: e.call_id };
-                self.ask(waiting, title, subject, facts, lasting);
+                self.ask_with(waiting, title, subject, facts, lasting);
             }
             EventMsg::RequestPermissions(e) => {
                 let facts = serde_json::to_value(&e)?;
@@ -1407,6 +1414,20 @@ pub fn changes(changes: &HashMap<std::path::PathBuf, FileChange>) -> Vec<Change>
     changes
 }
 
+/// Whether one of `changes` is to a file outside the session's `folder`, wherever a link leads. So is
+/// one whose place cannot be found out.
+fn goes_outside(changes: &[Change], folder: &Path) -> bool {
+    let Ok(folder) = crate::config::resolve_missing(folder) else {
+        return true;
+    };
+    let mut paths = changes
+        .iter()
+        .flat_map(|own| std::iter::once(&own.path).chain(&own.moved_to));
+    paths.any(|path| {
+        !crate::config::resolve_missing(path).is_ok_and(|path| path.starts_with(&folder))
+    })
+}
+
 fn remove(facts: &mut Value, keys: &[&str]) {
     if let Some(facts) = facts.as_object_mut() {
         facts.retain(|key, _| !keys.contains(&key.as_str()));
@@ -2050,6 +2071,58 @@ mod tests {
         let moved = json!({"/w/a": {"type": "update", "unified_diff": "", "move_path": "/w/b"}});
         let ask = card(&mut bridge, patch("3", json!({"changes": moved})));
         assert_eq!(ask.lasting.as_deref(), Some("these files"));
+    }
+
+    /// A yes to such a change goes beyond the sandbox, as one to a command outside of it does.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_outside_the_folder_names_that_guard() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        for folder in ["w/sub", "other"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        std::os::unix::fs::symlink(root.join("other"), root.join("w/link")).unwrap();
+        std::os::unix::fs::symlink(root.join("w"), root.join("alias")).unwrap();
+        let mut bridge = began();
+        let mut writes = |folder: &str, path: &str, to: Option<&str>| {
+            bridge.cwd = root.join(folder).to_string_lossy().into_owned();
+            let to = to.map(|to| root.join(to));
+            let change = json!({"type": "update", "unified_diff": "", "move_path": to});
+            let changes = Value::Object(
+                [(root.join(path).to_string_lossy().into(), change)]
+                    .into_iter()
+                    .collect(),
+            );
+            let ask = card(
+                &mut bridge,
+                json!({
+                    "type": "apply_patch_approval_request", "call_id": path, "turn_id": "1",
+                    "started_at_ms": 0, "changes": changes,
+                }),
+            );
+            ask.facts
+                .into_iter()
+                .find(|(name, _)| name == "writes")
+                .map(|(_, what)| what)
+        };
+        for (folder, path) in [
+            ("w", "w/a"),
+            ("w", "w/sub/new/a"),
+            ("alias", "w/a"),
+            ("w", "alias/a"),
+        ] {
+            assert_eq!(writes(folder, path, None), None, "{folder} {path}");
+        }
+        for path in ["other/a", "a", "w-too/a", "w/link/a", "w/../a"] {
+            assert_eq!(
+                writes("w", path, None).as_deref(),
+                Some("outside this folder"),
+                "{path}"
+            );
+        }
+        assert_eq!(writes("w", "w/a", Some("w/b")), None);
+        assert!(writes("w", "w/a", Some("other/b")).is_some());
     }
 
     #[test]
