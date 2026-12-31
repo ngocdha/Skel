@@ -511,7 +511,11 @@ async fn session(
     }
     if let Some(Command::Init { url, model, force }) = args.command {
         ensure!(
-            args.ssh.is_none() && args.cd.is_none() && args.worktree.is_none() && !args.json,
+            args.ssh.is_none()
+                && args.cd.is_none()
+                && args.worktree.is_none()
+                && !args.json
+                && !args.read_only,
             "skel init takes only --profile, --url, --model and --force"
         );
         began();
@@ -545,7 +549,8 @@ async fn session(
                 && args.cd.is_none()
                 && args.worktree.is_none()
                 && args.profile.is_none()
-                && !args.json,
+                && !args.json
+                && !args.read_only,
             "skel extensions takes none of these options: extensions apply to every folder and \
              profile. To manage another machine's extensions, run it there"
         );
@@ -566,7 +571,8 @@ async fn session(
                     args.worktree.is_none()
                         && args.profile.is_none()
                         && !args.json
-                        && !args.detachable,
+                        && !args.detachable
+                        && !args.read_only,
                     "skel sessions prune and export take only their own options and --cd"
                 );
                 began();
@@ -578,7 +584,7 @@ async fn session(
             args.worktree.is_none() && !args.json && !args.detachable,
             "skel sessions takes only --all, --most, --find, --profile, --cd and --ssh"
         );
-        sessions::wanted(find.as_deref())?;
+        sessions::wanted(most, find.as_deref())?;
         began();
         let profile = args.profile.map(|profile| profile.to_string());
         #[cfg(unix)]
@@ -604,7 +610,7 @@ async fn session(
     }
     if let Some(Command::ExecServer) = args.command {
         ensure!(
-            args.profile.is_none() && args.ssh.is_none() && args.cd.is_none(),
+            args.profile.is_none() && args.ssh.is_none() && args.cd.is_none() && !args.read_only,
             "skel exec-server takes no options: the Skel that connects to it sets the folder and the sandbox"
         );
         let options = ExecServerRuntimeOptions::from_optional_paths(
@@ -798,6 +804,7 @@ async fn session(
                     && args.verified_chatgpt_account.is_none()
                     && !args.json
                     && !args.detachable
+                    && !args.read_only
                     && args.cd.is_none()
                     && args.worktree.is_none(),
                 "use skel --profile chatgpt login [status|verify] or logout"

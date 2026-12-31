@@ -38,7 +38,7 @@ pub struct Options {
     #[arg(long, required_unless_present_any = ["trace", "markdown", "atif"], conflicts_with = "trace")]
     patch: bool,
     /// With --patch, take only the edits that Skel made itself, and nothing that commands changed.
-    #[arg(long, requires = "patch", conflicts_with = "trace")]
+    #[arg(long, requires = "patch", conflicts_with_all = ["trace", "markdown", "atif"])]
     recorded: bool,
     /// Write the session's record as JSON lines for a bug report. Skel removes the keys it
     /// recognizes and the names of your folders, your user and this machine. The conversation stays,

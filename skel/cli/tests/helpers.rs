@@ -60,3 +60,30 @@ fn host_sets_up_its_home() -> anyhow::Result<()> {
     assert!(String::from_utf8_lossy(&output.stderr).contains("--profile NAME is required"));
     Ok(())
 }
+
+/// `--read-only` promises that nothing changes, so a command that writes by itself refuses it.
+/// An option that would do nothing is refused too.
+#[test]
+fn options_that_would_do_nothing_are_refused() -> anyhow::Result<()> {
+    let id = "01a2a86d-a56f-7eb0-94ef-e2dcfc594e04";
+    for args in [
+        &["--read-only", "sessions", "prune", "--apply"][..],
+        &["--read-only", "sessions", "export", id, "--patch"],
+        &["--read-only", "init"],
+        &["--read-only", "extensions", "revoke", "notes"],
+        &["--read-only", "--profile", "chatgpt", "logout"],
+        &["--read-only", "exec-server"],
+        &["sessions", "--most", "0"],
+        &["sessions", "--most", "0", "--find", "words"],
+        &["sessions", "export", id, "--atif", "--recorded"],
+        &["sessions", "export", id, "--markdown", "--recorded"],
+    ] {
+        let (output, _) = run("skel", args)?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+    }
+    // To look at the sessions changes nothing.
+    let (output, _) = run("skel", &["--read-only", "sessions"])?;
+    assert!(output.status.success(), "{output:?}");
+    Ok(())
+}

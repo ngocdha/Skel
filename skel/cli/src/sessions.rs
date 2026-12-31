@@ -376,7 +376,7 @@ async fn listed(
     words: Option<&str>,
     via: Option<&str>,
 ) -> anyhow::Result<String> {
-    wanted(words)?;
+    wanted(most, words)?;
     let resolve = |folder: &Path| {
         folder
             .canonicalize()
@@ -506,7 +506,8 @@ async fn listed(
 }
 
 /// `--find` needs something to look for: the search has no answer for nothing.
-pub fn wanted(words: Option<&str>) -> anyhow::Result<()> {
+pub fn wanted(most: usize, words: Option<&str>) -> anyhow::Result<()> {
+    anyhow::ensure!(most > 0, "--most needs a number above 0");
     anyhow::ensure!(
         words.is_none_or(|words| !words.trim().is_empty()),
         "--find needs some text to look for"
