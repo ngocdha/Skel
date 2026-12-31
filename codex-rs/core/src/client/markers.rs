@@ -245,8 +245,12 @@ pub(super) fn break_chat(request: &mut ChatRequest) {
             | ChatMessage::Tool { content, .. } => set(content, broken),
             ChatMessage::Assistant {
                 content,
+                thought,
                 tool_calls,
             } => {
+                if let Some(thought) = thought {
+                    set(thought.text_mut(), broken);
+                }
                 if let Some(content) = content {
                     set(content, broken);
                 }

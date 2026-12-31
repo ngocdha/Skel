@@ -62,6 +62,8 @@ fn the_commands_parse_and_the_bare_list_is_as_it_was() {
             true,
         ),
         (&["sessions", "export", "--trace", id], true),
+        (&["sessions", "export", "--atif", id], true),
+        (&["sessions", "export", "--atif", "--trace", id], false),
         (&["sessions", "export", id], false),
         (&["sessions", "export", "--patch"], false),
         (&["sessions", "export", id, "--patch", "--trace"], false),
@@ -197,6 +199,7 @@ async fn a_session_without_a_commit_has_the_patches_on_its_record() {
         recorded,
         trace: false,
         markdown: false,
+        atif: false,
         out: Some(out.clone()),
     };
     let error = run(&home, &options(false)).await.unwrap_err().to_string();
@@ -257,6 +260,7 @@ async fn every_line_of_a_trace_is_json_without_the_folder() {
         recorded: false,
         trace: true,
         markdown: false,
+        atif: false,
         out: Some(out.clone()),
     };
     run(&home, &options).await.unwrap();

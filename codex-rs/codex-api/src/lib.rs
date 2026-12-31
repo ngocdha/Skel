@@ -102,6 +102,7 @@ pub use crate::requests::chat::ChatCall;
 pub use crate::requests::chat::ChatFunction;
 pub use crate::requests::chat::ChatMessage;
 pub use crate::requests::chat::ChatRequest;
+pub use crate::requests::chat::ChatThought;
 pub use crate::requests::chat::ChatTool;
 pub use crate::requests::server_options::ServerOptions;
 pub use crate::requests::server_options::TemplateOptions;

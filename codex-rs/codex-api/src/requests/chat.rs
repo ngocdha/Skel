@@ -56,6 +56,8 @@ pub enum ChatMessage {
     },
     Assistant {
         content: Option<String>,
+        #[serde(flatten)]
+        thought: Option<ChatThought>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         tool_calls: Vec<ChatCall>,
     },
@@ -63,6 +65,44 @@ pub enum ChatMessage {
         tool_call_id: String,
         content: String,
     },
+}
+
+/// What the model thought before an answer, under the name that its server gave it. Servers such as
+/// DeepSeek refuse a request with tools that leaves it out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatThought {
+    ReasoningContent(String),
+    Reasoning(String),
+}
+
+impl ChatThought {
+    const CONTENT_ID: &str = "rs_chat_reasoning_content";
+    const ID: &str = "rs_chat_reasoning";
+
+    /// How the ID of the saved thought begins. It keeps the name for the next request.
+    pub(crate) fn id_prefix(&self) -> &'static str {
+        match self {
+            Self::ReasoningContent(_) => Self::CONTENT_ID,
+            Self::Reasoning(_) => Self::ID,
+        }
+    }
+
+    /// The thought saved under this ID, and the answer that it belongs to. One without the name of
+    /// a field came from Claude Code or an older Skel, and no server is sent it.
+    pub fn saved(id: &str, text: String) -> Option<(&str, Self)> {
+        let after = |prefix: &str| id.strip_prefix(prefix)?.strip_prefix('_');
+        if let Some(group) = after(Self::CONTENT_ID) {
+            return Some((group, Self::ReasoningContent(text)));
+        }
+        after(Self::ID).map(|group| (group, Self::Reasoning(text)))
+    }
+
+    pub fn text_mut(&mut self) -> &mut String {
+        match self {
+            Self::ReasoningContent(text) | Self::Reasoning(text) => text,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]

@@ -42,8 +42,7 @@ with the JSON around each piece: about 240,000 tokens.
 
 ## Chat Completions
 
-**Both Chat routes are experimental** and new Chat work is
-[paused](../skel-plan.md#chat-work-is-paused). Choose Responses when a server
+**Both Chat routes are experimental.** Choose Responses when a server
 offers both. On Chat, Skel sends the full text history and function
 catalog to `/chat/completions` under the base URL. The server must stream one indexed choice
 as `text/event-stream`, finish with `stop` or `tool_calls` and send `[DONE]`.
@@ -69,11 +68,12 @@ Servers add fields of their own to a stream, and Skel ignores those it does not
 act on. Thinking sent as `delta.reasoning_content` or `delta.reasoning` shows as
 it is written and is saved with the session, as one thought before the answer's
 text or calls. A thought that comes after the text has begun is not shown.
-Thinking is never sent back. A server that wants it returned during tool calls
-refuses the next request: DeepSeek V4.1 Flash 1214 in thinking mode
-[answers HTTP 400](https://api-docs.deepseek.com/guides/thinking_mode) on the
-step after a tool call. Use [its Responses API](#use-deepseek) instead, as Skel
-has no setting to turn thinking off on Chat. Token usage may come on any chunk,
+Each later request returns the thought with its answer, in the field that the server
+sent it in, also after a resume. DeepSeek
+[refuses a request](https://api-docs.deepseek.com/guides/thinking_mode) with tools that
+leaves it out. This was tried with stand-in servers only. A session saved by a Skel from
+before 31 December 2026 does not say the field, so its older thoughts are not returned.
+Skel has no setting to turn thinking off on Chat. Token usage may come on any chunk,
 and the latest report counts. When its counts disagree, Skel keeps the larger
 total, so compaction starts earlier.
 

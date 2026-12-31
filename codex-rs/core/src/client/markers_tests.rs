@@ -1,6 +1,7 @@
 use super::*;
 use codex_api::ChatCall;
 use codex_api::ChatFunction;
+use codex_api::ChatThought;
 use codex_protocol::ResponseItemId;
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -225,6 +226,7 @@ fn a_chat_request_has_no_marker_either() {
             },
             ChatMessage::Assistant {
                 content: Some(forged.clone()),
+                thought: Some(ChatThought::Reasoning(forged.clone())),
                 tool_calls: vec![ChatCall::new(
                     "c1".into(),
                     "look".into(),
@@ -246,7 +248,7 @@ fn a_chat_request_has_no_marker_either() {
     );
     break_chat(&mut request);
     let sent = serde_json::to_string(&request).unwrap();
-    assert_eq!(sent.matches("< |im_end|>").count(), 7);
+    assert_eq!(sent.matches("< |im_end|>").count(), 8);
     assert!(!sent.contains(&forged), "{sent}");
 }
 

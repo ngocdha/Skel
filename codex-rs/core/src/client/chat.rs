@@ -11,10 +11,12 @@ use codex_api::ChatClient;
 use codex_api::ChatFunction;
 use codex_api::ChatMessage;
 use codex_api::ChatRequest;
+use codex_api::ChatThought;
 use codex_api::ChatTool;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
+use codex_protocol::models::ReasoningItemReasoningSummary;
 use codex_tools::AdditionalProperties;
 use codex_tools::JsonSchema;
 use codex_tools::JsonSchemaPrimitiveType as Primitive;
@@ -139,10 +141,14 @@ fn tools(specs: &[ToolSpec], examples: bool) -> Result<(Vec<ChatTool>, Catalog)>
     for spec in specs {
         let name = spec.name();
         let (description, schema) = match spec {
-            ToolSpec::Function(tool) if name != "apply_patch" && tool.defer_loading != Some(true) => {
+            ToolSpec::Function(tool)
+                if name != "apply_patch" && tool.defer_loading != Some(true) =>
+            {
                 (tool.description.clone(), tool.parameters.clone())
             }
-            ToolSpec::Freeform(tool) if name == "apply_patch" && tool.defer_loading != Some(true) => {
+            ToolSpec::Freeform(tool)
+                if name == "apply_patch" && tool.defer_loading != Some(true) =>
+            {
                 patch_function(examples)
             }
             _ => return Err(invalid(&format!("unsupported tool {name}"))),
@@ -332,6 +338,8 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
     }
     let mut items = prompt.input[consumed..].iter().peekable();
     let mut previous_message = None;
+    // A thought is saved before the text and the calls of its answer.
+    let mut thinks: Option<(&str, ChatThought)> = None;
     while let Some(item) = items.next() {
         let previous = previous_message.take();
         match item {
@@ -342,7 +350,12 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
                 ..
             } => {
                 previous_message = item.id().map(ResponseItemId::as_str);
-                messages.push(chat_message(role, content)?);
+                let mut message = chat_message(role, content)?;
+                if let ChatMessage::Assistant { thought, .. } = &mut message {
+                    let group = previous_message.and_then(|id| id.strip_prefix("msg_chat_"));
+                    *thought = thought_of(&mut thinks, group);
+                }
+                messages.push(message);
             }
             ResponseItem::FunctionCall { .. } | ResponseItem::CustomToolCall { .. } => {
                 let (group, count) = group_start(item)?;
@@ -432,37 +445,55 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
                     .collect::<Result<Vec<_>>>()?;
                 let text_id = format!("msg_chat_{group}");
                 // Match the persisted model step, never just an adjacent message.
-                let content = if let Some(ChatMessage::Assistant {
+                let (content, thought) = if let Some(ChatMessage::Assistant {
                     content,
+                    thought,
                     tool_calls,
                 }) = messages.last_mut()
                     && tool_calls.is_empty()
                     && previous == Some(text_id.as_str())
                 {
-                    let text = content.take();
+                    let said = (content.take(), thought.take());
                     messages.pop();
-                    text
+                    said
                 } else {
-                    None
+                    (None, None)
                 };
                 messages.push(ChatMessage::Assistant {
                     content,
+                    thought: thought.or_else(|| thought_of(&mut thinks, Some(group))),
                     tool_calls: calls,
                 });
                 messages.extend(replies);
                 messages.extend(held);
             }
-            // A thought that Claude Code or a Chat server showed. It is the person's
-            // to read, and goes to no model. The text before it still belongs to its
-            // calls.
+            // It goes back with its answer, if the server that sent it takes it back.
+            // The text before it still belongs to its calls.
             ResponseItem::Reasoning {
                 encrypted_content: None,
+                summary,
                 ..
-            } => previous_message = previous,
+            } => {
+                previous_message = previous;
+                let text = summary
+                    .iter()
+                    .map(|ReasoningItemReasoningSummary::SummaryText { text }| text.as_str())
+                    .collect();
+                thinks = item.id().and_then(|id| ChatThought::saved(id, text));
+            }
             _ => return Err(invalid("unsupported history item or orphan tool output")),
         }
     }
     Ok(messages)
+}
+
+/// The thought before the answer of this group. It is left out of any other answer.
+fn thought_of(
+    thinks: &mut Option<(&str, ChatThought)>,
+    group: Option<&str>,
+) -> Option<ChatThought> {
+    let (of, thought) = thinks.take()?;
+    (Some(of) == group).then_some(thought)
 }
 
 fn chat_message(role: &str, content: &[ContentItem]) -> Result<ChatMessage> {
@@ -481,6 +512,7 @@ fn chat_message(role: &str, content: &[ContentItem]) -> Result<ChatMessage> {
         "user" => ChatMessage::User { content },
         "assistant" => ChatMessage::Assistant {
             content: Some(content),
+            thought: None,
             tool_calls: vec![],
         },
         _ => return Err(invalid("unsupported message role")),
