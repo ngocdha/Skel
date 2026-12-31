@@ -944,7 +944,8 @@ impl Session {
             Arc::new(
                 ExecPolicyManager::load(&config.config_layer_stack)
                     .await
-                    .map_err(|err| CodexErr::Fatal(format!("failed to load rules: {err}")))?,
+                    .map_err(|err| CodexErr::Fatal(format!("failed to load rules: {err}")))?
+                    .allowing_forced_rm(config.allow_forced_rm),
             )
         };
 

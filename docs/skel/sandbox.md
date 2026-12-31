@@ -27,6 +27,14 @@ A command that needs more fails. The model can then ask to run it outside the sa
 also asks before the model changes a file elsewhere, and before `rm -f` or `rm -rf`. With
 `approval_policy = "never"`, and in [unattended runs](exec.md#unattended-runs), it refuses all of these.
 
+<a id="forced-deletes"></a>
+
+In a container that you throw away, where Skel runs with `sandbox_mode = "danger-full-access"` and
+`approval_policy = "never"`, `allow_forced_rm = true` under `[skel]` lets commands use `rm -f` and `rm -rf` in
+any form. **Never set it on a machine with files that you need**: nothing then stops the model from deleting
+all of them. Skel refuses to start if you set it with other permissions, and a project can't set it. A rule
+that forbids `rm` still counts.
+
 To change the limits:
 
 ```toml

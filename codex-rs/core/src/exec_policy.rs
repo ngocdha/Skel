@@ -289,6 +289,8 @@ pub(crate) struct ExecPolicyManager {
     policy: ArcSwap<Policy>,
     source_requirements: Option<Arc<RequirementsExecPolicy>>,
     update_lock: Semaphore,
+    /// See [`Self::allowing_forced_rm`].
+    forced_rm: bool,
 }
 
 pub(crate) struct ExecApprovalRequest<'a> {
@@ -317,7 +319,15 @@ impl ExecPolicyManager {
             policy: ArcSwap::from(policy),
             source_requirements,
             update_lock: Semaphore::new(/*permits*/ 1),
+            forced_rm: false,
         }
+    }
+
+    /// Lets `rm -f` run where nobody is asked and no sandbox holds a command, as the user of a throwaway
+    /// container can want. A rule that forbids it still counts, and so does every other danger.
+    pub(crate) fn allowing_forced_rm(mut self, allow: bool) -> Self {
+        self.forced_rm = allow;
+        self
     }
 
     #[instrument(level = "info", skip_all)]
@@ -385,7 +395,17 @@ impl ExecPolicyManager {
         let exec_policy = self.current_for_environment(environment_policy, allow_prefix_rules);
         // Avoid reusable approvals when this model does not honor prefix rules.
         let auto_amendment_allowed = allow_prefix_rules == AllowPrefixRules::Honor;
+        let forced_rm = self.forced_rm
+            && approval_policy == AskForApproval::Never
+            && permission_profile.file_system_sandbox_policy().kind
+                == FileSystemSandboxKind::Unrestricted;
         let exec_policy_fallback = |cmd: &[String]| {
+            if forced_rm
+                && dangerous_command_match_for_origin(cmd, command_origin, command_platform)
+                    == Some(DangerousCommandMatch::ForcedRm)
+            {
+                return Decision::Allow;
+            }
             render_decision_for_unmatched_command_for_platform(
                 cmd,
                 UnmatchedCommandContext {
