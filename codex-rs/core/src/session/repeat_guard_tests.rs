@@ -109,10 +109,10 @@ fn the_model_is_told_what_is_true_and_what_it_can_do() {
     assert_eq!(
         warnings[2].as_deref(),
         Some(
-            "[This call was made 3 times in a row with the same result, apart from how long \
-             things took. Do not repeat it. Use what the results say, try something else, or tell \
-             the user what is in the way. To wait for something, run `sleep` with a number of \
-             seconds first. To run something several times on purpose, put a loop in one command.]"
+            "[This call was made 3 times in a row with the same result, apart from times and \
+             IDs. Do not repeat it. Use what the results say, try something else, or tell the user \
+             what is in the way. To wait for something, run `sleep` with a number of seconds \
+             first. To run something several times on purpose, put a loop in one command.]"
         )
     );
     let refusal = |refused: &str| {
@@ -139,6 +139,85 @@ fn how_long_it_took_makes_no_other_result() {
     ));
     assert!(!same("5 passed in 0.02s", "6 passed in 0.02s"));
     assert!(!same("1 item", "2 items"));
+}
+
+/// What programs print anew each time, though nothing else changed.
+const ANEW: [(&str, &str); 17] = [
+    (
+        "2026-12-31T10:06:02.123Z ERROR refused",
+        "2026-12-31T10:06:09.7Z ERROR refused",
+    ),
+    ("[10:06:02] build failed", "[10:07:41] build failed"),
+    ("Dec 31 10:06 out.log", "Dec 31 10:07 out.log"),
+    ("2026-12-31 10:06 +0100", "2026-12-31 10:07 +0100"),
+    ("at 9:59 PM: refused", "at 10:01 PM: refused"),
+    ("backup-20261231T100602Z.tar", "backup-20261231T100709Z.tar"),
+    (
+        r#"{"ts":1798711562,"ok":false}"#,
+        r#"{"ts":1798711569,"ok":false}"#,
+    ),
+    (
+        "request 3f0c1b52-7d0e-4c1b-9a51-0d6c1c2f7a10 failed",
+        "request 91b2a7de-0c3f-4e55-8a0b-5a7f0e9d3c21 failed",
+    ),
+    ("[main 1a2b3c4] Fix", "[main 9f8e7d6] Fix"),
+    (
+        "request_id: req_011CUq4Zk9sVh2Lx8mTqR7bN",
+        "request_id: req_011CUr7Ab3dWf5My1nPwS2cK",
+    ),
+    ("<Server at 0x7f3a5c1d2e80>", "<Server at 0x7f9b0e4f6a10>"),
+    (
+        "thread 'main' (41250) panicked at src/a.rs:3:5",
+        "thread 'main' (41377) panicked at src/a.rs:3:5",
+    ),
+    ("no file /tmp/.tmpAb3dEf/x", "no file /tmp/.tmpQz9xYw/x"),
+    ("done in 1m30s", "done in 1m32.5s"),
+    ("t=1798711562.25", "t=1798711569.5"),
+    (r#"{"request_id": "req-1", "ok": false}"#, r#"{"request_id": "req-2", "ok": false}"#),
+    ("X-Request-Id: 7\nrefused", "X-Request-Id: 8\nrefused"),
+];
+
+#[test]
+fn a_loop_whose_results_have_a_new_time_or_id_in_them_is_still_one() {
+    for (one, other) in ANEW {
+        let calls = [("test", one), ("test", other)].repeat(3);
+        assert_eq!(made(&mut RepeatGuard::default(), &calls), "..wwwr", "{one}");
+    }
+}
+
+#[test]
+fn what_tells_of_progress_is_no_time_and_no_id() {
+    for (one, other) in [
+        // Where the error is, and how much is left.
+        ("src/main.rs:12:34: error", "src/main.rs:15:20: error"),
+        ("error at 12:34", "error at 15:20"),
+        ("1048576 bytes left", "1040384 bytes left"),
+        ("step 41250", "step 41377"),
+        // A day does not pass between two calls. It is what was asked for.
+        ("report of 2026-12-30", "report of 2026-12-31"),
+        ("version 1.2.3", "version 1.2.4"),
+        (
+            "test_parses_the_header_2 failed",
+            "test_parses_the_header_3 failed",
+        ),
+        ("0x10", "0x20"),
+        ("id: 7", "id: 8"),
+        ("getUserByIdFromCache2 failed", "getUserByIdFromCache3 failed"),
+        ("2048000000000 bytes", "2047000000000 bytes"),
+        ("1798000000 bytes", "1799000000 bytes"),
+        ("loss 1.2345678e-05", "loss 1.9876543e-05"),
+        ("wrote 0x0012000 of it", "wrote 0x0090000 of it"),
+        ("copied 1048576b", "copied 9048576b"),
+        ("total 100000000000000000001", "total 100000000000000000002"),
+        ("10.0.0.12", "10.0.0.13"),
+        ("it was defaced", "it was effaced"),
+    ] {
+        assert_ne!(
+            fingerprint(&output(one)),
+            fingerprint(&output(other)),
+            "{one}"
+        );
+    }
 }
 
 #[test]
