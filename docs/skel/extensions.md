@@ -83,9 +83,9 @@ The window asks about each panel first, and a no is only for that panel. Both th
 ends the questions about that kind until the next session. If you don't want an extension at all, delete its
 folder.
 
-"No" is selected at first. If a server asks for `unsandboxed` or the whole `network`, a number key only
+"No" is selected at first. If a server asks for `unsandboxed`, `network` or `network HOST`, a number key only
 selects an answer and Enter gives it, because the model could have made you press the same key for something
-else right before. With `network HOST`, as everywhere else, a number answers at once.
+else right before.
 
 `skel exec` and the plain prompt never ask. Approve what they need in a terminal beforehand.
 

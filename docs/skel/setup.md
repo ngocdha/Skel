@@ -58,7 +58,7 @@ Every check prints a line that starts with `ok`, `warning` or `failed`. The exit
 | Check | Fails if | Warns if |
 | --- | --- | --- |
 | Skel home | other users can write to it | |
-| Settings | a `*.toml` file isn't valid, Skel refuses a profile's provider, address, key variable or features, `default_profile` doesn't exist, or there is no profile | a hosted service's key variable is also used for another host |
+| Settings | a `*.toml` file isn't valid, Skel refuses a profile's provider, address, key variable, features or a value such as a limit, a site or the temperature, `default_profile` doesn't exist, or there is no profile | a hosted service's key variable is also used for another host |
 | Sandbox | `bubblewrap` (Linux) or `sandbox-exec` (macOS) is missing, or Linux doesn't let bubblewrap work. For systems that it knows, doctor prints the command that fixes it | |
 | Provider of each profile | the key variable isn't set, or a server of your own can't be reached | the server doesn't list the model, its context window isn't the profile's or is under 8,192 tokens, or it requires a key that the profile doesn't name |
 | Stored keys | | a key is written into a settings file, or other users can read `.env` or a login |
@@ -73,7 +73,7 @@ A clean result doesn't cover everything:
   a Claude or ChatGPT plan either.
 - It doesn't check whether your server has the API that the profile names. If a session fails with 404, check
   `base_url`, or try `wire_api = "chat"`.
-- Some mistakes only show when a session starts, for example under `[skel]`, `[skel.sampling]` or
-  `[responses]`.
+- It looks at your own files only. What a project or your organization's managed policy sets shows when a
+  session starts, and so does a Claude or ChatGPT profile that lets commands read the login.
 - For the sandbox, "no known problem" means that doctor recognized none. Commands can still fail in it. On
   macOS, doctor only checks that the program exists.

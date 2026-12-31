@@ -138,14 +138,13 @@ When a command or a change needs your approval, Skel shows the whole request and
 no, no with a reason that the model gets to read, and often a yes that lasts until the session ends.
 
 **Check which answer is selected before you press Enter.** "No" is selected where a yes would remove a
-safeguard: when a command would run outside the sandbox or in a wider one, when the model asks for more
-permissions, and in questions about extensions or a [command that was cut
-off](sessions.md#after-an-interrupted-command). For everything else "Yes" is selected, even for changes to
-files outside the project, Skel's own settings included.
+safeguard: when a command would run outside the sandbox or in a wider one, when a change is to a file outside
+the folder you started in, when the model asks for more permissions, and in questions about extensions or a
+[command that was cut off](sessions.md#after-an-interrupted-command). For everything else "Yes" is selected.
 
 - **The keys 1 to 4 answer at once, whatever is selected:** 1 is yes, 2 is no, 3 is no with a reason, and 4 is
   the yes that lasts. Only for an [extension](extensions.md#in-a-session) that may leave the sandbox or use
-  the whole network does a number just select.
+  the network does a number just select.
 - Skel ignores keys until the request has been on the screen for half a second without a key press.
 - Letters go into your draft and answer nothing. Once you have typed one, or if a draft was waiting, numbers
   and Enter don't answer either until you press an arrow key.
@@ -271,9 +270,10 @@ the [machine that commands run on](routes.md#run-commands-on-another-machine).
   Claude Code. If the conversation no longer fits the context, Skel
   [compacts](context.md#when-the-context-fills) it first. Only a session from before 23 December 2026 may need
   its old `model_context_window` back.
-- **Not compared:** `sites`, `commands_may_use`, `commands_may_see` and the command rules in the Skel home. A
-  resumed session uses them as they are now, so if you remove `sites`, its commands can reach every host
-  again.
+- **[`sites`](sandbox.md#sites)** may be longer or shorter, and Skel names the ones you added. If you removed
+  the list, so that commands could reach every host, Skel refuses.
+- **Not compared:** `commands_may_use`, `commands_may_see` and the command rules in the Skel home. A resumed
+  session uses them as they are now.
 
 If something doesn't match, Skel names it, with the old and the new value where it can. Restore the setting or
 start a new session. The check detects changed settings. It can't tell whether another server now answers at

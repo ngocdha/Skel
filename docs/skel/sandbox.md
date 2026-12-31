@@ -74,7 +74,7 @@ sandbox can't change anything there, even if they can write to a folder around i
 you use `SKEL_HOME`, an existing `~/.skel` is protected too.
 
 **You can still approve a change.** Skel asks about a patch to its settings, rules or extension approvals as
-it does about any other file, with "Yes" already selected. So read the path before you answer.
+it does about any other file outside your folder, with "No" selected. Read the path before you say yes.
 
 Commands can't read these in the Skel home: `.env` and every other name that starts with `.env`, `auth.json`,
 `chatgpt-auth`, `.credentials.json`, `secrets`, `environments.toml`, extension approvals, and your sessions
@@ -221,8 +221,9 @@ command gets its own `localhost`. On macOS, commands can't open local ports at a
 
 A listed site that accepts uploads can get your code. `sites` doesn't apply to commands outside the sandbox,
 or to MCP servers with the permission `network`. Without network access or without a sandbox it has no effect,
-and Skel warns you. If `[features.network_proxy]` lists `domains` too, Skel doesn't start. A [resumed
-session](README.md#what-has-to-match) uses the list as it is now.
+and Skel warns you. If `[features.network_proxy]` lists `domains` too, Skel doesn't start. If you change the
+list, a [resumed session](README.md#what-has-to-match) uses the new one, but Skel refuses to resume it without
+any.
 
 ## Local services
 
