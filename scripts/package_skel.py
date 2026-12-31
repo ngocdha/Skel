@@ -29,7 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE = ROOT / "codex-rs"
-DOCUMENTS = ["LICENSE", "LICENSE-MITNC", "NOTICE", "README.md"]
+DOCUMENTS = ["LICENSE", "LICENSE-AGPL", "NOTICE", "README.md"]
 THIRD_PARTY = "THIRD-PARTY.tsv"
 LICENSE_TEXTS = "THIRD-PARTY-LICENSES.txt"
 # What a crate calls the file with its license, also where it holds the code of others.

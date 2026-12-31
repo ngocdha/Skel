@@ -73,8 +73,8 @@ def self_check():
         (None, "rune-text-fonts", 'license = "MIT AND OFL-1.1"\n', normal, None),
         (rejected, "rune-text-fonts", gpl, normal, None),
         (rejected, "planted", 'license = "OFL-1.1"\n', normal, None),
-        (None, "skel-events", 'license = "MIT AND LicenseRef-MITNC-1.0"\n', normal, None),
-        (rejected, "planted", 'license = "LicenseRef-MITNC-1.0"\n', normal, None),
+        (None, "skel-events", 'license = "MIT AND AGPL-3.0-or-later"\n', normal, None),
+        (rejected, "planted", 'license = "AGPL-3.0-or-later"\n', normal, None),
         # What a plain build on Linux leaves out.
         (rejected, "planted", gpl, "[target.'cfg(windows)'.dependencies]\n{} }}\n", None),
         (rejected, "planted", gpl, "[dependencies]\n{}, optional = true }}\n", None),

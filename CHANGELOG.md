@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Skel's own code is now under [AGPL-3.0-or-later](LICENSE-AGPL)**, in place of the MIT + NO CLAUDE License. Code from
+  Codex stays under the Apache License 2.0. Copies from before keep the license that they came with.
 - **The documentation and the text of both interfaces are revised.** The guide is shorter, what commands may do has
   [a page of its own](docs/skel/sandbox.md), and [Settings](docs/config.md) lists what can be set. Buttons, hints and
   errors use the usual words, such as "Compact now" and "Rewind". Flags, settings, JSON records and exit codes are the

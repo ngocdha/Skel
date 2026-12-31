@@ -60,6 +60,12 @@ Copyright (c) 2026 Ngoc Ha
 Skel is derived from OpenAI Codex at revision e783d554bf. Code from OpenAI
 Codex, including commits later backported from it, remains under the Apache
 License 2.0 in LICENSE. Skel's own additions and modifications are licensed
-under the MIT + NO CLAUDE License (MITNC-1.0) in LICENSE-MITNC
-(SPDX-License-Identifier: LicenseRef-MITNC-1.0). A file containing both is
-subject to both licenses.
+under the GNU Affero General Public License, version 3 or, at your option, any
+later version (SPDX-License-Identifier: AGPL-3.0-or-later), in LICENSE-AGPL. A
+file containing both is subject to both licenses. Skel as a whole, such as a
+built program, is distributed under AGPL-3.0-or-later.
+
+Skel is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See LICENSE-AGPL for more details. Its source is at
+https://github.com/ngocdha/Skel.

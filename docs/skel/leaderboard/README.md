@@ -8,7 +8,6 @@ be proposed there as `community/skel`. The board fills in the model, its context
 address of its own proxy, installs the release and runs one command for each task.
 
 **It can't be proposed yet.** `COMMIT` in the address and `SHA256` stand for the release, which doesn't exist.
-The board's checker also refuses the license.
 
 How the entry runs Skel, and why:
 
