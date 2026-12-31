@@ -80,7 +80,7 @@ pub fn over(app: &App, p: &Pal) -> El {
 
 /// How much of the list's own ground lies over the glass, so that its words can be read over anything.
 pub fn coat(dark: bool) -> f32 {
-    if dark { 0.6 } else { 0.35 }
+    if dark { 0.85 } else { 0.75 }
 }
 
 /// How far its quiet words go towards the plain ones there.

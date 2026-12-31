@@ -205,7 +205,7 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R. Those with Tab stay o
   Contrast on a Mac, and High Contrast in GNOME.
 - **Keys, font and width.** The settings change the window's own keys, the font of code and the width of the text. Keys
   that something else has are refused.
-- **Glass.** What is behind the window shows softly through the list of sessions. The list is solid in the
+- **Glass.** What is behind the window shows faintly through the list of sessions. The list is solid in the
   minimal look, in full screen, in a narrow window, and where your system asks for more contrast or less
   transparency. On Linux the glass takes a Wayland desktop that can blur, and nobody has looked at it there yet.
 - **Spelling.** The settings can have the message box mark the words that your system's own dictionary lacks.
