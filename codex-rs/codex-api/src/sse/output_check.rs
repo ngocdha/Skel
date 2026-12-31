@@ -33,6 +33,10 @@ impl OutputCheck {
         }
     }
 
+    pub(crate) fn is_strict(&self) -> bool {
+        self.strict
+    }
+
     /// Record an event that failed to decode. Only valid JSON naming an event
     /// that cannot carry output or end the response may be skipped.
     pub(crate) fn undecodable(&mut self, data: &str) {

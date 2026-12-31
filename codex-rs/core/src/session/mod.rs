@@ -257,6 +257,7 @@ mod approved_plan;
 mod code_mode_warning;
 mod compaction_replacement;
 mod config_refresh;
+pub(crate) mod context_parts;
 pub(crate) mod context_window;
 mod daemon_recovery;
 mod environment;

@@ -5,11 +5,14 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use skel_events::Cause;
 use skel_events::Change;
 use skel_events::End;
 use skel_events::Event;
 use skel_events::Finish;
+use skel_events::Parts;
 use skel_events::Piece;
+use skel_events::Reading;
 use skel_events::Request;
 use skel_events::Retry;
 use skel_events::Said;
@@ -17,6 +20,7 @@ use skel_events::Session;
 use skel_events::Tool;
 use skel_events::Usage;
 use skel_events::attention::Attention;
+use skel_events::past::Limits;
 use skel_events::window::Brought;
 use skel_events::window::Compared;
 use skel_events::window::Run;
@@ -25,7 +29,9 @@ use crate::app::Review;
 use crate::card::Card;
 use crate::feed::Feed;
 use crate::feed::FileCard;
-use crate::keys::shortcut;
+use crate::keys;
+use crate::news::News;
+use crate::rail::Bookmarks;
 use crate::words;
 
 /// What the window has to do.
@@ -45,6 +51,8 @@ pub struct Talk {
     pub session: Session,
     pub feed: Feed,
     pub usage: Usage,
+    /// What fills the context, once something was sent to the model.
+    pub parts: Option<Parts>,
     pub effort: Option<String>,
     /// The questions that wait, the first of them on the screen.
     pub cards: VecDeque<Card>,
@@ -74,10 +82,20 @@ pub struct Talk {
     unseen: Option<Attention>,
     /// Background commands that were asked to stop.
     pub stopping: Vec<String>,
+    /// The messages that the person bookmarked.
+    pub bookmarks: Bookmarks,
     /// Warnings of the start that are not in the transcript yet.
     pub notes: Vec<String>,
     /// The last answer that is whole.
     pub answer: Option<String>,
+    /// What came in it while the person looked elsewhere.
+    pub news: News,
+    /// How much of the person's plan is used, once an answer said that.
+    pub limits: Option<Limits>,
+    /// How many tokens a second the last answer came with.
+    pub speed: Option<u64>,
+    /// When the answer that is being written began, in milliseconds.
+    writes_since: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -88,6 +106,8 @@ struct Turn {
     /// An answer is being written, which is not whole yet.
     writes: bool,
     doing: Option<&'static str>,
+    /// How far the server is with what it was sent, until it begins to answer.
+    reading: Option<Reading>,
     /// It took what the person said, so the engine has it.
     heard: bool,
 }
@@ -100,6 +120,7 @@ impl Talk {
         let mut talk = Self {
             run,
             usage: session.usage,
+            parts: None,
             effort: session.effort.clone(),
             session,
             feed,
@@ -117,8 +138,13 @@ impl Talk {
             retry: None,
             unseen: None,
             stopping: vec![],
+            bookmarks: Bookmarks::default(),
             notes: vec![],
             answer: None,
+            news: News::default(),
+            limits: None,
+            speed: None,
+            writes_since: None,
         };
         talk.answer = talk
             .session
@@ -147,6 +173,11 @@ impl Talk {
         self.turn.is_some()
     }
 
+    /// Whether an answer is being written, which is not whole yet.
+    pub fn writes(&self) -> bool {
+        self.turn.is_some_and(|turn| turn.writes)
+    }
+
     /// Why the request is sent again, and how long until then where that is known.
     pub fn retry(&self, now: i64) -> Option<(&Retry, Option<Duration>)> {
         let (retry, at) = self.retry.as_ref()?;
@@ -160,9 +191,15 @@ impl Talk {
         Some(match turn.doing {
             _ if turn.compacts => "Making room",
             _ if let Some((_, left)) = self.retry(now) => Retry::doing(left),
+            _ if self.reading().is_some() => "Reading",
             Some(doing) => doing,
             None => "Working",
         })
+    }
+
+    /// How far the server is with what it was sent, and how long that takes yet.
+    pub fn reading(&self) -> Option<String> {
+        self.turn?.reading?.says()
     }
 
     /// Whether a question holds the turn up. One about an extension does not: the turn goes on.
@@ -187,14 +224,27 @@ impl Talk {
         self.unseen.take().is_some()
     }
 
-    /// The person says something.
-    pub fn say(&mut self, text: String) -> Vec<Act> {
+    /// The person says something. If it `cuts`, it does not wait for an answer to be whole.
+    pub fn say(&mut self, text: String, cuts: bool) -> Vec<Act> {
         // An answer would be cut off by it, and while room is made nothing is read.
-        if self.turn.is_some_and(|turn| turn.writes || turn.compacts) {
+        if self
+            .turn
+            .is_some_and(|turn| turn.writes && !cuts || turn.compacts)
+        {
             self.held.push(text);
             return vec![];
         }
         self.tell(text)
+    }
+
+    /// Moves the message at this place among those that wait, if that is still what it says.
+    pub fn move_held(&mut self, from: usize, to: usize, text: &str) -> bool {
+        let fits = to < self.held.len() && from != to;
+        let own = fits && self.take_held(from, text);
+        if own {
+            self.held.insert(to, text.to_owned());
+        }
+        own
     }
 
     /// The person wants older context replaced now.
@@ -284,6 +334,14 @@ impl Talk {
     pub fn happened(&mut self, event: Event, now: i64) -> Vec<Act> {
         let mut acts = vec![];
         self.tell_notes(now);
+        // One that the person stopped did not fail.
+        let event = match event {
+            Event::Finished { id, finish } if self.stopping.contains(&id) => {
+                let finish = finish.stopped();
+                Event::Finished { id, finish }
+            }
+            event => event,
+        };
         // The turn goes on beside a question about an extension, which says nothing of it.
         let beside = matches!(&event, Event::Ask(ask) if ask.of_extension());
         if !beside {
@@ -293,10 +351,22 @@ impl Talk {
         if !beside
             && !matches!(
                 event,
-                Event::Usage(_) | Event::Note(_) | Event::Preview(Piece::Over)
+                Event::Usage(_)
+                    | Event::Parts(_)
+                    | Event::Note(_)
+                    | Event::Skills(_)
+                    | Event::Limits(_)
+                    | Event::Preview(Piece::Over)
             )
         {
             self.retry = None;
+        }
+        match &event {
+            Event::Preview(Piece::Sent) | Event::TurnEnded { .. } => self.writes_since = None,
+            Event::Preview(Piece::Thinking(_) | Piece::Text(_) | Piece::Call(_)) => {
+                self.writes_since.get_or_insert(now);
+            }
+            _ => {}
         }
         match &event {
             Event::TurnStarted | Event::CompactStarted => {
@@ -308,6 +378,7 @@ impl Talk {
                 turn.started = true;
                 self.unseen = None;
                 self.brought = None;
+                self.review.commit.said = None;
             }
             Event::Preview(Piece::Text(text)) => {
                 if let Some(turn) = &mut self.turn {
@@ -343,7 +414,13 @@ impl Talk {
                 self.unwait(text);
                 acts.push(Act::GiveBack(vec![text.clone()]));
             }
-            Event::Usage(usage) => self.usage = *usage,
+            Event::Parts(parts) => self.parts = Some(*parts),
+            Event::Usage(usage) => {
+                let wrote = usage.output.saturating_sub(self.usage.output);
+                self.timed(wrote, now);
+                self.usage = *usage;
+            }
+            Event::Limits(limits) => self.limits = Some(limits.clone()),
             Event::Effort(effort) => {
                 self.effort = Some(effort.clone()).filter(|effort| !effort.is_empty());
             }
@@ -351,22 +428,22 @@ impl Talk {
             // once, in the terminal's words.
             Event::Permissions(may) => {
                 let said = match (self.session.read_only, may.read_only) {
-                    (false, true) => Some(concat!(
-                        "Read-only from here on: commands change no file and reach no network, ",
-                        "and nothing is asked. ",
-                        shortcut!("shift+r"),
-                        " turns it off."
+                    (false, true) => Some(format!(
+                        "Read-only from here on: commands change no file and reach no network, \
+                         and nothing is asked. {} turns it off.",
+                        keys::ALL[keys::READ_ONLY].written()
                     )),
-                    (true, false) => {
-                        Some("Read-only is off: the session may do what its profile says again.")
-                    }
+                    (true, false) => Some(
+                        "Read-only is off: the session may do what its profile says again.".into(),
+                    ),
                     _ => None,
                 };
                 self.session.may(may.clone());
                 if let Some(said) = said {
-                    self.feed.take(&Event::Note(said.into()), now);
+                    self.feed.take(&Event::Note(said), now);
                 }
             }
+            Event::Skills(skills) => self.session.skills.clone_from(skills),
             Event::Ask(ask) => {
                 let at = ask.place(self.cards.iter().map(|card| &card.ask));
                 if at == 0 {
@@ -374,7 +451,8 @@ impl Talk {
                     self.cards.iter_mut().for_each(Card::unseen);
                     acts.push(Act::Asked);
                 }
-                let card = Card::new(ask.clone(), &self.session.cwd);
+                let mut card = Card::new(ask.clone(), &self.session.cwd);
+                card.since = now;
                 self.cards.insert(at, card);
             }
             Event::Withdrawn { id } => {
@@ -386,7 +464,11 @@ impl Talk {
             }
             Event::Error { text, cause } => {
                 let kept = self.turn.is_some_and(|turn| turn.heard && !turn.compacts);
-                let text = words::failure(text, *cause, &self.session, kept);
+                let mut text = words::failure(text, *cause, &self.session, kept);
+                let most = self.parts.filter(|_| *cause == Cause::Full);
+                if let Some(most) = most.and_then(|own| own.fullest()) {
+                    text = format!("{text}\n{most}");
+                }
                 self.feed.failed(&text, now);
                 // It could not even begin, so no end of it will come.
                 if self.turn.take_if(|turn| !turn.started).is_some() {
@@ -413,8 +495,31 @@ impl Talk {
         acts
     }
 
+    /// An answer of so many tokens is over. One that came at once says nothing of how fast they come.
+    fn timed(&mut self, wrote: u64, now: i64) {
+        const FEWEST: u64 = 20;
+        const SHORTEST: u64 = 500;
+        let took = self.writes_since.take();
+        let took = took.and_then(|since| u64::try_from(now.saturating_sub(since)).ok());
+        if let Some(took) = took.filter(|took| *took >= SHORTEST && wrote >= FEWEST) {
+            self.speed = Some(wrote * 1000 / took);
+        }
+    }
+
     fn does(&mut self, event: &Event) {
         let Some(turn) = &mut self.turn else { return };
+        match event {
+            Event::Preview(Piece::Reading(reading)) => turn.reading = Some(*reading),
+            // These come beside it.
+            Event::Usage(_)
+            | Event::Note(_)
+            | Event::Effort(_)
+            | Event::Skills(_)
+            | Event::Parts(_)
+            | Event::Limits(_)
+            | Event::Permissions(_) => {}
+            _ => turn.reading = None,
+        }
         turn.doing = match event {
             Event::Preview(Piece::Thinking(_)) => Some("Thinking"),
             Event::Preview(Piece::Text(_)) => Some("Writing"),
@@ -426,10 +531,13 @@ impl Talk {
             Event::Compacting => Some("Making room"),
             // These say nothing of what the model does.
             Event::Usage(_)
+            | Event::Parts(_)
+            | Event::Limits(_)
             | Event::Note(_)
             | Event::Output { .. }
             | Event::Effort(_)
             | Event::Permissions(_)
+            | Event::Skills(_)
             | Event::Retrying(_) => turn.doing,
             _ => None,
         };

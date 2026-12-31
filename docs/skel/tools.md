@@ -141,6 +141,16 @@ listed model and for one whose window is a guess.
 python3 scripts/verify_skel_saved_output.py --binary codex-rs/target/debug/skel
 ```
 
+## What a result says beside the output
+
+- `grep` and `rg` that find nothing, and `diff` and `cmp` that find a difference, exit with 1. The result says that
+  this is no failure, where it is sure which command it was.
+- When the output is cut, the first line that tells of an error is kept, with its number.
+- When a patch without a header after `@@` fits another place of the file too, the result names both.
+- A command that goes on in the background is told as a second one if the same one runs there already.
+- `read` says how to get the text of a PDF.
+- If the system ran out of memory meanwhile and stopped a program, the result says so.
+
 ## How much output a call gives
 
 How much output one tool call gives the model follows the model's context window:

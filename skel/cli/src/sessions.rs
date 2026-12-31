@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::Context;
 use chrono::Utc;
@@ -13,6 +14,7 @@ use codex_core_api::SessionSource;
 use codex_core_api::SqliteConfig;
 use codex_core_api::ThreadId;
 use codex_rollout::RolloutConfig;
+use codex_state::PINNED_THREAD_SECTION_ID;
 use codex_thread_store::ListThreadsParams;
 use codex_thread_store::LocalThreadStore;
 use codex_thread_store::LocalThreadStoreConfig;
@@ -22,7 +24,9 @@ use codex_thread_store::SortDirection;
 use codex_thread_store::StoredThread;
 use codex_thread_store::ThreadSortKey;
 use codex_thread_store::ThreadStore;
+use skel_events::past::Saying;
 use skel_events::window::Confirms;
+use skel_events::window::Listed;
 use skel_tui::Mention;
 use skel_tui::Runs;
 use skel_tui::Saved;
@@ -98,6 +102,58 @@ impl Found {
             None => open(home, thread).then_some(Runs::Open),
         }
     }
+}
+
+impl Found {
+    /// As the desktop window has them, each with where it says the words.
+    pub fn listed(&self, home: &Path) -> impl Iterator<Item = (Listed, Option<String>)> {
+        self.saved.iter().map(|(saved, profile)| {
+            let busy = self.state(home, &saved.thread_id).is_some();
+            let own = listed_as((saved.clone(), profile.clone()), busy);
+            (own, self.says.get(&saved.thread_id).cloned())
+        })
+    }
+}
+
+/// A saved session with its profile, as the window has it in a list.
+pub fn listed_as((saved, profile): (StoredThread, Option<String>), busy: bool) -> Listed {
+    let section = saved.section.as_ref();
+    Listed {
+        id: saved.thread_id.to_string(),
+        asked: saved.preview,
+        name: saved.name.filter(|name| !name.trim().is_empty()),
+        pinned: section.is_some_and(|own| own.id == PINNED_THREAD_SECTION_ID),
+        profile,
+        folder: saved.cwd,
+        used: u64::try_from(saved.recency_at.timestamp()).unwrap_or_default(),
+        busy,
+    }
+}
+
+/// The sessions that say `words`, for the desktop window. It gives up after a while, as every file has
+/// to be read for this.
+pub async fn saying(home: &AbsolutePathBuf, words: &str) -> anyhow::Result<Saying> {
+    const MOST: usize = 50;
+    const WAIT: Duration = Duration::from_secs(10);
+    let mut saying = Saying {
+        words: words.into(),
+        ..Saying::default()
+    };
+    if words.trim().is_empty() {
+        return Ok(saying);
+    }
+    match tokio::time::timeout(WAIT, search(home, None, None, MOST, Some(words))).await {
+        Ok(found) => {
+            let (found, _) = found?;
+            let all = found.listed(home);
+            saying.sessions = all
+                .map(|(own, around)| (own, around.unwrap_or_default()))
+                .collect();
+            saying.cut = found.more;
+        }
+        Err(_) => saying.cut = true,
+    }
+    Ok(saying)
 }
 
 /// At most `most` of the sessions of `folder` and `profile`, where those are named.
@@ -456,7 +512,8 @@ pub fn wanted(words: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn profile_of(saved: &StoredThread) -> Option<String> {
+/// The profile that a saved session says it has.
+pub async fn profile_of(saved: &StoredThread) -> Option<String> {
     let meta = codex_rollout::read_session_meta_line(saved.rollout_path.as_ref()?).await;
     Some(meta.ok()?.meta.route?.profile)
 }

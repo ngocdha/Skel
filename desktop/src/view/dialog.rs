@@ -30,6 +30,13 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         None => return vec![],
         Some(Dialog::Link(url)) => return link(p, url, cx),
         Some(Dialog::Undo(_, file)) => return undo(app, p, file, cx),
+        Some(Dialog::Pasted(number)) => return super::pasted::dialog(app, p, *number, cx),
+        Some(Dialog::KeepPrompt) => return super::prompts::keep(app, p, cx),
+        Some(Dialog::Rename(id)) => return super::tidy::rename(app, p, id, cx),
+        Some(Dialog::Delete(saved, _)) => return super::tidy::delete(app, p, saved, cx),
+        Some(Dialog::Rewind) => return super::past::rewind(app, p, cx),
+        Some(Dialog::Export) => return super::past::export(app, p, cx),
+        Some(Dialog::EndChat(number)) => return end_chat(p, *number, cx),
         Some(Dialog::Keys) => return super::keys::dialog(p, cx),
         Some(Dialog::BringBack) => return super::changes::bring_back(app, p, cx),
         Some(Dialog::Settings) => return super::settings::view(app, p, cx),
@@ -171,8 +178,21 @@ fn undo(app: &App, p: &Pal, file: &str, cx: &Cx<App>) -> Vec<El> {
     question(p, "undo", title, what, danger_surface(p, yes), cx)
 }
 
+/// Before a side chat is gone.
+fn end_chat(p: &Pal, number: u64, cx: &Cx<App>) -> Vec<El> {
+    let what = "Nothing of it is saved. The session beside it goes on as it is.";
+    let what = text(what).font(BODY).color(p.muted).wrap();
+    let yes = button("End it", ButtonVariant::Danger)
+        .on_press(move |app: &mut App, tx: &mut Tx| app.shut_tab(number, tx))
+        .build(&kit(p))
+        .key("end-chat-yes");
+    let what = what.key("end-chat-address");
+    let title = "End this side chat?";
+    question(p, "end-chat", title, what, danger_surface(p, yes), cx)
+}
+
 /// A question with one way to go on, and one to leave it.
-fn question(
+pub fn question(
     p: &Pal,
     key: &'static str,
     title: &'static str,
@@ -180,12 +200,8 @@ fn question(
     yes: El,
     cx: &Cx<App>,
 ) -> Vec<El> {
-    let close = |app: &mut App, tx: &mut Tx| {
-        app.dialog = None;
-        // What was pressed does not get them back.
-        app.give_back_keys(tx);
-        tx.instant();
-    };
+    // What was pressed does not get the keys back.
+    let close = App::leave_question;
     let cancel = button("Cancel", ButtonVariant::Ghost)
         .on_press(close)
         .build(&kit(p))

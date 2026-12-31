@@ -2,6 +2,7 @@
 //! what the person has seen, and how the work of a worktree gets into their checkout. All of it is drawn
 //! in `view/changes.rs`.
 
+use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -21,6 +22,8 @@ use crate::changes::Sheet;
 use crate::changes::Spot;
 use crate::changes::last;
 use crate::changes::near_name;
+use crate::narrow::Narrow;
+use crate::narrow::Narrowed;
 use crate::notes::NOTE;
 use crate::seen::Marks;
 
@@ -107,6 +110,12 @@ pub struct Review {
     pub asked: Option<Asked>,
     /// The work is being brought back.
     pub brings: bool,
+    /// What the person wants to see of the changes.
+    pub narrow: Narrow,
+    /// What the view was made of, where that is not all of them.
+    pub narrowed: Option<Narrowed>,
+    /// The commit that is being written, and what became of the last one.
+    pub commit: super::Commits,
 }
 
 impl Review {
@@ -192,9 +201,9 @@ impl Talk {
         self.review.brings = false;
     }
 
-    /// How many files are changed: those that differ, and what Skel edited where the engine did not look or
-    /// since it did.
-    pub fn changed(&self) -> usize {
+    /// What differs, the files of which no lines are told, and what Skel edited where the engine did not
+    /// look or since it did.
+    fn since_it_began(&self) -> (&[Change], &[PathBuf], &[Change]) {
         let compared = self.compared.as_ref().filter(|own| own.fault.is_none());
         let since = if compared.is_some() {
             self.review.told_at
@@ -202,20 +211,38 @@ impl Talk {
             0
         };
         let since = self.changes.get(since..).unwrap_or_default();
-        let (differ, untold) = compared.map_or((&[][..], 0), |own| {
-            (own.changes.as_slice(), own.untold.len())
+        let (differ, untold) = compared.map_or((&[][..], &[][..]), |own| {
+            (own.changes.as_slice(), own.untold.as_slice())
         });
+        (differ, untold, since)
+    }
+
+    /// How many files are changed: those that differ, and what Skel edited since.
+    pub fn changed(&self) -> usize {
+        let (differ, untold, since) = self.since_it_began();
         let outside = &self.review.outside;
         if since.is_empty() {
-            return differ.len() + untold + outside.len();
+            return differ.len() + untold.len() + outside.len();
         }
         let files = differ.iter().chain(since).map(last);
         let files: HashSet<&Path> = files.chain(outside.iter().map(PathBuf::as_path)).collect();
-        files.len() + untold
+        files.len() + untold.len()
+    }
+
+    /// The same files by their paths, in the order of those.
+    pub fn changed_files(&self) -> Vec<&Path> {
+        let (differ, untold, since) = self.since_it_began();
+        let files = differ.iter().chain(since).map(last);
+        let others = self.review.outside.iter().chain(untold);
+        let files: BTreeSet<&Path> = files.chain(others.map(PathBuf::as_path)).collect();
+        files.into_iter().collect()
     }
 
     /// The changes that the view was made of.
     fn drawn(&self) -> &[Change] {
+        if let Some(own) = &self.review.narrowed {
+            return &own.changes;
+        }
         match self.review.sheet.scope {
             None => &[],
             Some(Scope::Edits) => &self.changes,
@@ -273,6 +300,8 @@ impl App {
             // The keys and the question were for the screen as it was.
             talk.review.keyed = false;
             talk.review.asked = None;
+            talk.review.commit.open = false;
+            self.past.names = TextEdit::new(&talk.review.narrow.words);
         }
         // Else that comes as they are drawn.
         if !self.shows_changes() {
@@ -354,21 +383,32 @@ impl App {
         let Some(talk) = &mut self.talk else { return };
         let tall = talk.review.tall(window);
         let scope = talk.review.shows(talk.compared.as_ref(), live);
+        let commented: Vec<String> = self.notes.places().map(|own| own.file.clone()).collect();
+        let paths = commented.iter().map(|own| talk.review.sheet.path(own));
+        let paths: Vec<String> = paths.map(str::to_owned).collect();
+        let narrow = Some(&talk.review.narrow).filter(|own| own.is_on());
+        let narrowed = narrow.map(|own| own.of(in_scope(talk, scope), &talk.session.cwd, &paths));
         let known = {
-            let now = in_scope(talk, scope);
-            talk.review.sheet.known(scope, talk.drawn(), now)
+            let now = narrowed.as_ref().map(|own| own.changes.as_slice());
+            let now = now.unwrap_or_else(|| in_scope(talk, scope));
+            // Those of a list that is not all of the edits are told apart by nothing but their place.
+            let all = narrowed.is_none() && talk.review.narrowed.is_none();
+            let same = scope.filter(|own| all || *own != Scope::Edits);
+            talk.review.sheet.known(same, talk.drawn(), now)
         };
         let untold = talk.compared.as_ref().map(|own| &own.untold);
         let untold = untold.filter(|_| scope == Some(Scope::Began)).into_iter();
         let untold = untold
             .flatten()
             .map(|own| near_name(own, &talk.session.cwd));
+        let untold = untold.filter(|own| talk.review.narrow.has_untold(own));
         talk.review.untold = untold.collect();
         let commented = self.notes.places().map(|own| own.file.as_str());
         let unused = talk.review.sheet.has_unused(commented);
         let marked = std::mem::take(&mut talk.review.marked);
         let news = talk.review.sheet.is_news(scope, &known);
-        if !(news || unused || marked) {
+        let was_narrowed = std::mem::replace(&mut talk.review.narrowed, narrowed).is_some();
+        if !(news || unused || marked || was_narrowed != talk.review.narrowed.is_some()) {
             talk.review.had = None;
             return;
         }
@@ -381,6 +421,7 @@ impl App {
             ..
         } = talk;
         let now = match (scope, compared) {
+            _ if let Some(own) = &review.narrowed => own.changes.as_slice(),
             (Some(Scope::Edits), _) => changes.as_slice(),
             (Some(Scope::Began), Some(own)) => own.changes.as_slice(),
             _ => &[],
@@ -521,6 +562,27 @@ impl App {
         // Else each file is folded, or has no lines.
         review.waits = review.folded || review.len() == 0;
         if review.waits { "changes-close" } else { FILES }
+    }
+
+    /// The person wants to see others of them.
+    pub fn narrow_changes(&mut self, set: impl FnOnce(&mut Narrow), tx: &mut Tx) {
+        if let Some(talk) = &mut self.talk {
+            set(&mut talk.review.narrow);
+        }
+        self.redraw_changes(tx);
+        tx.instant();
+    }
+
+    /// What they write of the names is what is looked for.
+    pub fn name_changes(&mut self, tx: &mut Tx) {
+        let words = self.past.names.text.clone();
+        self.narrow_changes(|own| own.words = words, tx);
+    }
+
+    /// All of them are shown again.
+    pub fn show_all_changes(&mut self, tx: &mut Tx) {
+        self.past.names = TextEdit::new("");
+        self.narrow_changes(|own| *own = Narrow::default(), tx);
     }
 
     pub fn choose_scope(&mut self, scope: Scope, tx: &mut Tx) {
@@ -857,7 +919,7 @@ impl App {
         talk.brought = None;
         self.leave_bring_back(tx);
         match &self.engine {
-            Some(engine) => engine.say(Up::Bring { run, digest }),
+            Some(engine) => drop(engine.say(Up::Bring { run, digest })),
             // Only the made-up session has none.
             None => {
                 let done = self.about().map(|own| demo::brought(&own.apart));
@@ -941,7 +1003,7 @@ impl App {
             return talk.undid(Some(why.into()), now);
         }
         match &self.engine {
-            Some(engine) => engine.say(up),
+            Some(engine) => drop(engine.say(up)),
             // Only the made-up session has none.
             None => self.hear_undone(None, tx),
         }
@@ -961,6 +1023,12 @@ impl App {
     pub(super) fn hear_compared(&mut self, again: bool, tx: &mut Tx) {
         self.redraw_changes(tx);
         self.ask_bring_back_anew(tx);
+        let clock = self.clock;
+        if self.talk.as_mut().is_some_and(|own| own.commit_news(clock)) {
+            tx.wake_at(clock + QUIET);
+            let said = "Files of the commit changed. Look at them again";
+            tx.announce(said.to_owned(), LiveRegion::Polite);
+        }
         if again {
             self.ask_changes();
         }

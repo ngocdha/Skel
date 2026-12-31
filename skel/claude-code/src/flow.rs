@@ -218,6 +218,9 @@ pub struct Step {
     pub text: String,
     pub calls: Vec<Call>,
     pub usage: Value,
+    /// The share of the plan's five hours and week that was used before it, as the check of the
+    /// credits said it. `null` where that had no page.
+    pub limits: Value,
 }
 
 /// Which login the process may use.
@@ -280,6 +283,8 @@ pub(crate) struct Flow {
     corrections: u8,
     /// Credits paid or were on before, so a missing usage page is not enough.
     wary: bool,
+    /// What the last check said of the plan's limits.
+    limits: Value,
     sent: u64,
     initialized: bool,
     included: bool,
@@ -308,6 +313,7 @@ impl Flow {
             answer: Answer::default(),
             corrections: 0,
             wary,
+            limits: Value::Null,
             sent: 0,
             initialized: false,
             // Only a plan reports what paid for a request.
@@ -506,6 +512,7 @@ impl Flow {
                 text: answer.text,
                 calls,
                 usage: json!(answer.usage),
+                limits: self.limits.clone(),
             }));
         }
         ensure!(self.corrections < MAX_CORRECTIONS, WRONG);
@@ -671,6 +678,10 @@ impl Flow {
                 let missing = on.is_null() && can_pay.is_null() && !self.wary;
                 let off = on == false && (can_pay.is_null() || can_pay == "no");
                 ensure!(missing || off, UNREAD);
+                self.limits = json!({
+                    "five_hour": reply["rate_limits"]["five_hour"],
+                    "seven_day": reply["rate_limits"]["seven_day"],
+                });
                 self.ask();
             }
             _ => self.stage = Stage::Unpaid,

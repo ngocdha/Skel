@@ -18,6 +18,8 @@ use crate::app::App;
 const MARKED: f64 = 1.5;
 /// How far from its place a row still counts as there, in points.
 const NEAR: f32 = 2.0;
+/// The points over a row that is not a message of theirs.
+const ROOM: f32 = 24.0;
 /// After so many frames the view was drawn with a message at its place. The first of them can come
 /// before that.
 const DRAWN: u8 = 2;
@@ -85,7 +87,7 @@ impl App {
     }
 
     /// How far below the top of the view this row is, if any of it is seen.
-    fn top_of(&self, session: &str, row: &str) -> Option<f32> {
+    pub fn top_of(&self, session: &str, row: &str) -> Option<f32> {
         let marks = self.view.ends.recall.marks(session);
         // What was drawn of a row that is out of sight says where it was once.
         let seen = marks.with_visible(|all| all.iter().any(|own| own == row));
@@ -174,11 +176,57 @@ impl App {
             tx.scroll_to_bottom_instant(view);
             return tx.announce("The end of the session", LiveRegion::Polite);
         };
-        tx.scroll_key_to(row.clone(), 0.0);
         let words = self.first_line(&row).unwrap_or_default();
         let said = format!("Message {} of {of}: {words}", at + 1);
         tx.announce(said, LiveRegion::Polite);
-        let until = self.clock + MARKED;
+        self.put_at_top(session, row, 0.0, MARKED, tx);
+    }
+
+    /// Goes to the message that begins in this row.
+    pub fn jump(&mut self, row: String, words: &str, tx: &mut Tx) {
+        let Some(session) = self.talk.as_ref().map(|talk| talk.feed.name().to_owned()) else {
+            return;
+        };
+        self.come_to_session(tx);
+        tx.announce(words.to_owned(), LiveRegion::Polite);
+        self.put_at_top(session, row, 0.0, MARKED, tx);
+        tx.instant();
+    }
+
+    /// The message that the person went to last, if the view is still there.
+    pub fn went_to(&self) -> Option<String> {
+        let session = self.talk.as_ref()?.feed.name();
+        let own = self
+            .turns
+            .at
+            .as_ref()
+            .filter(|own| own.session == session)?;
+        let now = self.top_of(session, &own.row);
+        let stays = match (own.top, now) {
+            (Some(top), Some(now)) => (now - top).abs() < NEAR,
+            _ => own.frames <= DRAWN,
+        };
+        let row = own.row.as_str();
+        let id = row.strip_prefix("u-").or_else(|| {
+            let own = row.strip_prefix("t-")?;
+            own.rsplit_once('-').map(|(id, _)| id)
+        });
+        id.filter(|_| stays).map(str::to_owned)
+    }
+
+    /// Goes to this row of the session in front, with some room over it.
+    pub fn go_to_row(&mut self, row: String, tx: &mut Tx) {
+        let Some(talk) = &self.talk else { return };
+        let session = talk.feed.name().to_owned();
+        self.come_to_session(tx);
+        tx.instant();
+        // The line over it says enough.
+        self.put_at_top(session, row, ROOM, 0.0, tx);
+    }
+
+    fn put_at_top(&mut self, session: String, row: String, room: f32, marked: f64, tx: &mut Tx) {
+        tx.scroll_key_to(row.clone(), room);
+        let until = self.clock + marked;
         tx.wake_at(until);
         self.turns.at = Some(Stop {
             session,

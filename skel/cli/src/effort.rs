@@ -105,6 +105,12 @@ impl Chosen {
     }
 }
 
+/// Keeps for the session `to` what was chosen in `from`, which it goes on from.
+pub fn copy(home: &Path, from: ThreadId, to: ThreadId) {
+    let folder = home.join(FOLDER);
+    let _ = std::fs::copy(folder.join(from.to_string()), folder.join(to.to_string()));
+}
+
 fn forget_old(folder: &Path) {
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
     for file in files {

@@ -4,6 +4,7 @@
 //! The rule says what the session is at, or what a card asks. The rows under it are the person's.
 //! Then a row says what Skel may do and what the keys do now, and the footer which model answers.
 
+use std::borrow::Cow;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -278,18 +279,18 @@ fn state(app: &App, now: Instant) -> Forms {
         return vec![];
     };
     let took = app.took(turn.since, turn.waited, now);
-    let doing = if turn.stopping {
-        "Stopping"
+    let doing: Cow<'static, str> = if turn.stopping {
+        "Stopping".into()
     } else if app.compacting {
-        "Compacting"
+        "Compacting".into()
     } else if let Some((_, until)) = &app.retrying {
-        Retry::doing(left(*until, now))
+        Retry::doing(left(*until, now)).into()
     } else if let Some(preview) = &app.preview {
         preview.doing()
     } else if app.thought.is_some() {
-        "Thinking"
+        "Thinking".into()
     } else {
-        "Working"
+        "Working".into()
     };
     let spinner = Span::styled(
         format!("{} ", spin(took, app.session.motion)),

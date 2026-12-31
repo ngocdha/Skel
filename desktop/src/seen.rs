@@ -7,7 +7,7 @@
 
 use std::fmt;
 use std::hash::DefaultHasher;
-use std::hash::Hash as _;
+use std::hash::Hash;
 use std::hash::Hasher as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -21,7 +21,6 @@ use std::sync::mpsc;
 
 use serde_json::Value;
 use serde_json::json;
-use skel_events::Change;
 
 use crate::drafts;
 use crate::engine::Wake;
@@ -36,10 +35,10 @@ const EACH: usize = 1000;
 struct Digest([u64; 2]);
 
 impl Digest {
-    fn of(change: &Change) -> Self {
+    fn of(own: &impl Hash) -> Self {
         Self([0u8, 1].map(|half| {
             let mut hash = DefaultHasher::new();
-            (half, change).hash(&mut hash);
+            (half, own).hash(&mut hash);
             hash.finish()
         }))
     }
@@ -61,14 +60,15 @@ impl fmt::Display for Digest {
 pub struct Marks(Vec<Digest>);
 
 impl Marks {
-    pub fn has(&self, change: &Change) -> bool {
+    pub fn has(&self, what: &impl Hash) -> bool {
         // Most sessions have no mark, and to read every change takes time.
-        !self.0.is_empty() && self.0.contains(&Digest::of(change))
+        !self.0.is_empty() && self.0.contains(&Digest::of(what))
     }
 
-    /// Marks the change as seen, or takes the mark back.
-    pub fn set(&mut self, change: &Change, seen: bool) {
-        let own = Digest::of(change);
+    /// Marks the change as seen, or takes the mark back. Another file has bookmarks on messages in the
+    /// same way.
+    pub fn set(&mut self, what: &impl Hash, seen: bool) {
+        let own = Digest::of(what);
         self.0.retain(|other| *other != own);
         self.0.extend(seen.then_some(own));
         let over = self.0.len().saturating_sub(EACH);
@@ -242,6 +242,7 @@ fn write(file: &Path, all: &[Kept]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use skel_events::Change;
     use skel_events::Edit;
     use std::time::Duration;
 

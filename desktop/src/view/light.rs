@@ -22,6 +22,7 @@ pub fn composer(app: &App, p: &Pal) -> El {
     let mut own = composer::composer(app, p);
     let live = composer::ready(app) || composer::stopping(app);
     plain(&mut own, p, live);
+    let mut own = pastes(own);
     if p.forced {
         // Its own edge is a shadow, which is too faint for a system that asks for more contrast.
         own = own.border(1.0, p.border);
@@ -48,6 +49,16 @@ fn plain(at: &mut El, p: &Pal, live: bool) {
     own.vis.cold_mut().shadows.make_mut().clear();
     let none = Color::TRANSPARENT;
     *at = own.radius(14.0).gradient(none, none);
+}
+
+/// Has the window take what is pasted into the box, before the box does.
+fn pastes(mut at: El) -> El {
+    if at.key_ref() == Some("prompt") {
+        return at.on_input_paste(App::takes_paste);
+    }
+    let all = std::mem::take(&mut at.children).into_iter();
+    at.children = all.map(pastes).collect();
+    at
 }
 
 /// Not while a question waits: then it is the person's turn.

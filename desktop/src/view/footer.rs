@@ -10,7 +10,11 @@ use opencode_ui::popup::Menu;
 use opencode_ui::popup::MenuButton as _;
 use opencode_ui::style;
 use rune::Color;
+use rune::Cursor;
+use rune::Drag;
 use rune::El;
+use rune::Key;
+use rune::KeyEvent;
 use rune::Tx;
 use rune::col;
 use rune::row;
@@ -29,9 +33,10 @@ use super::parts;
 use crate::app::App;
 use crate::app::Next;
 use crate::app::Stage;
+use crate::app::held_key;
 use crate::keys::ALL;
 use crate::keys::CHANGES;
-use crate::keys::shortcut;
+use crate::keys::READ_ONLY;
 use crate::talk::Talk;
 use crate::words;
 use rune_kit::ProgressCircle;
@@ -54,6 +59,15 @@ pub fn retrying(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
         .color(p.muted);
     let line = row().key("retrying").w_full().px(4.0).gap(4.0).center_y();
     Some(line.child(what).child(when))
+}
+
+/// How far a server of the person's own is with reading what it was sent.
+pub fn reading(p: &Pal, talk: &Talk) -> Option<El> {
+    let said = talk.reading()?;
+    // Not read out: it changes several times a second.
+    let said = text(said).key("reading-said").font(style::UI_SMALL);
+    let line = row().key("reading").w_full().px(4.0).center_y();
+    Some(line.child(said.color(p.muted)))
 }
 
 /// The command that the turn waits for, and the last line that it printed.
@@ -125,21 +139,41 @@ pub fn waiting(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
         let gone = small("Remove", &icons::XMARK_SMALL, App::drop_held).help("Remove");
         let send = small("Send", &icons::ARROW_UP, App::send_held);
         let send = send.help("Send now, which cuts the answer off");
+        let grip = (talk.held.len() > 1).then(|| grip(p, at, own, &name));
         let own = line(format!("held-{at}"), own, "waits for the answer");
         // While room is made nothing is read.
-        let own = own.child(spacer()).child(edit).child(gone);
+        let own = own.child(spacer()).children(grip).child(edit).child(gone);
         own.children(talk.reads().then_some(send))
     });
     let all = col().key("waiting").w_full().px(4.0).gap(4.0);
     Some(all.children(told).children(held))
 }
 
+/// What a message that waits is moved by: the arrows, or the pointer.
+fn grip(p: &Pal, at: usize, own: &str, name: &str) -> El {
+    let (key, text) = (held_key(at), own.to_owned());
+    let glyph = &icons::CHEVRON_GRABBER_VERTICAL;
+    let label = format!("Move: {name}. Up and down arrows");
+    parts::small_icon(p, key, label, glyph, |_, _| {})
+        .help("Drag it, or press ↑ ↓")
+        .cursor(Cursor::Grab)
+        .on_drag(move |app: &mut App, drag: &mut Drag, tx: &mut Tx| app.drag_held(at, drag, tx))
+        .on_key(move |app: &mut App, ev: &KeyEvent, tx: &mut Tx| {
+            let down = ev.key == Key::Down;
+            let moves = ev.mods == rune::Mods::NONE && (down || ev.key == Key::Up);
+            if moves {
+                app.move_held(at, &text, down, tx);
+            }
+            moves
+        })
+}
+
 /// What Skel may do, in the words of the terminal. What takes a guard away stands out.
 pub fn may(session: &Session) -> Vec<(String, bool)> {
     // A guard that the person put on, and how it comes off.
     if session.read_only {
-        let words = concat!("read-only · ", shortcut!("shift+r"), " turns it off");
-        return vec![(words.into(), false)];
+        let keys = ALL[READ_ONLY].written();
+        return vec![(format!("read-only · {keys} turns it off"), false)];
     }
     let bare = session.sandbox == "danger-full-access";
     let mut said = vec![(terms::writes(&session.sandbox, &session.approvals).0, bare)];
@@ -284,7 +318,7 @@ pub fn place(app: &App, p: &Pal, talk: &Talk) -> El {
         .h(24.0)
         .child(at);
     if behind > 0 {
-        bar = bar.child(running_button(app, p, runs));
+        bar = bar.child(running_button(p, runs));
     }
     bar = bar.child(spacer()).child(model(app, p, way(&models, 3)));
     if let Some(share) = share {
@@ -336,6 +370,15 @@ fn used(own: &Usage) -> String {
     }
 }
 
+/// How much there is left before older context is replaced. That was counted, and is no estimate.
+pub fn left(talk: &Talk) -> String {
+    let limit = talk.session.limit.unwrap_or_default();
+    match limit.saturating_sub(talk.usage.context) {
+        0 => "nothing: older context is replaced with the next step".into(),
+        left => format!("{} before older context is replaced", words::tokens(left)),
+    }
+}
+
 /// What the context and the session came to, and the way to make room.
 pub fn context_menu(app: &mut App, tx: &mut Tx) {
     let Some(talk) = &app.talk else { return };
@@ -343,6 +386,14 @@ pub fn context_menu(app: &mut App, tx: &mut Tx) {
     if let (Some(share), Some(limit)) = (talk.context(), talk.session.limit) {
         let [now, limit] = [talk.usage.context, limit].map(words::tokens);
         menu = menu.group(format!("{share}% used: {now} of {limit} tokens"));
+        menu = menu.group(format!("Left: {}", left(talk)));
+    }
+    if let Some(parts) = talk.parts {
+        menu = menu.separator().group("What is in it, by an estimate");
+        for (name, tokens) in parts.named().into_iter().filter(|(_, own)| *own > 0) {
+            menu = menu.group(format!("{name}: about {}", words::tokens(tokens)));
+        }
+        menu = menu.separator();
     }
     if let Some(last) = talk.last_turn().filter(|own| own.input + own.output > 0) {
         let what = if talk.running() {
@@ -354,6 +405,15 @@ pub fn context_menu(app: &mut App, tx: &mut Tx) {
     }
     if talk.usage.input + talk.usage.output > 0 {
         menu = menu.group(format!("Session: {}", used(&talk.usage)));
+    }
+    if let Some(speed) = talk.speed {
+        menu = menu.group(format!("Last answer: {speed} tokens a second"));
+    }
+    let now = u64::try_from(app.now_ms / 1000).unwrap_or_default();
+    for own in talk.limits.iter().flat_map(|own| &own.0) {
+        let left = own.left(now).map(|left| format!(", new in {left}"));
+        let (name, left) = (own.name(), left.unwrap_or_default());
+        menu = menu.group(format!("Plan, {name}: {}% used{left}", own.used));
     }
     let idle = app.stage == Stage::Live && !talk.running();
     let room = Item::new("compact", "Make room now").enabled(idle);
@@ -474,31 +534,11 @@ fn counts(p: &Pal, own: &Standing, whole: String) -> Option<El> {
     (!said.is_empty()).then(|| git.children(said))
 }
 
-fn running_button(app: &App, p: &Pal, words: String) -> El {
+/// What runs in the background, which the overview has with its output and a button that stops it.
+fn running_button(p: &Pal, words: String) -> El {
     parts::quiet_button(p, "running-button", words)
-        .expanded(app.popup.open_at("running-button"))
-        .menu_button("running-button", running_menu)
-}
-
-/// What runs in the background, to stop one of it.
-pub fn running_menu(app: &mut App, tx: &mut Tx) {
-    let Some(talk) = &app.talk else { return };
-    let mut menu = Menu::new("Running in the background").above();
-    menu = menu.group("Stop one");
-    for own in talk.feed.background() {
-        let stops = talk.stopping.contains(&own.id);
-        let what = match stops {
-            true => format!("{} · stopping", own.what),
-            false => own.what,
-        };
-        menu = menu.item(Item::new(&own.id, what).enabled(!stops));
-    }
-    popup::open(app, menu, "running-button", tx, |app: &mut App, id, tx| {
-        if let Some(id) = id {
-            app.stop(id);
-            tx.instant();
-        }
-    });
+        .help("What runs in the background")
+        .on_press(App::open_overview)
 }
 
 /// What the menu of the model has beside the efforts. No effort is called so.
@@ -563,22 +603,30 @@ pub fn more(p: &Pal) -> El {
         let said = app.has_own_messages();
         let menu = Menu::new("Session")
             .item(Item::new("changes", "Changes"))
+            .item(Item::new("files", "Files of the folder"))
+            .item(Item::new("overview", "Overview"))
             .item(Item::new("before", "Your previous message").enabled(said))
             .item(Item::new("after", "Your next message").enabled(said))
+            .item(Item::new("follow", "Follow new output").checked(!app.stays))
             .item(Item::new("compact", "Make room in the context").enabled(idle))
             .separator()
             .item(Item::new("answer", "Copy the last answer").enabled(answered))
             .item(Item::new("copy", "Copy the command that resumes it"))
+            .item(Item::new("rename", "Rename").enabled(app.is_listed()))
             .item(Item::new("keys", "Keys"))
             .item(Item::new("leave", "Leave the session").enabled(live));
         popup::open(app, menu, "more-button", tx, |app: &mut App, id, tx| {
             match id {
                 Some("changes") => app.toggle_changes(tx),
+                Some("files") => app.open_tree(tx),
+                Some("follow") => app.toggle_follow(tx),
+                Some("overview") => app.open_overview(tx),
                 Some("before") => app.go_before(tx),
                 Some("after") => app.go_after(tx),
                 Some("compact") => app.compact(tx),
                 Some("answer") => app.copy_answer(tx),
                 Some("keys") => app.ask_keys(tx),
+                Some("rename") => app.ask_own_name(tx),
                 Some("copy") => {
                     if let Some(talk) = &app.talk {
                         tx.copy(talk.session.resume());

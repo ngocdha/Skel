@@ -53,6 +53,7 @@ fn request_with_metadata_and_source(
         store: false,
         stream: true,
         temperature: None,
+        server: Default::default(),
         stream_options: None,
         include: Vec::new(),
         service_tier: None,

@@ -815,6 +815,31 @@ pub(crate) async fn run_turn(
                 if next.should_retry(model_needs_follow_up) {
                     continue;
                 }
+                if !model_needs_follow_up
+                    && !next.is_finished()
+                    && turn_context.provider.info().has_validated_route()
+                    && let Some(answer) = &completion_hooks.last_assistant_message
+                    && let specs = step_context.tool_router.model_visible_specs()
+                    && let Some(tool) = TurnGuard::of(&turn_context)
+                        .wrote_a_call(answer, specs.iter().map(ToolSpec::name))
+                {
+                    let message = format!(
+                        "the model wrote a call of {tool} as text, which does nothing, so it was asked \
+                         once more. If this keeps happening, the server may not know how this model \
+                         calls tools"
+                    );
+                    let warning = codex_protocol::protocol::WarningEvent { message };
+                    sess.send_event(&turn_context, EventMsg::Warning(warning))
+                        .await;
+                    let told = crate::context::WrittenToolCall { tool };
+                    sess.record_conversation_items(
+                        &turn_context,
+                        &turn_context.capture_current_model_info(),
+                        &[ContextualUserFragment::into(told)],
+                    )
+                    .await;
+                    continue;
+                }
                 if next.is_finished() {
                     return completion_hooks
                         .finish(&sess, &step_context, stop_hook_active, work.take_answer())
@@ -2490,6 +2515,9 @@ async fn run_sampling_request(
             )
             .await?;
         }
+        sess.services
+            .thread_extension_data
+            .insert(super::context_parts::Around::of(&prompt));
         if first_attempt && turn_context.config.notify.is_some() {
             notify_messages = legacy_notify_input_messages(&prompt.input);
         }
@@ -3530,7 +3558,9 @@ fn group_refusals<'a>(
     step: &StepContext,
     calls: impl Iterator<Item = &'a crate::tools::router::ToolCall>,
 ) -> CodexResult<Option<Vec<String>>> {
-    let chat = step.turn.provider.info().wire_api == WireApi::Chat;
+    let provider = step.turn.provider.info();
+    let chat = provider.wire_api == WireApi::Chat;
+    let own_server = provider.is_self_hosted();
     let offered = step.tool_router.model_visible_specs();
     let mut invalid = false;
     let mut has_checkpoint = false;
@@ -3542,7 +3572,9 @@ fn group_refusals<'a>(
             && call.tool_name.name == crate::checkpoint::CHECKPOINT_TOOL_NAME
             && step.turn.config.features.enabled(Feature::SkelCheckpoint);
         let mut checked = step.tool_router.check_call(sess, step, call);
-        if chat {
+        // The patch tool goes to the user's own server as a function too.
+        let is_patch = own_server && call.tool_name.name == "apply_patch";
+        if chat || is_patch {
             checked = crate::client::check_chat_call(&offered, call, checked);
         }
         reasons.push(match checked {
@@ -4307,6 +4339,8 @@ async fn try_run_sampling_request(
                 )
                 .await;
             }
+            // A host sees it on its way here.
+            ResponseEvent::PromptProgress(_) => {}
             ResponseEvent::ServerReasoningIncluded(included) => {
                 includes_reasoning = included;
             }

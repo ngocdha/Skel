@@ -25,7 +25,7 @@ fn home(files: &[(&str, &str)]) -> Home {
 
 fn profile(base: &str, more: &str) -> String {
     format!(
-        "model = 'fixture'\nmodel_provider = 'own'\nmodel_context_window = 4096\n\
+        "model = 'fixture'\nmodel_provider = 'own'\nmodel_context_window = 16384\n\
          [model_providers.own]\nname = 'Own'\nbase_url = '{base}'\nwire_api = 'responses'\n{more}"
     )
 }
@@ -60,20 +60,20 @@ async fn serving(status: u16, body: serde_json::Value) -> MockServer {
 
 #[tokio::test]
 async fn a_profile_that_fits_its_server_passes() {
-    let has = json!({"data": [{"id": "fixture", "meta": {"n_ctx": 4096}}]});
+    let has = json!({"data": [{"id": "fixture", "meta": {"n_ctx": 16384}}]});
     let server = serving(200, has).await;
     let base = format!("{}/v1", server.uri());
     let Line(mark, text) = about_server(&base, "").await;
     assert_eq!(mark, Mark::Ok, "{text}");
-    assert!(text.contains("context of 4096 tokens"), "{text}");
+    assert!(text.contains("context of 16384 tokens"), "{text}");
 }
 
 #[tokio::test]
 async fn a_server_that_differs_from_the_profile_is_a_warning() {
     for (has, wanted) in [
         (
-            json!([{"id": "fixture", "meta": {"n_ctx": 2048}}]),
-            "model_context_window = 2048",
+            json!([{"id": "fixture", "meta": {"n_ctx": 8192}}]),
+            "model_context_window = 8192",
         ),
         (json!([{"id": "other"}]), "does not list fixture"),
         (json!([]), "has no model"),
@@ -221,4 +221,50 @@ fn a_check_is_one_line_and_the_last_one_counts_them() {
     assert!(rows[1].starts_with("warning  b c "), "{text}");
     assert!(!text.contains('\u{1b}'), "{text}");
     assert_eq!(rows[4], "Failed: 1. Warnings: 1.");
+}
+
+#[test]
+fn it_names_the_variables_that_commands_do_not_get_and_no_value() {
+    let of = |names: &[&str]| {
+        variables(names.iter().map(|name| (name.into(), "planted".into())), &["MY_API_KEY".to_string()].into())
+    };
+    assert_eq!(of(&["PATH", "HOME", "MY_API_KEY", "OPENAI_API_KEY"]), None);
+    let Some(Line(Mark::Ok, text)) = of(&["PATH", "NPM_TOKEN", "GH_TOKEN"]) else {
+        panic!("a line");
+    };
+    assert!(text.contains("GH_TOKEN, NPM_TOKEN,"), "{text}");
+    assert!(!text.contains("planted") && !text.contains("PATH"), "{text}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_broken_sandbox_is_repaired_by_a_command_for_this_very_system() {
+    let on = |about: &str| System {
+        about: about.into(),
+        has_bwrap: true,
+        ..System::default()
+    };
+    let without = |about: &str| System {
+        has_bwrap: false,
+        ..on(about)
+    };
+    let mint = "NAME=x\nID=linuxmint\nID_LIKE=\"ubuntu debian\"\n";
+    assert_eq!(without(mint).repair(), Some("sudo apt install bubblewrap"));
+    assert_eq!(
+        without("ID=cachyos\nID_LIKE=arch\n").repair(),
+        Some("sudo pacman -S bubblewrap")
+    );
+    // Nothing is guessed at.
+    assert_eq!(without("ID=nixos\n").repair(), None);
+    assert_eq!(on("ID=arch\n").repair(), None);
+    let held = System {
+        apparmor: true,
+        ..on(mint)
+    };
+    assert!(held.repair().unwrap().contains("bwrap-userns-restrict"));
+    let held = System {
+        switched_off: true,
+        ..on("ID=debian\n")
+    };
+    assert!(held.repair().unwrap().contains("unprivileged_userns_clone=1"));
 }

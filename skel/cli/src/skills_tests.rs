@@ -427,6 +427,8 @@ fn what_commands_find_is_as_approved_from_the_start_of_a_session() {
     let (skills, asks) = home.begins();
     let on = says_yes(&skills, &asks, &asked(&asks));
     assert_eq!(on, Event::Note("the skill deploy is on".into()));
+    let listed = skills.listed();
+    assert!(listed.iter().any(|(name, says)| name == "deploy" && !says.is_empty()));
     assert_eq!(found(), "make\n");
 
     // Where they cannot be as approved, the session has no such skill.

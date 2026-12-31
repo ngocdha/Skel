@@ -48,6 +48,7 @@ use super::named::Files;
 use bundle::Extension;
 pub use bundle::Kind;
 pub use bundle::Right;
+pub(super) use bundle::is_name;
 pub(super) use question::shown_digest;
 
 /// The folders under the home. The sandbox keeps commands from writing any of them and from

@@ -1,6 +1,9 @@
 //! What the session may do, in plain words: the profile's own words are for whoever writes one.
 
 pub(crate) use skel_events::terms::asks;
+pub(crate) use skel_events::terms::billed;
+pub(crate) use skel_events::terms::may_write;
+pub(crate) use skel_events::terms::network;
 pub(crate) use skel_events::terms::writes;
 
 use crate::Session;

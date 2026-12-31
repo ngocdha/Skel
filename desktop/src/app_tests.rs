@@ -25,6 +25,8 @@ use crate::changes::Scope;
 use crate::notes::Beside;
 use crate::notes::NOTE;
 
+#[path = "extras_tests.rs"]
+mod extras;
 #[path = "frame_tests.rs"]
 mod frames;
 #[path = "panel_tests.rs"]
@@ -35,6 +37,8 @@ mod remarks;
 mod review;
 #[path = "turns_tests.rs"]
 mod turns;
+#[path = "work_tests.rs"]
+mod work;
 
 /// A window without a screen, and the far ends of its session's pipe.
 pub struct Window {
@@ -70,6 +74,9 @@ fn runtime(size: (f32, f32)) -> Runtime<App> {
     // Nothing of these tests is remembered, and nothing of the person who runs them counts.
     state.prefs_file = None;
     state.prefs = Prefs::default();
+    keys::adopt(&state.prefs.keys);
+    state.prompts = Prompts::default();
+    state.kept_marks = Seen::default();
     state.drafts = Drafts::default();
     state.seen = Seen::default();
     state.known = Known::Is(Home {
@@ -976,7 +983,7 @@ fn the_form_says_what_is_missing() {
 #[test]
 fn a_question_that_gets_no_answer_says_so() {
     let mut rt = runtime((1100.0, 760.0));
-    rt.update(|app, _| {
+    rt.update(|app, tx| {
         app.known = Known::Asked;
         app.look();
         assert!(matches!(&app.known, Known::Failed(why) if why == "no engine here"));
@@ -989,7 +996,7 @@ fn a_question_that_gets_no_answer_says_so() {
         app.check("p");
         assert!(matches!(app.known, Known::Asked));
         says.send(Word::Gone(Some("why".into()))).unwrap();
-        assert!(app.hear_desk());
+        assert!(app.hear_desk(tx));
         assert!(matches!(&app.known, Known::Failed(why) if why == "why"));
         assert!(matches!(&app.standings["p"], Known::Failed(why) if why == "why"));
         assert!(app.desk.is_none());
@@ -1624,6 +1631,7 @@ pub fn lists(rt: &mut Runtime<App>, count: usize, more: bool) {
         folder: folder.into(),
         used: 0,
         busy: false,
+        ..Listed::default()
     };
     let sessions: Vec<Listed> = SAVED.iter().take(count).enumerate().map(saved).collect();
     rt.update(move |app, tx| {
@@ -2283,6 +2291,7 @@ fn resumes(goes_on: bool) -> Window {
         folder: "/".into(),
         used: 0,
         busy: false,
+        ..Listed::default()
     };
     rt.update(move |app, tx| {
         app.resume(saved, tx);

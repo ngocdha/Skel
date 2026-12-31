@@ -3,6 +3,8 @@ use std::collections::BTreeSet;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::PoisonError;
+use std::sync::RwLock;
 
 use anyhow::Context;
 use anyhow::bail;
@@ -180,6 +182,168 @@ const ITSELF: &str = "itself-macos";
 /// Claude Code's login, from the user's own home. The `claude` profile runs on it.
 const CLAUDE_LOGIN: [&str; 2] = [".claude/.credentials.json", ".claude.json"];
 
+/// Where other programs keep logins and keys, from the user's own home. A command that wants one runs
+/// outside the sandbox, which is asked about, unless `commands_may_see` names it. What nearly every
+/// build reads is not here, such as `.npmrc` and the settings of Cargo.
+const LOGINS: [&str; 14] = [
+    ".ssh",
+    ".aws",
+    ".netrc",
+    ".gnupg/private-keys-v1.d",
+    ".git-credentials",
+    ".config/git/credentials",
+    ".config/gh/hosts.yml",
+    ".config/gcloud",
+    ".azure",
+    ".kube",
+    ".docker/config.json",
+    ".pypirc",
+    ".password-store",
+    ".local/share/keyrings",
+];
+
+/// Variables that usually hold a secret, by what they are called. One with `KEY` alone in its name is
+/// often none, and `DATABASE_URL` is what tests run with.
+const SECRET_NAMES: [&str; 25] = [
+    "TOKEN",
+    "*_TOKEN",
+    "*_PAT",
+    "SECRET",
+    "*_SECRET",
+    "*_SECRETS",
+    "SECRET_KEY",
+    "*_SECRET_KEY",
+    "*_ACCESS_KEY_ID",
+    "ACCESS_KEY",
+    "*_ACCESS_KEY",
+    "API_KEY",
+    "*_API_KEY",
+    "*_APIKEY",
+    "PRIVATE_KEY",
+    "*_PRIVATE_KEY",
+    "PASSWORD",
+    "*PASSWORD",
+    "*_PASSWD",
+    "*_PASS",
+    "PASSPHRASE",
+    "*_PASSPHRASE",
+    "CREDENTIALS",
+    "*_CREDENTIALS",
+    "MYSQL_PWD",
+];
+
+/// Whether a variable of this name usually holds a secret.
+pub(crate) fn is_secret_name(name: &str) -> bool {
+    let patterns = SECRET_NAMES.map(EnvironmentVariablePattern::new_case_insensitive);
+    patterns.iter().any(|own| own.matches(name))
+}
+
+/// What the user lets the commands of this process's session read of [`LOGINS`].
+static MAY_READ: RwLock<Vec<PathBuf>> = RwLock::new(vec![]);
+
+/// The [`LOGINS`] under `user` that commands do not read, but for what is in one of the folders they
+/// `may`.
+fn logins(user: &Path, may: &[PathBuf]) -> Vec<PathBuf> {
+    let all = LOGINS.iter().map(|name| user.join(name));
+    all.filter(|own| !may.iter().any(|may| own.starts_with(may)))
+        .collect()
+}
+
+/// Keeps variables that look like secrets from commands, but for those that the user's settings name.
+/// Returns what these let commands read of [`LOGINS`].
+fn keep_secrets(config: &mut Config, user: Option<&Path>) -> anyhow::Result<Vec<PathBuf>> {
+    let may = own_settings(config)?.commands_may_see.unwrap_or_default();
+    let mut names: Vec<String> = vec![];
+    // Whoever works in one of these folders has the files there at hand anyway.
+    let cwd = config.cwd.as_path();
+    let mut paths: Vec<PathBuf> = user.map_or(vec![], |user| {
+        let real = user.canonicalize().unwrap_or_else(|_| user.to_path_buf());
+        let works_in = |name: &&&str| {
+            let leads = user.join(name).canonicalize().ok();
+            let own = [user.join(name), real.join(name)].into_iter().chain(leads);
+            own.into_iter().any(|own| cwd.starts_with(own))
+        };
+        let own = LOGINS.iter().filter(works_in);
+        own.map(|name| user.join(name)).collect()
+    });
+    for own in may {
+        let own = own.trim();
+        let inside = match (own, own.strip_prefix("~/"), user) {
+            ("~", _, _) => bail!("[skel] commands_may_see: name what in your home they may read"),
+            (_, Some(rest), Some(user)) => Some(user.join(rest)),
+            (own, ..) if own.starts_with('/') => Some(PathBuf::from(own)),
+            _ => None,
+        };
+        match inside {
+            Some(path) => {
+                ensure!(
+                    !path.components().any(|part| part == Component::ParentDir),
+                    "[skel] commands_may_see: {own:?} has .. in it"
+                );
+                let path: PathBuf = path.components().collect();
+                let within = LOGINS.iter().find(|name| {
+                    let login = user.map(|user| user.join(name));
+                    login.is_some_and(|login| path != login && path.starts_with(login))
+                });
+                if let Some(login) = within {
+                    bail!(
+                        "[skel] commands_may_see: {own:?} is in ~/{login}, which is kept as a whole. Name that to \
+                         let commands read all of it"
+                    );
+                }
+                paths.push(path);
+            }
+            None => {
+                let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                ensure!(
+                    !own.is_empty() && own.chars().all(is_name),
+                    "[skel] commands_may_see: {own:?} is no variable's name and no path that begins with ~/ or /"
+                );
+                let kept = CREDENTIALS.iter().map(ToString::to_string);
+                let mut kept = kept.chain(named_keys(&config.codex_home));
+                ensure!(
+                    !kept.any(|kept| kept.eq_ignore_ascii_case(own)),
+                    "[skel] commands_may_see: {own} is the key of a model, which no command gets"
+                );
+                names.push(own.to_owned());
+            }
+        }
+    }
+    ensure!(
+        user.is_none_or(|user| !paths.iter().any(|path| user.starts_with(path))),
+        "[skel] commands_may_see: name what in your home they may read, and not all of it"
+    );
+    let there = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
+    let exclude = hidden_names(there, &names);
+    let shell = &mut config.permissions.shell_environment_policy;
+    // One that the user gives commands on purpose, by its value, is theirs.
+    let given = |name: &str| shell.r#set.keys().any(|own| own.eq_ignore_ascii_case(name));
+    let exclude: Vec<String> = exclude.into_iter().filter(|name| !given(name)).collect();
+    // These come last, as the keys of other profiles do: see `recorded_excludes`.
+    let exclude = exclude.iter();
+    let exclude = exclude.map(|name| EnvironmentVariablePattern::new_case_insensitive(name));
+    shell.exclude.extend(exclude);
+    Ok(paths)
+}
+
+/// What commands do not get of the variables that are `there`, by name, and of others that a shell or
+/// another machine has, by [`SECRET_NAMES`]. The names come first: a shell that sets one again is
+/// told to forget it, and it can only be told a name.
+fn hidden_names(there: impl Iterator<Item = String>, may: &[String]) -> Vec<String> {
+    let patterns = SECRET_NAMES.map(EnvironmentVariablePattern::new_case_insensitive);
+    let may_see = |name: &str| may.iter().any(|own| own.eq_ignore_ascii_case(name));
+    let mut names: Vec<String> = there
+        .filter(|name| is_secret_name(name) && !may_see(name))
+        .collect();
+    names.sort();
+    // A pattern cannot leave one of its names out.
+    let whole = patterns
+        .iter()
+        .filter(|own| !may.iter().any(|name| own.matches(name)));
+    names.extend(whole.map(EnvironmentVariablePattern::pattern));
+    names
+}
+
 /// The files and folders no sandboxed command reads, as they are now: [`PRIVATE`], copies of the
 /// key file and the databases in each spelling of the home, and Claude Code's login under `user`.
 pub(crate) fn private_paths(homes: &[PathBuf], user: Option<&Path>) -> Vec<PathBuf> {
@@ -196,6 +360,8 @@ pub(crate) fn private_paths(homes: &[PathBuf], user: Option<&Path>) -> Vec<PathB
     }
     if let Some(user) = user {
         paths.extend(CLAUDE_LOGIN.iter().map(|name| user.join(name)));
+        let may = MAY_READ.read().unwrap_or_else(PoisonError::into_inner);
+        paths.extend(logins(user, &may));
     }
     let claude = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
     if let Some(dir) = claude.filter(|dir| dir.is_absolute()) {
@@ -1354,6 +1520,15 @@ pub async fn load_with(
         ));
     }
     config.startup_warnings.extend(shared_key);
+    sample(&mut config)?;
+    if config.model_provider.is_self_hosted()
+        && let Some(window) = config.model_context_window
+    {
+        config.startup_warnings.extend(small(window));
+        config
+            .model_auto_compact_token_limit
+            .get_or_insert(leaves_room(window));
+    }
     // No Skel endpoint has qualified for overlapping dispatch with streaming.
     config.response_process_mode = ResponseProcessMode::AfterCompleteResponse;
     // Inference credentials must stay out of shell tools on every route.
@@ -1381,6 +1556,8 @@ pub async fn load_with(
     shell
         .exclude
         .extend(others.map(|key| EnvironmentVariablePattern::new_case_insensitive(&key)));
+    let may = keep_secrets(&mut config, dirs::home_dir().as_deref())?;
+    *MAY_READ.write().unwrap_or_else(PoisonError::into_inner) = may;
     if chatgpt {
         let policy = config.permissions.file_system_sandbox_policy();
         let auth_dir = home.join("chatgpt-auth");
@@ -1511,6 +1688,96 @@ pub async fn load_with(
         ));
     }
     Ok(config)
+}
+
+/// Takes `[skel.sampling]` of the user's own files into the requests.
+fn sample(config: &mut Config) -> anyhow::Result<()> {
+    let Some(own) = own_settings(config)?.sampling else {
+        return Ok(());
+    };
+    ensure!(
+        config.model_provider.is_self_hosted(),
+        "[skel.sampling] is for a server on this device or your own network. A hosted service is sent none of it"
+    );
+    let within = |name: &str, value: Option<f64>, least: f64, most: f64| {
+        ensure!(
+            value.is_none_or(|value| (least..=most).contains(&value)),
+            "skel.sampling.{name} takes a number from {least} to {most}"
+        );
+        Ok(value)
+    };
+    let mut options = codex_api::ServerOptions {
+        temperature: within("temperature", own.temperature, 0.0, 2.0)?,
+        top_p: within("top_p", own.top_p, 0.0, 1.0)?,
+        top_k: own.top_k,
+        min_p: within("min_p", own.min_p, 0.0, 1.0)?,
+        presence_penalty: within("presence_penalty", own.presence_penalty, -2.0, 2.0)?,
+        frequency_penalty: within("frequency_penalty", own.frequency_penalty, -2.0, 2.0)?,
+        repeat_penalty: within("repeat_penalty", own.repeat_penalty, 0.0, 2.0)?,
+        chat_template_kwargs: own
+            .thinking
+            .map(|enable_thinking| codex_api::TemplateOptions { enable_thinking }),
+        return_progress: false,
+    };
+    if config.model_provider.wire_api == WireApi::Responses {
+        let own = options.temperature.take();
+        ensure!(
+            own.is_none() || config.responses_temperature.is_none(),
+            "the temperature is in [skel.sampling] and in [responses]. Leave one out"
+        );
+        config.responses_temperature = config.responses_temperature.or(own);
+    }
+    config.server_options = options;
+    Ok(())
+}
+
+/// What the person should know if their own server runs the model with another context than the
+/// profile says. It is asked as each session starts, since a server is often started again.
+pub(crate) async fn context_there(config: &Config) -> Option<String> {
+    let provider = &config.model_provider;
+    let base = provider.base_url.as_deref()?;
+    let model = config.model.as_deref()?;
+    if !provider.is_self_hosted() || !self_hosted(base) {
+        return None;
+    }
+    let there = crate::init::context(base, model).await?;
+    context_differs(there, config.model_context_window)
+}
+
+fn context_differs(there: i64, window: Option<i64>) -> Option<String> {
+    let set = format!("Set model_context_window = {there} in the profile");
+    match window {
+        Some(window) if window > there => Some(format!(
+            "the server runs the model with a context of {there} tokens, and the profile says \
+             {window}. The session will fail once it is longer. {set}, or start the server with more"
+        )),
+        Some(_) => None,
+        None => Some(format!(
+            "the server runs the model with a context of {there} tokens, which the profile does not \
+             say, so Skel guesses. {set}"
+        )),
+    }
+}
+
+/// The least context that a session is any use with: Skel's instructions and tools take a third of it.
+pub(crate) const SMALL_WINDOW: i64 = 8_192;
+
+/// What the person should know of a context of so many tokens.
+pub(crate) fn small(window: i64) -> Option<String> {
+    (window < SMALL_WINDOW).then(|| {
+        format!(
+            "a context of {window} tokens is too small for much work: Skel's instructions and tools \
+             take about 4,000 of it, and older work is summed up again and again. Start the server \
+             with {SMALL_WINDOW} or more, better 32768"
+        )
+    })
+}
+
+/// The tokens at which older context is replaced on the user's own server, where the profile does
+/// not say: what is left has to hold an answer. A tenth of a small window is a few lines.
+pub(crate) fn leaves_room(window: i64) -> i64 {
+    const ANSWER: i64 = 4_096;
+    (window - ANSWER.min(window / 4)).min(window * 9 / 10)
 }
 
 /// The settings in the user's own files, `own`, that ask for something which [`load`] left out of
@@ -1947,6 +2214,8 @@ pub struct Settings {
     pub theme: SkelTheme,
     /// Whether the model is offered the skills that the person approved.
     pub skills: bool,
+    /// Whether a turn keeps the computer awake.
+    pub awake: bool,
 }
 
 /// Reads `[skel]` from the user's layers alone. The loader already drops it from a project's file,
@@ -1961,6 +2230,7 @@ pub fn settings(config: &Config) -> anyhow::Result<Settings> {
             .transpose()?,
         earlier: own.earlier_messages.unwrap_or(EARLIER),
         theme: own.theme.unwrap_or_default(),
+        awake: own.keep_awake.unwrap_or(true),
         // What reads them is one of Skel's own tools, so it goes with them.
         skills: own.skills.unwrap_or(false) && config.features.enabled(Feature::SkelTools),
     })
@@ -2330,6 +2600,14 @@ fn protect_home(
 
 #[cfg(test)]
 mod tests {
+    use super::LOGINS;
+    use super::SMALL_WINDOW;
+    use super::hidden_names;
+    use super::keep_secrets;
+    use super::logins;
+    use super::context_differs;
+    use super::leaves_room;
+    use super::small;
     use super::EnvironmentVariablePattern;
     use super::Feature;
     use super::FileSystemSandboxPolicy;
@@ -2724,12 +3002,9 @@ stream_max_retries = 4
             let given = create_env_from_vars(held, shell, None);
             let mut given: Vec<&str> = given.keys().map(String::as_str).collect();
             given.sort();
-            // A copy that the profile itself sets goes too, and so does another spelling.
-            let kept: &[&str] = match id {
-                "kimi" => &["OTHER", "SET"],
-                _ => &["OTHER", "SET", "kimi_api_key"],
-            };
-            assert_eq!(given, kept, "{id}");
+            // A copy that the profile itself sets goes too, and so does another spelling. The key of
+            // another service goes by what it is called.
+            assert_eq!(given, ["OTHER", "SET"], "{id}");
             // Only the endpoint of the wire in use can be reached.
             let policy = &config.application_network_policy;
             let (taken, other) = match wire {
@@ -2742,8 +3017,7 @@ stream_max_retries = 4
             };
             assert!(reach(taken)? && !reach(other)? && !reach("models")?, "{id}");
             excluded.push(
-                shell
-                    .exclude
+                super::recorded_excludes(&config)
                     .iter()
                     .map(EnvironmentVariablePattern::pattern)
                     .collect(),
@@ -2838,6 +3112,182 @@ stream_max_retries = 4
     }
 
     /// The windows are the models' own, whatever the route, and commands see no key of any name.
+    #[test]
+    fn a_variable_that_looks_like_a_secret_is_hidden_unless_it_is_named() {
+        let there = [
+            "PATH",
+            "GH_TOKEN",
+            "aws_secret_access_key",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SESSION_TOKEN",
+            "AWS_REGION",
+            "PGPASSWORD",
+            "STRIPE_API_KEY",
+            "TOKENIZERS_PARALLELISM",
+            "MAX_TOKENS",
+            "SSH_AUTH_SOCK",
+            "DATABASE_URL",
+            "KEYMAP",
+        ];
+        let hides = |may: &[&str], name: &str| {
+            let may: Vec<String> = may.iter().map(ToString::to_string).collect();
+            let hidden = hidden_names(there.iter().map(ToString::to_string), &may);
+            let hidden = hidden.iter();
+            let mut patterns = hidden.map(|own| EnvironmentVariablePattern::new_case_insensitive(own));
+            patterns.any(|own| own.matches(name))
+        };
+        for (name, hidden) in [
+            ("PATH", false),
+            ("GH_TOKEN", true),
+            ("aws_secret_access_key", true),
+            ("AWS_ACCESS_KEY_ID", true),
+            ("AWS_SESSION_TOKEN", true),
+            ("AWS_REGION", false),
+            ("PGPASSWORD", true),
+            ("STRIPE_API_KEY", true),
+            ("TOKENIZERS_PARALLELISM", false),
+            ("MAX_TOKENS", false),
+            ("SSH_AUTH_SOCK", false),
+            ("DATABASE_URL", false),
+            ("KEYMAP", false),
+            // Only on another machine, or set by the shell alone.
+            ("NPM_TOKEN", true),
+            ("API_KEY", true),
+            ("SECRET_KEY", true),
+            ("DB_PASS", true),
+            ("CREDENTIALS", true),
+            ("BYPASS", false),
+        ] {
+            assert_eq!(hides(&[], name), hidden, "{name}");
+        }
+        // The one that is named, in any case, and no other.
+        assert!(!hides(&["gh_token"], "GH_TOKEN"));
+        assert!(hides(&["GH_TOKEN"], "AWS_SESSION_TOKEN"));
+        assert!(hides(&["GH_TOKEN"], "PGPASSWORD"));
+        // A shell that sets it again can be told to forget it by its name.
+        let hidden = hidden_names(["GH_TOKEN".to_string()].into_iter(), &[]);
+        assert_eq!(hidden[0], "GH_TOKEN");
+    }
+
+    #[tokio::test]
+    async fn logins_of_other_programs_are_kept_unless_the_person_names_them() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let user = temp.path().canonicalize()?;
+        let home = AbsolutePathBuf::from_absolute_path(user.join(".skel"))?;
+        std::fs::create_dir_all(user.join(".ssh/keys"))?;
+        std::fs::create_dir_all(&home)?;
+        std::fs::create_dir_all(user.join(".config/nvim"))?;
+        let kept = async |cwd: &str, more: &str| -> anyhow::Result<Vec<String>> {
+            let text = format!(
+                "model = 'm'\nmodel_provider = 'own'\n[model_providers.own]\nname = 'own'\n\
+                 base_url = 'http://127.0.0.1:1/v1'\n[skel]\n{more}"
+            );
+            std::fs::write(home.join("p.config.toml"), text)?;
+            let cwd = Some(user.join(cwd));
+            let paths = Arg0DispatchPaths::default();
+            let mut config = Box::pin(load(home.clone(), "p".parse()?, paths, true, cwd)).await?;
+            let may = keep_secrets(&mut config, Some(&user))?;
+            let own = logins(&user, &may).into_iter();
+            let own = own.map(|own| own.strip_prefix(&user).unwrap().to_owned());
+            Ok(own.map(|own| own.to_string_lossy().into_owned()).collect())
+        };
+        let has = |all: &[String], name: &str| all.iter().any(|own| own == name);
+        let all = kept(".", "").await?;
+        assert_eq!(all, LOGINS);
+        // To work beside a login is no word about it, and to work in its folder is.
+        assert_eq!(kept(".config", "").await?, LOGINS);
+        let own = kept(".ssh/keys", "").await?;
+        assert!(!has(&own, ".ssh") && has(&own, ".aws"), "{own:?}");
+        let own = kept(".", "commands_may_see = ['~/.aws/', 'GH_TOKEN']").await?;
+        assert!(has(&own, ".ssh") && !has(&own, ".aws"), "{own:?}");
+        let own = kept(".", "commands_may_see = ['~/.config']").await?;
+        assert!(!has(&own, ".config/gcloud") && has(&own, ".kube"), "{own:?}");
+        for wrong in [
+            "'~'",
+            "'~/'",
+            "'/'",
+            "'~/../x'",
+            "'~/.aws/config'",
+            "''",
+            "'a b'",
+            "'.aws'",
+            "'*_TOKEN'",
+            "'OPENAI_API_KEY'",
+        ] {
+            let said = kept(".", &format!("commands_may_see = [{wrong}]")).await;
+            assert!(said.is_err(), "{wrong}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_small_window_leaves_room_for_an_answer() {
+        for (window, trigger) in [
+            (4_096, 3_072),
+            (8_192, 6_144),
+            (32_768, 28_672),
+            (40_960, 36_864),
+            (131_072, 117_964),
+        ] {
+            assert_eq!(leaves_room(window), trigger, "{window}");
+        }
+        assert!(small(4_096).is_some() && small(SMALL_WINDOW).is_none());
+        let more = context_differs(8_192, Some(32_768)).unwrap();
+        assert!(more.contains("model_context_window = 8192"), "{more}");
+        // Less than there is costs nothing but room.
+        assert_eq!(context_differs(32_768, Some(8_192)), None);
+        assert_eq!(context_differs(8_192, Some(8_192)), None);
+        assert!(context_differs(8_192, None).unwrap().contains("guesses"));
+    }
+
+    #[tokio::test]
+    async fn how_words_are_picked_goes_to_the_persons_own_server_alone() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let cwd = tempfile::tempdir()?;
+        let load = async |text: String| {
+            std::fs::write(home.join("p.config.toml"), text)?;
+            let cwd = Some(cwd.path().to_path_buf());
+            let paths = Arg0DispatchPaths::default();
+            Box::pin(load(home.clone(), "p".parse()?, paths, true, cwd)).await
+        };
+        let device = |wire: &str, more: &str| {
+            format!(
+                "model = 'm'\nmodel_provider = 'own'\nmodel_context_window = 32768\n\
+                 [model_providers.own]\nname = 'own'\nbase_url = 'http://127.0.0.1:1/v1'\n\
+                 wire_api = '{wire}'\n[skel.sampling]\n{more}"
+            )
+        };
+        let own = "temperature = 0.5\ntop_k = 20\nmin_p = 0.05\nthinking = false\n";
+        let config = load(device("responses", own)).await?;
+        let options = &config.server_options;
+        assert_eq!(config.responses_temperature, Some(0.5));
+        assert_eq!((options.temperature, options.top_k), (None, Some(20)));
+        let thinks = options.chat_template_kwargs.map(|own| own.enable_thinking);
+        assert_eq!((options.min_p, thinks), (Some(0.05), Some(false)));
+        assert_eq!(config.model_auto_compact_token_limit, Some(28_672));
+        let config = load(device("chat", own)).await?;
+        assert_eq!(config.server_options.temperature, Some(0.5));
+        assert_eq!(config.responses_temperature, None);
+        let hosted = "model = 'm'\nmodel_provider = 'far'\n[model_providers.far]\nname = 'far'\n\
+                      env_key = 'PATH'\nbase_url = 'https://api.fixture.invalid/v1'\n\
+                      [skel.sampling]\ntop_k = 1\n";
+        for (text, why) in [
+            (device("responses", "top_p = 1.5\n"), "from 0 to 1"),
+            (device("responses", "min_p = nan\n"), "from 0 to 1"),
+            (device("responses", "topk = 1\n"), "topk"),
+            (
+                device("responses", "temperature = 1\n[responses]\ntemperature = 1\n"),
+                "Leave one out",
+            ),
+            (hosted.to_string(), "A hosted service is sent none of it"),
+        ] {
+            let error = format!("{:#}", load(text).await.unwrap_err());
+            assert!(error.contains(why), "{error}");
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn subscription_windows_and_device_keys_follow_the_profile() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
@@ -3667,6 +4117,7 @@ base_url = "http://127.0.0.1:9999/v1"
             unix_sockets: false,
             theme: super::SkelTheme::Auto,
             skills: false,
+            awake: true,
         };
         assert_eq!(super::settings(&load("").await?)?, silent);
         let own = "[skel]\nalert_command = ['true', 'x']\nearlier_messages = 3\nallow_unix_sockets = true\ntheme = 'light'\nskills = true\n";
@@ -3679,6 +4130,7 @@ base_url = "http://127.0.0.1:9999/v1"
             unix_sockets: true,
             theme: super::SkelTheme::Light,
             skills: true,
+            awake: true,
         };
         assert_eq!(super::settings(&load(own).await?)?, set);
         // What reads a skill is one of Skel's tools, which this puts Codex's in the place of.

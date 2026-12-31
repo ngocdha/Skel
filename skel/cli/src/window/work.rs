@@ -10,23 +10,41 @@ use anyhow::Context;
 use anyhow::ensure;
 use skel_events::Change;
 use skel_events::Session;
+use skel_events::commit::Commit;
+use skel_events::commit::Committed;
 use skel_events::window::Brought;
 use skel_events::window::Down;
 use tokio::sync::mpsc;
 use tokio::task::spawn_blocking;
 
 use super::Downs;
+use super::past;
 use crate::export;
+use crate::worktree::back;
 use crate::worktree::brought;
 use crate::worktree::review;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Job {
     Compare,
     /// The work with this digest.
     Bring(String),
     /// These changes are to be undone.
     Undo(Vec<Change>),
+    Commit(Commit),
+    /// The checkout is to go to this branch, from the commit that it was shown at.
+    Switch {
+        head: String,
+        branch: String,
+    },
+    Points,
+    /// What going back to before this turn does to the files.
+    Back(String),
+    /// The files are to go back to before this turn, as the look with the digest had it.
+    Restore {
+        turn: String,
+        digest: String,
+    },
 }
 
 /// Does it for one session.
@@ -75,39 +93,71 @@ impl Worker {
         }
         let mut jobs = Jobs { asked, next: None };
         while let Some(job) = jobs.next().await {
-            let failed = match job {
-                Job::Compare => |why: &_| Down::Compared(review::cannot(why)),
-                Job::Bring(_) => |why: &_| {
-                    let why = review::said(why);
-                    Down::Brought(Brought::Refused { why })
-                },
-                Job::Undo(_) => |why: &_| Down::Undone {
-                    why: Some(review::said(why)),
-                },
+            let why = match self.does(&job, now.as_deref()).await {
+                Ok(down) => {
+                    downs.say(down);
+                    continue;
+                }
+                Err(why) => why,
             };
-            let done = match self.work(now.as_deref()).await {
-                Ok(work) => spawn_blocking(move || match job {
-                    Job::Compare => Down::Compared(work.compared()),
-                    Job::Bring(digest) => Down::Brought(work.bring(&digest)),
-                    Job::Undo(changes) => Down::Undone {
-                        why: work.undo(&changes),
-                    },
-                })
-                .await
-                .context("Skel failed at it"),
-                Err(why) => Err(why),
-            };
-            downs.say(done.unwrap_or_else(|why| failed(&why)));
+            let said = review::said(&why);
+            downs.say(match job {
+                Job::Compare => Down::Compared(review::cannot(&why)),
+                Job::Bring(_) => Down::Brought(Brought::Refused { why: said }),
+                Job::Undo(_) => Down::Undone { why: Some(said) },
+                Job::Commit(_) | Job::Switch { .. } => {
+                    Down::Committed(Committed::Refused { why: said })
+                }
+                Job::Points => Down::Points(vec![]),
+                Job::Back(turn) => Down::Back(back::cannot(&turn, &why)),
+                Job::Restore { .. } => Down::Restored { why: Some(said) },
+            });
         }
+    }
+
+    async fn does(&mut self, job: &Job, now: Option<&str>) -> anyhow::Result<Down> {
+        if *job == Job::Points {
+            let file = self.record();
+            return Ok(Down::Points(match file {
+                Some(file) => past::points(file).await?,
+                None => vec![],
+            }));
+        }
+        let done = match job {
+            Job::Back(turn) | Job::Restore { turn, .. } => {
+                let file = self.record().context("the session has no record yet")?;
+                Some(past::since(file, turn).await?)
+            }
+            _ => None,
+        };
+        let done = done.unwrap_or_default();
+        let (work, job) = (self.work(now).await?, job.clone());
+        let done = spawn_blocking(move || match job {
+            Job::Compare | Job::Points => Down::Compared(work.compared()),
+            Job::Bring(digest) => Down::Brought(work.bring(&digest)),
+            Job::Undo(changes) => Down::Undone {
+                why: work.undo(&changes),
+            },
+            Job::Commit(wanted) => Down::Committed(work.commit(&wanted)),
+            Job::Switch { head, branch } => Down::Committed(work.switch(&head, &branch)),
+            Job::Back(_) => Down::Back(work.back(&done)),
+            Job::Restore { digest, .. } => Down::Restored {
+                why: work.restore(&done, &digest),
+            },
+        });
+        done.await.context("Skel failed at it")
+    }
+
+    /// The session's record, once there is one.
+    fn record(&self) -> Option<&PathBuf> {
+        let file = self.file.as_ref();
+        file.filter(|file| self.resumed || file.exists())
     }
 
     async fn work(&mut self, now: Option<&str>) -> anyhow::Result<review::Work> {
         ensure!(!self.away, "the session's files are on another machine");
         if self.base.is_none()
-            && let Some(file) = self
-                .file
-                .as_ref()
-                .filter(|file| self.resumed || file.exists())
+            && let Some(file) = self.record()
         {
             let meta = codex_rollout::read_session_meta_line(file).await;
             let meta = meta.context("the session's record cannot be read")?;

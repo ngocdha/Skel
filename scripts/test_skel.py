@@ -45,6 +45,7 @@ CRATES = [
     "codex-extension-items",
     "codex-features",
     "codex-guardian-reviewer",
+    "codex-guardian-v2",
     "codex-history",
     "codex-home",
     "codex-hooks",
@@ -82,6 +83,10 @@ CRATES = [
 SERIAL_CRATES = ["codex-otel"]
 # These start the stock Code Mode host, a separate binary that Skel never runs.
 CORE_SKIP = "code_mode_host::"
+# So does this one, of `codex-guardian-v2`. It is the whole name, so no other test is skipped.
+GUARDIAN_SKIP = [
+    "cached_delivery::confirmed_root_delivery_invalidates_root_and_worker_cached_approvals",
+]
 # Four `codex-exec-server` tests that run a shell snapshot under the Linux
 # sandbox. They fail on Linux at the stock Codex commit Skel forked from
 # (`e783d554bf`) too, on a GitHub Ubuntu runner and in a Debian container, and
@@ -113,6 +118,8 @@ VERIFIERS = [
     # A skill from the folder that a person writes to a script in the sandbox.
     ("verify_skel_skills.py",),
     ("verify_agent_routes.py",),
+    # What small models and strict templates on the user's own server need.
+    ("verify_skel_own_server.py",),
     ("verify_skel_chat.py",),
     ("verify_skel_hosted_responses.py",),
     ("verify_skel_custom_responses.py",),
@@ -310,10 +317,14 @@ def crate_tests(suite, cargo):
         suite.results.append(("every modified crate is in CRATES", 1, 0))
     test = ["cargo", "test", *cargo, "--no-fail-fast"]
     test += [flag for name in packages for flag in ("-p", name)]
-    skip = []
+    skip = list(GUARDIAN_SKIP)
     if sys.platform == "linux":
-        skip = ["--", *(f"--skip={name}" for name in EXEC_SERVER_LINUX_SKIP)]
-    suite.run("changed crates", [*test, *skip], cwd=WORKSPACE)
+        skip += EXEC_SERVER_LINUX_SKIP
+    suite.run(
+        "changed crates",
+        [*test, "--", *(f"--skip={name}" for name in skip)],
+        cwd=WORKSPACE,
+    )
     serial = ["cargo", "test", *cargo, "--no-fail-fast"]
     serial += [flag for name in SERIAL_CRATES for flag in ("-p", name)]
     suite.run(
@@ -452,6 +463,15 @@ def build(suite, cargo, target, *features):
     return shutil.copy2(built[-1], target)
 
 
+def keep_from_models():
+    """See that no test can reach a model that somebody pays for, whatever a mistake in it asks for.
+
+    The keys that this shell has go. Core's own tests set those that they need, and none is real."""
+    ends = ("_API_KEY", "_AUTH_TOKEN", "_OAUTH_TOKEN", "_ACCESS_TOKEN")
+    for name in [name for name in os.environ if name.endswith(ends)]:
+        del os.environ[name]
+
+
 def fixtures(suite, binary, claude_binary, at_once):
     """Run the fixture scripts, `at_once` of them side by side. Each has its own folders and ports.
     They come from one queue, so that no side is left with all the slow ones."""
@@ -522,6 +542,7 @@ def main():
     # Git's settings from whoever started this, such as an editor's terminal, reach
     # past the tests' own and can forbid the bare repositories that some of them make.
     os.environ.pop("GIT_CONFIG_PARAMETERS", None)
+    keep_from_models()
     part, _, parts = args.part.partition("/")
     if not (part.isdecimal() and parts.isdecimal() and 1 <= int(part) <= int(parts)):
         parser.error("--part takes a part and the number of parts, such as 1/2")
@@ -551,6 +572,8 @@ def main():
             # It takes no time and needs no build, so it comes first.
             links = [sys.executable, ROOT / "scripts/check_links.py"]
             suite.run("check_links.py", links, cwd=ROOT)
+            workflows = [sys.executable, ROOT / "scripts/check_workflows.py"]
+            suite.run("check_workflows.py", workflows, cwd=ROOT)
             # The fixture build cannot start the real Claude CLI. Build it first
             # so the target directory is left with the ordinary binary.
             claude = build(suite, cargo, Path(tmp) / "skel-claude", "claude-fixtures")

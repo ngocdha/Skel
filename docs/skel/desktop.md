@@ -64,6 +64,7 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R. Those with Tab stay o
 | Key | Does |
 | --- | --- |
 | Enter, Shift+Enter | send, or begin a new line |
+| Ctrl+Enter | send the other way: now, or once the answer is whole |
 | `@`, `/` | name a file of the folder, or do one of the window's commands |
 | Ctrl+K | find a command or a session; the magnifying glass above the list does too |
 | Ctrl+, | settings |
@@ -115,9 +116,44 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R. Those with Tab stay o
   failed is also told on a row of its own, and a command that takes long shows its last line until it
   ends. A step that took a second or more says how long. When a turn is over, the files that it changed are listed under it, each with its diff.
 - **Messages that wait** for an answer to be whole are listed over the message box. Each can go back into the
-  box, be removed, or be sent now, which cuts the answer off.
-- **The context**, at the end of the row under the message box, opens to what it holds, what the last turn and
-  the session used, and **Make room now**.
+  box, be removed, moved with the arrows or the pointer, or be sent now, which cuts the answer off. The settings say
+  whether Enter waits for the answer or sends at once.
+- **The context**, at the end of the row under the message box, opens to what fills it, what is left before older
+  context is replaced, what the last turn and the session used, how fast the last answer came, and **Make room
+  now**. No server says what each part takes, so those numbers are estimates from the length of the text. It also
+  has how much of a ChatGPT or Claude plan is used, as told with your own requests: Skel asks no account for that.
+- **Overview.** `/status`, or "running" under the message box, opens the session at a glance on the right: what
+  runs, with its last line, its whole output and a button that stops it; the files that changed; what Skel may do;
+  the instruction files, the model, the context and where the session is saved. **Copy diagnostics** copies
+  versions, settings and counts for a fault report, without anything that was said, a path or a key.
+- **New since you looked.** If something came while the window did not have the focus or another session was in
+  front, a line shows where it begins, and a button goes there. It goes a few seconds after you saw it.
+- **Going back.** **Go back** under a message of yours, or `/rewind`, goes to before it: with the conversation, the
+  files, or both. What does not go back is listed first, such as what commands changed. The conversation goes on in
+  a new session with your words in the message box, and the old one stays whole. `/again` has the last message
+  answered once more.
+- **Side chat.** Select words in an answer and press **Ask beside**, or use `/aside`. It knows what the session had
+  by then, only reads, and nothing of it gets into the session. It is not saved and is gone with its tab.
+- **What was said** in every saved session is found with Ctrl+K: write three letters or more and choose the last
+  row. `/export` writes the conversation as Markdown to a new file that you name.
+- **Pasting.** Long text becomes a chip over the message, which opens to read, change or remove it. All of it is
+  sent. Links and tables of rich text come as Markdown. A PNG or JPEG of up to 10 MB is kept in a private file until
+  the session ends, and the message names it. That takes a model with images and a profile whose commands may read
+  `~/.skel/skel-output`.
+- **Your messages** are small lines at the right edge of a wide session: point at one to read it, click to go
+  there. Ctrl+K finds them by their words. A bookmark on a message or an answer stays with the session. `/follow`
+  has the view follow new output, or stay where it is.
+- **Kept prompts.** Ctrl+K, "Keep the message in the box under a name". After that `/name` puts it into the box.
+  The settings list and remove them. `/` also offers the [skills](skills.md) of the session: the message then tells
+  the model to use that one.
+- **Files.** `/files` shows the folder as a tree, without what Git ignores. **Open in your editor** hands the file
+  beside the session to your system's program for it, but none that could be run by that, nor web pages.
+- **Name, pin, archive, delete.** The menu of a session in the list has them: right-click, or the Menu key. F2
+  renames and Delete deletes. An archived one is out of the list, and **Settings → Archived** brings it back.
+  Deleting asks first and is for good, though ↑ can still offer its messages. An open session can only be renamed or
+  pinned. A worktree stays until `skel sessions prune` finds that nothing needs it.
+- **Usage.** The settings show requests, tokens and cost by model and day, for up to 90 days, read from the sessions
+  on this computer. A cost needs `[skel.price]` in the profile. Side chats are not in it.
 - **Files and output beside the session.** A click on a file that an answer names opens it on the right, at
   the line that is named. So does the button of a command for all that it printed; `/output` shows the last
   one. Only text of up to 2 MB in the session's folder opens. There is room for 12 tabs beside the
@@ -167,7 +203,9 @@ On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R. Those with Tab stay o
   system asks for less motion. The minimal look has no such light, and colour only for what is done, waits or failed.
 - **More contrast.** If your system asks for it, words and edges are firmer in both looks. That is Increase
   Contrast on a Mac, and High Contrast in GNOME.
-- **Glass.** What is behind the window shows softly through the list of sessions. The list is solid in the
+- **Keys, font and width.** The settings change the window's own keys, the font of code and the width of the text. Keys
+  that something else has are refused.
+- **Glass.** What is behind the window shows faintly through the list of sessions. The list is solid in the
   minimal look, in full screen, in a narrow window, and where your system asks for more contrast or less
   transparency. On Linux the glass takes a Wayland desktop that can blur, and nobody has looked at it there yet.
 - **Spelling.** The settings can have the message box mark the words that your system's own dictionary lacks.
@@ -214,16 +252,25 @@ worktree was made from. It asks first, and names the folder, its branch and the 
   together, it shows the `git merge` that lets you settle that.
 - A second time it brings only what is new since.
 
+**Filter** shows only new, changed or deleted files, those with some words in their name, or no changes in white
+space. A file with a comment stays.
+
+**Commit** takes the files that you tick, just as they are shown: if one changed since, nothing is committed. It
+can go on a new branch, and the menu beside it goes to another one. Hooks do not run and nothing is signed, since a
+command could have written them; the form says so where it matters. Skel does not push: it shows the command.
+
 ### What it keeps
 
 | Where | What |
 | --- | --- |
-| `~/.config/skel-desktop.json` | The theme, the size, the last folder and profile, what you picked and starred, the other settings, and the panels you switched off |
+| `~/.config/skel-desktop.json` | The theme, the sizes, the last folder and profile, what you picked and starred, the other settings, and the panels you switched off |
 | `~/.local/state/skel-desktop-drafts.json` | The 24 newest drafts |
 | `~/.local/state/skel-desktop-seen.json` | Which files you ticked, as digests without a name or text |
+| `~/.config/skel-desktop-prompts.json` | The prompts you kept |
+| `~/.local/state/skel-desktop-bookmarks.json` | Your bookmarks, as digests without text |
 | `~/.local/state/skel-desktop-tmp` | What you drag out of the window, until it starts again. In `/tmp` a sandboxed command could choose where that is written |
 
-Only you can read the last three. Neither drafts nor ticks are kept if `persistence` under `[history]` is
+Only you can read all but the first. Drafts, ticks and bookmarks are not kept if `persistence` under `[history]` is
 `"none"`.
 
 ## Providers
@@ -308,7 +355,7 @@ JavaScript without a few parts such as `eval`.
 
 ## Not in the window
 
-Images, the terminal's `/` commands beyond those that it lists, search in earlier messages, `--detachable`, `--ssh`, `--codex-defaults` and sessions of a profile that was not
+The terminal's `/` commands beyond those that it lists, `--detachable`, `--ssh`, `--codex-defaults` and sessions of a profile that was not
 recorded. Use the terminal interface for those.
 
 ## Check it

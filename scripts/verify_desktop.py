@@ -643,7 +643,7 @@ def interrupt(p):
 
 def background(p):
     p.server.script = [
-        run(WAIT.format("server"), "call_1", yield_time_ms=300),
+        run("echo server is up; " + WAIT.format("server"), "call_1", yield_time_ms=300),
         "It runs.",
     ]
     p.open()
@@ -652,11 +652,21 @@ def background(p):
     p.sees("It runs.")
     pid = p.pid_in("server")
     p.tap("running-button")
-    p.sees("Stop one")
-    p.picture("background")
-    p.keys("Down", "Enter")
+    p.sees("running for")
+    p.sees("server is up")
+    p.pictures("background")
+    p.w("window.resize", width=1100, height=760)
+    # The name of a call has a space, so no key says it.
+    [stop] = [own for own in p.shown(role="button") if own.get("label", "").startswith("Stop echo")]
+    p.w.tap(stop["path"])
     p.until(lambda: not alive(pid), "the server to stop")
     p.gone(key="running-button")
+    p.sees("stopped after")
+    p.picture("background-ended")
+    p.tap("context")
+    p.sees("by an estimate")
+    p.picture("context")
+    p.keys("Escape")
 
 
 def lost(p):
@@ -769,6 +779,116 @@ def switch(p):
         p.w.tap(row(words)["key"])
         p.sees(answer)
         p.there("prompt")
+
+
+def tidy(p):
+    """Another name, a pin, out of the list and back, and gone for good."""
+    p.server.script = ["To the first.", "To the second.", "Once more."]
+    p.open()
+    p.start()
+    p.say("first one")
+    p.sees("To the first.")
+    p.gone(text="Working")
+
+    def rows():
+        found = [own for own in p.shown(role="button") if (own["key"] or "").startswith("saved-")]
+        return {own["label"].split(",")[0]: own["key"] for own in found}
+
+    def menu(key):
+        p.w("input", paced=True, events=[{"t": 0, "type": "secondary-click", "key": key}])
+
+    # The session in front gets its name while its engine has it, and keeps it over the next turn.
+    p.until(lambda: "first one" in rows(), "the session in the list")
+    p.keys("text:/rename", "Enter")
+    p.there("rename-field")
+    p.keys("text:The parser")
+    p.picture("tidy-rename")
+    p.keys("Enter")
+    p.until(lambda: "The parser" in rows(), "its new name")
+    p.say("go on")
+    p.sees("To the second.")
+    p.gone(text="Working")
+    p.keys("cmd+k")
+    p.there("palette-input")
+    p.keys("text:End this session", "Enter")
+    p.there("start")
+    p.until(lambda: "The parser" in rows(), "the name of a session that is left")
+    key = rows()["The parser"]
+    menu(key)
+    p.sees("Archive")
+    p.picture("tidy-menu")
+    p.keys("Down", "Down", "Enter")
+    p.sees("Pinned")
+    p.pictures("tidy-pinned")
+    p.w("window.resize", width=1100, height=760)
+    menu(key)
+    p.sees("Unpin")
+    p.keys("Down", "Down", "Down", "Enter")
+    p.gone(key=key)
+    p.tap("archived-button")
+    p.there("archived-list")
+    p.sees("The parser")
+    p.picture("tidy-archived")
+    p.sees("Bring back")
+    p.w.tap(p.shown(text="Bring back")[0]["path"])
+    p.there("archived-none")
+    p.keys("Escape")
+    p.there(key)
+    # By key alone, from the button over the list.
+    p.keys("cmd+l", "shift+Tab")
+    for _ in range(30):
+        if any(own["focused"] and own["path"].endswith(key) for own in p.w("tree")["tree"]["elements"]):
+            break
+        p.keys("shift+Tab")
+    p.has_keys(key)
+    p.keys("Delete")
+    p.there("delete-yes")
+    p.picture("tidy-delete")
+    p.tap("delete-yes")
+    p.gone(key=key)
+    home = Path(p.env["SKEL_HOME"])
+    require(not [*home.glob("sessions/**/*.jsonl*"), *home.glob("archived_sessions/*")], "its record stays")
+    p.quits(lambda: p.keys("cmd+q"))
+
+
+def news(p):
+    """What came in a session while another one was in front is marked there."""
+    long = "\n\n".join(f"Line {at} of a long answer." for at in range(60))
+    wait = "while [ ! -e go ]; do sleep 0.05; done"
+    p.server.script = ["To the first.", run(wait, "call_1"), long]
+    p.open()
+    p.start()
+    p.say("first one")
+    p.sees("To the first.")
+    p.gone(text="Working")
+    p.say("go on")
+    p.sees("Working")
+    p.tap("new-session")
+    p.there("start")
+    (p.cwd / "go").write_text("")
+    row = next(own["key"] for own in p.shown(role="button") if (own["key"] or "").startswith("saved-"))
+    p.until(lambda: "done" in p.shown(key=row)[0]["label"], "the first one to be done")
+    p.w.tap(row)
+    p.there("news-button")
+    p.pictures("news-above")
+    p.w("window.resize", width=1100, height=760)
+    p.tap("news-button")
+    p.there("news")
+    p.picture("news", rest=False)
+    p.gone(key="news")
+
+
+def size(p):
+    """The next window is as large as the last one was."""
+    p.open()
+    p.there("start")
+    p.w("window.resize", width=900, height=640)
+    p.until(lambda: round(p.across()) == 900, "the other size")
+    p.quits(lambda: p.keys("cmd+q"))
+    require(p.kept("window") == {"width": 900, "height": 640}, f"it kept {p.kept('window')}")
+    p.open()
+    p.there("start")
+    p.until(lambda: round(p.across()) == 900, "the size of the last time")
 
 
 def live(p):
@@ -1470,6 +1590,147 @@ def comments(p):
         require(part in said, f"{part!r} is not in {said!r}")
 
 
+def commits(p):
+    """The changes are narrowed, and some of them are committed as they were shown."""
+    p.server.script = [{"patch": PATCH, "call_id": "call_1"}, run("printf ' one\\n' > c.txt", "call_2"), "Done."]
+    (p.cwd / "c.txt").write_text("one\n")
+    for own in (["add", "-A"], ["commit", "-qm", "first"], ["branch", "other"],
+                ["config", "user.name", "Ada"], ["config", "user.email", "ada@localhost"]):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *own]
+        subprocess.run(git, cwd=p.cwd, env=p.env, check=True)
+
+    def git(*words):
+        return subprocess.check_output(["git", *words], cwd=p.cwd, env=p.env, text=True).strip()
+
+    p.open()
+    p.start()
+    p.say("change them")
+    p.sees("Done.")
+    p.gone(text="Working")
+    p.keys("cmd+d")
+    p.sees("0 of 3 seen")
+    p.pictures("commit-closed")
+    p.tap("changes-narrow")
+    p.picture("changes-narrow-menu")
+    p.w.tap([own["path"] for own in p.shown(text="Hide white-space changes")][0])
+    p.sees("1 file differs in white space alone")
+    p.picture("changes-narrowed")
+    p.tap("commit-open")
+    p.has_keys("commit-message")
+    p.keys("text:Say two")
+    # What the filter hides is not chosen by itself.
+    p.sees("Commit 2 files")
+    p.pictures("commit-form")
+    p.tap("commit-yes")
+    p.sees("committed on")
+    p.picture("commit-done")
+    require(git("log", "-1", "--format=%an %s") == "Ada Say two", git("log", "-3"))
+    p.tap("commit-place")
+    p.picture("commit-branches")
+    p.keys("End", "Enter")
+    p.until(lambda: git("branch", "--show-current") == "other", "the other branch")
+    p.picture("commit-other")
+    p.quits(lambda: p.keys("cmd+q"))
+
+
+def goes_back(p):
+    """Back to before a message with its files, an answer once more, a side chat, and what is read
+    from the saved sessions."""
+    p.server.script = ["The loop never ran.", {"patch": PATCH, "call_id": "call_1"}, run("echo x > made.txt", "call_2"),
+                       "Changed both.", "Another way.", "Since **per_week** is empty.", "Once more."]
+    for own in (["add", "-A"], ["commit", "-qm", "first"]):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *own]
+        subprocess.run(git, cwd=p.cwd, env=p.env, check=True)
+    p.open()
+    p.start()
+    p.say("why does it not run")
+    p.sees("The loop never ran.")
+    p.gone(text="Working")
+    p.say("change both files")
+    p.sees("Changed both.")
+    p.gone(text="Working")
+    row = [own for own in p.shown(text="change both files") if "/timeline/" in own["path"]][0]["rect"]
+    p.w("input", events=[{"t": 0, "type": "move", "x": row[0] + 9, "y": row[1] + 9}])
+    p.there("rewind-here")
+    p.picture("rewind-offered")
+    p.keys("text:/rewind", "Enter")
+    p.sees("What commands and tools changed")
+    p.sees("As they were before it")
+    p.picture("rewind")
+    p.w("window.resize", width=480, height=760)
+    p.picture("rewind-narrow")
+    p.w("window.resize", width=1100, height=760)
+    time.sleep(0.8)
+    p.tap("rewind-both")
+    p.until(lambda: (p.cwd / "a.txt").read_text() == "one\n", "the file as it was")
+    p.until(lambda: p.written() == "change both files", "the words in the message box")
+    require(p.made("made.txt"), "it took what a command made")
+    p.picture("rewind-after")
+    # The old session is still there, and the new one goes on from the first answer.
+    p.keys("cmd+a", "text:do it another way", "Enter")
+    p.sees("Another way.")
+    p.gone(text="Working")
+    sent = json.dumps(p.server.requests[-1]["input"])
+    require("The loop never ran." in sent and "Changed both." not in sent, "it has another past")
+
+    # A side chat about some words, of which the session hears nothing.
+    [words] = [own for own in p.shown(text="Another way.") if "/timeline/" in own["path"]]
+    x, y, _, down = words["rect"]
+    drag = {"t": 0, "type": "drag", "x": x + 200, "y": y + down / 2, "dx": -200, "dy": 0}
+    p.w("input", paced=True, events=[drag])
+    p.there("ask-selection")
+    p.picture("side-selection")
+    p.tap("ask-selection")
+    p.has_keys("side-ask")
+    p.picture("side-empty")
+    p.keys("text:Why is that?", "Enter")
+    p.sees("is empty.")
+    p.gone(text="Working")
+    sent = p.sent("message")[-1]["content"][0]["text"]
+    require(sent == "> Another way.\n\nWhy is that?", f"it was asked {sent!r}")
+    p.pictures("side-chat")
+    p.keys("cmd+w")
+    p.there("end-chat-yes")
+    p.picture("side-end")
+    p.tap("end-chat-yes")
+    p.gone(key="side-chat")
+
+    # The last answer once more, without a question since it did nothing but talk.
+    p.tap("prompt")
+    p.keys("text:/again", "Enter")
+    p.sees("Once more.")
+    p.gone(text="Working")
+    require("Why is that?" not in json.dumps(p.server.requests[-1]["input"]), "the side chat got in")
+
+    p.tap("context")
+    p.picture("context-speed")
+    p.keys("Escape")
+    p.settings("Usage")
+    p.there("usage-models")
+    p.picture("usage")
+    p.w("window.resize", width=480, height=760)
+    p.picture("usage-narrow")
+    p.w("window.resize", width=1100, height=760)
+    p.keys("Escape")
+    p.gone(key="settings-close")
+    p.keys("cmd+k")
+    p.there("palette-input")
+    p.keys("text:loop never")
+    p.picture("search-offered")
+    p.keys("Enter")
+    p.sees("They say it")
+    p.picture("search-found")
+    p.keys("Escape")
+    p.gone(key="palette")
+    p.tap("prompt")
+    p.keys("text:/export", "Enter")
+    p.there("export-file")
+    p.picture("export")
+    p.tap("export-yes")
+    p.until(lambda: list(p.cwd.glob("skel-*.md")), "the file")
+    p.quits(lambda: p.keys("cmd+q"))
+
+
 def answers(p):
     """Comments on answers go to the model as one message, and two keys go through what was said."""
     lines = "\n\n".join(f"Line {at}." for at in range(60))
@@ -1581,6 +1842,108 @@ def beside(p):
     p.sees("Done.")
     p.keys("cmd+d", "cmd+d")
     p.gone(key="changes-panel")
+
+
+def extras(p):
+    """Pastes, messages that wait, the rail, kept prompts, the tree of files, and keys of one's own."""
+    (p.cwd / ".gitignore").write_text("hidden/\n")
+    for name in ("src/deep/a.rs", "src/b.rs", "hidden/c.rs"):
+        (p.cwd / name).parent.mkdir(parents=True, exist_ok=True)
+        (p.cwd / name).write_text(f"// {name}\n")
+    slow = threading.Event()
+    p.server.script = [
+        "First.", "Second.", (200, coming(3, "An answer that takes its time.", wait=slow)),
+        "Fourth.", run("echo x > one.txt", "call_1", **ESCALATED), "Done.",
+    ]
+    p.open()
+    p.start()
+    long = "".join(f"line {at} of what was pasted\n" for at in range(40))
+    html = 'See <a href="https://example.com/a">the page</a>.'
+    paste = lambda **own: p.w("input", paced=True, events=[{"t": 0, "paste": own}])
+    p.tap("prompt")
+    p.keys("text:Why?")
+    paste(text=long)
+    p.there("chip-1")
+    paste(text=long[:900])
+    p.there("chip-2")
+    p.pictures("chips")
+    p.w("wait", idle=True, timeout=10)
+    p.tap("chip-1")
+    p.there("chip-save")
+    p.picture("chip-open")
+    p.keys("Escape")
+    p.gone(key="chip-save")
+    p.tap("chip-drop-2")
+    p.gone(key="chip-2")
+    p.keys("Enter")
+    p.sees("First.")
+    said = p.sent("message")[-1]["content"][0]["text"]
+    require(said == f"Why?\n\n{long.strip()}", f"the message was {said!r}")
+    paste(text="See the page.", html=html)
+    p.until(lambda: p.written() == "See [the page](https://example.com/a).", "the link")
+    p.keys("Enter")
+    p.sees("Second.")
+    p.gone(text="Working")
+    p.say("third")
+    p.sees("An answer that takes")
+    for words in ("one that waits", "another one", "the last one"):
+        p.say(words)
+    p.there("held-2")
+    p.picture("held", rest=False)
+    # Of several the model may read some with the next request. One comes with its own.
+    for at in ("2", "1"):
+        p.tap(f"held-remove-{at}")
+        p.gone(key=f"held-{at}")
+    slow.set()
+    p.sees("Fourth.")
+    p.gone(text="Working")
+    p.there("rail")
+    p.keys("text:/bookmark", "Enter")
+    p.pictures("rail")
+    p.keys("cmd+k", "text:page")
+    p.sees("Messages in this session")
+    p.picture("palette-messages")
+    p.keys("Escape")
+    p.gone(key="palette-input")
+    p.tap("prompt")
+    p.keys("text:Look at it twice", "cmd+k", "text:under a name", "Enter")
+    p.there("prompt-name")
+    p.keys("text:twice")
+    p.picture("prompt-name")
+    p.keys("Enter")
+    p.gone(key="prompt-name")
+    p.keys("cmd+a", "Backspace", "text:/tw")
+    p.sees("Look at it twice")
+    p.picture("prompt-offered")
+    p.keys("cmd+a", "Backspace", "text:/files", "Enter")
+    p.there("tree-0")
+    require(not p.shown(text="hidden"), "a folder that Git ignores is there")
+    p.tap("tree-0")
+    p.sees("deep")
+    p.pictures("tree")
+    p.tap("tree-2")
+    p.there("beside-outside")
+    p.pictures("tree-file")
+    p.keys("cmd+d", "cmd+d")
+    p.say("go on")
+    p.sees("or a number")
+    p.tap("answer-2")
+    p.sees("Done.")
+    p.settings("Keys")
+    p.picture("keys")
+    p.tap("key-change-1")
+    p.keys("cmd+n")
+    p.there("key-refused")
+    p.picture("keys-refused")
+    p.keys("cmd+shift+b")
+    p.until(lambda: p.kept("keys") == {"Sessions": "mod+shift+b"}, "the keys to be kept")
+    p.tap("settings-Prompts")
+    p.sees("/twice")
+    p.picture("prompts")
+    p.tap("settings-General")
+    p.reach("set-width/segment2")
+    p.until(lambda: p.kept("width") == "Wide", "the width to be kept")
+    p.picture("comfort")
 
 
 def keyboard(p):
@@ -1704,6 +2067,7 @@ CASES = {
     "comments": comments,
     "answers": answers,
     "beside": beside,
+    "extras": extras,
     "keyboard": keyboard,
     "alerted": alerted,
     "approvals": approvals,
@@ -1719,11 +2083,16 @@ CASES = {
     "frozen": frozen,
     "switch": switch,
     "live": live,
+    "tidy": tidy,
+    "size": size,
+    "news": news,
     "menus": menus,
     "folders": folders,
     "providers": providers,
     "apart": apart,
     "undo": undo,
+    "commits": commits,
+    "goes_back": goes_back,
     "glass": glass,
     "ended": ended,
     "failures": failures,

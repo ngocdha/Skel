@@ -2,10 +2,12 @@
 //! never is, so nothing here goes into the transcript as something that was said: it is drawn in
 //! the live area until the engine tells of the same words, or of what became of them.
 
+use std::borrow::Cow;
 use std::time::Duration;
 use std::time::Instant;
 
 use crate::Piece;
+use crate::Reading;
 use crate::answer::Answer;
 use crate::markdown;
 use crate::mend;
@@ -26,6 +28,8 @@ pub(crate) struct Preview {
     settled: Vec<String>,
     /// The tool whose call is written now.
     call: Option<String>,
+    /// How far the server is with what it was sent, until it begins to answer.
+    reading: Option<Reading>,
     /// When the first thought came, and when something else did.
     thinks: Option<(Instant, Option<Instant>)>,
     /// When something came last; `None` once nothing more will.
@@ -39,6 +43,7 @@ impl Preview {
             answer: Answer::default(),
             settled: vec![],
             call: None,
+            reading: None,
             thinks: None,
             heard: Some(now),
         }
@@ -51,8 +56,16 @@ impl Preview {
         {
             *until = Some(now);
         }
+        if !matches!(piece, Piece::Reading(_)) {
+            self.reading = None;
+        }
         match piece {
             Piece::Sent => {}
+            Piece::Reading(reading) => {
+                self.reading = Some(reading);
+                // It is no thought that ends.
+                self.thinks = None;
+            }
             Piece::Thinking(text) => {
                 self.thinks.get_or_insert((now, None));
                 self.thought.more(&text);
@@ -72,12 +85,15 @@ impl Preview {
     }
 
     /// What the model does now, in a word or two.
-    pub(crate) fn doing(&self) -> &'static str {
+    pub(crate) fn doing(&self) -> Cow<'static, str> {
         if self.heard.is_none() {
             // The model is done, and what it asked for is about to begin.
-            return "Working";
+            return "Working".into();
         }
-        match self.call.as_deref() {
+        if let Some(said) = self.reading.and_then(|reading| reading.says()) {
+            return said.into();
+        }
+        let doing = match self.call.as_deref() {
             Some("apply_patch") => "Writing a change",
             Some("exec_command") => "Writing a command",
             // The others are a line at most.
@@ -85,7 +101,8 @@ impl Preview {
             None if self.writes() => "Writing",
             None if self.thinks.is_some() => "Thinking",
             None => "Working",
-        }
+        };
+        doing.into()
     }
 
     /// For how long nothing has come, once that is worth a word. What a call holds is not told of as

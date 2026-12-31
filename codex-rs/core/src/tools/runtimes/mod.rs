@@ -258,8 +258,9 @@ pub(crate) fn prepare_brokered_shell_snapshot_env(
 
 /// Unset the variables the policy excludes by name once the shell has started.
 /// The policy filters what the shell inherits, but a startup file such as
-/// `~/.zshenv` or `~/.bashrc` can export the same variable again. Wildcard
-/// patterns are left alone, since the shell cannot expand them against names.
+/// `~/.zshenv` or `~/.bashrc` can export the same variable again. `awk` finds
+/// those that a wildcard pattern names, as no shell can by itself. Without
+/// `awk` they stay.
 /// The prefix shares the script's first line, so line numbers in errors hold.
 pub(crate) fn unset_excluded_env(
     command: &mut [String],
@@ -281,9 +282,35 @@ pub(crate) fn unset_excluded_env(
         .map(EnvironmentVariablePattern::pattern)
         .filter(|name| is_valid_shell_variable_name(name) && !policy.r#set.contains_key(name))
         .collect::<Vec<_>>();
-    if !names.is_empty() {
-        *script = format!("unset {} 2>/dev/null; {script}", names.join(" "));
+    let mut words = names.join(" ");
+    if let Some(found) = names_by_pattern(policy) {
+        words.push(' ');
+        words.push_str(&found);
     }
+    if !words.is_empty() {
+        *script = format!("unset {} 2>/dev/null; {script}", words.trim_start());
+    }
+}
+
+/// Words of a shell for the names of its variables that fit a wildcard pattern of the policy.
+fn names_by_pattern(policy: &ShellEnvironmentPolicy) -> Option<String> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let patterns = policy.exclude.iter().map(EnvironmentVariablePattern::pattern);
+    let patterns: Vec<String> = patterns
+        .filter(|own| own.contains(['*', '?']) && own.chars().all(|c| plain(c) || c == '*' || c == '?'))
+        // `*` alone would take PATH too, which the policy has left out already.
+        .filter(|own| own.contains(plain))
+        .map(|own| own.to_ascii_uppercase().replace('*', ".*").replace('?', "."))
+        .collect();
+    if patterns.is_empty() {
+        return None;
+    }
+    let set = policy.r#set.keys().filter(|name| is_valid_shell_variable_name(name));
+    let set: String = set.map(|name| format!(r#" && k != "{name}""#)).collect();
+    Some(format!(
+        "$(awk 'BEGIN {{ for (k in ENVIRON) if (toupper(k) ~ /^({})$/ && k ~ /^[A-Za-z_][A-Za-z0-9_]*$/{set}) print k }}' 2>/dev/null)",
+        patterns.join("|")
+    ))
 }
 
 /// POSIX-only helper: for commands produced by `Shell::derive_exec_args`

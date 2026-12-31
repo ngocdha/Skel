@@ -1,7 +1,7 @@
 name: Skel desktop on macOS
 
-# The tests of the desktop window in skel-desktop.yml, on a Mac of our own. Why it starts for a push
-# alone, and never for a pull request or Dependabot, is in skel-macos.yml.
+# The tests of the desktop window in skel-desktop.yml, on one of GitHub's Macs. Why it starts for a
+# push alone, and may not be required, is in skel-macos.yml.
 on:
   push:
     branches-ignore: ["dependabot/**"]
@@ -25,12 +25,11 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-  CARGO_BUILD_JOBS: "6"
 
 jobs:
   window:
     name: Window on macOS
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: macos-26
     timeout-minutes: 60
     defaults:
       run:
@@ -39,7 +38,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          clean: false
+      - name: Restore downloaded crates
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: skel-desktop-crates-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock') }}
       - name: Install the pinned Rust toolchain and download the locked crates
         run: |
           rustup toolchain install
@@ -48,9 +54,9 @@ jobs:
       - name: Check the formatting
         run: rustfmt --check --config-path ../codex-rs/rustfmt.toml --edition 2024 src/main.rs src/bin/skel-panel.rs tests/panel_process.rs
       - name: Run Clippy
-        run: caffeinate -i cargo clippy --locked --offline --all-targets -- -D warnings
+        run: cargo clippy --locked --offline --all-targets -- -D warnings
       - name: Run the tests
-        run: caffeinate -i cargo test --locked --offline
+        run: cargo test --locked --offline
       # By itself, so that no other test takes the processor's caches from it.
       - name: Check what a frame costs
-        run: caffeinate -i cargo test --locked --offline --bin skel-desktop frame_times -- --ignored --nocapture
+        run: cargo test --locked --offline --bin skel-desktop frame_times -- --ignored --nocapture

@@ -440,6 +440,8 @@ pub struct AffectedPaths {
     pub added: Vec<PathBuf>,
     pub modified: Vec<PathBuf>,
     pub deleted: Vec<PathBuf>,
+    /// What the author of the patch should look at, though it applied.
+    pub notes: Vec<String>,
 }
 
 fn fold_target_key(path: &PathUri) -> String {
@@ -585,6 +587,7 @@ async fn apply_hunks_to_files(
     let mut added: Vec<PathBuf> = Vec::new();
     let mut modified: Vec<PathBuf> = Vec::new();
     let mut deleted: Vec<PathBuf> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     // A failed write can still have modified the target before surfacing an
     // error (for example by truncating before ENOSPC), so the accumulated
     // delta is no longer exact when a write fails.
@@ -706,6 +709,7 @@ async fn apply_hunks_to_files(
                 let AppliedPatch {
                     original_contents,
                     new_contents,
+                    notes: own_notes,
                 } = derive_new_contents_from_chunks(
                     &path_uri,
                     chunks,
@@ -714,6 +718,7 @@ async fn apply_hunks_to_files(
                     sandbox,
                 )
                 .await?;
+                notes.extend(own_notes);
                 if let Some(dest) = move_path {
                     let dest_uri = cwd.join(&dest.to_string_lossy())?;
                     let overwritten_move_content = read_optional_file_text_for_delta(
@@ -820,6 +825,7 @@ async fn apply_hunks_to_files(
         added,
         modified,
         deleted,
+        notes,
     })
 }
 
@@ -970,6 +976,9 @@ pub fn print_summary(
     }
     for path in &affected.deleted {
         writeln!(out, "D {}", path.display())?;
+    }
+    for note in &affected.notes {
+        writeln!(out, "Note: {note}")?;
     }
     Ok(())
 }

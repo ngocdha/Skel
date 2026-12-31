@@ -5,6 +5,7 @@ use skel_events::Subject;
 use skel_events::Cause;
 
 use super::*;
+use crate::keys::shortcut;
 
 fn talk() -> Talk {
     Talk::new(Run("r".into()), Session::default(), 1)
@@ -50,7 +51,7 @@ fn after(talk: &mut Talk, events: impl IntoIterator<Item = Event>) -> Vec<Act> {
 #[test]
 fn a_message_waits_until_it_is_heard() {
     let mut talk = talk();
-    assert_eq!(talk.say("hi".into()), [says("hi")]);
+    assert_eq!(talk.say("hi".into(), false), [says("hi")]);
     assert_eq!(talk.told, ["hi"]);
     let acts = after(&mut talk, [Event::TurnStarted, Event::Heard("hi\n".into())]);
     assert!(acts.is_empty() && talk.told.is_empty() && talk.running());
@@ -60,7 +61,7 @@ fn a_message_waits_until_it_is_heard() {
 fn a_message_does_not_cut_an_answer_off() {
     let mut talk = talk();
     after(&mut talk, [Event::TurnStarted, writes("The ans")]);
-    assert_eq!(talk.say("also this".into()), []);
+    assert_eq!(talk.say("also this".into(), false), []);
     assert_eq!(talk.held, ["also this"]);
     let acts = after(
         &mut talk,
@@ -70,15 +71,15 @@ fn a_message_does_not_cut_an_answer_off() {
     assert!(talk.held.is_empty() && talk.told == ["also this"]);
     // Thoughts are cut off by nothing.
     after(&mut talk, [Event::Preview(Piece::Thinking("t".into()))]);
-    assert_eq!(talk.say("and".into()), [says("and")]);
+    assert_eq!(talk.say("and".into(), false), [says("and")]);
 }
 
 #[test]
 fn a_held_message_can_be_taken_back() {
     let mut talk = talk();
     after(&mut talk, [Event::TurnStarted, writes("x")]);
-    talk.say("one".into());
-    talk.say("two".into());
+    talk.say("one".into(), false);
+    talk.say("two".into(), false);
     assert_eq!(talk.take_back().as_deref(), Some("two"));
     let acts = after(&mut talk, [ends(End::Done, &[])]);
     assert_eq!(acts, [says("one")]);
@@ -92,9 +93,9 @@ fn what_a_turn_did_not_read_comes_back() {
         (End::Failed, vec![back(&["unread", "held"])]),
     ] {
         let mut talk = talk();
-        talk.say("unread".into());
+        talk.say("unread".into(), false);
         after(&mut talk, [Event::TurnStarted, writes("x")]);
-        talk.say("held".into());
+        talk.say("held".into(), false);
         let acts = after(&mut talk, [ends(end, &["unread"])]);
         assert_eq!(acts, expected, "{end:?}");
         assert!(!talk.running());
@@ -104,8 +105,8 @@ fn what_a_turn_did_not_read_comes_back() {
 #[test]
 fn a_refused_message_comes_back_once() {
     let mut talk = talk();
-    talk.say("a".into());
-    talk.say("a".into());
+    talk.say("a".into(), false);
+    talk.say("a".into(), false);
     let refused = Event::Refused {
         text: "a".into(),
         why: "no".into(),
@@ -135,11 +136,20 @@ fn questions_wait_in_their_order_and_go_with_the_turn() {
 fn nothing_can_be_answered_once_the_engine_is_gone() {
     let mut talk = talk();
     after(&mut talk, [Event::TurnStarted, ask(1), writes("x")]);
-    talk.say("held".into());
+    talk.say("held".into(), false);
     talk.told.push("told".into());
     assert_eq!(talk.lost(3), [Act::Asked, back(&["told", "held"])]);
     assert!(talk.front().is_none() && !talk.running());
     assert_eq!(talk.lost(4), []);
+}
+
+fn reads(read: u64) -> Event {
+    Event::Preview(Piece::Reading(Reading {
+        total: 100,
+        cached: 0,
+        read,
+        millis: 5_000,
+    }))
 }
 
 #[test]
@@ -163,6 +173,12 @@ fn a_turn_says_what_it_does() {
         (Event::Preview(Piece::Over), "Working"),
         (Event::Retrying(Retry::default()), "Trying again"),
         (Event::Preview(Piece::Sent), "Working"),
+        (reads(20), "Reading"),
+        (Event::Usage(Usage::default()), "Reading"),
+        // There is nothing left to read, so what comes next is an answer.
+        (reads(100), "Working"),
+        (reads(20), "Reading"),
+        (Event::Preview(Piece::Text("w".into())), "Writing"),
     ] {
         after(&mut talk, [event.clone()]);
         assert_eq!(talk.doing(0), Some(doing), "{event:?}");
@@ -382,14 +398,14 @@ fn a_message_waits_while_room_is_made() {
     assert_eq!(talk.compact(), [Act::Send(Request::Compact)]);
     assert_eq!(talk.compact(), [], "once is enough");
     // Before the engine says that it began, and after.
-    assert_eq!(talk.say("one".into()), []);
+    assert_eq!(talk.say("one".into(), false), []);
     after(&mut talk, [Event::CompactStarted]);
-    assert_eq!(talk.say("two".into()), []);
+    assert_eq!(talk.say("two".into(), false), []);
     let acts = after(&mut talk, [ends(End::Done, &[])]);
     assert_eq!(acts, [says("one"), says("two")]);
     // One that cannot begin gives them back.
     talk.compact();
-    talk.say("three".into());
+    talk.say("three".into(), false);
     let error = Event::Error {
         text: "no".into(),
         cause: Cause::Other,
@@ -419,7 +435,7 @@ fn read_only_replaces_what_the_session_may_do_and_is_said_once() {
     assert_eq!(
         crate::view::footer::may(&talk.session),
         [(
-            concat!("read-only · ", shortcut!("shift+r"), " turns it off").to_string(),
+            format!("read-only · {} turns it off", shortcut!("shift+r")),
             false
         )]
     );
@@ -430,4 +446,28 @@ fn read_only_replaces_what_the_session_may_do_and_is_said_once() {
     after(&mut talk, [Event::Permissions(may(false))]);
     assert!(!talk.session.read_only && talk.session.sandbox == "workspace-write");
     assert!(talk.feed.rev() > rev);
+}
+
+#[test]
+fn a_full_context_says_which_part_filled_it() {
+    let full = |parts: Option<Parts>| {
+        let mut talk = talk();
+        let error = Event::Error {
+            text: "ctrl+c".into(),
+            cause: Cause::Full,
+        };
+        after(&mut talk, [Event::TurnStarted]);
+        after(&mut talk, parts.map(Event::Parts));
+        after(&mut talk, [error]);
+        format!("{:?}", talk.feed.transcript().messages)
+    };
+    let parts = Parts {
+        results: 9,
+        messages: 1,
+        ..Parts::default()
+    };
+    let said = full(Some(parts));
+    assert!(said.contains("Start a new session"), "{said}");
+    assert!(said.contains("commands printed") && said.contains("90%"));
+    assert!(!full(None).contains("estimate"));
 }

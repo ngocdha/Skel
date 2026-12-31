@@ -10,13 +10,15 @@ Run the offline checks that cover Skel from the repository root with
 python3 scripts/test_skel.py
 ```
 
-It [checks the links](../../scripts/check_links.py) in these documents, builds Skel, runs the
+It [checks the links](../../scripts/check_links.py) in these documents and
+[the rules of the workflows](../../scripts/check_workflows.py), builds Skel, runs the
 fixture scripts below, then tests the changed crates
 and the Core library. `just test-skel` does the same. Later checks still run
 after a failure, and the exit code is 1 if any failed. Use `--fixtures`,
 `--crates` or `--core` for one part, `--rust` for the last two, or
 `--binary "$agent"` to check an existing build with the fixtures. For the CLI's own
-tests alone, run `(cd codex-rs && cargo test --locked -p skel)`. `--at-once 2` runs
+tests alone, run `(cd codex-rs && cargo test --locked -p skel)`. The keys and tokens in your shell are kept
+from all of it, so that no mistake in a test reaches a model that you pay for. `--at-once 2` runs
 two fixture scripts side by side and shows the words of each once it is over. No check
 contacts a model or an account. Cargo may download locked crates unless you pass
 `--offline`. On an M4 Mac it takes about 15 minutes, mostly compilation and the
@@ -46,6 +48,7 @@ python3 scripts/verify_skel_ssh.py --binary "$agent"
 python3 scripts/verify_skel_remote.py --binary "$agent"
 python3 scripts/verify_skel_skills.py --binary "$agent"
 python3 scripts/verify_agent_routes.py --binary "$agent"
+python3 scripts/verify_skel_own_server.py --binary "$agent"
 python3 scripts/verify_skel_chat.py --binary "$agent"
 python3 scripts/verify_skel_hosted_responses.py --binary "$agent"
 python3 scripts/verify_skel_custom_responses.py --binary "$agent"
@@ -123,19 +126,10 @@ run, leaves out the last two, as [ci_changes.py](../../scripts/ci_changes.py) de
 [one of its own](../../.github/workflows/skel-desktop-macos.yml). They leave out what no system
 changes: links, licenses, schemas and the build graph.
 
-**They run on a Mac of our own**, a runner with the labels `self-hosted`, `macOS` and `ARM64`, as
-GitHub has few Macs for a personal account and cancelled most jobs. It takes one job at a time and
-keeps what it built. Its jobs inherit the environment of the terminal that started it, so start it from
-a plain one; `test_skel.py` drops the Git settings that an editor's terminal may add. Within their job, the
-fixtures run two at a time. **Require none of its checks
-before a merge**: while that Mac is off, they wait.
-
-**That Mac must never run a stranger's code**, and this repository is public. Both workflows start for a
-push alone, which needs the right to write here, and leave out Dependabot's branches. Never give them
-`pull_request`, and use these labels in no workflow that has it. A pull request from a fork can still
-bring a workflow of its own that asks for the runner, so in the repository's settings, under Actions,
-General, require approval for **all external contributors**, and read what a fork changes before you
-approve its run.
+**They run on GitHub's Apple silicon runners**, which are free for a public repository. Within their job,
+the fixtures run two at a time, and one job runs all of Core's tests. **Require none of these checks
+before a merge**: GitHub is short of Macs, and cancels a job for which it finds none in 15 minutes. A
+cancelled job says nothing; run it again from the Actions tab.
 
 These are for one system by nature, and have no counterpart on the other: the tests of the Linux
 sandbox itself, a missing bubblewrap, [with_slow_shell.py](../../scripts/with_slow_shell.py), which

@@ -48,7 +48,7 @@ pub(crate) fn hint(lines: &[String], wanted: &[String], start: usize, eof: bool)
     hint
 }
 
-fn place(at: usize, len: usize) -> String {
+pub(crate) fn place(at: usize, len: usize) -> String {
     match len {
         1 => format!("line {}", at + 1),
         _ => format!("lines {}-{}", at + 1, at + len),

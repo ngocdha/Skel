@@ -557,7 +557,10 @@ fn notes(choice: &Choice, wire: Wire, env_key: Option<&str>, old: Option<&Path>)
         (false, _) => "The server does not say with how large a context it runs the model.",
     };
     match choice.model.context {
-        Some(context) => notes.push(format!("Its context is {context} tokens.")),
+        Some(context) => {
+            notes.push(format!("Its context is {context} tokens."));
+            notes.extend(config::small(context).map(|small| format!("Note: {small}.")));
+        }
         None => notes.push(format!(
             "{missing} Set model_context_window in the profile: without it Skel guesses, and a \
              long session can fail."

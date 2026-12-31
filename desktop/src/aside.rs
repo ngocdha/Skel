@@ -22,6 +22,7 @@ pub struct Aside {
     /// It is being saved, and goes away then.
     leaving: bool,
     edit: TextEdit,
+    pasted: Pasted,
     why: TextEdit,
     too_long: bool,
     no_command: Option<(String, String)>,
@@ -81,6 +82,7 @@ impl Aside {
             over: None,
             leaving: false,
             edit: TextEdit::new(""),
+            pasted: Pasted::default(),
             why: TextEdit::new(""),
             too_long: false,
             no_command: None,
@@ -110,6 +112,10 @@ impl Aside {
     /// The session itself, if it is of this run.
     pub fn talk_of(&mut self, run: &Run) -> Option<&mut Talk> {
         self.talk.as_mut().filter(|talk| talk.run == *run)
+    }
+
+    pub fn chats(&mut self) -> impl Iterator<Item = &mut Chat> {
+        self.beside.chats()
     }
 
     fn at(&self) -> Option<Attention> {
@@ -186,6 +192,11 @@ impl Aside {
                         talk.brings(own);
                     }
                 }
+                Word::Says(Down::Committed(own)) => {
+                    if let Some(talk) = &mut self.talk {
+                        talk.review.commit.hears(own);
+                    }
+                }
                 // The rest answers questions, or comes before a session is there.
                 Word::Says(_) => {}
                 Word::Gone(why) => {
@@ -193,6 +204,7 @@ impl Aside {
                         engine.leave();
                     }
                     self.panels.clear();
+                    self.pasted.lose_pictures();
                     let acts = self.talk.as_mut().map(|talk| talk.lost(now));
                     self.act(acts.unwrap_or_default());
                     self.stage = Stage::Over {
@@ -235,6 +247,7 @@ impl App {
         swap(&mut self.over, &mut own.over);
         swap(&mut self.leaving, &mut own.leaving);
         swap(&mut self.edit, &mut own.edit);
+        swap(&mut self.pasted, &mut own.pasted);
         swap(&mut self.why, &mut own.why);
         swap(&mut self.too_long, &mut own.too_long);
         swap(&mut self.no_command, &mut own.no_command);
@@ -266,6 +279,7 @@ impl App {
     fn put_aside(&mut self) {
         match self.stage {
             Stage::Live if self.talk.as_ref().is_some_and(is_kept) => {
+                self.looks_away();
                 let mut own = Aside::blank();
                 self.swap(&mut own);
                 own.edit.focused = false;
@@ -329,6 +343,9 @@ impl App {
         self.close();
         self.swap(&mut own);
         self.fold(&own.folds);
+        if self.focused {
+            self.looks_back(tx);
+        }
         self.dialog = None;
         self.arrives = false;
         self.card_has_keys = false;
@@ -440,6 +457,13 @@ impl App {
         if let Some(own) = self.needed().first() {
             let id = own.id.clone();
             self.bring(&id, tx);
+        }
+    }
+
+    /// What the session `id` is called that is open here and not in front.
+    pub(super) fn name_aside(&mut self, id: &str, name: Option<String>) {
+        if let Some(own) = self.asides.iter_mut().find(|own| own.id() == Some(id)) {
+            own.name = name;
         }
     }
 

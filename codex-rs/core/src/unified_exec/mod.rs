@@ -48,6 +48,7 @@ use codex_core_plugins::PluginMetricsSidecar;
 mod async_watcher;
 mod command_sessions;
 mod errors;
+mod exit_note;
 mod oneshot;
 pub(crate) mod output;
 mod process;

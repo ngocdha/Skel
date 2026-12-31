@@ -285,7 +285,7 @@ def escape(start):
         }
 
     _, seen = ask(s, [read(), edits, "Done."], "exec", "Change it.")
-    [patched] = [i["output"] for i in seen[-1]["input"] if i["type"] == "custom_tool_call_output"]
+    patched = seen[-1]["input"][-1]["output"]
     require("rejected" in patched or "denied" in patched, patched)
     untouched(s, before)
     # Outside the sandbox all of it goes through, so the sandbox is what stops it. What the model

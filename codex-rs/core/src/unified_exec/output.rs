@@ -1,5 +1,7 @@
 //! Text retained for one unified exec output stream and the bytes omitted by its collection cap.
 
+use std::sync::LazyLock;
+
 use codex_utils_head_tail_buffer::HeadTailBuffer;
 use codex_utils_head_tail_buffer::format_output_omission_marker;
 use codex_utils_output_truncation::TruncationPolicy;
@@ -8,6 +10,7 @@ use codex_utils_output_truncation::collapse_carriage_returns;
 use codex_utils_output_truncation::formatted_truncate_text;
 use codex_utils_output_truncation::truncate_lines_head_tail;
 use codex_utils_output_truncation::truncate_text;
+use regex_lite::Regex;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct CapturedStream {
@@ -31,6 +34,28 @@ impl<const N: usize> From<&HeadTailBuffer<N>> for CapturedStream {
             omitted_bytes: buffer.omitted_bytes(),
         }
     }
+}
+
+/// The first line of `text` that tells of an error, with its number, if `cut` has left it out.
+fn first_error<'a>(text: &'a str, cut: &str) -> Option<(usize, &'a str)> {
+    const LONGEST: usize = 300;
+    static TELLS: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        // As compilers, test runners and scripts begin such a line, after a place or a time or not.
+        Regex::new(
+            r"^(?:\S+[:)] ?|\*+ ?|\[[^\]]*\] ?|\s+)*(?i:error\b(?:\[\w+\])?|fatal(?: error)?|panic|exception)(?:[:!]| in\b| at\b)|^thread '.*' .*panicked at|^Traceback \(most recent|^\s*(?:\w+\.)*\w*(?:Error|Exception): |^(?:FAIL|FAILED|not ok)\b|\.\.\. FAILED$",
+        )
+        .ok()
+    });
+    if cut.len() >= text.len() {
+        return None;
+    }
+    let tells = TELLS.as_ref()?;
+    let (at, line) = text
+        .lines()
+        .enumerate()
+        .find(|(_, line)| tells.is_match(line))?;
+    let line = &line[..line.floor_char_boundary(LONGEST)];
+    (!cut.contains(line)).then_some((at + 1, line))
 }
 
 impl CapturedStream {
@@ -75,6 +100,13 @@ impl CapturedStream {
     ) -> String {
         let text = collapse_carriage_returns(&self.text);
         let cut = truncate_lines_head_tail(&text, policy.byte_budget(), full_output_path);
+        let cut = match first_error(&text, &cut) {
+            // What follows from the first error is often all that the end of a log says.
+            Some((number, line)) => {
+                format!("{cut}\n[The first error is in what was cut, on line {number}: {line}]")
+            }
+            None => cut,
+        };
         if self.omitted_bytes == 0 {
             return cut;
         }
@@ -83,6 +115,50 @@ impl CapturedStream {
             cut
         } else {
             format!("{marker}\n{cut}")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn the_first_error_is_kept_when_it_would_be_cut() {
+        let noise = |from: usize| {
+            (from..from + 200)
+                .map(|n| format!("   Compiling crate-{n} v0.1.0\n"))
+                .collect::<String>()
+        };
+        for error in [
+            "error[E0308]: mismatched types",
+            "src/main.c:4:2: error: expected ';'",
+            "ValueError: no such thing",
+            "thread 'main' (12) panicked at src/lib.rs:4:5:",
+            "Traceback (most recent call last):",
+            "test a::b ... FAILED",
+            "[12:03:01] ERROR: it broke",
+            "make: *** fatal: no",
+        ] {
+            let text = format!("{}{error}\n{}error: aborting\n", noise(0), noise(200));
+            let shown = CapturedStream::from(text.as_str())
+                .render_for_skel(TruncationPolicy::Bytes(2_000), None);
+            assert!(
+                shown.ends_with(&format!("on line 201: {error}]")),
+                "{shown}"
+            );
+        }
+        let quiet = format!("{}0 errors, error_count = 0\nno error here\n{}", noise(0), noise(200));
+        for text in [
+            quiet.as_str(),
+            // It is shown already, at the head.
+            &format!("error: first\n{}", noise(0)),
+            "error: short",
+        ] {
+            let shown =
+                CapturedStream::from(text).render_for_skel(TruncationPolicy::Bytes(2_000), None);
+            assert_eq!(shown.matches("[The first error").count(), 0, "{shown}");
         }
     }
 }

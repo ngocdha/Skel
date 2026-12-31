@@ -66,20 +66,32 @@ impl Asked {
 /// A price in millionths of a dollar for a million tokens, which is dollars for a token times
 /// 10^12.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Price {
+pub(crate) struct Price {
     input: u64,
     cached: u64,
     output: u64,
 }
 
 impl Price {
-    fn of(own: SkelPrice) -> anyhow::Result<Self> {
+    pub(crate) fn of(own: SkelPrice) -> anyhow::Result<Self> {
         let cached = own.cached_input.unwrap_or(own.input);
         Ok(Self {
             input: micros(own.input).context("[skel.price] input")?,
             cached: micros(cached).context("[skel.price] cached_input")?,
             output: micros(own.output).context("[skel.price] output")?,
         })
+    }
+
+    /// What so many tokens cost, in dollars, to be shown and not to be counted on with.
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn dollars(&self, input: u64, cached: u64, output: u64) -> f64 {
+        let used = Used {
+            input,
+            cached,
+            output,
+            ..Used::default()
+        };
+        self.cost(&used) as f64 / 1e6
     }
 
     /// What `used` costs. A server that reports more cached input than input is not believed.

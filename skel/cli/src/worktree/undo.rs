@@ -30,8 +30,24 @@ struct File {
     mode: Option<libc::mode_t>,
 }
 
+/// What there is to write for some changes to be undone.
+pub struct Plan {
+    pub top: PathBuf,
+    pub puts: Vec<Put>,
+    /// The names of the files, each with what it has now and what it is to have.
+    pub texts: Vec<(PathBuf, Option<String>, Option<String>)>,
+    /// What is written comes from here.
+    pub room: tempfile::TempDir,
+}
+
 /// Undoes `changes`, the last first: all of them, or none.
 pub fn undo(work: &Work, changes: &[Change]) -> anyhow::Result<()> {
+    let plan = plan(work, changes)?;
+    swap::into(&plan.top, &plan.puts)
+}
+
+/// Finds out what undoing `changes` takes, and changes nothing.
+pub fn plan(work: &Work, changes: &[Change]) -> anyhow::Result<Plan> {
     let folder = work.folder.canonicalize();
     let folder = folder.context("the session's folder is gone")?;
     let checkout = Checkout::around(&folder)?;
@@ -78,11 +94,13 @@ pub fn undo(work: &Work, changes: &[Change]) -> anyhow::Result<()> {
     }
 
     let room = brought::room(&work.home)?;
-    let mut puts = vec![];
+    let (mut puts, mut texts) = (vec![], vec![]);
     for (at, (name, file)) in files.into_iter().enumerate() {
         if file.was.as_ref().map(|own| &own.text) == file.text.as_ref() {
             continue;
         }
+        let was = file.was.as_ref().map(|own| own.text.clone());
+        texts.push((name.clone(), was, file.text.clone()));
         let new = match file.text {
             // A patch that adds a file can write over one, and does not tell what that had.
             None if is_committed(&checkout, &work.base, &name)? => {
@@ -104,7 +122,12 @@ pub fn undo(work: &Work, changes: &[Change]) -> anyhow::Result<()> {
         let was = file.was.map(|own| own.stamp);
         puts.push(Put { name, was, new });
     }
-    swap::into(&checkout.top, &puts)
+    Ok(Plan {
+        top: checkout.top,
+        puts,
+        texts,
+        room,
+    })
 }
 
 fn shown(name: &Path) -> String {

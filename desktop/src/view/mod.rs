@@ -4,19 +4,33 @@
 pub mod answers;
 pub mod card;
 mod changes;
+mod commit;
 mod dialog;
 pub mod footer;
 mod home;
 mod keys;
 mod light;
+mod news;
 mod offers;
+mod overview;
 mod panel;
 pub mod parts;
+mod past;
+mod pasted;
+mod prompts;
 mod providers;
+pub mod rail;
 pub mod right;
 mod settings;
+mod shortcuts;
 mod side;
+mod tidy;
+mod tree;
 
+pub use pasted::chips;
+mod side_chat;
+
+pub use past::under as rewind_under;
 #[cfg(test)]
 pub use side::FIRMER;
 #[cfg(test)]
@@ -65,6 +79,9 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     let system = cx.system_text_scale();
     let zoom = app.fit.at(app.prefs.zoom, system, cx.window_size(), scale);
     cx.zoom(zoom);
+    if !cx.is_maximized() && !cx.is_full_screen() {
+        app.sized.set(app.fit.window());
+    }
     // The system's buttons stay in the middle of the top row at every size.
     cx.titlebar_height(parts::TOP * zoom);
     app.inset.set(cx.chrome_insets().leading);
@@ -80,6 +97,7 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     app.width.set(cx.window_size().0);
     app.height.set(cx.window_size().1);
     style::set_narrow(!app.wide());
+    style::set_content_w(app.prefs.width.content());
     let p = &pal(app.dark(cx.system_dark()));
     let main = match &app.stage {
         Stage::Home => home::form(app, p, cx),
@@ -127,7 +145,8 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     if narrow && list {
         all = all.child(side::over(app, p));
     }
-    all.children(answers::beside_selection(app, p, cx))
+    all.children(news::view(app, p, cx))
+        .children(answers::beside_selection(app, p, cx))
         .children(session_view::overlays(app, p, cx))
         .children(dialog::view(app, p, cx))
         .children(crate::toast::view(app, p))
@@ -150,14 +169,18 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
         false => {
             session_view::diagram::prepare(app);
             let t = Some(talk.feed.transcript());
-            session_view::timeline_area(app, p, &id, t, vec![], None)
+            let own = session_view::timeline_area(app, p, &id, t, vec![], None);
+            let place = col().key(rail::PLACE).w_full().grow(1.0).min_h(0.0);
+            place.child(own).children(rail::over(app, p))
         }
     };
     let width = session_view::style::dock_w();
     let mut foot = col().key("foot").w_full().max_w(width).px(12.0).gap(6.0);
     foot = foot.children(footer::retrying(app, p, talk));
+    foot = foot.children(footer::reading(p, talk));
     foot = foot.children(footer::runs(app, p));
     foot = foot.children(footer::waiting(app, p, talk));
+    foot = foot.children(pasted::refused(app, p));
     foot = foot.children(answers::over_the_box(app, p, cx));
     if app.shows_keys() && app.stage == Stage::Live {
         foot = foot.child(keys::over_the_box(p, width, cx));

@@ -11,6 +11,7 @@ use skel_events::Ask;
 use skel_events::Change;
 use skel_events::Edit;
 use skel_events::Request;
+use skel_events::Session;
 use skel_events::Subject;
 use skel_events::one_row;
 use skel_events::printable;
@@ -158,6 +159,24 @@ fn changed(change: &Change, cwd: &Path, out: &mut Vec<Line>) {
     }
 }
 
+/// The title of a question about a command, as the engine puts it.
+const RUNS: &str = "Run this command?";
+
+/// What the sandbox does with the command that `ask` is about, in one line. `None` where the request says
+/// so itself: the engine tells where a command runs that leaves the sandbox, and of any other nothing.
+pub fn sandboxed(ask: &Ask, session: &Session) -> Option<&'static str> {
+    let has = |name: &str| ask.facts.iter().any(|(own, _)| own == name);
+    if !matches!(ask.subject, Subject::Command(_)) || ask.title != RUNS || has("runs") {
+        return None;
+    }
+    Some(match session.sandbox.as_str() {
+        "danger-full-access" => "This session has no sandbox: it can do whatever you can",
+        "external-sandbox" => "Skel puts no sandbox around it. One around Skel may hold it",
+        _ if has("also allows") => "Stays in the sandbox, which allows more for it, as said below",
+        _ => "Stays in the sandbox",
+    })
+}
+
 #[derive(Debug)]
 pub struct Card {
     pub ask: Ask,
@@ -171,6 +190,10 @@ pub struct Card {
     from: Option<f64>,
     /// All of the request has been on the screen.
     seen: bool,
+    /// The last answer could not be sent.
+    pub unsent: bool,
+    /// When it came, in milliseconds.
+    pub since: i64,
     /// The person moved the mark. Until then a draft that waits may be what Enter is meant for.
     pub moved: bool,
 }
@@ -209,6 +232,8 @@ impl Card {
             saying: false,
             from: None,
             seen: false,
+            unsent: false,
+            since: 0,
             moved: false,
         }
     }

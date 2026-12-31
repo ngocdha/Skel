@@ -242,6 +242,8 @@ async fn exec_command_with_tty(
         skel_tools: false,
         complete_output: true,
         full_output_path: None,
+        exit_note: None,
+        twin: None,
     })
 }
 

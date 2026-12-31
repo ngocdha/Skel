@@ -303,11 +303,9 @@ fn a_command_in_the_background_outlives_its_turn() {
         answer("It runs."),
         ends(End::Done),
     ]);
-    let listed = [Running {
-        id: "a".into(),
-        what: "ls".into(),
-    }];
-    assert_eq!(feed.background(), listed);
+    let listed = feed.background();
+    assert_eq!((listed.len(), listed[0].what.as_str()), (1, "ls"));
+    assert!(!listed[0].behind && listed[0].ended.is_none());
     feed.take(&ran("a", 0), 2);
     assert_eq!(feed.background(), []);
 }

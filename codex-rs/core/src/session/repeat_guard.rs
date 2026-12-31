@@ -71,6 +71,8 @@ pub(super) struct RepeatGuard {
     wrong_steps: usize,
     /// The calls of the step that is running, and how many of them were refused.
     in_step: (usize, usize),
+    /// The model was told in this turn that a call in its text did nothing.
+    told_of_text: bool,
 }
 
 /// The guard of one turn, for the calls of a step. It is the same guard with a journal and
@@ -131,6 +133,19 @@ impl TurnGuard {
         }
         guard.in_step.0 += 1;
         guard.note(watched.call, item)
+    }
+
+    /// The tool that `answer` ends with a call of, written as text, the first time in a turn. A server
+    /// that cannot read a model's own way of calling a tool passes it on as words, and the turn
+    /// would end there with nothing done. The words are never run.
+    pub(crate) fn wrote_a_call<'a>(
+        &self,
+        answer: &str,
+        tools: impl Iterator<Item = &'a str>,
+    ) -> Option<String> {
+        let tool = call_in_text(answer, tools)?;
+        let mut guard = self.guard()?;
+        (!std::mem::replace(&mut guard.told_of_text, true)).then(|| tool.to_owned())
     }
 
     /// Ends a step, when each of its calls has its answer. Whether the turn has to stop.
@@ -254,6 +269,45 @@ impl RepeatGuard {
             false => 0,
         }
     }
+}
+
+/// The one of `tools` that the end of `text` calls in one of the ways that models are trained to
+/// write. An example in a code block, or one with words after it, is no call.
+fn call_in_text<'a>(text: &str, tools: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    const WAYS: [(&str, &str); 7] = [
+        ("<tool_call>", "</tool_call>"),
+        ("<function=", "</function>"),
+        ("<function_call>", "</function_call>"),
+        ("<invoke name=", "</invoke>"),
+        ("[TOOL_CALLS]", ""),
+        ("<|tool_call|>", ""),
+        ("<|tool_calls_section_begin|>", "<|tool_calls_section_end|>"),
+    ];
+    let text = text.trim_end();
+    let (at, open, close) = WAYS
+        .iter()
+        .filter_map(|(open, close)| Some((text.find(open)?, *open, *close)))
+        .min()?;
+    // The block has to begin a line, and nothing may stand after its end but the end of another tag.
+    let begins = text[..at].trim_end_matches([' ', '\t']);
+    let starts_line = begins.is_empty() || begins.ends_with('\n');
+    let in_code = text[..at].matches("```").count() % 2 == 1;
+    let last = text.rfind(close).map_or("", |end| &text[end + close.len()..]);
+    let nothing_after = close.is_empty() || last.trim().is_empty() || last.trim().starts_with("</");
+    if !starts_line || in_code || !nothing_after {
+        return None;
+    }
+    let call = &text[at + open.len()..];
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let first = tools.filter_map(|tool| {
+        let found = call.match_indices(tool).find(|(at, _)| {
+            let before = call[..*at].chars().next_back();
+            let after = call[at + tool.len()..].chars().next();
+            !before.is_some_and(is_word) && !after.is_some_and(is_word)
+        });
+        Some((found?.0, tool))
+    });
+    first.min().map(|(_, tool)| tool)
 }
 
 /// Whether a call is there to wait for something.

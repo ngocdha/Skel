@@ -48,6 +48,39 @@ static KEYS: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
             r#"(?i)([a-z0-9_-]*(?:api[_-]?key|access[_-]?key|secret[_-]?key|token|secret|password|passwd)\\*["']?\s*[:=]\s*\\*["']?)[^\s"',;}\\]{8,}"#,
             "${1}[REDACTED_SECRET]",
         ),
+        // However short: `PASSWORD=x`, `"password": "x"`, `--db-password x` and `--token=x`.
+        (
+            r#"(?i)([a-z0-9_-]*(?:password|passwd|passphrase|mysql_pwd|secret|token)=["']?)[^\s"'&;,\\]+"#,
+            "${1}[REDACTED_SECRET]",
+        ),
+        (
+            r#"(?i)((?:password|passwd|passphrase)\\*["']?\s*[:=]\s*\\*["'])[^"'\\\r\n]+"#,
+            "${1}[REDACTED_SECRET]",
+        ),
+        (
+            r#"(?i)(\s--?[a-z0-9-]*(?:password|passwd|passphrase|token|secret|api-?key|access-key|secret-key)(?:=|\s+)["']?)[^\s"'\\-][^\s"'\\]*"#,
+            "${1}[REDACTED_SECRET]",
+        ),
+        // What only the program says is a password: `curl -u me:x`, `mysql -px`, `sshpass -p x`.
+        (
+            r#"(?i)(\bcurl\b(?:"[^"]*"|'[^']*'|\\\n|[^\n|;"'])*?\s(?:-u|--user|-U|--proxy-user)[=\s]*["']?[^\s:/"']*:)[^\s/"'\\][^\s"'\\]*"#,
+            "${1}[REDACTED_SECRET]",
+        ),
+        (
+            r#"(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b(?:"[^"]*"|'[^']*'|\\\n|[^\n|;"'])*?\s-p["']?)[^\s"'\\]+"#,
+            "${1}[REDACTED_SECRET]",
+        ),
+        (
+            r#"(\bsshpass\s+-p\s*["']?)[^\s"'\\]+"#,
+            "${1}[REDACTED_SECRET]",
+        ),
+        // An address that is signed lets whoever has it in.
+        (
+            r#"(?i)([?&;](?:x-(?:amz|goog)-(?:signature|credential|security-token)|sig|signature|[a-z_-]*token|client_secret|password)=)[^&;\s"'\\<>)]+"#,
+            "${1}[REDACTED_SECRET]",
+        ),
+        // AWS names the key of a login for a while in this way. The lasting kind is known already.
+        (r"\b(?:ASIA|AKIA)[A-Z0-9]{16}\b", SECRET),
     ];
     let known = known.into_iter();
     known
@@ -71,7 +104,13 @@ impl Redactor {
         let keys = config::CREDENTIALS
             .into_iter()
             .chain(keys.iter().map(String::as_str));
-        let secrets = keys.filter_map(|key| std::env::var(key).ok()).collect();
+        let mut secrets: Vec<String> = keys.filter_map(|key| std::env::var(key).ok()).collect();
+        // What else is kept from commands can still have come up, as in what the person typed.
+        let others = std::env::vars_os().filter_map(|(name, value)| {
+            let own = config::is_secret_name(name.to_str()?);
+            own.then(|| value.into_string().ok())?
+        });
+        secrets.extend(others);
         let person = dirs::home_dir();
         let users = ["USER", "LOGNAME"].map(|name| std::env::var(name).ok());
         let users = users.into_iter().flatten().collect();
@@ -184,10 +223,7 @@ impl Redactor {
         for secret in &self.secrets {
             text = text.replace(secret, SECRET);
         }
-        text = redact_secrets(text);
-        for (key, with) in KEYS.iter() {
-            text = key.replace_all(&text, *with).into_owned();
-        }
+        text = without_keys(text);
         for (place, with) in &self.places {
             text = swap(&text, place, with, |_, after| !goes_on(after));
         }
@@ -198,6 +234,21 @@ impl Redactor {
         }
         text
     }
+}
+
+/// `text` without what looks like a key by itself.
+fn without_keys(text: String) -> String {
+    let mut text = redact_secrets(text);
+    for (key, with) in KEYS.iter() {
+        text = key.replace_all(&text, *with).into_owned();
+    }
+    text
+}
+
+pub(super) fn holds_key(text: &str) -> bool {
+    // An option is known by the space before it.
+    let text = format!(" {text}");
+    without_keys(text.clone()) != text
 }
 
 /// Whether a name goes on with this character.

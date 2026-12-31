@@ -23,6 +23,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -375,6 +376,29 @@ def check_refused(binary, server, root, case, settings, reason):
     print(f"startup {case} passed", flush=True)
 
 
+# A development build on a busy runner stays far below these. They are here for the day that something
+# makes every start read a large file, or wait for a server.
+SLOWEST = 10
+LARGEST = 600 << 20
+
+
+def check_limits(binary, server, root):
+    """What a whole short session takes: seconds, and the memory of the largest process."""
+    env, _, cwd, _ = prepare(root, server, lambda _: "")
+    command = [binary, "--profile", "deepseek", "exec", "Say OK."]
+    began = time.monotonic()
+    proc = subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.DEVNULL)
+    _, status, used = os.wait4(proc.pid, 0)
+    proc.returncode = os.waitstatus_to_exitcode(status)
+    took = time.monotonic() - began
+    # Linux counts it in KiB, and macOS in bytes.
+    memory = used.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+    require(proc.returncode == 0, "limits", f"exit code {proc.returncode}")
+    require(took < SLOWEST, "limits", f"{took:.1f} s for a session of one answer")
+    require(memory < LARGEST, "limits", f"{memory >> 20} MiB")
+    print(f"startup limits passed: {took:.1f} s, {memory >> 20} MiB", flush=True)
+
+
 def check_unnamed(binary, server, root):
     """Which profile a run has that names none, and that it says so."""
     env, home, cwd, _ = prepare(root, server, lambda _: "")
@@ -527,6 +551,8 @@ if __name__ == "__main__":
             check_inherited(binary, server, Path(temp).resolve())
         with tempfile.TemporaryDirectory() as temp:
             check_unnamed(binary, server, Path(temp).resolve())
+        with tempfile.TemporaryDirectory() as temp:
+            check_limits(binary, server, Path(temp).resolve())
         with tempfile.TemporaryDirectory() as temp:
             check_broken_databases(binary, server, Path(temp).resolve())
         for options in ([], ["--codex-defaults"]):

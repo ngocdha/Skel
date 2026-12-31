@@ -13,6 +13,7 @@ use rune::Current;
 use rune::El;
 use rune::Key;
 use rune::KeyEvent;
+use rune::PointerPress;
 use rune::Tx;
 use rune::col;
 use rune::el;
@@ -79,7 +80,7 @@ pub fn over(app: &App, p: &Pal) -> El {
 
 /// How much of the list's own ground lies over the glass, so that its words can be read over anything.
 pub fn coat(dark: bool) -> f32 {
-    if dark { 0.6 } else { 0.35 }
+    if dark { 0.85 } else { 0.75 }
 }
 
 /// How far its quiet words go towards the plain ones there.
@@ -263,20 +264,45 @@ fn unlisted(app: &App, p: &Pal) -> Option<El> {
             Some(said(p, why).child(row().child(again)))
         }
         Known::Is(home) => home.sessions.is_empty().then(|| {
-            let none = "No saved sessions yet. What you start here is listed here.";
-            said(p, none.into())
+            let none = match home.archived {
+                true => "No sessions. What you start here is listed here.",
+                false => "No saved sessions yet. What you start here is listed here.",
+            };
+            said(p, none.into()).children(archived(app, p).map(|own| own.px(0.0)))
         }),
     }
+}
+
+/// The way to the archived sessions, where there are any.
+fn archived(app: &App, p: &Pal) -> Option<El> {
+    let words = "Archived sessions";
+    let own = small_button(p, words.into())
+        .key("archived-button")
+        .on_press(|app: &mut App, tx: &mut Tx| app.open_settings(Tab::Archived, tx))
+        .w_full()
+        .px(EDGE)
+        .child(small(words.into(), p.muted));
+    matches!(&app.known, Known::Is(home) if home.archived).then_some(own)
 }
 
 /// The saved sessions under their projects.
 fn saved(app: &App, p: &Pal, list: &Listing) -> El {
     let now = u64::try_from(app.now_ms / 1000).unwrap_or_default();
     let mut rows = col().w_full().py(8.0).gap(10.0);
+    if !list.pinned.is_empty() {
+        let own = list.pinned.iter();
+        let own = own.map(|(saved, project)| entry(app, p, project, Some(project), saved, now));
+        let head = text("Pinned").font(style::UI_MED).color(p.muted);
+        let head = row().h(ROW).center_y().pl(EDGE).role("heading").child(head);
+        let group = col().key("pinned").role("group").label("Pinned").w_full();
+        rows = rows.child(group.child(head).children(own));
+    }
     for own in &list.shelves {
         rows = rows.child(shelf(app, p, own, list.searched, now));
     }
-    if list.shelves.is_empty() && !list.searched {
+    if !list.pinned.is_empty() && list.shelves.is_empty() {
+        // Those are all there are.
+    } else if list.shelves.is_empty() && !list.searched {
         rows = rows.child(said(p, "No others yet.".into()).key("saved-none"));
     } else if list.shelves.is_empty() {
         // One that has the words can be open, and stands above.
@@ -291,6 +317,7 @@ fn saved(app: &App, p: &Pal, list: &Listing) -> El {
         let older = "Older ones are listed by skel sessions --all.";
         rows = rows.child(said(p, older.into()));
     }
+    let rows = rows.children(archived(app, p).filter(|_| !list.searched));
     let port = col().w_full().grow(1.0).min_h(0.0);
     scroller("sessions").build::<App>(p, port, rows)
 }
@@ -298,7 +325,10 @@ fn saved(app: &App, p: &Pal, list: &Listing) -> El {
 /// A project: its heading, and the sessions of it that are shown.
 fn shelf(app: &App, p: &Pal, own: &Shelf, searched: bool, now: u64) -> El {
     let number = own.project.number;
-    let rows = own.shown.iter().map(|saved| entry(app, p, own, saved, now));
+    let rows = own.shown.iter().map(|saved| {
+        let other = own.other(saved).map(one_row);
+        entry(app, p, &own.name, other.as_ref(), saved, now)
+    });
     let whole = own.long.then(|| {
         let words = match own.shown.len() == own.count {
             true => "Show fewer".to_owned(),
@@ -489,10 +519,11 @@ fn opened(app: &App, p: &Pal, row: &Row) -> El {
         })
         .child(lines(name, at, Some(under)));
     // For whoever does not see its ground.
-    match own.front {
+    let line = match own.front {
         true => line.current(Current::True),
         false => line,
-    }
+    };
+    with_menu(&own.id, line)
 }
 
 /// All that is known of a session, for whoever hears the list or points at a row.
@@ -527,6 +558,14 @@ fn lines(name: El, at: Option<El>, under: Option<El>) -> El {
         .children(under.map(|own| own.truncate().w_full()))
 }
 
+/// The row of a session with its menu, which a row that opens nothing has too. The Menu key and Shift+F10
+/// open it like the pointer.
+fn with_menu(id: &str, own: El) -> El {
+    let id = id.to_owned();
+    let menu = move |app: &mut App, at: PointerPress, tx: &mut Tx| app.session_menu(&id, at, tx);
+    el().w_full().on_secondary_press(menu).child(own)
+}
+
 fn session_row(p: &Pal, id: &str, can: bool, facts: &Facts) -> El {
     let Facts {
         name,
@@ -536,8 +575,10 @@ fn session_row(p: &Pal, id: &str, can: bool, facts: &Facts) -> El {
         more,
     } = facts;
     let more = more.join(", ");
+    let keys = id.to_owned();
     row()
         .key(saved_key(id))
+        .on_key(move |app: &mut App, ev: &KeyEvent, tx: &mut Tx| app.session_key(&keys, ev, tx))
         .role("button")
         .label(format!("{name}, {at}, {project}, {more}, {folder}"))
         .help(short(name.clone(), HELPED))
@@ -573,8 +614,15 @@ pub fn needed(app: &App, p: &Pal) -> Option<El> {
     Some(own.fill(p.pressed))
 }
 
-/// A saved session, under the heading of its project.
-fn entry(app: &App, p: &Pal, shelf: &Shelf, saved: &Listed, now: u64) -> El {
+/// A saved session, with what is said under its name where it can be opened.
+fn entry(
+    app: &App,
+    p: &Pal,
+    project: &str,
+    under: Option<&String>,
+    saved: &Listed,
+    now: u64,
+) -> El {
     let can = app.opens(saved);
     let profile = saved.profile.as_deref().map(one_row);
     let elsewhere = "open elsewhere".to_owned();
@@ -583,14 +631,14 @@ fn entry(app: &App, p: &Pal, shelf: &Shelf, saved: &Listed, now: u64) -> El {
     let under = match (saved.busy, &profile) {
         (true, _) => Some(elsewhere.clone()),
         (false, None) => Some(resumes.clone()),
-        (false, Some(_)) => shelf.other(saved).map(one_row),
+        (false, Some(_)) => under.cloned(),
     };
     let mut more = vec![profile.map_or(resumes, |own| format!("profile {own}"))];
     more.extend(saved.busy.then_some(elsewhere));
     let facts = Facts {
         name: asked(saved),
         at: words::ago(saved.used, now),
-        project: shelf.name.clone(),
+        project: project.into(),
         folder: folder(app, &saved.folder),
         more,
     };
@@ -599,7 +647,7 @@ fn entry(app: &App, p: &Pal, shelf: &Shelf, saved: &Listed, now: u64) -> El {
     let at = Some(small(facts.at.clone(), p.muted));
     let under = under.map(|own| small(own, p.muted));
     let own = saved.clone();
-    session_row(p, &saved.id, can, &facts)
+    let line = session_row(p, &saved.id, can, &facts)
         .pl(INDENT)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             if can {
@@ -607,7 +655,8 @@ fn entry(app: &App, p: &Pal, shelf: &Shelf, saved: &Listed, now: u64) -> El {
                 app.resume(own.clone(), tx);
             }
         })
-        .child(lines(name, at, under))
+        .child(lines(name, at, under));
+    with_menu(&saved.id, line)
 }
 
 fn settings_button(p: &Pal) -> El {

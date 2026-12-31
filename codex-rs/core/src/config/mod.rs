@@ -1242,6 +1242,9 @@ pub struct Config {
     /// Explicit sampling temperature for Responses generation requests.
     pub responses_temperature: Option<f64>,
 
+    /// What a request to the user's own server says beside the prompt. Skel fills it in.
+    pub server_options: codex_api::ServerOptions,
+
     /// Host override for background processes left by commands at shutdown.
     /// Skel sets it. Not read from config.toml.
     pub background_lifetime: BackgroundLifetime,
@@ -5129,6 +5132,7 @@ impl Config {
             tool_registry,
             response_process_mode,
             responses_temperature,
+            server_options: codex_api::ServerOptions::default(),
             background_lifetime: BackgroundLifetime::Session,
             code_mode,
             background_terminal_max_timeout,

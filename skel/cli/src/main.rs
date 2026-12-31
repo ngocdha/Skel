@@ -1,4 +1,5 @@
 mod alert;
+mod awake;
 mod budget;
 mod chatgpt;
 mod claude;
@@ -34,6 +35,8 @@ mod services;
 mod sessions;
 mod skills;
 #[cfg(unix)]
+mod spending;
+#[cfg(unix)]
 mod ssh;
 mod terminal;
 mod tools;
@@ -66,6 +69,7 @@ use codex_core_api::CodexAppsToolsCache;
 use codex_core_api::CodexHomeUserInstructionsProvider;
 use codex_core_api::Config;
 use codex_core_api::EnvironmentManager;
+use codex_core_api::EventMsg;
 use codex_core_api::ExecServerRuntimeOptions;
 use codex_core_api::ExtensionRegistryBuilder;
 use codex_core_api::Feature;
@@ -86,6 +90,7 @@ use codex_core_api::passthrough_image_store;
 use codex_core_api::resolve_installation_id;
 use codex_core_api::set_default_originator;
 use codex_history::ResumedHistory;
+use codex_history::RolloutItem;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
 use codex_protocol::openai_models::ToolMode;
@@ -124,6 +129,9 @@ struct Args {
     /// The model that the person picked in the desktop window for a new session.
     #[arg(skip)]
     picked: Option<String>,
+    /// The new session of the desktop window goes on from a part of another one.
+    #[arg(skip)]
+    fork: Option<Fork>,
     /// Say for this run that you checked that usage credits and paid overage are off for your
     /// Claude plan. Skel does not check your settings for you.
     #[arg(long, global = true, alias = "verified-team-credits-disabled")]
@@ -753,7 +761,12 @@ async fn session(
             let resume = thread_id.map_or(Resume::Latest(latest), Resume::Thread);
             (Some(resume), prompt, false, confirm_legacy_route)
         }
-        None => (None, None, false, false),
+        None => (
+            None,
+            None,
+            args.fork.as_ref().is_some_and(|own| own.aside),
+            false,
+        ),
         Some(
             Command::Stop { .. }
             | Command::Init { .. }
@@ -911,7 +924,10 @@ async fn session(
     let picked = match &resume {
         // It keeps the one that it began with.
         Some(Resume::Thread(thread_id)) => models::picked(&home, *thread_id),
-        _ => args.picked,
+        _ => match &args.fork {
+            Some(fork) => models::picked(&home, fork.from),
+            None => args.picked,
+        },
     };
     let mut config = config::load_with(
         home,
@@ -976,7 +992,8 @@ async fn session(
     // so the processes its commands left running are stopped too. Listen
     // before the thread starts, so a signal during startup is not lost.
     let mut signals = Signals::new()?;
-    let resumed = resume.is_some();
+    // One that goes on from another shows what was said there, unless it is beside it.
+    let resumed = resume.is_some() || args.fork.as_ref().is_some_and(|own| !own.aside);
     let prompt = match prompt {
         Some(text) => Some(text),
         // The interface has a composer of its own.
@@ -991,6 +1008,9 @@ async fn session(
         prompt.as_ref().is_none_or(|text| !text.trim().is_empty()),
         "empty prompt"
     );
+    config
+        .startup_warnings
+        .extend(config::context_there(&config).await);
     let recall = recall::Recall::of(&config);
     let described = interface.then(|| tui::describe(&config, &profile.to_string(), &recall));
     let own_effort = config.model_reasoning_effort.clone();
@@ -1016,6 +1036,11 @@ async fn session(
         move || codex_sandboxing::system_bwrap_warning(&permissions, &cwd)
     });
     let codex_home = config.codex_home.to_path_buf();
+    // Where cut output is kept for the model to read, a picture of the person's can be too.
+    let reads_output = config
+        .permissions
+        .file_system_sandbox_policy()
+        .can_read_local_path_with_cwd(&codex_home.join(SAVED_OUTPUT), config.cwd.as_path());
     let source = effort::Source {
         home: config.codex_home.clone(),
         profile: profile.clone(),
@@ -1028,7 +1053,7 @@ async fn session(
     let starting = start(
         config,
         &profile,
-        resume,
+        (resume, args.fork.as_ref()),
         interface.then_some(watcher),
         subscription,
         (wanted, args.visitor, take_over, confirm_legacy_route),
@@ -1089,6 +1114,9 @@ async fn session(
         budget.began_with(&usage.total_token_usage);
     }
     let _saved_output_guard = SavedOutputGuard::new(codex_home.clone(), thread_id);
+    // The interface knows when a turn runs. Without one there is nothing else to do.
+    let mut awake = awake::Awake::new(settings.awake && !interface);
+    awake.keep(batch);
     let mut host = match host {
         true => Some(detach::Host::new(&codex_home, &thread_id, provider)?),
         false => None,
@@ -1139,6 +1167,9 @@ async fn session(
                 effort: model.effort,
                 efforts: model.efforts,
                 images: Some(model.images),
+                pictures: (reads_output && model.away.is_none())
+                    .then(|| codex_core_api::skel_output_dir(&codex_home, &thread_id)),
+                skills: skills.listed(),
                 left: model.left,
                 prompt,
                 resumed,
@@ -1155,9 +1186,13 @@ async fn session(
                 keep: settings.earlier,
                 ..described
             };
-            if let Some(model) = picked.as_deref().filter(|_| !resumed) {
+            let keeps = !ephemeral && (!resumed || args.fork.is_some());
+            if let Some(model) = picked.as_deref().filter(|_| keeps) {
                 models::keep(&codex_home, thread_id, model)
                     .context("keep which model was picked")?;
+            }
+            if let Some(fork) = args.fork.as_ref().filter(|own| !own.aside) {
+                effort::copy(&codex_home, fork.from, thread_id);
             }
             let chosen =
                 effort::Chosen::new(&codex_home, thread_id, own_effort.as_ref()).read_from(source);
@@ -1552,10 +1587,71 @@ enum Started {
     Elsewhere(ThreadId),
 }
 
+/// Where a new session goes on from: another one, which stays as it is.
+#[derive(Clone, Debug)]
+struct Fork {
+    from: ThreadId,
+    /// The turn that it goes back to before. Without it, all of the turns that are over come along.
+    before: Option<String>,
+    /// It is only beside that one, and nothing of it is saved.
+    aside: bool,
+}
+
+/// What a session takes along from another one: all of the turns that are over, or those before the one
+/// that is named.
+async fn forked(
+    home: &Path,
+    config: &Config,
+    fork: &Fork,
+    may_go_on: impl Fn(&SessionRoute) -> bool,
+) -> anyhow::Result<InitialHistory> {
+    let id = fork.from.to_string();
+    let path = codex_rollout::find_thread_path_by_id_str(home, &id, None).await?;
+    let path = path.with_context(|| format!("no saved session {id}"))?;
+    let meta = codex_rollout::read_session_meta_line(&path).await?.meta;
+    ensure!(
+        meta.cwd == config.cwd.as_path(),
+        "session {id} belongs to {}",
+        meta.cwd.display()
+    );
+    ensure!(
+        meta.route.as_deref().is_some_and(may_go_on),
+        "the profile is no longer the one that session {id} began with, so nothing of it is sent there"
+    );
+    let (items, ..) = codex_rollout::RolloutRecorder::load_rollout_items(&path).await?;
+    let mut items = match &fork.before {
+        Some(turn) => codex_core::truncate_rollout_before_turn_id(items, turn)?,
+        None => finished(items),
+    };
+    prompt::forget_custom(&mut items);
+    Ok(InitialHistory::Resumed(ResumedHistory {
+        conversation_id: fork.from,
+        history: Arc::new(items),
+        history_revision: None,
+        rollout_path: None,
+    }))
+}
+
+/// `items` without a turn that is not over: what its calls did is not known yet.
+fn finished(mut items: Vec<RolloutItem>) -> Vec<RolloutItem> {
+    let mut open = None;
+    for (at, item) in items.iter().enumerate() {
+        if let RolloutItem::EventMsg { event, .. } = item {
+            match event {
+                EventMsg::TurnStarted(_) => open = open.or(Some(at)),
+                EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_) => open = None,
+                _ => {}
+            }
+        }
+    }
+    items.truncate(open.unwrap_or(items.len()));
+    items
+}
+
 async fn start(
     mut config: Config,
     profile: &ProfileV2Name,
-    resume: Option<Resume>,
+    (resume, fork): (Option<Resume>, Option<&Fork>),
     watcher: Option<preview::Watcher>,
     subscription: Option<String>,
     (wanted, visitor, take_over, confirm_legacy_route): (
@@ -1660,6 +1756,25 @@ async fn start(
     let earlier = route::earlier(&config, &info, &auth, &route)?;
     let now = route.clone();
     let check = Arc::new(move |saved: &SessionRoute| route::resumes(saved, &now, &earlier));
+    let forked = match fork {
+        Some(fork) => Some(
+            forked(&home, &config, fork, |saved| {
+                // The words of a session go only to where that one may go on.
+                *saved == route || check(saved).is_ok()
+            })
+            .await?,
+        ),
+        None => None,
+    };
+    if let Some(fork) = fork
+        && let Some(own) =
+            effort::Chosen::new(&home, fork.from, config.model_reasoning_effort.as_ref()).effort()
+        && model.efforts.iter().any(|(effort, _)| *effort == own)
+        && let Ok(effort) = own.parse()
+    {
+        config.model_reasoning_effort = Some(effort);
+        model.effort = Some(own);
+    }
     // What the profile says is on record by now. A read may run beside other calls only where
     // the profile itself lets commands write nothing: the mode can be turned off again.
     let beside_others = config::is_read_only(&config);
@@ -1865,7 +1980,15 @@ async fn start(
         None => {
             let mut options = StartThreadOptions::new(config);
             options.reserved_thread_id = wanted;
-            let started = manager.start_thread(options).await?;
+            let started = match forked {
+                Some(history) => {
+                    let snapshot = codex_core_api::ForkSnapshot::Interrupted;
+                    manager
+                        .fork_thread_from_history(snapshot, options, history)
+                        .await?
+                }
+                None => manager.start_thread(options).await?,
+            };
             // Core looks for no file with the ID. This process has the session's lock only now, so
             // the one before it may have saved something since the look above.
             if let Some(thread_id) = wanted

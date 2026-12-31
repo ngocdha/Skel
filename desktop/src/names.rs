@@ -7,6 +7,8 @@ use std::hash::Hash as _;
 use std::hash::Hasher as _;
 use std::path::Path;
 
+use crate::tree;
+
 /// The first and the last line that are meant, counted from one.
 pub type Lines = (u32, u32);
 
@@ -20,6 +22,8 @@ pub const CODES: usize = 500;
 pub struct Names {
     /// Their paths from the folder, sorted by the last part of each.
     files: Vec<String>,
+    /// The same in the order of the tree.
+    tree: Vec<String>,
     /// Another list has another one.
     version: u64,
 }
@@ -38,8 +42,13 @@ impl Names {
         files.hash(&mut hash);
         Self {
             files,
+            tree: tree::sorted(list),
             version: hash.finish(),
         }
+    }
+
+    pub fn tree(&self) -> &[String] {
+        &self.tree
     }
 
     pub fn version(&self) -> u64 {

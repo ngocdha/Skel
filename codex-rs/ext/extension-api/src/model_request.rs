@@ -35,6 +35,8 @@ pub struct ModelProposal {
     pub text: String,
     pub calls: Vec<ModelProposalCall>,
     pub usage: Option<codex_protocol::protocol::TokenUsage>,
+    /// How much of the account's plan is used, where the subprocess said so.
+    pub rate_limits: Option<codex_protocol::protocol::RateLimitSnapshot>,
 }
 
 pub struct ModelProposalCall {

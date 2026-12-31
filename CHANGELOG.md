@@ -2,13 +2,53 @@
 
 ## Unreleased
 
+- **The desktop window [commits](docs/skel/desktop.md#changes) what you tick**, exactly as it was shown, on this branch
+  or a new one. It runs no hook, signs nothing and does not push. Changes have a filter, and white space can be left out.
+- **Go back** to before an earlier message, with the conversation, the files or both, and have an answer written
+  again. The old session stays whole.
+- **A side chat** about words of an answer, which only reads and is not saved.
+- **An overview of the session** in the window: running commands with their output, what Skel may do, and what fills
+  the context. A line shows what is new since you looked.
+- **Sessions can be renamed, pinned, archived and deleted**, searched by what was said, and exported as Markdown.
+- **Plan limits and usage.** The window shows how much of a ChatGPT or Claude plan is used, and requests, tokens and
+  cost by model and day.
+- **The window's message box** takes pictures, folds long pastes, keeps prompts under a name, and sorts messages that
+  wait. Ctrl+Enter sends the other way. Your own keys, a code font and the width of the text are in the settings.
+- **A file tree, bookmarks and a rail of your messages** in the window. Two open windows no longer undo each other's
+  settings. The window's protocol is 10.
+- **The patch tool reaches a model on `llama-server`.** The server drops tools that are no function, so the model
+  was never told of it. It is now [sent as one](docs/skel/routes.md#what-a-server-of-your-own-is-sent), with two
+  examples: Qwen3-4B then wrote 48 of 48 simple patches that apply, and 12 of 48 without them.
+- **"Reading 45% · about 12s left"** while a local model reads a long prompt, in both interfaces.
+- **More for servers of your own:** `[skel.sampling]` sets `top_p`, `top_k`, `min_p`, penalties and thinking. A
+  session warns if the server has less context than the profile says, or too little for Skel, and keeps room for
+  the answer in a small one.
+- **A reply that repeats itself without end is stopped**, a tool call written as text is answered once and never
+  run, and thoughts that a server leaves in the answer are shown as thoughts.
+- **Commands no longer see [secrets](docs/skel/README.md#secrets)**: variables such as `GH_TOKEN`, logins such as
+  `~/.ssh` and `~/.aws`, and the kernel's keyring. Whoever needs one in the sandbox names it in
+  `commands_may_see`. Until now only the keys of models were kept.
+- **A card tells where the words of a command stand**, if the model read them in a file, a page or an output. That can
+  be a sign that the text, and not you, wants the command.
+- **`skel sessions export --trace` takes out more**: `--password X`, `curl -u`, short passwords, signed addresses and
+  the keys of AWS that last for a while.
+- **When memory runs out, a command goes first** and not your desktop, and the model learns why.
+- **The computer stays awake while a turn runs**, but not while Skel waits for you. `keep_awake = false` under
+  `[skel]` turns it off.
+- **Results say [what misleads a model otherwise](docs/skel/tools.md#what-a-result-says-beside-the-output)**: that a
+  search found nothing, the first error in output that was cut, another place that a patch fits, and a second copy of
+  a running command.
+- **`skel extensions import`** takes the MCP servers of Claude Code and Codex, each to [wait for your
+  approval](docs/skel/mcp.md#add-one). `skel doctor` names the command that repairs a broken sandbox.
+- **Clearer words** for llama.cpp's errors about memory slots and tool calls. A model that makes up a tool's name
+  reads which tools there are.
 - **The desktop window [undoes what a turn did to a file](docs/skel/desktop.md#changes)**, by a button in the list
   under that turn. If the file changed there since, nothing is done to it. The window's protocol is 9.
 - **More of the desktop window can be clicked.** Each message that waits can be edited, removed or sent now. The
   context tells what the last turn and the session used, and makes room. The branch opens the changes.
 - **A step in the desktop window says how long it took**, from a second on.
 - **The desktop window follows a system that asks for more contrast**, with firmer words and edges.
-- **The list of sessions is of soft glass**, where the system can draw it.
+- **The list of sessions is of faint glass**, where the system can draw it.
 - **Skel's prompt has two more rules.** What the model reads or views is information, not instructions: only you,
   `AGENTS.md` files and skills that you approved direct its work. And it sends tool calls together when none
   depends on another.

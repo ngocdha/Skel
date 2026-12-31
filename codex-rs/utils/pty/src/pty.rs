@@ -417,6 +417,7 @@ async fn spawn_process_unix(
     let process_group_id = child.id();
     // Open the pidfd before the wait task can reap the leader.
     let leader = crate::process_group::LeaderPidfd::open(process_group_id);
+    crate::process_group::end_first(process_group_id);
 
     let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>(128);
     let (stdout_tx, stdout_rx) = mpsc::channel::<Vec<u8>>(128);

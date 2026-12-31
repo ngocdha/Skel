@@ -11,11 +11,13 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::Cause;
 use crate::Change;
 use crate::Compacted;
 use crate::End;
 use crate::Event;
 use crate::Finish;
+use crate::Parts;
 use crate::Piece;
 use crate::Request;
 use crate::Retry;
@@ -53,6 +55,7 @@ use crate::tool::Running;
 use crate::tool::Told;
 use crate::wire::Look;
 use skel_events::files::Files;
+use skel_events::past::Limits;
 use skel_events::window::GitState;
 
 /// How long a first Ctrl+C at the prompt waits for a second.
@@ -186,6 +189,10 @@ pub(crate) struct App {
     pub(crate) later: VecDeque<String>,
     pub(crate) approvals: VecDeque<Approval>,
     pub(crate) usage: Usage,
+    /// What the context holds, as far as is known.
+    parts: Parts,
+    /// How much of the person's plan is used, once an answer said that.
+    pub(crate) limits: Option<Limits>,
     /// How the last turn ended, until a key says that the person saw it.
     unseen: Option<Attention>,
     pub(crate) watch: Watch,
@@ -257,6 +264,8 @@ impl App {
             later: VecDeque::new(),
             approvals: VecDeque::new(),
             usage: session.usage,
+            parts: Parts::default(),
+            limits: None,
             unseen: None,
             watch: Watch::new(session.alerts),
             last_answer: None,
@@ -614,6 +623,8 @@ impl App {
                 event,
                 Event::Retrying(_)
                     | Event::Usage(_)
+                    | Event::Parts(_)
+                    | Event::Limits(_)
                     | Event::Note(_)
                     | Event::Preview(Piece::Sent | Piece::Over)
             )
@@ -735,6 +746,8 @@ impl App {
                 self.error(why, Some("Your message is in the box again.".into()));
             }
             Event::Usage(usage) => self.usage = usage,
+            Event::Parts(parts) => self.parts = parts,
+            Event::Limits(limits) => self.limits = Some(limits),
             Event::Compacting => {
                 self.words_over();
                 self.compacting = true;
@@ -775,6 +788,8 @@ impl App {
                 self.give_back_unsent(&unsent);
             }
             Event::Note(text) => self.note(text),
+            // Only the window offers them by name.
+            Event::Skills(_) => {}
             Event::Warning(text) => self.warned(text),
             // The rule over the composer says it, and from when on.
             Event::Effort(effort) => {
@@ -806,6 +821,9 @@ impl App {
                 self.push(Block::new(move |width| {
                     failure::rows(&text, cause, &session, (compacts, kept), width)
                 }));
+                if let Some(most) = self.parts.fullest().filter(|_| cause == Cause::Full) {
+                    self.note(most);
+                }
                 // It could not even begin, so no end of it will send what waits.
                 if self.turn.is_none() && std::mem::take(&mut self.compact_asked) {
                     let kept: Vec<String> = self.later.drain(..).collect();

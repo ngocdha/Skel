@@ -159,11 +159,11 @@ impl Engine {
         (own, asked, says)
     }
 
-    /// Tells it something. One that is gone hears nothing, which its last word says.
-    pub fn say(&self, up: Up) {
-        if let Some(ups) = &self.ups {
-            let _ = ups.send(up);
-        }
+    /// Tells it something. One that is gone hears nothing, which its last word says too. Whether its
+    /// pipe was still written to.
+    pub fn say(&self, up: Up) -> bool {
+        let ups = self.ups.as_ref();
+        ups.is_some_and(|ups| ups.send(up).is_ok())
     }
 
     /// What it said since, one at a time.

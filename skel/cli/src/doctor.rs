@@ -1,6 +1,8 @@
 //! `skel doctor`: whether what a session needs is in order, looked at without starting one. Nothing
 //! is sent to a model, no key is sent anywhere, and a hosted service is not contacted at all.
 
+use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
 
@@ -69,6 +71,7 @@ pub async fn run(home: &AbsolutePathBuf, only: Option<ProfileV2Name>) -> anyhow:
         lines.push(ok("keys: none in a settings file"));
     }
     lines.extend(keys.into_iter().map(warning));
+    lines.extend(variables(std::env::vars_os(), &config::named_keys(home)));
 
     match std::io::stdout().write_all(shown(&lines, &Secrets::of(home)).as_bytes()) {
         // `skel doctor | head`
@@ -97,6 +100,24 @@ fn shown(lines: &[Line], secrets: &Secrets) -> String {
         (failed, warnings) => format!("\nFailed: {failed}. Warnings: {warnings}.\n"),
     });
     text
+}
+
+/// The variables that commands do not get, for someone whose command misses one.
+fn variables(
+    there: impl Iterator<Item = (OsString, OsString)>,
+    keys: &BTreeSet<String>,
+) -> Option<Line> {
+    let names = there.filter_map(|(name, _)| name.into_string().ok());
+    // The keys of models are kept whatever the settings say.
+    let names = names.filter(|name| !config::CREDENTIALS.contains(&name.as_str()) && !keys.contains(name));
+    let mut names: Vec<String> = names.filter(|name| config::is_secret_name(name)).collect();
+    names.sort();
+    (!names.is_empty()).then(|| {
+        ok(format!(
+            "variables: commands do not see {}, unless commands_may_see under [skel] names them",
+            names.join(", ")
+        ))
+    })
 }
 
 /// The home itself. Whoever can write there chooses where the next session sends code.
@@ -204,6 +225,78 @@ fn parses(path: &Path) -> Result<(), String> {
     })
 }
 
+/// What says how the sandbox can be put right on this Linux.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct System {
+    /// `/etc/os-release`.
+    about: String,
+    has_bwrap: bool,
+    /// Ubuntu lets only programs with an AppArmor profile make user namespaces.
+    apparmor: bool,
+    /// Debian's own switch for them is off.
+    switched_off: bool,
+    /// None may be made at all.
+    none_allowed: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl System {
+    fn now() -> Self {
+        let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+        let is = |path: &str, value: &str| read(path).trim() == value;
+        let search = std::env::var_os("PATH").unwrap_or_default();
+        Self {
+            about: read("/etc/os-release"),
+            has_bwrap: std::env::split_paths(&search).any(|own| own.join("bwrap").is_file()),
+            apparmor: is("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1"),
+            switched_off: is("/proc/sys/kernel/unprivileged_userns_clone", "0"),
+            none_allowed: is("/proc/sys/user/max_user_namespaces", "0"),
+        }
+    }
+
+    /// The command that repairs it, where it is known. The person runs it: Skel changes no system.
+    fn repair(&self) -> Option<&'static str> {
+        let field = |name: &str| {
+            let own = self.about.lines().find_map(|line| line.strip_prefix(name));
+            own.unwrap_or_default().trim_matches('"').to_owned()
+        };
+        let own = format!("{} {}", field("ID="), field("ID_LIKE="));
+        let is = |name: &str| own.split_whitespace().any(|own| own == name);
+        if !self.has_bwrap {
+            return [
+                ("debian", "sudo apt install bubblewrap"),
+                ("ubuntu", "sudo apt install bubblewrap"),
+                ("fedora", "sudo dnf install bubblewrap"),
+                ("rhel", "sudo dnf install bubblewrap"),
+                ("arch", "sudo pacman -S bubblewrap"),
+                ("suse", "sudo zypper install bubblewrap"),
+                ("opensuse", "sudo zypper install bubblewrap"),
+                ("alpine", "sudo apk add bubblewrap"),
+            ]
+            .into_iter()
+            .find_map(|(name, command)| is(name).then_some(command));
+        }
+        if self.switched_off {
+            return Some(
+                "echo kernel.unprivileged_userns_clone=1 | sudo tee /etc/sysctl.d/60-userns.conf && \
+                 sudo sysctl --system",
+            );
+        }
+        if self.none_allowed {
+            return Some(
+                "echo user.max_user_namespaces=15000 | sudo tee /etc/sysctl.d/60-userns.conf && sudo \
+                 sysctl --system",
+            );
+        }
+        (self.apparmor && is("ubuntu")).then_some(
+            "sudo apt install apparmor-profiles && sudo install -m 0644 \
+             /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/ && sudo \
+             apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict",
+        )
+    }
+}
+
 /// Whether commands can have their sandbox here, as far as that can be told without one.
 #[cfg(target_os = "linux")]
 async fn sandbox() -> anyhow::Result<Line> {
@@ -214,7 +307,11 @@ async fn sandbox() -> anyhow::Result<Line> {
         codex_sandboxing::system_bwrap_warning(&PermissionProfile::read_only(), &here)
     });
     Ok(match looked.await? {
-        Some(why) => failed(format!("sandbox: {why}")),
+        Some(why) => {
+            let system = System::now();
+            let repair = system.repair().map(|own| format!(" Run: {own}"));
+            failed(format!("sandbox: {why}{}", repair.unwrap_or_default()))
+        }
         None => ok("sandbox: bubblewrap is there, and no known problem was found with it"),
     })
 }
@@ -280,7 +377,12 @@ async fn server(client: &HttpClient, name: &str, own: &Checked) -> Vec<Line> {
              its context were not checked"
         )),
         Said::Models(models) => {
-            has_model(name, base, model, settings.model_context_window, &models)
+            let small = models.iter().find(|own| own.is(model));
+            let small = small.and_then(|own| config::small(own.context?));
+            let line = has_model(name, base, model, settings.model_context_window, &models);
+            lines.push(line);
+            lines.extend(small.map(|small| warning(format!("{name}: {small}"))));
+            return lines;
         }
     };
     lines.push(line);

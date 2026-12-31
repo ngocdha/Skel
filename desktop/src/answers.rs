@@ -88,7 +88,8 @@ fn text_at(path: &str) -> Option<(&str, usize)> {
         .map(|nth| (message, nth))
 }
 
-fn row(message: &str, nth: usize) -> String {
+/// The row of the text `nth` of a message.
+pub fn row(message: &str, nth: usize) -> String {
     format!("t-{message}-{nth}")
 }
 
@@ -125,6 +126,18 @@ fn of_turn(feed: &Feed, from: &str) -> Option<(usize, usize)> {
     let from = feed.transcript().hot_index_of(from)?;
     let mut turn = (from..turn_end(all, from)).rev();
     turn.find_map(|at| Some((at, last_in(feed, &all[at])?)))
+}
+
+/// The message that the turn from the message `from` on came to.
+pub fn answer_of(feed: &Feed, from: &str) -> Option<String> {
+    let (at, _) = of_turn(feed, from)?;
+    Some(feed.transcript().messages.get(at)?.id().to_owned())
+}
+
+/// The last words of the model in `message`, and which text they are there.
+pub fn words_of(feed: &Feed, message: &Message) -> Option<(usize, String)> {
+    let nth = last_in(feed, message)?;
+    Some((nth, texts(message).get(nth)?.with_str(str::to_owned)))
 }
 
 /// Where the button for the answer of a turn goes.
@@ -330,6 +343,16 @@ impl App {
             own => own,
         };
         self.remark(own, tx);
+    }
+
+    /// The words that are selected in an answer, line by line.
+    pub fn selected_words(&self, tx: &Tx) -> Vec<String> {
+        let feed = self.talk.as_ref().map(|talk| &talk.feed);
+        let own = feed.zip(tx.text_selection());
+        match own.map(|(feed, own)| picked(feed, own)) {
+            Some(Picked::Passage(own)) => own.quoted,
+            _ => vec![],
+        }
     }
 
     /// Begins a comment on all of the answer that the turn with this message in it came to.

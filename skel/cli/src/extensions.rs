@@ -10,10 +10,12 @@
 
 mod approvals;
 mod asks;
+mod import;
 pub(crate) mod named;
 
 use std::io::Write as _;
 use std::path::Path;
+use std::path::PathBuf;
 
 use anyhow::Context as _;
 use anyhow::bail;
@@ -43,6 +45,12 @@ pub enum Command {
     Approve { name: String },
     /// Forget that you approved an extension.
     Revoke { name: String },
+    /// Take the MCP servers that Claude Code and Codex have in your home, or those of FILE. Each then
+    /// waits for your approval, and none is started.
+    Import {
+        /// A file such as `.mcp.json` or Codex's `config.toml`.
+        file: Option<PathBuf>,
+    },
 }
 
 pub fn run(home: &Path, command: Option<Command>) -> anyhow::Result<()> {
@@ -72,6 +80,11 @@ pub fn run(home: &Path, command: Option<Command>) -> anyhow::Result<()> {
                 id(&own)
             ))
         }
+        Command::Import { file } => say(&import::run(
+            home,
+            file.as_deref(),
+            dirs::home_dir().as_deref(),
+        )?),
         Command::Revoke { name } => {
             // One whose folder is gone has only its record, and that is listed too.
             let (kind, name) = match one(home, extensions.look(), &name)? {

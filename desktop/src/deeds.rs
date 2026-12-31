@@ -2,6 +2,7 @@
 //! name there, and the palette has all of it. The names are those of the terminal where it has them.
 
 use crate::app::App;
+use crate::app::Known;
 use crate::app::Next;
 use crate::app::Stage;
 use crate::app::Tab;
@@ -58,7 +59,7 @@ const fn own(
 }
 
 /// Those that are used most come first.
-pub static ALL: [Deed; 30] = [
+pub static ALL: [Deed; 45] = [
     own(
         "next",
         "Go to the session that needs you",
@@ -75,6 +76,48 @@ pub static ALL: [Deed; 30] = [
         App::toggle_changes,
     ),
     own(
+        "commit",
+        "Commit the changes",
+        None,
+        App::can_commit,
+        App::go_commit,
+    ),
+    own(
+        "rewind",
+        "Go back to before an earlier message",
+        None,
+        App::can_rewind,
+        App::rewind,
+    ),
+    own(
+        "again",
+        "Have the last message answered once more",
+        None,
+        App::can_rewind,
+        App::answer_again,
+    ),
+    own(
+        "aside",
+        "Ask something beside the session",
+        None,
+        App::can_ask_beside,
+        App::ask_beside,
+    ),
+    own(
+        "export",
+        "Write the conversation to a file",
+        None,
+        App::can_export,
+        App::ask_export,
+    ),
+    own(
+        "",
+        "What the sessions used",
+        None,
+        |_| true,
+        |app, tx| app.open_settings(Tab::Usage, tx),
+    ),
+    own(
         "wide",
         "Give the right side the whole width",
         Some(keys::WHOLE),
@@ -87,6 +130,41 @@ pub static ALL: [Deed; 30] = [
         None,
         |app| talked(app, |talk| talk.feed.commands().next().is_some()),
         App::open_last_output,
+    ),
+    own(
+        "files",
+        "Show the files of the folder",
+        None,
+        |app| app.talk.is_some(),
+        App::open_tree,
+    ),
+    own(
+        "editor",
+        "Open the file beside the session in your own editor",
+        None,
+        App::can_open_outside,
+        App::open_outside,
+    ),
+    own(
+        "follow",
+        "Follow new output, or stay where the view is",
+        None,
+        |app| app.talk.is_some(),
+        App::toggle_follow,
+    ),
+    own(
+        "bookmark",
+        "Bookmark the message you went to or the last answer, or take that back",
+        None,
+        |app| app.at_hand().is_some(),
+        App::bookmark_here,
+    ),
+    own(
+        "",
+        "Keep the message in the box under a name",
+        None,
+        |app| !app.pasted.words(&app.edit.text).is_empty(),
+        App::name_prompt,
     ),
     own(
         "find",
@@ -108,6 +186,13 @@ pub static ALL: [Deed; 30] = [
         Some(keys::AFTER),
         App::has_own_messages,
         App::go_after,
+    ),
+    own(
+        "",
+        "Go to what is new since you looked",
+        None,
+        |app| app.new_from().is_some(),
+        App::go_to_news,
     ),
     own(
         "",
@@ -146,10 +231,17 @@ pub static ALL: [Deed; 30] = [
     ),
     own(
         "ps",
-        "Commands in the background, to stop one",
+        "Commands in the background, with their output, to stop one",
         None,
         |app| talks(app, |talk| !talk.feed.background().is_empty()),
-        footer::running_menu,
+        App::open_overview,
+    ),
+    own(
+        "status",
+        "The session at a glance: what runs, what Skel may do, what it used",
+        None,
+        |app| app.talk.is_some(),
+        App::open_overview,
     ),
     own(
         "open",
@@ -178,6 +270,20 @@ pub static ALL: [Deed; 30] = [
         Some(keys::SETTINGS),
         |_| true,
         |app, tx| app.open_settings(Tab::General, tx),
+    ),
+    own(
+        "rename",
+        "Give this session another name",
+        None,
+        App::is_listed,
+        App::ask_own_name,
+    ),
+    own(
+        "",
+        "Archived sessions, to bring one back",
+        None,
+        |app| matches!(&app.known, Known::Is(home) if home.archived),
+        |app, tx| app.open_settings(Tab::Archived, tx),
     ),
     own("help", "What the keys do", None, |_| true, App::ask_keys),
     own(

@@ -756,6 +756,31 @@ pub struct SkelPrice {
     pub output: f64,
 }
 
+/// How a server of the user's own picks the words of an answer. What is left out is the server's
+/// default. A hosted service is never sent any of it.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct SkelSampling {
+    #[schemars(range(min = 0, max = 2))]
+    pub temperature: Option<f64>,
+    #[schemars(range(min = 0, max = 1))]
+    pub top_p: Option<f64>,
+    /// 0 is no limit.
+    pub top_k: Option<u32>,
+    #[schemars(range(min = 0, max = 1))]
+    pub min_p: Option<f64>,
+    #[schemars(range(min = -2, max = 2))]
+    pub presence_penalty: Option<f64>,
+    #[schemars(range(min = -2, max = 2))]
+    pub frequency_penalty: Option<f64>,
+    /// 1 is none.
+    #[schemars(range(min = 0, max = 2))]
+    pub repeat_penalty: Option<f64>,
+    /// Whether the model thinks before it answers, where its chat template lets that be chosen.
+    pub thinking: Option<bool>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct SkelToml {
@@ -789,6 +814,13 @@ pub struct SkelToml {
     /// The tools of approved MCP servers that are called without a question where nobody can be
     /// asked, each as `SERVER/TOOL`. No other is offered there.
     pub mcp_unattended: Option<Vec<String>>,
+    /// How a server of your own picks the words of an answer.
+    pub sampling: Option<SkelSampling>,
+    /// What commands may see that is kept from them otherwise, since it can hold a secret:
+    /// variables by name, such as `GH_TOKEN`, and files or folders by path, such as `~/.aws`.
+    pub commands_may_see: Option<Vec<String>>,
+    /// Keep the computer from going to sleep by itself while a turn runs. Defaults to true.
+    pub keep_awake: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]

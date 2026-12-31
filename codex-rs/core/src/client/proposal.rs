@@ -183,6 +183,7 @@ async fn run(
         }
     };
     let token_usage = step.usage.clone();
+    let rate_limits = step.rate_limits.clone();
     let items = check(step, &shown, &earlier, &catalog, &group)?;
     if let Some(text) = thinks.take() {
         send(ResponseEvent::OutputItemDone(thought(&group, text))).await?;
@@ -192,6 +193,9 @@ async fn run(
             send(ResponseEvent::OutputItemAdded(item.clone())).await?;
         }
         send(ResponseEvent::OutputItemDone(item)).await?;
+    }
+    if let Some(limits) = rate_limits {
+        send(ResponseEvent::RateLimits(limits)).await?;
     }
     send(ResponseEvent::Completed {
         response_id,

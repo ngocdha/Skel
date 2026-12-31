@@ -19,7 +19,7 @@ fn request(history: Vec<ChatMessage>) -> (ChatRequest, Catalog) {
         strict: false,
         output_schema: None,
     })];
-    let (tools, catalog) = tools(&specs).unwrap();
+    let (tools, catalog) = tools(&specs, /*examples*/ false).unwrap();
     (ChatRequest::streaming("m".into(), history, tools), catalog)
 }
 
@@ -36,6 +36,7 @@ fn done(text: &str, calls: Vec<ModelProposalCall>) -> ModelProposalEvent {
         text: text.into(),
         calls,
         usage: None,
+        rate_limits: None,
     })
 }
 

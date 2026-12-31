@@ -602,7 +602,7 @@ mod tests {
         Ok(())
     }
 
-    /// The key of another profile is kept from commands, and that profile may come or go: it is
+    /// The key of another profile is kept from commands, whatever it is called, and that profile may come or go: it is
     /// not a setting of this session's.
     #[tokio::test]
     async fn another_profiles_key_is_hidden_and_does_not_stop_a_resume() -> anyhow::Result<()> {
@@ -643,7 +643,7 @@ mod tests {
                     .models_manager()
                     .get_model_info("fixture", &config.to_models_manager_config())
                     .await;
-                let held = ["OWN_KEY", "DEEPSEEK_API_KEY", "LAN_KEY", "OTHER"];
+                let held = ["OWN_KEY", "DEEPSEEK_KEY", "LAN_KEY", "OTHER"];
                 let held = held.map(|name| (name.to_string(), "x".to_string()));
                 let shell = &config.permissions.shell_environment_policy;
                 let given = create_env_from_vars(held, shell, None);
@@ -652,10 +652,10 @@ mod tests {
                 anyhow::Ok((route, earlier, given))
             };
             let (alone, alone_earlier, given) = record().await?;
-            assert!(given.contains_key("DEEPSEEK_API_KEY"), "{url}");
+            assert!(given.contains_key("DEEPSEEK_KEY"), "{url}");
             assert_eq!(given.contains_key("OWN_KEY"), key.is_empty(), "{url}");
             // One profile beside it, one provider in the shared file, and a file that is no TOML.
-            let other = profile("https://api.deepseek.com", "env_key = 'DEEPSEEK_API_KEY'\n");
+            let other = profile("https://api.deepseek.com", "env_key = 'DEEPSEEK_KEY'\n");
             std::fs::write(home.join("deepseek.config.toml"), other)?;
             std::fs::write(
                 home.join("config.toml"),
@@ -665,7 +665,7 @@ mod tests {
             std::fs::write(home.join("broken.config.toml"), "= [")?;
             let (beside, beside_earlier, given) = record().await?;
             assert!(given.contains_key("OTHER"), "{url}");
-            for hidden in ["DEEPSEEK_API_KEY", "LAN_KEY"] {
+            for hidden in ["DEEPSEEK_KEY", "LAN_KEY"] {
                 assert!(!given.contains_key(hidden), "{url} {hidden}");
             }
             assert_eq!((&alone, &alone_earlier), (&beside, &beside_earlier));

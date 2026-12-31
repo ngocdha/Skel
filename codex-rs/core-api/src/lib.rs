@@ -34,6 +34,7 @@ pub use codex_core::AgentTreeShutdownReport;
 pub use codex_core::CodexAppsToolsCache;
 pub use codex_core::CodexThread;
 pub use codex_core::CodexThreadSettingsOverrides;
+pub use codex_core::ContextParts;
 pub use codex_core::EnvironmentConfig;
 pub use codex_core::EnvironmentMcpPolicy;
 pub use codex_core::EnvironmentNetworkPolicy;

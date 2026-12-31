@@ -3,10 +3,12 @@
 //! desktop window takes them as lines of JSON, by the protocol in [`window`].
 
 pub mod attention;
+pub mod commit;
 pub mod files;
 pub mod git;
 mod lossy;
 pub mod palette;
+pub mod past;
 mod printable;
 pub mod terms;
 pub mod window;
@@ -75,6 +77,13 @@ pub struct Session {
     pub plain: bool,
     /// Whether the model can be shown images by naming a file, where that is known.
     pub images: Option<bool>,
+    /// A folder for pictures of the person's that commands can read and none can write. It is there for
+    /// as long as the session is.
+    #[serde(default, serialize_with = "lossy::some_path")]
+    pub pictures: Option<PathBuf>,
+    /// The skills that the person approved, each with what it says of itself.
+    #[serde(default)]
+    pub skills: Vec<(String, String)>,
     /// The file that the session is saved in.
     #[serde(serialize_with = "lossy::some_path")]
     pub file: Option<PathBuf>,
@@ -332,12 +341,19 @@ pub enum Event {
     },
     /// The running turn read what the person said to it.
     Heard(String),
+    /// The person approved another skill, and these are all that the session has now.
+    Skills(Vec<(String, String)>),
     /// What the person said was not taken, and why. It goes back to the composer.
     Refused {
         text: String,
         why: String,
     },
     Usage(Usage),
+    /// What the context holds now. It comes before the usage that it belongs to, and before the failure
+    /// of a request that did not fit.
+    Parts(Parts),
+    /// How much of the person's plan is used, where the answer came with that.
+    Limits(past::Limits),
     Compacting,
     Compacted {
         how: Compacted,
@@ -377,12 +393,49 @@ pub enum Event {
 pub enum Piece {
     /// The model was asked, and this is about its answer from here on.
     Sent,
+    /// A server of the person's own says how far it is with reading what it was sent.
+    Reading(Reading),
     Thinking(String),
     Text(String),
     /// It begins to write a call of this tool.
     Call(String),
     /// It is whole, or nothing more of it will come.
     Over,
+}
+
+/// How much of a request the server has read, in tokens. What it had from before counts as read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reading {
+    pub total: u64,
+    pub cached: u64,
+    pub read: u64,
+    /// How long it has read, in milliseconds.
+    pub millis: u64,
+}
+
+impl Reading {
+    /// What the session does meanwhile, as "Reading 45% · about 12s left". Nothing where it is
+    /// about to be done, since the words would only flash by.
+    pub fn says(&self) -> Option<String> {
+        // What came at once says nothing of how long the rest takes.
+        let (own, rest) = (
+            self.read.checked_sub(self.cached)?,
+            self.total.checked_sub(self.read)?,
+        );
+        if rest == 0 || self.total == 0 {
+            return None;
+        }
+        let share = (u128::from(self.read) * 100 / u128::from(self.total)) as u64;
+        let said = format!("Reading {share}%");
+        if own == 0 || self.millis < 500 {
+            return Some(said);
+        }
+        let left = u128::from(self.millis) * u128::from(rest) / u128::from(own) / 1000;
+        Some(match u64::try_from(left).unwrap_or(u64::MAX) {
+            0 => said,
+            left => format!("{said} · about {} left", clock(left)),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -582,6 +635,66 @@ pub struct Usage {
     pub context: u64,
 }
 
+/// What fills the context, in tokens. No server tells this, so each is an estimate from the length of the
+/// text, and together they are not [`Usage::context`], which was counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Parts {
+    /// Skel's own, those of the files that the session follows, and what it says of the folder.
+    pub instructions: u64,
+    /// How to use Skel's tools, and those of MCP servers.
+    pub tools: u64,
+    pub mcp: u64,
+    pub messages: u64,
+    /// The calls of tools with what they returned.
+    pub results: u64,
+}
+
+impl Parts {
+    /// Each with its name.
+    pub fn named(&self) -> [(&'static str, u64); 5] {
+        [
+            ("Instructions", self.instructions),
+            ("Tools", self.tools),
+            ("MCP tools", self.mcp),
+            ("Messages", self.messages),
+            ("Commands and files", self.results),
+        ]
+    }
+
+    /// What takes most of a full context, and what helps. Nothing where nothing is known.
+    pub fn fullest(&self) -> Option<String> {
+        let all = self.named();
+        let sum: u64 = all.iter().map(|(_, tokens)| tokens).sum();
+        let (name, most) = all.into_iter().max_by_key(|(_, tokens)| *tokens)?;
+        if most == 0 {
+            return None;
+        }
+        let share = (u128::from(most) * 100 / u128::from(sum)) as u64;
+        let (what, helps) = match name {
+            "Instructions" => (
+                "The instructions take",
+                "Shorten the files that the session follows, such as AGENTS.md.",
+            ),
+            "Tools" => (
+                "The descriptions of Skel's tools take",
+                "The model needs a larger context window.",
+            ),
+            "MCP tools" => (
+                "The descriptions of the MCP tools take",
+                "Leave out servers that this work does not need.",
+            ),
+            "Messages" => ("The messages take", "Say or paste less at once."),
+            _ => (
+                "What commands printed and the files that were read take",
+                "Ask for a part of a long file or output.",
+            ),
+        };
+        Some(format!(
+            "{what} the most of it, by an estimate {share}%. {helps}"
+        ))
+    }
+}
+
 /// Something the person has to allow.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
@@ -720,6 +833,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_full_context_says_what_filled_it() {
+        assert_eq!(Parts::default().fullest(), None);
+        let parts = Parts {
+            instructions: 1_000,
+            tools: 1_000,
+            mcp: 6_000,
+            messages: 1_000,
+            results: 1_000,
+        };
+        let said = parts.fullest().unwrap();
+        assert!(
+            said.starts_with("The descriptions of the MCP tools take"),
+            "{said}"
+        );
+        assert!(said.contains("estimate 60%"), "{said}");
+        let parts = Parts {
+            results: u64::MAX / 8,
+            ..parts
+        };
+        assert!(parts.fullest().unwrap().contains("commands printed"));
+    }
+
+    #[test]
     fn a_retry_says_what_is_waited_for_and_for_how_long() {
         use std::time::Duration;
         let busy = Retry {
@@ -771,6 +907,38 @@ mod tests {
         assert_eq!(clock(59), "59s");
         assert_eq!(clock(61), "1m 01s");
         assert_eq!(clock(3_725), "1h 02m");
+    }
+
+    #[test]
+    fn a_long_prompt_says_how_far_it_is_read_and_how_long_that_takes_yet() {
+        let says = |total, cached, read, millis| {
+            Reading {
+                total,
+                cached,
+                read,
+                millis,
+            }
+            .says()
+        };
+        let own = |text: &str| Some(text.to_string());
+        assert_eq!(says(20_000, 0, 0, 0), own("Reading 0%"));
+        assert_eq!(
+            says(20_000, 0, 5_000, 4_000),
+            own("Reading 25% · about 12s left")
+        );
+        // Only what it read itself tells how fast it is.
+        assert_eq!(
+            says(20_000, 10_000, 15_000, 5_000),
+            own("Reading 75% · about 5s left")
+        );
+        assert_eq!(says(20_000, 10_000, 10_000, 5_000), own("Reading 50%"));
+        assert_eq!(says(20_000, 0, 19_999, 5_000), own("Reading 99%"));
+        // It is done, or the numbers make no sense.
+        assert_eq!(says(20_000, 0, 20_000, 9_000), None);
+        assert_eq!(says(0, 0, 0, 0), None);
+        assert_eq!(says(10, 5, 3, 1), None);
+        assert_eq!(says(10, 0, 30, 1), None);
+        assert!(says(u64::MAX, 0, 1, u64::MAX).is_some());
     }
 
     #[test]
@@ -924,6 +1092,12 @@ mod tests {
         ];
         let pieces = [
             Piece::Sent,
+            Piece::Reading(Reading {
+                total: 4,
+                cached: 1,
+                read: 2,
+                millis: 3,
+            }),
             Piece::Thinking("t".into()),
             Piece::Text("t".into()),
             Piece::Call("read".into()),
@@ -960,6 +1134,13 @@ mod tests {
                 output: 3,
                 thinking: 4,
                 context: 5,
+            }),
+            Event::Parts(Parts {
+                instructions: 1,
+                tools: 2,
+                mcp: 3,
+                messages: 4,
+                results: 5,
             }),
             Event::Compacting,
             Event::Retrying(Retry {

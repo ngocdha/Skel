@@ -26,6 +26,7 @@ use super::side::sign;
 use crate::app::App;
 use crate::app::FOLDERS;
 use crate::app::Found;
+use crate::app::Known;
 use crate::app::MODELS;
 use crate::app::Offer;
 use crate::app::PALETTE;
@@ -34,6 +35,8 @@ use crate::app::Tab;
 use crate::app::asked;
 use crate::app::found_key;
 use crate::app::offer_key;
+use crate::keys::ALL;
+use crate::keys::PALETTE as PALETTE_KEY;
 use crate::words;
 
 /// The most of the window that the list takes.
@@ -90,6 +93,12 @@ pub fn over_the_box(app: &App, p: &Pal, cx: &Cx<App>) -> Option<El> {
                 let cut = whole.rfind('/').map_or(0, |at| at + 1);
                 (path[cut..].to_owned(), path[..cut].to_owned(), vec![])
             }
+            Offer::Prompt(name, words) => (format!("/{name}"), words.clone(), vec![]),
+            Offer::Skill(name, says) => (
+                format!("/{name}"),
+                format!("Skill: {}", one_row(says)),
+                vec![],
+            ),
         };
         let label = format!("{first} {second}");
         let own = line(p, offer_key(at), label, at == marked)
@@ -368,7 +377,7 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let all = app.found();
     let field = style::field(&app.palette, style::UI)
         .key(PALETTE)
-        .label("Find a command or a session")
+        .label("Find a command, a message or a session")
         .role("combobox")
         .single_line()
         .w_full()
@@ -376,7 +385,7 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .py(12.0)
         .px(14.0)
         .color(p.text)
-        .placeholder("Find a command or a session", p.faint)
+        .placeholder("Find a command, a message or a session", p.faint)
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)
         .on_edit(|app: &mut App| &mut app.palette)
@@ -392,7 +401,7 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         false => field.active_descendant(found_key(marked)),
     };
     let mut rows = col().w_full().padding(6.0).gap(2.0);
-    if all.is_empty() {
+    if all.is_empty() && app.said_in().is_none() {
         let none = text("Nothing has these words").role("status");
         let none = none.font(style::UI).color(p.muted);
         rows = rows.child(row().px(8.0).min_h(28.0).center_y().child(none));
@@ -412,6 +421,17 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                     mark(p, own),
                 )
             }
+            Found::Message(own) => {
+                let what = match (own.own, own.marked) {
+                    (true, true) => "Bookmarked",
+                    (true, false) => "",
+                    (false, _) => "Bookmarked answer",
+                };
+                let end = text(what).font(style::UI_SMALL).color(p.muted);
+                let none = String::new();
+                let group = "Messages in this session";
+                (group, own.words.clone(), none, what.to_owned(), Some(end))
+            }
             Found::Deed(own) => {
                 let caps = own.caps();
                 let end = (!caps.is_empty()).then(|| chord(p, caps));
@@ -424,6 +444,22 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                 let end = text(ago.clone()).font(style::UI_SMALL).color(p.muted);
                 let place = folder(app, &own.folder);
                 ("Saved sessions", name, place, ago, Some(end))
+            }
+            Found::Search(words) => {
+                let name = format!("Search what was said for “{}”", one_row(words));
+                let none = String::new;
+                ("In every session", name, none(), none(), None)
+            }
+            Found::Said(own, around) => {
+                let ago = words::ago(own.used, now);
+                let end = text(ago.clone()).font(style::UI_SMALL).color(p.muted);
+                (
+                    "They say it",
+                    one_row(around.trim()),
+                    asked(own),
+                    ago,
+                    Some(end),
+                )
             }
         };
         if group != before {
@@ -443,6 +479,26 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .children(end);
         rows = rows.child(own);
     }
+    let said_so = match app.said_in() {
+        Some(Known::Asked) => Some("Looking through the sessions".to_owned()),
+        Some(Known::Failed(why)) => Some(skel_events::printable(why)),
+        Some(Known::Is(own)) if own.sessions.is_empty() && own.cut => {
+            Some("The search took too long. More words can find fewer.".into())
+        }
+        Some(Known::Is(own)) if own.sessions.is_empty() => {
+            Some("No saved session says that".into())
+        }
+        Some(Known::Is(own)) if own.cut => Some("There can be more than these".into()),
+        _ => None,
+    };
+    rows = rows.children(said_so.map(|own| {
+        let own = text(own).key("said-in").role("status").font(style::UI);
+        row()
+            .px(8.0)
+            .min_h(28.0)
+            .center_y()
+            .child(own.color(p.muted))
+    }));
     let port = col()
         .role("listbox")
         .label("Commands and sessions")
@@ -450,13 +506,26 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .min_h(0.0)
         .shrink();
     let list = scroller("palette-list").build::<App>(p, port, rows);
+    // The keys that work now, and no others.
+    let closes = ALL[PALETTE_KEY].written();
+    let hint = match (all.is_empty(), app.palette.text.is_empty()) {
+        (true, _) => format!("esc or {closes} closes"),
+        (_, true) => {
+            format!("write to find more · ↑ ↓ mark · enter does it · esc or {closes} closes")
+        }
+        _ => format!("↑ ↓ mark · enter does it · esc or {closes} closes"),
+    };
+    let hint = text(hint).key("palette-hint").font(style::UI_SMALL);
+    let hint = hint.color(p.muted).truncate();
     let card = dialog_card(p, DialogKind::List)
         .key("palette")
         .label("Commands and sessions")
         .modal_tx(true, App::close_palette)
         .child(field)
         .child(rune::hairline(p.border_muted).w_full())
-        .child(list);
+        .child(list)
+        .child(rune::hairline(p.border_muted).w_full())
+        .child(row().w_full().px(14.0).py(8.0).child(hint));
     let window = dialog_window(cx, 1.0);
     sized_modal(
         "palette",
