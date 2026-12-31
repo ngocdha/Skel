@@ -1,11 +1,12 @@
 # How the terminal interface is drawn
 
-The rules behind [Skel's terminal interface](README.md#use-the-terminal-interface),
-settled on 25 December 2026. They came out of a critique of every state in the
-[gallery](#how-the-interface-is-built), a walk through it as someone who
-never saw Skel, and a look at what other agents and terminals do. The older
-[research note](terminal-interface-research.md) has the sources from before. When a
-change breaks a rule here, change the rule first, or not at all.
+Part of [Skel's guide](README.md).
+
+These are the rules behind [Skel's terminal interface](README.md#use-the-terminal-interface). They were
+settled on 25 December 2026, after a review of every state in the [gallery](#how-the-interface-is-built), a
+walk through it as a first-time user, and a look at other agents and terminals. An older [research
+note](terminal-interface-research.md) has the sources from before. If a change breaks a rule here, change the
+rule first, or drop the change.
 
 ```text
 ╱ Fix the failing test
@@ -19,189 +20,178 @@ change breaks a rule here, change the rule first, or not at all.
   │ test parse ... FAILED
 
 ─ ╲ Working 12s ───────────────────────────────────────────────────
-╱ Add something while Skel works
-  edits this folder · asks for other approvals             esc stop
+╱ Send a message while Skel works
+  edits this folder · asks for more access                 esc stop
   ~/skel on main · 1 changed      deepseek-flash · high  context 12%
 ```
 
 ## The rules
 
-1. **Three edges.** The first two columns hold one sign or nothing. What Skel or
-   the person says begins at the third column, and what a call printed at the
-   fifth, behind a `│`. Only the model's own prose and code begin at the first
-   column, so that they copy clean. Nothing that is asked for or printed may
-   write in the first two columns, which also keeps a command from imitating a
-   choice on a card. A card's choices have their number on the second edge and their
-   words on the third, and `/help` and `/status` share one column for what they say.
-2. **No boxes, and one rule.** A full-width rule means "here you speak". There is one,
-   over the composer or a card, and nowhere else. It has one label, at its left: what
-   the session is at, or what a card asks. Under what you type are two quiet rows
-   that begin at the third column and end at the window's edge, so both edges are
-   straight: what Skel may do and what the keys do now, then the footer. The same
-   words so keep one column from typing to transcript. One blank row stands over the
-   rule in every state.
-3. **One sign for a state, everywhere**, the window's title included.
+1. **Three edges.** The first two columns hold one sign or nothing. What Skel or you say starts at the third
+   column, and command output at the fifth, behind a `│`. Only the model's own prose and code start at the
+   first column, so that they copy cleanly. Nothing that the model asks for or a command prints may start in
+   the first two columns, so a command can't imitate a choice in an approval. The choices have their number on
+   the second edge and their text on the third. `/help` and `/status` share one column for their descriptions.
+2. **No boxes, and one rule.** A full-width line means "you type here". There is only one, above the message
+   box or an approval, with one label at its left: the state of the session, or what the approval asks. Below
+   the message box are two quiet rows that start at the third column and end at the window's edge. The first
+   says what Skel may do and what the keys do now, and the second is the footer. This way your words stay in
+   the same column when they move from the message box into the transcript. A blank row stands above the line,
+   except in windows with fewer than 16 rows.
+3. **One sign for each state, everywhere**, including the window title.
 
-   | Sign | Means |
+   | Sign | Meaning |
    | --- | --- |
-   | `╱` | yours: what you type, said or have waiting |
-   | `›` | the marked row, which Enter takes |
-   | `○` | still going |
+   | `╱` | yours: what you type, sent or have queued |
+   | `›` | the selected row, which Enter takes |
+   | `○` | still running |
    | `▲` | needs you |
    | `✓` | done |
    | `✗` | failed |
    | `□` | stopped or refused |
 
-   They are drawn with one thin stroke. Only `▲` is solid, because it is the one
-   that waits for you. An aside, such as a thought or a note, has none. A sign is
-   not said again in words beside it: a failed call has `✗` and no "failed", and a
-   turn's tally has its sign and its time. A turn that only answered has no tally.
-4. **One place for a fact.** The rule has the state. The row under the composer has
-   what Skel may do and what the keys do now. The footer has the place, what runs in
-   the background, the model and the context. How long a turn took and what it did
-   stand under that turn, and everything else, the tokens too, is in `/status`. The
-   header beside the logo has only the profile and where it sends: what Skel may do
-   is under the composer, and is not said twice on the first screen. Those words
-   stand at the middle of the logo, which keeps its full size.
-5. **One thing moves** once the logo has drawn itself: the axis in the rule.
-   It swings there and nowhere else, so it is never in the first two columns, where
-   `╱` means yours.
-6. **Colour sits on signs and single words**, and each keeps its meaning: rust is
-   the person and what runs, moss done, ochre waiting, brick failed, slate names and
-   code. The five are five hues, not shades of one: brick leans to crimson and ochre
-   to gold, so that a failure is never taken for the brand at the size of one sign.
-   They differ in lightness too, for someone who takes red for green.
-   The composer's rule is quiet, and only a card's rule has a colour, because a
-   card waits. Text that says less has a shade of its own, because a terminal's
-   faint text is often too faint to read, and no shade may go under 4.5 to 1.
-7. **A gesture has one meaning.** Arrows mark, Enter takes, Esc leaves the
-   innermost thing. A letter is text wherever it is typed: it never approves,
-   stops or gets lost. A digit answers only on a card, and means the same on every
-   card, so the yes that lasts is the fourth. On one for an extension that may leave the
-   sandbox or use the network it only marks, and Enter takes. Only a bare key answers, and
-   none while a draft waits, until an arrow was pressed. That draft shows on the card.
-   A card that takes a guard away opens with "No" marked and says which guard in
-   brick, so Enter alone never gives one up: one for a command that leaves the
-   sandbox or runs in a wider one, and one that asks for permissions beyond it. A
-   request for one network address opens with "Yes". Enter also never
-   costs what was read: a message sent while an answer is written waits until the
-   answer is whole. Messages are told in the order they were sent, and Up takes
-   back the last one that was not told yet.
-8. **Every hint is true at that moment**, and names the next step. A word about
-   something that is over goes with it.
-9. **What may never count looks alive, not done.** A response that is still coming is
-   drawn in the live area only. It goes into the transcript once the engine has it
-   whole, or with `□ cut off` under it when it never will be.
-10. **When room is short, details go first:** output under running calls, then
-    thoughts, waiting messages, the footer and the blank rows. The rules, the row
-    typed in, the heads of running calls, the request and its choices stay. A card
-    gives up the middle of a long request first, then the model's reason, and says
+   They are drawn with a thin stroke. Only `▲` is solid, because it is the one that waits for you. An aside,
+   such as a thought or a note, has no sign. Words don't repeat a sign: a failed call has `✗` and doesn't also
+   say "failed", and the summary of a turn has its sign and its time. A turn that only answered has no
+   summary.
+4. **One place for each fact.** The line above the message box has the state. The row below it has what Skel
+   may do and what the keys do now. The footer has the folder, what runs in the background, the model and the
+   context. How long a turn took and what it did stands under that turn. Everything else, such as the tokens,
+   is in `/status`. The header next to the logo has only the profile and the address it sends to.
+5. **One thing moves** once the logo has been drawn: the axis in the line above the message box. It never
+   moves in the first two columns, where `╱` means yours.
+6. **Colour is for signs and single words**, and each colour keeps its meaning: rust for you and for what
+   runs, moss for done, ochre for waiting, brick for failed, slate for names and code. They are five different
+   hues. Brick leans to crimson and ochre to gold, so that a failure isn't mistaken for the brand colour in a
+   single sign. They also differ in lightness, for people who confuse red and green. The line above the
+   message box is quiet, and has a colour only over an approval, because that waits. Secondary text has a
+   shade of its own, because a terminal's faint text is often too faint to read. No shade may go below a
+   contrast of 4.5 to 1.
+7. **A key means one thing.** Arrows select, Enter takes, Esc leaves the innermost thing. A letter is always
+   text: it never approves or stops anything, and it never gets lost. A number answers only an approval and
+   means the same on each one, so the yes that lasts is always the fourth. For an extension that may leave the
+   sandbox or use the whole network, a number only selects and Enter answers. Only a bare key counts: Enter or
+   a number with Ctrl or Alt answers nothing, because Esc and the key after it can arrive as one.
+
+   While a draft waits, the approval shows it, and Enter and the numbers answer nothing until an arrow key was
+   pressed. Esc still says no, and Ctrl+C says no and stops. An approval that would remove a safeguard opens
+   with "No" selected and names the safeguard in brick: a command that leaves the sandbox or runs in a wider
+   one, a request for more permissions, a question after a crash. All others open with "Yes", including a
+   change to a file outside the project.
+
+   Enter also never costs you what you were reading: a message sent while an answer is being written waits
+   until the answer is complete. Messages are read in the order they were sent, and Up takes back the last one
+   that Skel still holds.
+8. **Every hint is true at that moment** and names the next step. A message about something that is over goes
+   with it.
+9. **What may never count looks unfinished.** A response that is still arriving is drawn only in the live
+   area. It goes into the transcript once Skel has all of it, or with `□ cut off` under it if it never will.
+10. **When space is short, details go first:** output under running calls, then thoughts, queued messages, the
+    footer and the blank rows. The lines, the row you type in, the heads of running calls, the request and its
+    choices stay. An approval first loses the middle of a long request, then the model's reason, and says
     where.
-11. **Nothing is said that the row beside it says.** The context is a number until it
-    is half full, and then has its meter. A read of a range that came whole has no
-    count of lines. Once a message was sent, the row under the composer names one key, `?`, which
-    shows the others.
-12. **A drawing is the model's prose, not Skel's furniture.** A formula and a diagram begin at the first column
-    and stand bare, with no rule around them. The boxes in a diagram are the model's. Names have slate, words
-    the terminal's own colour, and lines say less. A head has the colour of words, since faint ones would hide
-    where an arrow leads. Nothing is told by colour alone: a reply is dashed. Heads
-    are thin, because the solid `▲` waits for the person. What cannot be drawn whole is its source, never a
-    part.
+11. **No row repeats its neighbour.** The context is a number until it is half full, and then gets a bar. A
+    `read` that returned the whole range has no line count. Once something has been printed, the row below the
+    message box names a single key, `?`, which lists the others.
+12. **A drawing is part of the model's answer.** Formulas and diagrams start at the first column without a
+    frame around them, and any box in a diagram is the model's. Names are slate, other text has the terminal's
+    own colour, and lines are quieter. Arrowheads have the colour of text, because faint ones would hide where
+    an arrow leads. They are thin, because the solid `▲` means something else. Nothing depends on colour
+    alone: a reply is dashed. What can't be drawn completely is shown as source, never in part.
 
 ## The words
 
-Skel is the one who acts, and "the model" is only its name or setting. Plain words
-come first, and the profile's own words, such as `workspace-write`, stand beside
-them in `/status`. A hint is in lower case, and a question or a failure is a
-sentence. Never promise more than there is: with full access Skel "asks if
-dangerous", not "asks for other approvals".
+Skel is the one that acts, and "the model" only appears with its name or its settings. Plain words come first,
+and the profile's own words, such as `workspace-write`, stand next to them in `/status`. Hints are lower case.
+Questions and errors are sentences. Never promise more than there is: with full access Skel "asks if
+dangerous", not "asks for more access".
 
 ## Left out, and why
 
-- **Thoughts open by default.** They fold to one line, with the time and the key that
-  opens them, as [people asked of Claude Code](https://github.com/anthropics/claude-code/issues/36006).
-  In [one study](https://arxiv.org/html/2605.25856v1) a full trace raised trust and not
-  results, though its model differed too, and models
-  [leave things out](https://www.anthropic.com/research/reasoning-models-dont-say-think)
-  of what they show. A setting that opens them always is not decided.
-- **The yes that lasts as the second choice**, as other agents have it. A `2` that
-  means no on one card and a lasting yes on the next would be pressed by habit.
-- **Older output in a pager.** `/open` prints it into the scrollback instead, which
-  also works over SSH and needs nothing of the terminal.
-- **A switch for the sandbox, the network, the approval policy or the model.** They
-  are part of the recorded route, and the session would not resume.
-- **A diff of the whole turn.** Each change is drawn as it is made, and `git diff`
-  after Ctrl+Z also has what commands changed.
-
-- **Links to files.** A click would open what the model may have just written with
-  whatever its kind is opened with. Only web addresses are links.
+- **Thoughts open by default.** They fold to one line with the key that opens them, and the time where it is
+  known, as [users of Claude Code asked](https://github.com/anthropics/claude-code/issues/36006). In [one
+  study](https://arxiv.org/html/2605.25856v1), showing the full trace raised trust while people got fewer
+  answers right, though the models differed too. Models also [leave things
+  out](https://www.anthropic.com/research/reasoning-models-dont-say-think) of what they show. Whether a
+  setting should keep them open is undecided.
+- **The lasting yes as the second choice**, as in other agents. A `2` that means no in one approval and a
+  lasting yes in the next would be pressed by habit.
+- **A pager for older output.** `/open` prints it into the scrollback instead, which also works over SSH and
+  needs nothing from the terminal.
+- **Switches that loosen the sandbox, the network or the approvals, or change the model.** They are part of
+  what a session records, and it would not resume. `/read-only` only makes them stricter, and the record keeps
+  what the profile allows.
+- **A diff of the whole turn.** Each change is drawn as it is made. `git diff` after Ctrl+Z also shows what
+  commands changed, except over `skel --ssh`, where Ctrl+Z doesn't work.
+- **Links to files.** A click would open something that the model may have just written, in whatever program
+  opens that kind of file. Only web addresses are links.
 
 ## Worth doing later
 
-- Marks that let a terminal jump from one message to the next (OSC 133). They have to be
-  tried first in the terminals that jump, such as kitty, Ghostty, WezTerm and iTerm2:
-  some erase or redraw what is marked as a prompt when the window changes.
-- What the model writes into a call, as it writes it. The parser of the Responses stream
-  drops those pieces, so the rule says only that a change or a command is written.
+- Marks that let a terminal jump from one message to the next (OSC 133). They have to be tried first in the
+  terminals that support jumping, such as kitty, Ghostty, WezTerm and iTerm2, because some of them erase or
+  redraw what is marked as a prompt when the window changes.
+- Showing what the model writes into a call while it writes it. The parser of the Responses stream drops those
+  pieces, so the interface only says that a change or a command is being written.
 
 ## How the interface is built
 
-The interface is the [`skel-tui`](../../skel/tui/src/lib.rs) crate.
-It knows the engine only through the events and requests in that file.
-Its state and its drawing stay with the session, and
-[`relay.rs`](../../skel/tui/src/relay.rs) is all that runs at the
-terminal: it writes what it is sent and passes on keys. In an ordinary session
-the two are threads of one process. In one that can detach a socket is between
-them ([`detach.rs`](../../skel/cli/src/detach.rs)).
-[`skel/cli/src/tui/bridge.rs`](../../skel/cli/src/tui/bridge.rs) translates
-between them and Core, and [`skel/cli/src/tui.rs`](../../skel/cli/src/tui.rs)
-carries out what it says. What is shown of a response before Core has it comes from
-[`preview.rs`](../../skel/cli/src/preview.rs), which looks at the provider's
-events on their way to Core and changes none. A
-[model](../../skel/cli/src/tui/model.rs) checks both in every order in which
-messages, stops, compactions, commands and their approvals can meet, also while
-the terminal goes and comes. It leaves out reads, patches, permissions, `/effort`,
-a stop from `/ps`, a yes that lasts and what a command leaves behind with `&`. After a change
-to either, or to how Core runs turns, stops, approvals or commands, run it from `codex-rs`:
+The interface is the [`skel-tui`](../../skel/tui/src/lib.rs) crate, which knows the engine only through the
+events and requests in that file. Its state and its drawing stay with the session. Only
+[`relay.rs`](../../skel/tui/src/relay.rs) runs at the terminal: it writes what it is sent and passes on keys.
+In an ordinary session both are threads of one process. In a [background
+session](sessions.md#leave-a-session-running), a socket connects them
+([`detach.rs`](../../skel/cli/src/detach.rs)).
+
+[`bridge.rs`](../../skel/cli/src/tui/bridge.rs) translates between the interface and Core, and
+[`tui.rs`](../../skel/cli/src/tui.rs) carries out what the interface asks.
+[`preview.rs`](../../skel/cli/src/preview.rs) shows a response before Core has it: it looks at the provider's
+events on their way to Core and changes none of them. Formulas and diagrams are laid out by the
+[`skel-draw`](../../skel/draw/src/lib.rs) crate.
+
+A [model](../../skel/cli/src/tui/model.rs) checks the interface and the bridge in every order in which
+messages, stops, compactions, commands and their approvals can meet, also while the terminal disconnects and
+returns. It leaves out reads, patches, permissions, checkpoints, MCP tools, `/effort`, `/read-only`, a stop
+from `/ps`, a lasting yes, and what a command leaves behind with `&`. Run it from `codex-rs` after a change to
+either, or to how Core runs turns, stops, approvals or commands:
 
 ```sh
 cargo test --offline --locked --profile dev-small -p skel tui::model
 ```
 
-To see a change to how the interface looks or moves without building Skel, run
-the [demo](../../skel/tui/examples/demo.rs) from `codex-rs`. It plays a
-script in place of the engine: no model is asked, no command is run and no file
-is changed. Name a scene (`answer`, `drawings`, `tools`, `approval`, `background`, `compact`
-or `error`) on the command line or as a prompt. Any other prompt plays them all.
-`DEMO_STILL=1` stops all motion, and `DEMO_THEME` takes a [theme](README.md#use-the-terminal-interface).
-What other interfaces do, and what of it fits here, is in the
-[research note](terminal-interface-research.md) and the
-[comparison with opencode-native](opencode-native-comparison.md). Formulas and diagrams are laid out by the
-[`skel-draw`](../../skel/draw/src/lib.rs) crate.
+### See a change
+
+The [demo](../../skel/tui/examples/demo.rs) shows how the interface looks and moves without building Skel. It
+plays a script in place of the engine, so it asks no model, runs no command and changes no file. Run it from
+`codex-rs`:
 
 ```sh
 cargo run --offline --locked --profile dev-small -p skel-tui --example demo -- tools
 ```
 
-To see its states side by side, draw the [gallery](../../skel/tui/examples/gallery/main.rs)
-from the repository root:
+Name a scene (`answer`, `drawings`, `tools`, `approval`, `background`, `compact` or `error`) on the command
+line or as a prompt. Any other prompt plays them all. `DEMO_STILL=1` stops all motion, and `DEMO_THEME` takes
+a [theme](README.md#appearance).
+
+The [gallery](../../skel/tui/examples/gallery/main.rs) shows the states side by side. Run it from the
+repository root:
 
 ```sh
 python3 scripts/tui_gallery.py --watch
 ```
 
-It serves one page on this machine, by default at `http://127.0.0.1:8737/`: the
-demo's scenes, and the composer, the lists, `/status`, risky requests, failures
-and more, in six themes and five window sizes. Save a source
-file of the interface and the page is drawn again, in about two seconds. It
-marks the stills that changed, and shows the compiler's message when the build
-fails. Without `--watch` the script writes the page to
-`codex-rs/target/tui-gallery/index.html` and ends. `just gallery` does the same.
+It serves one page on this machine, by default at `http://127.0.0.1:8737/`, with the demo's scenes, the
+message box, the lists, `/status`, risky requests, errors and more, in six themes and five window sizes. When
+you save a source file of the interface, it draws the page again and marks what changed. If the build fails,
+the page shows the compiler's message. Without `--watch` the script writes the page to
+`codex-rs/target/tui-gallery/index.html` and exits. `just gallery` does the same.
 
-State, keys and drawing are the interface's own, on a clock that the scenes
-move, so the same sources always give the same page. The browser draws the text:
-fonts, how dim text looks and the terminal's own sixteen colours differ between
-terminals, so check a colour in the demo too. Motion shows in the demo only. A
-dashed line marks the window's top, above which a terminal has scrolled. Add a
-state to `SHOTS` in the gallery, or to the
-[scenes](../../skel/tui/examples/scenes/mod.rs) that the demo plays too.
+The interface runs on a clock that the scenes control, so the same sources always give the same page. The
+browser draws the text, though, and terminals differ in fonts, dim text and their sixteen colours, so check a
+colour in the demo too. Only the demo shows motion. A dashed line marks the top of the window, above which a
+terminal has scrolled. To add a state, put it into `SHOTS` in the gallery, or into the
+[scenes](../../skel/tui/examples/scenes/mod.rs), which the demo plays too.
+
+For what other interfaces do, and what of it suits Skel, see the [research
+note](terminal-interface-research.md) and the [comparison with
+opencode-native](opencode-native-comparison.md).

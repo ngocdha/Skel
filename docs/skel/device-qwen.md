@@ -2,6 +2,10 @@
 
 15 December 2026 · macOS 27.2.1 arm64 · Apple M4 · 16 GiB
 
+This is a record of 15 and 16 December, from `06425334af` on. It is not kept up to date: see [Routes](routes.md) for how
+local servers work now. "The default prompt" in it is the one that Skel took from Codex. Today Skel sends
+[a shorter one of its own](tools.md), which these trials did not use.
+
 **Qwen3.5-4B is the default model for local Skel tests.** It replaced
 Nanbeige4.3-3B on 15 December after passing all 20 read, repair and resume
 trials across both device APIs and two llama.cpp builds. Skel needed no
@@ -27,7 +31,7 @@ timings. They omit prompts, ticket values, file paths and raw model output.
 | Generation | Temperature 0, seed 35, reasoning off, at most 768 tokens per response |
 
 The trial prompt is three lines. The default prompt is the fallback that
-Skel sends for any model missing from its catalog. It is 3,389 words, or
+Skel sent then for any model missing from its catalog. It is 3,389 words, or
 4,732 tokens with the Nanbeige tokenizer.
 
 Unsloth Studio updated llama.cpp while these tests were running. The
@@ -66,11 +70,11 @@ model corrected it. Each resume recalled the ticket without another tool call.
 - **Qwen, both windows.** No compaction. The peak was 5,861 tokens in the
   smaller window, 283 below the limit. The trial prompt peaked at 2,671.
 
-The default prompt leaves about 1,000 tokens for work before compaction
-in an 8,192-token window. It also describes an `update_plan` tool that
-Skel does not offer and never mentions the `read` tool.
+That default prompt left about 1,000 tokens for work before compaction
+in an 8,192-token window. It also described an `update_plan` tool that
+Skel does not offer and never mentioned the `read` tool.
 [Phase 5](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context)
-replaces it.
+has since replaced it.
 
 ### Write-enabled inspection
 
@@ -88,7 +92,7 @@ right choice for inspection, since a different model or request could
 behave like Nanbeige. Qwen's rate is already zero, so this control cannot
 show whether a prompt change reduces overreach.
 [Phase 5](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context)
-no longer measures that. It is tested on DeepSeek V4.1 Flash only.
+was to be tested on DeepSeek V4.1 Flash only, and its plan has been dropped.
 
 ### Network check
 
@@ -133,7 +137,7 @@ On 16 December 2026, every check above except the 16,384-token window and
 the 0.25 temperature probe was repeated on a `dev-small` build of
 `346640485c`, SHA-256
 `f428c5c941e690779b88bc724985251e6d69bc2f4641f78e8446c544d8ee4529`. This
-code includes the [context reset fix](design-critique.md#an-inherited-context-control-can-strand-a-completed-session).
+code includes the [context reset fix](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel/design-critique.md#an-inherited-context-control-can-strand-a-completed-session).
 The model, server and settings were the pinned ones. All 13 runs passed, and
 the [records](device-qwen-phase4.jsonl) hold the details.
 
@@ -158,8 +162,9 @@ The [DeepSeek compaction trial](deepseek-verification.md#check-compaction-and-re
 - Each default prompt result is a single trial.
 - Do not compare the two models' times. The Nanbeige runs overlapped the
   Qwen download, and memory pressure varied between normal and warning.
-- Qwen3.5-4B has not run through Unsloth Studio or on native Linux. The only
-  local model result there is a [Qwen4 read test](studio.md#read-test-on-linux).
+- Qwen3.5-4B has not run through Unsloth Studio or on native Linux. The other
+  local model results there are a [Qwen4 read test](studio.md#read-test-on-linux) and small repairs
+  with Qwen3-4B on 31 December ([status](status.md)).
   Ollama and LM Studio remain untested with any model.
 
 ## Reproduce
@@ -184,7 +189,8 @@ cp -pR ~/.unsloth/llama.cpp/build/bin/. ".local-control/llama.cpp/$build/"
 server="$PWD/.local-control/llama.cpp/$build/llama-server"
 ```
 
-Start a dedicated offline server on an unused port. Stop it after the test.
+Start a dedicated offline server on an unused port. Stop it after the test. This needs macOS, as it
+uses `sandbox-exec`.
 
 ```sh
 port=64693
@@ -207,8 +213,9 @@ python3 scripts/qualify_skel_device.py --binary "$agent" --port 64693 --wire cha
 python3 scripts/qualify_skel_device.py --binary "$agent" --port 64693 --wire chat --control 5
 ```
 
-`--bundled-prompt` selects Skel's default prompt and `--control` runs the
-write-enabled inspection. The network check starts its own server.
+`--bundled-prompt` selects Skel's present prompt, not the one in the results above, and `--control` runs the
+write-enabled inspection. The network check needs macOS and starts its own
+server.
 
 ```sh
 python3 scripts/verify_skel_device_live_network.py --binary "$agent" --server "$server" --model "$model"

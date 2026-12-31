@@ -1,6 +1,7 @@
 # Phase 4 qualification
 
-Part of [Skel's guide](README.md).
+Record of 14 to 19 December 2026. The phase ended at `6c9397f1e2`. It is not kept up to date: see
+[Testing](testing.md) and [Status](status.md) for how it is now. Part of [Skel's guide](README.md).
 
 The initial 14 December 2026 offline checks used isolated homes, synthetic credentials
 and the [offline direct-tool build](baseline/README.md#reproduce-the-build)
@@ -282,7 +283,7 @@ real server.
 | Patch, denied write, symlink, stale file, cancelled approval | The approval and `sandbox-*` cases | Passed on all five routes. |
 | Timeout, disconnect, crash, interrupt | The journal cases and `interrupt` | Passed. The built-in OpenAI timeout is fixed, so only Core tests cover it. |
 | Small context, compaction, resume with late instructions | `threshold`, `overflow`, `repeated` and the summary cases | Passed. Device routes now use llama.cpp's real overflow error. DeepSeek's Responses error is unknown, and `overflow-message` and `full-message` send its Chat wording. Only device Chat has a long loop that compacts repeatedly. |
-| Phase 5 checkpoints | None | Not applicable until Phase 5. |
+| Phase 5 checkpoints | None | Not applicable then. The [checkpoint runner](deepseek-verification.md#check-the-checkpoint-and-the-meter) has an offline check now. |
 | Project override, server down, redirect, missing key, changed profile | `poll-resume`, the route verifier and the two hosted Responses verifiers | Passed. On Linux a direct connection that ignores the proxy would go unseen. The [macOS network check](../../scripts/verify_skel_device_network.py) covers that. |
 | Clean install without old binaries | The suite runs the recovery cases with `--standalone` | Passed on native x86-64 Linux and macOS arm64, with development and [release builds](#phase-4-control). |
 
@@ -308,9 +309,9 @@ these changes on that machine.
 
 ## Phase 4 control
 
-On 17 December 2026 commit `6c9397f1e2` was tagged `skel-phase4`. It is the
-rollback point for the Phase 6 deletions, the base for Phase 5 and the
-control for the Phase 9 comparison.
+On 17 December 2026 commit `6c9397f1e2` was tagged `skel-phase4`. It was the
+rollback point for the Phase 6 deletions and the base for Phase 5. The comparison in
+Phase 9 that it was also kept for has been dropped.
 
 | | Linux x86-64 | macOS arm64 |
 | --- | --- | --- |
@@ -365,4 +366,3 @@ stopped it after 100 seconds. That build had no limit on
 repeated identical calls. Skel now [has one](sessions.md#when-a-model-repeats-itself).
 That build sent no event for a blocked command, so the prompt looked frozen.
 Later builds report each one.
-Stock Codex remains the control.

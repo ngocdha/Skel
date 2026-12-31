@@ -1,11 +1,11 @@
 ## What happened?
 
-Describe what you expected and what you observed.
+Say what you expected and what happened instead.
 
 ## How can we reproduce it?
 
-Include the Skel revision, OS, provider, model and minimal steps in a disposable checkout.
-Mention whether the failure happened on a new session or after resume.
+Give the commit you built Skel from, your operating system, the provider and model, and the fewest steps that show
+the problem in a throwaway checkout. Say whether it happened in a new session or a resumed one.
 
-Remove tokens, private paths and prompts from any excerpts. Report security
-issues privately as described in SECURITY.md.
+Remove keys, tokens, private paths and private prompts from anything you paste. Report security issues privately, as
+SECURITY.md describes.

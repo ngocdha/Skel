@@ -1,8 +1,10 @@
 # The desktop window
 
-`skel-desktop` shows a Skel session in a window, on Linux and macOS. It only draws. The work is done by
-`skel --window`, which it starts for each session and which ends with it. The
-[plan](decisions.md#desktop-window) has the decision and the protocol's rules.
+Part of [Skel's guide](README.md).
+
+`skel-desktop` shows Skel sessions in a window, on Linux and macOS. It only draws. The work is done by
+`skel --window`, which it starts for each open session and for short jobs such as listing sessions or signing
+in. The [design decisions](decisions.md#desktop-window) explain why there are two programs.
 
 ## Install
 
@@ -10,23 +12,35 @@
 just package --desktop          # or: python3 scripts/package_skel.py --desktop
 ```
 
-The build needs Rust and a C compiler, and about 9 GB of memory.
+This needs Rust, a C compiler and about 9 GB of memory, and writes an archive to `dist/`. If that folder holds
+several archives, name the one you want in the commands below.
+
+The window works only with a `skel` from the same build. After an update, restart every window that is open:
+until then it can't start another session.
 
 ### On Linux
 
 ```sh
+mkdir -p ~/.local
 tar -xzf dist/skel-desktop-*.tar.gz --strip-components=1 -C ~/.local
 ```
 
-The archive holds `skel`, `skel-desktop`, `skel-panel`, the desktop entry, the icon and the
-licenses. `~/.local/bin` has to be on the `PATH` of your desktop session for the entry to work. To
-remove it, delete `skel-desktop` and `skel-panel` from `~/.local/bin`, `skel-desktop` from
-`~/.local/share/applications` and `~/.local/share/icons/hicolor`, the folder
-`~/.local/share/doc/skel-desktop`, and `~/.config/skel-desktop.json` and what begins with
-`skel-desktop-` in `~/.local/state`.
+The archive holds `skel`, `skel-desktop`, `skel-panel`, the desktop entry, the icon, the `usage`
+[panel](#panels) and the licenses. The desktop entry works only if `~/.local/bin` is on the `PATH` of your
+desktop session, which isn't always the one your terminal has.
 
-It is tested on Wayland with a Vulkan driver. Rune also has X11 and drawing on the processor, which
-nobody has tried with it yet.
+To remove the window, delete:
+
+- `skel-desktop` and `skel-panel` in `~/.local/bin`
+- the files named `skel-desktop` in `~/.local/share/applications` and `~/.local/share/icons/hicolor`
+- `~/.local/share/doc/skel-desktop`
+- `skel-desktop.json` and `skel-desktop-prompts.json` in `~/.config`, and everything in `~/.local/state` whose
+  name begins with `skel-desktop-`
+
+`~/.local/bin/skel` and your Skel home, with its profiles, keys and sessions, stay until you delete them too.
+
+The window has been tested on Wayland with a Vulkan driver. X11 and drawing without a graphics card are built
+in, but nobody has tried them with Skel yet.
 
 ### On macOS
 
@@ -34,293 +48,355 @@ nobody has tried with it yet.
 tar -xzf dist/skel-desktop-*.tar.gz --strip-components=1 -C /Applications
 ```
 
-The archive holds `Skel.app` for Apple silicon and macOS 13 or later, with `skel`, `skel-panel` and
-the licenses in it. It has an ad hoc signature, which names no developer. An app that you built
-opens without a question. One that came by a browser or a message does not, since Apple has not
-checked it. To have the same `skel` in a terminal, link to it:
+The archive holds `Skel.app` for Apple silicon and macOS 13 or later, with `skel`, `skel-panel` and the
+licenses inside. Its signature is ad hoc, so it names no developer. An app you built yourself opens without a
+warning. One that came through a browser or a message does not, because Apple hasn't checked it. To use the
+same `skel` in a terminal, link to it:
 
 ```sh
 ln -s /Applications/Skel.app/Contents/MacOS/skel ~/.local/bin/skel
 ```
 
-To remove it, delete the app and what is named [below](#what-it-keeps).
+To remove the window, delete the app and [the files it keeps](#what-it-keeps).
 
 ## Use
 
-Start it from your desktop, or with `skel-desktop [FOLDER]`, which on macOS is in
-`Skel.app/Contents/MacOS`. Write what Skel should do and press Enter. The folder,
-where in it the session works, the model and its effort are buttons in the message box, as they were the
-last time. Without a message Enter only opens the session. It runs the
-`skel` beside it, or else the one on the `PATH`; `--engine FILE` names another. It offers the last
-folder again, but not your home folder, where logins are kept.
+Start the window from your desktop, or with `skel-desktop [FOLDER]`, which on macOS is in
+`Skel.app/Contents/MacOS`. Write what Skel should do and press Enter. With an empty message box, Enter just
+opens the session.
 
-**The first time**, without any profile, the window looks which model servers run on this device, at the
-[ports that `skel init` knows](setup.md#skel-init), and lists their models. **Use this** writes the
-profile, by the rules of `skel init`. It also offers the [services](#providers). It replaces no profile that is there: a second one is
-called `local-2`.
+Buttons in the message box choose the folder, a [new worktree](#worktrees), the model and its reasoning
+effort. They start as you last left them, except that the window never suggests your home folder, because
+logins are kept there.
 
-On a Mac the keys with Ctrl are on Command: ⌘N, ⌘⇧R. Those with Tab stay on Ctrl.
+If you have no profile yet, the window looks for model servers on this machine, at the [ports that `skel init`
+knows](setup.md#skel-init), and lists their models. **Use this** writes a profile for one of them, as
+`skel init` would. It never replaces a profile: if `local` is taken, the new one is `local-2`. The window also
+offers a few [services](#providers).
 
-| Key | Does |
+It runs the `skel` next to it, or else the first one on the `PATH`. `--engine FILE` names another.
+
+### Keys
+
+On a Mac, use Command where the table says Ctrl (⌘N, ⌘⇧R), except with Tab.
+
+| Key | What it does |
 | --- | --- |
-| Enter, Shift+Enter | send, or begin a new line |
-| Ctrl+Enter | send the other way: now, or once the answer is whole |
-| `@`, `/` | name a file of the folder, or do one of the window's commands |
-| Ctrl+K | find a command or a session; the magnifying glass above the list does too |
-| Ctrl+, | settings |
-| Ctrl+J | go to the next session that needs you |
-| Esc | stop the turn, or say no to a question |
-| ↑ ↓ | earlier messages, also from other sessions in this folder; the first ↑ takes back one that was not sent yet |
-| 1 to 4, or arrows and Enter | answer a question, while its card has the keys. For an [extension](extensions.md#approve-it) that may leave the sandbox or use the network a number only marks the answer |
-| Page Up, Page Down | read on in a question |
-| Tab, Shift+Tab | the next part of the window, the one before; in the list of sessions use the arrows |
-| Ctrl+N, Ctrl+B, Ctrl+D | new session, list of sessions, changes |
-| Ctrl+Shift+D | give the right side the whole width, and back |
-| Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+W | on the right side: the next tab, the one before, close it |
-| ↑ ↓, `[` `]`, `v`, Enter | in the changes: line, file, seen, write a comment; with Shift the arrows mark several lines |
-| ↑ ↓, Space, Enter | in the list of changed files: file, seen, show it |
-| Ctrl+[, Ctrl+] | go to your previous message, or the next one; also Ctrl+Page Up and Ctrl+Page Down |
-| Ctrl+/ | comment on the last answer, or on what is selected in one |
-| Ctrl+F, Ctrl+G | find in what was said, the next match |
-| Ctrl+O | show every step and thought, or fold them |
-| Ctrl+Shift+R | [read-only](exec.md#read-only) on or off, between turns |
-| Ctrl+L, Ctrl+Q | write, quit |
-| Ctrl+=, Ctrl+-, Ctrl+0 | larger, smaller, normal size |
+| Enter, Shift+Enter | Send, or start a new line |
+| Ctrl+Enter | While Skel is answering, send now if Enter would queue the message, and the other way round |
+| `@`, `/` | Name a file of the project, or run one of the window's commands |
+| Ctrl+K | Find a command, a session or a message. The magnifying glass above the list does the same |
+| Ctrl+, | Open the settings |
+| Ctrl+J | Go to the next session that needs you |
+| Esc | Close what is open, stop the turn, or say no to an approval |
+| ↑ ↓ | Go through earlier messages, also those of other sessions in this folder. The first ↑ takes back a queued message |
+| 1 to 4, or arrows and Enter | Answer an [approval](#approvals) that has the keyboard |
+| Page Up, Page Down | Scroll the session, or the approval that has the keyboard |
+| Tab, Shift+Tab | Go to the next or previous part of the window. In the list of sessions, use the arrows |
+| Ctrl+N, Ctrl+B, Ctrl+D | New session, list of sessions, changes |
+| Ctrl+Shift+D | Give the right side the full width, and back |
+| Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+W | On the right side: next tab, previous tab, close the tab |
+| ↑ ↓, `[` `]`, `v`, Enter | In the changes: line, file, viewed, comment. Shift with the arrows selects several lines |
+| ↑ ↓, Space, Enter | In the list of changed files: file, viewed, show it |
+| F2, Delete | In the list of sessions: rename, delete |
+| Ctrl+[, Ctrl+] | Go to your previous or next message, as do Ctrl+Page Up and Ctrl+Page Down |
+| Ctrl+/ | Comment on the last answer, or on what you selected in one |
+| Ctrl+F, Ctrl+G | Find in the session, next match |
+| Ctrl+O | Show all steps and thoughts, or fold them |
+| Ctrl+Shift+R | Turn [read-only](exec.md#read-only) on or off, between turns |
+| Ctrl+L, Ctrl+Q | Go to the message box, quit |
+| Ctrl+=, Ctrl+-, Ctrl+0 | Larger, smaller, normal size |
 
-- **Files and commands.** After an `@` the window lists the files that match, by the rules of the
-  terminal: the arrows mark one, Tab or Enter puts its path into the message, and Esc closes the list.
-  Lines can follow, as in `@parse#2-4`. A `/` at the beginning lists the commands that have something to
-  do now, such as `/compact` or `/effort`. A command never goes to the model, one that does not exist
-  neither.
-- **The model** is found by its name, among those of all your providers. Your own come first with the ones
-  that you starred. The lists are in Skel's [catalog](routes.md), which asks nobody, and a server on this
-  device or your network is asked itself. A model that is not listed goes by the name that you write. A
-  session keeps its model, also when it is resumed, so the button in a session offers another one for a new
-  session. How hard it thinks can change at any turn. What you picked last is remembered for each profile.
-- **In a worktree** a new session has a folder and a branch of its own, called after your first words, as
-  `skel/fix-the-parser`. So several can work on one project. It begins at the last commit: what is not
-  committed stays behind. It is the [worktree of the command line](sessions.md#work-in-a-worktree), with
-  the same limits, and stays until `skel sessions prune --apply` finds that nothing needs it. The settings
-  say which way new sessions begin. The work comes back with [one click](#changes).
-- **The folder** is found in a list: those that were used before, by any part of their path, or one that you
-  write from `~` or `/`, where Tab goes into a folder and Enter takes it. **Browse** asks the system's own
-  dialog.
-- **Several sessions.** Another session does not end the one before. That one works on, and the open
-  ones are at the top of the list with what they are at. One that needs you comes first, and in a narrow
-  window the header says so. Its question waits: no key or click answers it before you went there and it
-  was on the screen for half a second. **Leave the session** in its menu ends one. Up to four that have
-  nothing to do stay open aside. Of more, the one you left first is saved and ended, and opens again from
-  the list. Each open session is a process of its own, and all of them end with the window. Two
-  sessions in one folder change the same files, which the form of a new session says.
-- **Steps** are folded into a row such as "Ran 2 commands · Read 1 file", which opens with a click. One that
-  failed is also told on a row of its own, and a command that takes long shows its last line until it
-  ends. A step that took a second or more says how long. When a turn is over, the files that it changed are listed under it, each with its diff.
-- **Messages that wait** for an answer to be whole are listed over the message box. Each can go back into the
-  box, be removed, moved with the arrows or the pointer, or be sent now, which cuts the answer off. The settings say
-  whether Enter waits for the answer or sends at once.
-- **The context**, at the end of the row under the message box, opens to what fills it, what is left before older
-  context is replaced, what the last turn and the session used, how fast the last answer came, and **Make room
-  now**. No server says what each part takes, so those numbers are estimates from the length of the text. It also
-  has how much of a ChatGPT or Claude plan is used, as told with your own requests: Skel asks no account for that.
-- **Overview.** `/status`, or "running" under the message box, opens the session at a glance on the right: what
-  runs, with its last line, its whole output and a button that stops it; the files that changed; what Skel may do;
-  the instruction files, the model, the context and where the session is saved. **Copy diagnostics** copies
-  versions, settings and counts for a fault report, without anything that was said, a path or a key.
-- **New since you looked.** If something came while the window did not have the focus or another session was in
-  front, a line shows where it begins, and a button goes there. It goes a few seconds after you saw it.
-- **Going back.** **Go back** under a message of yours, or `/rewind`, goes to before it: with the conversation, the
-  files, or both. What does not go back is listed first, such as what commands changed. The conversation goes on in
-  a new session with your words in the message box, and the old one stays whole. `/again` has the last message
-  answered once more.
-- **Side chat.** Select words in an answer and press **Ask beside**, or use `/aside`. It knows what the session had
-  by then, only reads, and nothing of it gets into the session. It is not saved and is gone with its tab.
-- **What was said** in every saved session is found with Ctrl+K: write three letters or more and choose the last
-  row. `/export` writes the conversation as Markdown to a new file that you name.
-- **Pasting.** Long text becomes a chip over the message, which opens to read, change or remove it. All of it is
-  sent. Links and tables of rich text come as Markdown. A PNG or JPEG of up to 10 MB is kept in a private file until
-  the session ends, and the message names it. That takes a model with images and a profile whose commands may read
-  `~/.skel/skel-output`.
-- **Your messages** are small lines at the right edge of a wide session: point at one to read it, click to go
-  there. Ctrl+K finds them by their words. A bookmark on a message or an answer stays with the session. `/follow`
-  has the view follow new output, or stay where it is.
-- **Kept prompts.** Ctrl+K, "Keep the message in the box under a name". After that `/name` puts it into the box.
-  The settings list and remove them. `/` also offers the [skills](skills.md) of the session: the message then tells
-  the model to use that one.
-- **Files.** `/files` shows the folder as a tree, without what Git ignores. **Open in your editor** hands the file
-  beside the session to your system's program for it, but none that could be run by that, nor web pages.
-- **Name, pin, archive, delete.** The menu of a session in the list has them: right-click, or the Menu key. F2
-  renames and Delete deletes. An archived one is out of the list, and **Settings → Archived** brings it back.
-  Deleting asks first and is for good, though ↑ can still offer its messages. An open session can only be renamed or
-  pinned. A worktree stays until `skel sessions prune` finds that nothing needs it.
-- **Usage.** The settings show requests, tokens and cost by model and day, for up to 90 days, read from the sessions
-  on this computer. A cost needs `[skel.price]` in the profile. Side chats are not in it.
-- **Files and output beside the session.** A click on a file that an answer names opens it on the right, at
-  the line that is named. So does the button of a command for all that it printed; `/output` shows the last
-  one. Only text of up to 2 MB in the session's folder opens. There is room for 12 tabs beside the
-  changes. Drag the line between the two sides, or press it twice for the usual width. A question always
-  brings the session back into view.
-- **Comments on answers.** Select some words and press **Comment**, or use the button under an answer for all
-  of it. An answer that is still being written takes none. Comments on answers and on
-  [changes](#changes) wait together and go out as one message, which quotes what each is about.
-- **Find** looks through your messages and the answers of the session that are shown, not through what
-  commands printed. A question that comes meanwhile waits: no key in the search answers it.
-- **Without a pointer.** What a key opens gets the keys, and closing it gives them back. In a new
-  window Enter starts the session. `?` alone in the message box shows the keys, as in the terminal,
-  and so does `? keys` under the list. Esc leaves the changes. Tab goes from there to the buttons
-  that remove and send comments. The session menu copies the last answer. For a pointer only are the
-  buttons that copy or fold one part of a session.
-- **Screen readers.** The window tells its parts and what has the keys to AT-SPI, the interface that
-  Linux screen readers use. That was read back by a program; no screen reader was tried yet. On
-  macOS it tells them to the system's own interface, which nobody has checked, with VoiceOver or
-  without.
-- **Questions** follow the rules of the [terminal interface](README.md#use-the-terminal-interface).
-  An answer counts half a second after the question was on the screen, and a yes only once you have
-  scrolled through all of it. If you are writing, or go through the changes or the sessions by key,
-  the keys stay there. Click an answer, or press Tab until the question has the keys. Esc says no,
-  except where you write a comment or a filter.
-- **Size.** The window follows the text size of your system, which is GNOME's
-  `text-scaling-factor`, or that of macOS. The keys go from 80 to 200 percent on top of that. A larger size never
-  leaves a window fewer than 320 by 380 points, so that a question stays in view.
-- **Sessions** are listed by project, below the open ones. A worktree is under the checkout that it belongs
-  to. Each project shows its five newest, folds with a click, and has a `+` for a new session there. A list
-  of more than eight has a filter. It keeps those of the 100 newest that have every word in what was
-  asked first, the project, the folder or the profile. Esc empties it.
-- **Large changes come folded**, also when every step is shown. Of the files that are changed in a row, 20
-  stand open then. A patch that would make them more has its new files folded, and a click opens each.
-  The [changes](#changes) show all of them.
-- **Notifications** come when Skel needs you, is done or stopped on an error, while the window does
-  not have the focus. They name the folder and nothing else. On macOS only the app has them, not
-  `skel-desktop` alone, and the system asks you for permission at the first one, which is lost. The settings are the
-  terminal's: `notifications` and `notification_condition` under `[tui]`. Your `alert_command` is
-  not run.
-- **Drafts.** What you wrote and did not send, comments too, comes back with its session. What you wrote
-  for a new session, before you opened another one, is kept until the window closes.
-- **Links** in an answer show their whole address and ask before they open.
-- **Long lines of code** in an answer scroll sideways, or go on in the next row. The settings say which, and a
-  button on each block that is too wide does the other one.
-- **Look.** Beside light and dark, the settings and the commands have two looks. In the default one a faint light
-  goes round the message box while Skel works. It stops when a question waits for you, and stands still if your
-  system asks for less motion. The minimal look has no such light, and colour only for what is done, waits or failed.
-- **More contrast.** If your system asks for it, words and edges are firmer in both looks. That is Increase
-  Contrast on a Mac, and High Contrast in GNOME.
-- **Keys, font and width.** The settings change the window's own keys, the font of code and the width of the text. Keys
-  that something else has are refused.
-- **Glass.** What is behind the window shows faintly through the list of sessions. The list is solid in the
-  minimal look, in full screen, in a narrow window, and where your system asks for more contrast or less
-  transparency. On Linux the glass takes a Wayland desktop that can blur, and nobody has looked at it there yet.
-- **Spelling.** The settings can have the message box mark the words that your system's own dictionary lacks.
-  It is off at first.
-- **Marks in the list.** A moving grid is a session at work, a yellow dot one that needs you, a blue one that
-  is done and that you have not seen, and a red one that failed. The label of the row says it in words.
-- **Closing the window** stops every turn and its commands, and saves each session. It asks first if
-  something runs, and waits for your answer even if that ends meanwhile. So does Quit in the menu or
-  the Dock of a Mac. When you log out nothing waits for an answer.
-- **The `PATH` of commands** is that of a login shell, so on a Mac they find what `~/.zprofile` adds.
+You can change most of the shortcuts in the settings. `?` on its own in the message box lists the keys.
 
-### Changes
+### Send messages
 
-Ctrl+D shows what differs in the session's folder since the session began, with one entry for each file, also
-after you resumed it. It has what commands changed too, and in a folder that you share with the session
-your own changes. Files that Git ignores are left out, and those that are no text or too large are only
-named. A file that became a link or can be run now says so. **Each edit** in the menu above lists
-Skel's own edits one by one instead. The window shows that by itself where there is nothing to compare with,
-as outside of Git, and says why.
+After an `@` the window lists matching files. The arrows select one, Tab or Enter inserts its path, and Esc
+closes the list. You can add lines, as in `@parse#2-4`. A `/` at the start lists the commands that can do
+something right now, such as `/compact` or `/effort`, and your [skills](skills.md): choosing one writes a
+message that tells the model to use it. A command never goes to the model, and neither does a mistyped one.
 
-- **Seen.** Tick a file to fold it. A file that changes again loses its tick.
-- **Comments on lines.** Point at a line and click its `+`, or press Enter on it. For several lines, mark
-  their numbers first. A comment stays with its lines while the file changes. If they are gone, it is on
-  an entry called "earlier".
-- **Git.** The line under the session counts the files that are changed, new, staged and in conflict, and
-  the commits that the branch is ahead and behind. A click on it shows the changes.
+While Skel is writing an answer, Enter queues your message until the answer is finished. The settings can have
+it sent at once instead, which cuts the answer off, and Ctrl+Enter does whichever Enter does not. Queued
+messages are listed above the message box, where you can edit, remove, reorder or send each one. If you stop
+the turn or it fails, they go back into the message box unsent.
 
-**Undo**, the bent arrow in the list of files under a turn, makes a file what it was before that turn. It asks
-first, and waits while Skel works.
+- **Pasted text** longer than about a dozen lines becomes a chip above the message, which you can open, change
+  or remove. All of it is sent. Links and tables from rich text arrive as Markdown.
+- **Pictures** can be pasted once the session is open: PNG or JPEG, up to 10 MB each and 10 in a message. The
+  window keeps them in a private file until the session ends, and the message names it. The model has to
+  accept images, and the profile has to let commands read `~/.skel/skel-output`.
+- **Saved prompts.** "Save the message as a prompt" in Ctrl+K gives it a name, and `/name` then puts it into
+  the message box. The settings list and remove them.
+- **Drafts**, including unsent comments, come back with their session. A draft for a new session is kept only
+  until the window closes.
+- **Spelling.** The settings can mark words that your system's dictionary lacks. This is off at first, and on
+  Linux it needs a Hunspell dictionary.
 
-- It takes back Skel's own edits, not what commands changed. The lines that the turn left have to be there, in
-  their places. If they are not, it says so and does nothing. A file that is new goes, unless it is in a commit.
-- The model is not told. It finds out when it reads the file again, or you tell it.
-- A file that the turn deleted has no such button. It takes a session that began at a commit, in a Git
-  checkout on this machine.
+### Choose a model
 
-**Bring into my checkout** takes the work of a session [in a worktree](#use) into the checkout that the
-worktree was made from. It asks first, and names the folder, its branch and the number of files.
+The model button searches the models of all your providers by name, with the starred ones first. For hosted
+services the names come from the [catalog](routes.md#models-that-skel-knows) built into Skel, so nobody is
+asked. A server on this machine or your network is asked what it has. If a model isn't listed, write its ID.
 
-- It changes files and commits nothing, so you look at them and commit as usual. What was committed in
-  the worktree comes too, and what Git ignores does not.
-- All of it comes or none. It never goes over work of yours that is not committed: where both changed a
-  file, it says so, and you commit or stash yours first. If your commits and the session's do not fit
-  together, it shows the `git merge` that lets you settle that.
-- A second time it brings only what is new since.
+A session keeps its model, also after you resume it, so in an open session the button starts a new session
+with another one. You can change the reasoning effort for the next turn at any time. Your last choice is
+remembered for each profile.
 
-**Filter** shows only new, changed or deleted files, those with some words in their name, or no changes in white
-space. A file with a comment stays.
+### Worktrees
 
-**Commit** takes the files that you tick, just as they are shown: if one changed since, nothing is committed. It
-can go on a new branch, and the menu beside it goes to another one. Hooks do not run and nothing is signed, since a
-command could have written them; the form says so where it matters. Skel does not push: it shows the command.
+In a Git repository, a new session can work in a [worktree](sessions.md#work-in-a-worktree) of its own, on a
+branch named after your first words, such as `skel/fix-the-parser`. That way several sessions can work on one
+project. It starts from the last commit, so uncommitted changes aren't there. You can [apply the result to
+your checkout](#apply-to-my-checkout) with one click. The worktree stays until `skel sessions prune --apply`
+finds that nothing needs it. The settings choose whether new sessions start in a worktree.
 
-### What it keeps
+### Several sessions
+
+Opening another session doesn't end the first one, which keeps working. Open sessions are at the top of the
+list, with those that need you first. A moving grid means that a session is working. A yellow dot means that
+it needs you, a blue one that it finished and you haven't looked yet, and a red one that it failed. A narrow
+window says so in the header.
+
+**Close session** in the session menu ends one. Up to four idle sessions stay open in the background. When
+there are more, the one you left longest ago is saved and closed, and you can reopen it from the list. Each
+open session is a process of its own, and all of them end with the window. Commands get the `PATH` of a login
+shell, so on a Mac they find what `~/.zprofile` adds. Two sessions in the same folder change the same files,
+and the window warns you when you start the second.
+
+Saved sessions are listed by project, with a worktree under the checkout it belongs to. If you have several
+projects, each shows its five newest sessions and a button for the rest. `+` starts a new session in that
+project. Above eight sessions there is a filter, which searches the 100 newest by first message, name,
+project, folder and profile.
+
+- Right-click a session, or press the Menu key, to rename, pin, archive or delete it. While it is open you can
+  only rename or pin it.
+- An archived session leaves the list. **Settings → Archived** brings it back.
+- Deleting asks first and is permanent. Your messages can still come up with ↑, and a worktree stays until
+  `skel sessions prune --apply` removes it.
+- Ctrl+K also searches what was said in your saved sessions: write three letters or more and choose the last
+  row. It leaves out archived sessions, returns at most 50 and stops after ten seconds.
+- `/export` writes the conversation as Markdown to a new file that you name.
+
+**Closing the window** stops every turn and its commands, and saves each session. It asks first if something
+is running. Closing a second time while it asks doesn't wait for your answer. Quit in the menu or the Dock of
+a Mac also asks, but logging out does not.
+
+### Read a session
+
+Steps are folded into a row such as "Ran 2 commands · Read 1 file". Click it to see them, or press Ctrl+O to
+see them all. A step that failed gets a row of its own, and one that took a second or more says how long.
+While steps are folded, a command that takes a while shows its last line. After a turn the files that it
+changed are listed, each with its diff. In a long run of edits, files after the twentieth come folded.
+
+A line marks what is new since you last looked, with a button that goes there. It disappears a few seconds
+after you have seen it. In a wide session, small lines at the right edge stand for your messages: point at one
+to read it, or click to go there. You can bookmark a message or an answer. `/follow` makes the view follow new
+output, or stay where it is.
+
+Click a file that an answer names to open it on the right at that line. The button on a command opens
+everything it printed, and `/output` does that for the last one. Only text files of up to 2 MB inside the
+session's folder open. `/files` shows the folder as a tree, without what Git ignores. **Open in default app**
+hands the file to your system's program for it, except files that could be run that way and web pages. There
+is room for 12 tabs beside the changes. Drag the line between the two sides to resize them, or double-click it
+for the default width.
+
+Select words in an answer and press **Comment** to write about them, or use the button under an answer to
+comment on all of it, once it is finished. Comments on answers and on [changes](#changes) are sent together as
+one message that quotes what each is about.
+
+Find looks through the messages and answers that the session shows, and not through what commands printed. A
+link in an answer shows its whole address and asks before it opens. Long lines of code scroll sideways or
+wrap: the settings decide, and a button on each block switches it.
+
+### Context and usage
+
+Click the context figure at the end of the row under the message box to see what fills the context and how
+much is left before older conversation is compacted. It also shows what the last turn and the session used,
+and how fast the last answer came. **Compact now** does it at once. Servers don't say how much each part
+takes, so those shares are estimates from the length of the text. With a ChatGPT or Claude plan it also shows
+how much of the plan is used, if that is known. ChatGPT reports it with its answers. For Claude, Skel gets it
+from the usage page that it asks Claude Code for before each turn.
+
+`/status` opens an overview on the right: running commands with their output, the changed files, what Skel may
+do, the instruction files, the model, the context and where the session is saved. A command in the background
+has a button that stops it. **Copy diagnostics** copies versions, settings and counts for a bug report. It
+leaves out messages, commands, project files and keys, but includes the session's ID, the server's address and
+the model's name, which can be a file path.
+
+The usage page in the settings shows requests, tokens and cost by model and day, for up to 90 days, from the
+sessions saved on this machine. It shows a cost only for the model that a profile names together with a
+[`[skel.price]`](exec.md#limits). Side chats aren't counted.
+
+### Rewind
+
+**Rewind** under one of your messages, or `/rewind`, goes back to before it. You choose whether that applies
+to the conversation, the files or both. The dialog first lists what can't be undone, such as what commands
+changed. The conversation continues in a new session, with your message back in the message box, and the old
+session stays as it was. If you rewind only the files, the current session continues. `/again` has the last
+message answered again.
+
+### Side chats
+
+To ask about something without adding it to the session, select words in an answer and press **Ask in side
+chat**, or use `/aside`. The side chat knows the finished turns of the session and can only read. Nothing in
+it reaches the session, and it is gone when you close its tab. It uses the same model, so it costs tokens like
+any other question.
+
+### Approvals
+
+Approvals follow the same rules as in the [terminal interface](README.md#use-the-terminal-interface). An
+answer counts only once the request has been on the screen for half a second, and a yes only once you have
+scrolled to its end. If you are writing, searching, or going through the changes or the sessions, the keyboard
+stays there until you click an answer or press Tab until the approval has it. With a draft in the message box,
+press an arrow key before you answer.
+
+Esc says no, unless something else is open or you are writing a comment or a filter. The number 4 is there
+only where a yes can last for the session. For an [extension](extensions.md#approve-it) that may leave the
+sandbox or use the whole network, a number only selects the answer, and Enter gives it.
+
+An approval in another session waits. No key or click answers it before you have gone there and it has been on
+the screen for half a second.
+
+Notifications tell you that Skel needs you, is done or stopped on an error while the window is out of focus.
+They name only the folder. `notifications` and `notification_condition` under `[tui]` set them, as in the
+terminal, but your `alert_command` isn't run. On macOS only the app sends them, and the first one is lost
+while the system asks for your permission.
+
+### Appearance and accessibility
+
+- **Size.** The window follows your system's text size (on GNOME, `text-scaling-factor`). The keys add 80 to
+  200 percent to that, and stop where fewer than 320 by 380 points would be left, so that an approval stays in
+  view.
+- **Style.** Besides light and dark there are two styles. In the default one, a faint light circles the
+  message box while Skel works. It stops when an approval waits, and holds still if your system asks for less
+  motion. The minimal style has no light, and uses colour only for what is done, waiting or failed.
+- **Contrast.** If your system asks for more contrast (Increase Contrast on a Mac, High Contrast in GNOME),
+  text and edges are stronger in both styles.
+- **Translucency.** What is behind the window shows faintly through the list of sessions. The list is solid in
+  the minimal style, in full screen, in a narrow window, and where your system asks for more contrast or less
+  transparency. On Linux this needs a Wayland desktop that can blur, and nobody has checked it there.
+- **Without a pointer.** Everything works from the keyboard except the buttons that copy or fold one part of a
+  session. What a key opens gets the keyboard, and closing it gives the keyboard back.
+- **Screen readers.** On Linux the window describes itself to AT-SPI, which screen readers use. A program has
+  read that back, but no screen reader has been tried. On macOS it uses the system's own interface, which
+  nobody has checked.
+
+The settings also change the shortcuts, the font for code and the width of the text.
+
+## Changes
+
+Ctrl+D shows how the files in the session's folder differ from when the session started, also after you resume
+it. This includes what commands changed and, in a folder that you share with the session, what you changed.
+Files that Git ignores are left out. Files that aren't text, or are too large, are only named. A file that
+became a link or can now be run says so.
+
+**Skel's edits** in the menu above lists each edit that Skel made since you opened the session here. The
+window switches to that by itself where there is nothing to compare with, such as outside Git, and says why.
+
+- **Viewed.** Tick a file to fold it. If the file changes again, the tick goes.
+- **Comments.** Point at a line and click its `+`, or press Enter on it. To comment on several lines, select
+  their numbers first. A comment stays with its lines while the file changes. If they are gone, it moves to an
+  entry called "earlier".
+- **Filter** shows only new, changed or deleted files, or those with certain words in their name, and can hide
+  changes that are only white space. A file with a comment always stays.
+- **Git.** The line under the session counts changed, new, staged and conflicting files, and the commits that
+  the branch is ahead or behind. Click it to show or hide the changes.
+
+### Undo a turn's changes
+
+The bent arrow beside a file under a turn puts the file back as it was before that turn. It asks first, and
+works only while Skel is idle.
+
+It undoes Skel's own edits, not what commands changed. If the lines that the turn left are no longer there, it
+says so and does nothing. A file that the turn created is deleted, unless it is in a commit. For a file that
+the turn deleted there is no such button. The session has to have started at a commit, in a Git checkout on
+this machine. The model isn't told: it finds out when it reads the file again, or when you tell it.
+
+### Apply to my checkout
+
+For a session in a [worktree](#worktrees), **Apply to my checkout** copies its work into the checkout that the
+worktree was made from. If you are looking at Skel's edits, the button first shows you all the changes. It
+then asks, and names the folder, its branch and the number of files.
+
+It changes files and commits nothing, so you can review and commit them as usual. Work that was committed in
+the worktree comes too, and what Git ignores does not. Either everything is applied or nothing is. It never
+overwrites uncommitted work of yours: if both sides changed a file, it says so, and you commit or stash yours
+first. If your commits and the session's conflict, it tells you to commit the work in the worktree and shows
+the `git merge` that lets you resolve them. Later on it applies only what is new.
+
+### Commit
+
+**Commit** takes the files that you tick, exactly as they are shown. If one has changed since, nothing is
+committed. You can commit to a new branch, or switch to another one from the menu beside it. Hooks don't run
+and the commit isn't signed, because a command could have written the hook or the program that signs. The form
+says so where it matters. Skel doesn't push, but shows you the command.
+
+## What it keeps
 
 | Where | What |
 | --- | --- |
-| `~/.config/skel-desktop.json` | The theme, the sizes, the last folder and profile, what you picked and starred, the other settings, and the panels you switched off |
+| `~/.config/skel-desktop.json` | Theme, sizes, the last folder and profile, your choices and stars, the other settings, and the panels you switched off |
+| `~/.config/skel-desktop-prompts.json` | Saved prompts |
 | `~/.local/state/skel-desktop-drafts.json` | The 24 newest drafts |
-| `~/.local/state/skel-desktop-seen.json` | Which files you ticked, as digests without a name or text |
-| `~/.config/skel-desktop-prompts.json` | The prompts you kept |
-| `~/.local/state/skel-desktop-bookmarks.json` | Your bookmarks, as digests without text |
-| `~/.local/state/skel-desktop-tmp` | What you drag out of the window, until it starts again. In `/tmp` a sandboxed command could choose where that is written |
+| `~/.local/state/skel-desktop-seen.json` | Which files you marked as viewed, as digests without names or text |
+| `~/.local/state/skel-desktop-bookmarks.json` | Bookmarks, as digests without text |
+| `~/.local/state/skel-desktop-tmp` | What you drag out of the window, until it starts again. In `/tmp`, a sandboxed command could choose where that is written |
 
-Only you can read all but the first. Drafts, ticks and bookmarks are not kept if `persistence` under `[history]` is
-`"none"`.
+Only you can read any of them but the first. With `persistence = "none"` under `[history]`, drafts, viewed
+marks and bookmarks aren't saved.
 
 ## Providers
 
-**Settings → Providers** lists your [profiles](README.md#choose-a-route), how each stands and the one thing it
-needs next. Under them it offers the services that you have none for:
+**Settings → Providers** lists your [profiles](README.md#profiles), the state of each and the next thing it
+needs. Below them it offers the services that you have no profile for:
 
-| Service | What it takes |
+| Service | What it needs |
 | --- | --- |
-| Claude | A click, then you sign in to Claude in your browser. It needs the [version of Claude Code that Skel works with](claude-code.md), and the window says how to get it |
-| ChatGPT | A click, then you sign in to ChatGPT in your browser |
+| Claude | You sign in to Claude in your browser. It needs the [version of Claude Code that Skel works with](claude-code.md). If you have another version, the window shows the command that installs it |
+| ChatGPT | You sign in to ChatGPT in your browser |
 | DeepSeek | An API key |
 | OpenRouter | The ID of a model that can use tools, and an API key |
-| Another one | A name, an address, a model and which API it has: any service with Chat Completions or the Responses API, or a server of your own. A service on the internet needs https:// and a key |
+| Other service | A name, an address, a model and its API: any service with Chat Completions or the Responses API, or a server of your own. A service on the internet needs `https://` and a key |
 
-Each writes a `NAME.config.toml` into Skel's home, which you can change there, and none writes over one.
-What a profile lets commands do is in its file; see [the routes](routes.md).
+Each writes a `NAME.config.toml` into the Skel home, and never over an existing one. You can edit that file,
+which also says [what commands may do](README.md#profiles).
 
-- **Keys.** Skel saves a key in `.env` in its home, for you alone, and sandboxed commands cannot read that
-  file. The window shows it as dots and keeps none of it. A `.env` that is a link, or that Skel cannot
-  change safely, is left for you to edit. A session that is open goes on with the key that it began with.
-- **Sign-in.** The login goes from your browser to Claude Code or to Skel's engine, and the window never
-  sees it. For each session you confirm that paid usage is off, and every
-  [check of the engine](claude-code.md#never-spend-claude-credits) stays.
+- **Keys.** Skel saves a key in `.env` in the Skel home, where only you can read it and sandboxed commands
+  cannot. The window shows it as dots and keeps no copy. If `.env` is a link, or Skel can't change it safely,
+  you have to edit it yourself. A session that is already open keeps using the key it started with.
+- **Sign-in.** The login goes from your browser to Claude Code or to `skel`. The window never sees it. For
+  each session you confirm that paid usage is off, and Skel still makes its [own
+  checks](claude-code.md#never-spend-claude-credits).
 
 ## Panels
 
-A panel is a small script of yours that shows something of the session under the list of sessions. It
-only shows: it has no buttons and changes nothing. One comes with the window, `usage`, with the
-tokens, the context and the money that the session used against your [ceilings](exec.md#ceilings).
-Like any other it is loaded only once you added and approved it:
+A panel is a small script that shows something about the session, under the list of sessions. It has no
+buttons and changes nothing. The window comes with one, `usage`, which shows the tokens, the context and the
+money that the session used against your [limits](exec.md#limits). Like any other panel, it runs only once you
+have added and approved it:
 
 ```sh
 mkdir -p ~/.skel/extensions/panel
 cp -r ~/.local/share/doc/skel-desktop/panels/usage ~/.skel/extensions/panel/
 ```
 
-On macOS it is in `/Applications/Skel.app/Contents/Resources/panels/usage`.
+On macOS it is in `/Applications/Skel.app/Contents/Resources/panels/usage`, and in this repository in
+[`desktop/panels`](../../desktop/panels/usage/panel.js).
 
-In this repository it is in [`desktop/panels`](../../desktop/panels/usage/panel.js). The next session
-asks whether to load it, and shows what it may do and all of its files. A yes counts once you read to
-the end, and holds until the panel changes. After a no the next session asks again, until you delete
-the folder. You can also leave the question and work: what the session itself asks comes before it,
-and Escape in the message box stops the turn and answers nothing. The button with its name switches a
-panel off and on, and the window remembers that.
-`skel extensions` approves and revokes panels in a terminal, also while a window shows one, and
-[Extensions](extensions.md) has the rules.
+The next session asks whether to load it, and shows its permissions and all of its files. A yes counts once
+you have read to the end, and holds until the panel changes. Then the window asks again, and shows what is
+different. After a no, the next session asks again, until you delete the folder.
 
-**To write one**, make a folder with two files. `extension.toml` says `may = ["session"]`, which is
-all that a panel can ask for. `panel.js` returns a list of at most 40 lines:
+You can leave the question open and keep working, since approvals come first. While a turn runs, Esc in the
+message box stops the turn and doesn't answer the question. Otherwise Esc says no. The button with the panel's
+name switches it off and on, and the window remembers that. You can also approve and revoke panels in a
+terminal, even while a window shows them. [Extensions](extensions.md) has the rules.
+
+### Write a panel
+
+Make a folder with two files. `extension.toml` says `may = ["session"]`, the only permission a panel can ask
+for. `panel.js` returns a list of at most 40 lines:
 
 ```js
 const { used, limit } = session.context;
@@ -336,29 +412,30 @@ return lines;
 
 | A line | What it is |
 | --- | --- |
-| `{ title: "…" }`, `{ text: "…" }` | Words |
+| `{ title: "…" }`, `{ text: "…" }` | Text |
 | `{ row: ["name", "value"] }` | A name, and a value at the end of the row. Both are text |
-| `{ bar: 0.4 }` | A share from 0 to 1. From 0.85 on it has the colour of a warning |
+| `{ bar: 0.4 }` | A share from 0 to 1. From 0.85 on it has a warning colour, and from 0.95 on it is red |
 
 | In `session` | What it is |
 | --- | --- |
 | `tokens` | `input`, `cached`, `output` and `thinking`, for the whole session |
-| `context` | The tokens `used` in it now, and the `limit` at which older context is replaced, or `null` |
-| `used`, `limits` | `tokens`, and with a ceiling or a price also `requests` and `spend_usd`. `limits` has those that are set |
+| `context` | The tokens `used` now, and the `limit` at which older conversation is compacted, or `null` |
+| `used` | `tokens`, for the whole session. If you set a [limit or a price](exec.md#limits), also `requests` since this start, and with a price `spend_usd` |
+| `limits` | Your limits for `tokens`, `requests` and `spend_usd`, but only those that are set |
 
-The script runs anew each time the session used more, at most once a second and only while the list
-is open. It gets nothing but that value, and keeps nothing from one run to the next: there are no
-files, network, programs, clock, timers or random numbers. It has 50 ms, 8 MB and 16 KB for what it
-returns. One that fails is taken out, with a line that says why, until you switch it on again or
-start another session. The language is [PsychoScript](https://github.com/anomalyco/psychoscript),
-JavaScript without a few parts such as `eval`.
+The script runs again whenever the session has used more, at most once a second and only while the list of
+sessions is open. It gets nothing but that value and remembers nothing between runs. It has no access to
+files, the network, other programs, a clock, timers or random numbers. Each run gets 50 ms, 8 MB of memory and
+16 KB for what it returns. A panel that fails is switched off, with a line that says why, until you switch it
+on again or start another session. The language is [PsychoScript](https://github.com/anomalyco/psychoscript),
+which is JavaScript without a few parts such as `eval`.
 
 ## Not in the window
 
-The terminal's `/` commands beyond those that it lists, `--detachable`, `--ssh`, `--codex-defaults` and sessions of a profile that was not
-recorded. Use the terminal interface for those.
+Use the terminal interface for its other `/` commands, for `--detachable`, `--ssh` and `--codex-defaults`, and
+for sessions that have no profile on record.
 
-## Check it
+## Test it
 
 ```sh
 (cd desktop && cargo test --locked)
@@ -371,21 +448,18 @@ python3 scripts/measure_desktop.py desktop/target/release/skel-desktop \
     desktop/target/release/skel-panel codex-rs/target/release/skel
 ```
 
-`frame_times` measures what a frame costs on the processor while something comes in, without a screen
-or a graphics card: beside a patch of 300 files with every step
-shown and with the steps folded, 300 patches in a row, 300 with words between, and one
-more change with 100 in the list of changes, what differs in 300 files, and 100 sessions. Each may take only so many times what a short session does
-on the same machine. CI checks it on Linux.
+`frame_times` measures how long a frame takes to compute while something comes in, without a screen or a
+graphics card. It covers a patch of 300 files, 300 patches, 300 changed files and 100 sessions, and each may
+take only so many times as long as a short session on the same machine. CI runs it on Linux and macOS.
 
-`verify_desktop.py` clicks and types in the real window against a loopback model, and does one whole
-task without a pointer. On Linux it opens on a display of its own, which takes `kwin_wayland` and
-`dbus-run-session`, so CI does not run it. The notification is checked where PyGObject is installed.
-On macOS the windows open on your own display, behind the others, and take no key from you. There
-the notification is not checked.
-With `--claude` it takes a [fixture build](claude-code.md#check-it-offline) and shows every state of an
-account.
+`verify_desktop.py` clicks and types in the real window against a scripted model, and does one whole task
+without a pointer. CI doesn't run it, because on Linux it opens a display of its own with `kwin_wayland` and
+`dbus-run-session`. It checks the notification only where PyGObject is installed. On macOS the windows open on
+your own display, behind the others, and take no key from you, and the notification isn't checked. With
+`--claude` it takes a [fixture build](claude-code.md#check-it-offline) and shows every state of an account.
 
-Measured on 28 December 2026, before the right side had tabs, on an AMD graphics card (memory is Pss, in MB):
+These figures are from 28 December 2026, on Linux with an AMD graphics card, before the right side had tabs.
+Memory is Pss, in MB:
 
 | | Limit | Measured |
 | --- | --- | --- |
@@ -395,52 +469,51 @@ Measured on 28 December 2026, before the right side had tabs, on an AMD graphics
 | Window, ten turns with a real engine | 250 | 118 afterwards, with a panel or without, and up to 170 meanwhile. The engine has 66 |
 | One run of the `usage` panel | 64 | 13, for less than a millisecond |
 
-On 28 December 2026 on an Apple M4 with macOS 27.3 the window's footprint, as Activity Monitor counts
-it, was 58 to 72 MB at rest and 90 MB with the long session streaming. That was the `quick` build, and
-the window was behind others, where it draws less. The size of a release was not measured there.
+On the same day the window took 58 to 72 MB at rest on an Apple M4 with macOS 27.3, as Activity Monitor counts
+it, and 90 MB with the long session streaming. That was the `quick` build, behind other windows, where it
+draws less. The size of a release wasn't measured there.
 
 ## How it is built
 
-`desktop/` is a workspace of its own, and [`skel-events`](../../skel/events/src/lib.rs) is
-all it shares with Skel. The timeline, the message box, the diffs and the widgets are OpenCode's
-crates, unpatched. The [Rune](https://github.com/anomalyco/rune) under them is the revision of the same
-commit, from [Skel's fork](https://github.com/ngocdha/rune/tree/skel), whose branch `skel` has Skel's changes on
-top. There is one: a picture of a window that others cover shows what fades and slides as it is, and not as
-it first was. To change Rune, commit to that branch and set the new revision under `patch` in `desktop/Cargo.toml`.
+`desktop/` is a workspace of its own, and [`skel-events`](../../skel/events/src/lib.rs) is all it shares with
+Skel. The timeline, the message box, the diffs and the widgets are OpenCode's crates, unpatched. The
+[Rune](https://github.com/anomalyco/rune) under them is the revision that the same commit names, from [Skel's
+fork](https://github.com/ngocdha/rune/tree/skel). Its `skel` branch adds one change: a picture of a covered
+window shows fading and sliding parts as they are, not as they first were. To change Rune, commit to that
+branch and set the new revision under `patch` in `desktop/Cargo.toml`.
 
 | Dependency | Why |
 | --- | --- |
-| `session-view`, `opencode-code-view`, `opencode-ui`, `opencode-kit`, `opencode-i18n` | The parts above. `opencode-kit` brings an HTTP client, which nothing here starts. |
-| `opencode-feature-find`, `opencode-kernel` | Find in the session, and the few traits that it is written for |
+| `session-view`, `opencode-code-view`, `opencode-ui`, `opencode-kit`, `opencode-i18n` | The parts above. `opencode-kit` brings an HTTP client, which nothing here starts |
+| `opencode-feature-find`, `opencode-kernel` | Find in the session, and the few traits it is written for |
 | `rune`, `rune-kit`, `rune-knobs`, `rune-theme-opencode` | The toolkit they are written for, its controls and fonts |
-| `rune-notify` | Notifications by D-Bus, or by macOS itself. It takes only crates of Rune that were there before. |
+| `rune-notify` | Notifications through D-Bus, or macOS itself. It adds only crates that Rune already used |
 | `libc` | Signals, and a limit on glibc's heaps |
-| `serde`, `serde_json` | The transcript's own format, and what a panel returns |
-| `psychoscript` | Runs the scripts of panels, in `skel-panel` alone. 56 crates come with it, none of them in C |
-| `ring`, `zstd` (C) | Only through `opencode-kit`'s HTTP client. They go when it has a feature to leave that out. |
+| `serde`, `serde_json` | The transcript's format, and what a panel returns |
+| `psychoscript` | Runs the scripts of panels, only in `skel-panel`. It brings about 50 crates, none of them in C |
+| `ring`, `zstd` (C) | Only through `opencode-kit`'s HTTP client. They can go once it has a feature to leave that out |
 
-**No script runs in the window.** Each run of a panel is a process of its own, the small program
-`skel-panel`, with limits that the system holds: one second on a processor, two in all and 64 MB.
-Those of PsychoScript itself [do not hold a script](decisions.md#panels). The window has nothing of
-that engine in it, and costs without a panel what it cost before there were any.
+**No script runs in the window itself.** Each run of a panel is a separate process, the small program
+`skel-panel`, with limits that the system enforces: one second of processor time, two seconds in all and 64
+MB. PsychoScript's own limits [aren't enough to hold a script](decisions.md#panels). The window contains
+nothing of that engine.
 
-PsychoScript gives a script no way out of that process. For the day that it has a hole, the system
-refuses the process every call but 18: for its memory and its clock, to write its answer and to end.
-So it opens, changes and removes no file, starts and ends no other program, and has no network. This
-filter is for x86-64 and 64-bit ARM. **On ARM nobody has tried it yet**, and on any other processor
-no panel runs. On macOS the system's own sandbox does the same, with a list of calls that is a
-little longer. The 64 MB are held there by the program's own allocator for what it asks for in the
-usual way, and by the system for memory that it takes past that.
+PsychoScript gives a script no way out of its process. In case it has a hole, the system refuses the process
+all but 18 system calls: those for its memory and clock, to write its answer and to end. So it can't open,
+change or remove a file, start or end another program, or use the network. This filter exists for x86-64 and
+64-bit ARM. **On ARM nobody has tried it yet**, and on any other processor no panel runs. On macOS the
+system's own sandbox does the same, with a slightly longer list of calls. There the program's own allocator
+holds ordinary memory requests to the 64 MB, and the system holds what goes past that.
 
-**The window starts `skel` and `skel-panel` only as they were when it began.** Both run outside the
-sandbox, and a command of a session can write their folder if that is in the project or was granted. So
-the window looks at the file right before each start. One that was replaced or written to since is
-refused, with words that say to restart the window, which an update of Skel needs too. That does not
-cover a change in the moment between the look and the start, or one from before the window began.
+**The window starts `skel` and `skel-panel` only as they were when it opened.** Both run outside the sandbox,
+and a session's command can write their folder if it is in the project or you allowed it. So the window looks
+at each file right before it starts it, and refuses one that was replaced or written to since, with a message
+to restart the window. This doesn't cover a change between the look and the start, or one from before the
+window opened.
 
-OpenCode's `composer-input` is not used: it holds uploads and menus for its server, and no message
-box. That one is in `session-view`.
+OpenCode's `composer-input` isn't used, because it handles uploads and menus for OpenCode's server. The
+message box is in `session-view`.
 
-To move to another OpenCode commit, change the revision in [`Cargo.toml`](../../desktop/Cargo.toml),
-take the Rune revision from its `packages/desktop/Cargo.toml` and the PsychoScript revision from
-Rune's `Cargo.toml`, start from its `Cargo.lock` and run the checks above.
+To move to another OpenCode commit, change the revision in [`Cargo.toml`](../../desktop/Cargo.toml), take the
+Rune revision from its `packages/desktop/Cargo.toml` and the PsychoScript revision from Rune's `Cargo.toml`,
+start from its `Cargo.lock`, and run the tests above.

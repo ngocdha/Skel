@@ -2,142 +2,203 @@
 
 Part of [Skel's guide](README.md).
 
-An MCP server gives the model more tools: those of an issue tracker, a database, a program of
-yours. Skel starts servers on your machine that you [approved as extensions](extensions.md), and asks
-you before each call. It has none until you add one, and the model's requests are then as they were.
+An MCP server is a program that gives the model more tools, such as those of an issue tracker or a database.
+Skel starts servers on this machine, and only those that you approved as [extensions](extensions.md). A server
+runs in the sandbox and without network access, unless you allow more. The model gets only the tools that you
+list, and Skel asks you before each call. Until you add a server, the requests to the model stay as they are.
 
 ## Add one
 
-A server is a folder in the Skel home with one file that says what it may do:
+1. Make a folder for the server in the Skel home. If its program isn't installed on this machine, put it there
+   and make it executable:
 
-```toml
-# ~/.skel/extensions/mcp/tracker/extension.toml
-description = "Issues from our tracker"
-may = [
-  "run ./server --stdio",
-  "network",
-  "variable TRACKER_TOKEN",
-  "tool issue_find",
-  "tool issue_get",
-]
-```
+   ```sh
+   mkdir -p ~/.skel/extensions/mcp/tracker
+   cp ./server ~/.skel/extensions/mcp/tracker/
+   chmod u+x ~/.skel/extensions/mcp/tracker/server
+   ```
 
-`./server` lies in the same folder. A program that is installed elsewhere is named by its whole path,
-as in `run /usr/bin/node /opt/tracker/index.js --stdio`. Put a small script into the folder instead of
-`sh -c`, `python -c` or `node -e`, which Skel refuses. It knows the usual shells and interpreters only.
-Then approve it:
+2. List what the server [may do](#permissions) in `extension.toml`, in the same folder:
 
-```sh
-skel extensions approve mcp/tracker
-```
+   ```toml
+   # ~/.skel/extensions/mcp/tracker/extension.toml
+   description = "Issues from our tracker"
+   may = [
+     "run ./server --stdio",
+     "network tracker.example.com",
+     "variable TRACKER_TOKEN",
+   ]
+   ```
 
-The terminal interface and the window also ask you, as a session begins, about each server that waits,
-until you say no. With a yes it starts at once. If the model was asked something already, it starts
-with the next session, so that the model's tools stay as they are.
+   For an installed program, write its whole path, as in `run /usr/bin/node /opt/tracker/index.js --stdio`.
+
+3. Look at what Skel shows you, and approve the server:
+
+   ```sh
+   skel extensions approve mcp/tracker
+   ```
+
+4. Start a session. It names the tools that the server has, or the first 20 of them:
+
+   ```text
+   MCP server tracker is ready and speaks MCP 2025-06-18. The model may use none of its tools.
+   Its extension.toml does not list issue_find, issue_get
+   ```
+
+5. Add those that the model should get to `may`. The file has changed, so approve the server again:
+
+   ```toml
+     "tool issue_find",
+     "tool issue_get",
+   ```
+
+The terminal interface and the window also [ask you](extensions.md#in-a-session) about new and changed servers
+when a session opens. After a yes the server starts at once. If the model has already been sent something, it
+starts with the next session instead, so that the model's tools stay the same.
+
+### Permissions
 
 | In `may` | What it allows |
 | --- | --- |
-| `run PROGRAM ARGUMENTS` | Start this program in the sandbox. It can read and write there what a command of the session can, and has no network. No shell reads the line, so there are no quotes |
-| `network` | The network, all of it, also what listens on this device |
-| `network HOST` | This host alone, or all below it as in `network *.example.com`. The server's only way out is a proxy of Skel's, so it has to go by `HTTPS_PROXY`, as most programs do. Name each host in a line of its own |
-| `unsandboxed` | No sandbox. **The server can then do whatever you can.** Docker, a browser and what needs Unix sockets want this |
-| `variable NAME` | The value of this environment variable, from the shell that started Skel or from `~/.skel/.env`. Without it a server gets the plain ones alone, such as `HOME` and `PATH`. The keys of your models are refused. Commands [no longer see it](README.md#secrets) |
-| `tool NAME` | Offer the model this tool, by the name that the server gives it |
+| `run PROGRAM ARGUMENTS` | Start this program, in the sandbox and without network access. It can read and write what the session's commands can. Every server needs this line, and only one |
+| `network` | Use the whole network, including services on this machine |
+| `network HOST` | Reach only this host. The rules are those for [sites](sandbox.md#sites): `*.example.com` stands for every host below `example.com`, and a server on your own network needs its address instead of a name. Each host has a line of its own. The server has to use Skel's proxy, as most programs do when `HTTPS_PROXY` is set |
+| `unsandboxed` | Run without a sandbox. **The server can then do whatever you can.** Docker and other programs that use Unix sockets need this |
+| `variable NAME` | Get the value of this environment variable. Without it, a server gets only the usual ones, such as `HOME` and `PATH`. Skel refuses the keys of your models |
+| `tool NAME` | Offer this tool to the model, by the name that the server gives it |
 
-**Only the tools you name exist for the model.** You need not know the names at first: approve the
-server without any, and the session says which it has. A tool whose arguments cannot be put in the way
-the provider takes, or that says more than 8,000 bytes of itself, is left out, and the session names
-it. All tools together may take 64,000 bytes of a request or a tenth of the model's window, if that
-is less.
+There is no permission for a single folder, because Skel couldn't enforce it.
 
-**From Claude Code or Codex.** `skel extensions import` takes the servers that these have in your home, or those
-of a file such as `.mcp.json` that you name. Each then waits for your approval. It copies no value of a variable,
-since that is often a key, and leaves out servers over HTTP. For the instructions of a project that has only a
-`CLAUDE.md`, put `project_doc_fallback_filenames = ["CLAUDE.md"]` in your `config.toml`.
+**The `run` line** can have up to 200 characters, with one space between its words. The program is a whole
+path, or `./FILE` in the extension's folder, where the server also starts. Skel doesn't search `PATH` for it.
+No shell reads the line, so `~`, `$HOME` and `*` stay as they are, and quotes are refused. Skel also refuses
+`..`, programs that only start another one, such as `env`, and code for a shell or an interpreter, as in
+`sh -c`, `python -c` or `node -e`. Put such code into a script in the folder. Skel recognizes only the common
+shells and interpreters.
 
-## Each call asks you
+**The value of a `variable`** comes from `~/.skel/.env`, or else from the shell that started Skel. If it is
+set in neither, the server starts without it and the session says so. As soon as the extension is in its
+folder, approved or not, commands [can't see the variable](sandbox.md#secrets) any more.
 
-The question names the server and the tool and shows all that is sent. A yes is for this once, or for
-any call of that tool until the session ends. That one is over as soon as the tool says something else
-of itself, which can only be after the server started again. No `approval_policy`, no hint of the
-server's that a tool only reads and no automatic reviewer answers for you.
+### Tools that Skel leaves out
 
-**Where nobody can be asked**, as in `skel exec` and with `approval_policy = "never"`, only the tools
-that your own settings name are offered, and they are called without a question:
+Skel doesn't offer a tool whose description and arguments take more than 8,000 bytes, or whose arguments your
+provider can't handle. All MCP tools together may take 64,000 bytes of a request, or a tenth of the context
+window if that is less. The session names each tool that is left out.
+
+### Import from Claude Code or Codex
+
+`skel extensions import` takes the servers in `~/.claude.json` and `~/.codex/config.toml`, or in a file that
+you name, such as `.mcp.json`. It writes an `extension.toml` for each, with a `run` line and its variables,
+and starts nothing. Add `network` if the server needs it, and go on with step 3. Skel can still refuse a
+server there, for example because it runs `bash -c`.
+
+- Skel doesn't copy the values of variables, because they are often keys. Put them into `~/.skel/.env`.
+- It names the servers that it leaves out: those over HTTP, and those whose program is missing or whose
+  command has a space inside a word or seems to contain a key. Servers that Claude Code has for a single
+  project are left out without a word.
+- It ignores working folders, lists of tools and time limits, and copies a `${VAR}` as it stands.
+
+Skel can also read a project's [`CLAUDE.md`](sandbox.md#project-instructions).
+
+<a id="each-call-asks-you"></a>
+
+## Skel asks before each call
+
+The approval names the server and the tool and shows everything that is sent. You can say yes just this once,
+or for any use of this tool until the session ends. The plain prompt offers only the first. The longer yes
+ends early if the server started again and the tool's description or arguments are different. Nothing else
+answers for you: no `approval_policy`, no automatic reviewer, and no claim by the server that a tool only
+reads.
+
+**When nobody can be asked,** as in `skel exec` or with `approval_policy = "never"`, the model gets only the
+tools that your own settings name, and uses them without a question:
 
 ```toml
-# in a profile or in ~/.skel/config.toml. A project cannot set it.
+# In a profile or in ~/.skel/config.toml. A project can't set it.
 [skel]
 mcp_unattended = ["tracker/issue_find"]
 ```
 
-With [`--read-only`](exec.md#read-only) and after Shift+Tab the model has no such tool. An
-`--ephemeral` run, which records no calls, has none either, nor a session whose
-[commands run on another machine](routes.md#run-commands-on-another-machine).
+The tool also has to be in the server's `extension.toml`. Where you can be asked, the setting does nothing.
 
-## What holds a server
+**There are no MCP tools** in a session that starts [read-only](exec.md#read-only), in one whose [commands run
+on another machine](routes.md#run-commands-on-another-machine), and with `--ephemeral`, which keeps no record
+of the calls. If you turn on read-only with Shift+Tab, the model can't use the tools any more, but servers
+that are already running keep running.
 
-- **What you approved.** It starts in the approved copy, checked against its digest at each start. Any
-  change to the folder asks again. `skel extensions revoke` ends a running server within seconds.
-- **The files that it names elsewhere.** The question shows each file outside the folder that the
-  `run` line names, and the interpreter in the first line of a script, also one that `env` finds. If
-  one changed since your yes, is new or is gone, the server does not start until you approve it again.
-  Files that only root can change are left out, such as `/usr/bin/node`, and of a link of yours to one,
-  as in a virtual environment, only where it leads counts. A file of yours with a hard link is refused.
-  One that the server writes to, such as a database, would ask you each time: name its folder, or hand
-  the path over in a `variable`.
-- **No program that a command could have changed.** Skel refuses a server if a whole path in these
-  lines, whatever stands before it, as in `--config=PATH` or `[PATH,PATH]`, leads to where commands of
-  the session can write, such as the project or `/tmp`. It follows links and, on Linux, a second mount
-  of the same files. Such folders are left out of the `PATH` that a server gets. What counts is what
-  the profile lets commands write, and not what you grant one later.
-- **The sandbox**, as strict as that of the session's commands: Skel's keys and logins stay out of
-  sight, and nothing can be written in the Skel home. If the commands have the whole disk, a server
-  still has the project and the temporary folders alone. If no sandbox can be made, it does not start.
-  The Skel that runs makes it, whatever program is at its path by then.
-- **A temporary folder of its own** as `TMPDIR`, where no command can write. It goes with the server.
-  The session's commands and other servers can read what is in it.
-- **Its end.** It ends with the session. Skel closes its input, and stops it if that is not enough,
-  also when Skel itself was killed. Only what an `unsandboxed` server puts out of reach on purpose,
-  in a session of its own, can stay.
+<a id="what-holds-a-server"></a>
 
-A server that ended is started again, three times in a session, and no call is sent again. The model
-reads that the call failed. If Skel was killed in the middle of a call, the session
-[asks you before it goes on](sessions.md#after-an-interrupted-command), and the model reads that the
-outcome is unknown.
+## What Skel checks and limits
+
+A server runs from the [copy that you approved](extensions.md#what-an-approval-covers), and Skel checks that
+copy at each start. It also checks and limits these:
+
+- **Files elsewhere.** The approval covers files outside the folder that the `run` line names, and the
+  interpreter in the first line of a script, even one that `env` finds. If one of them changed, is new or is
+  gone, the server doesn't start until you approve it again. Files that only root can change, such as
+  `/usr/bin/node`, don't count. If a link of yours leads to one, as in a virtual environment, only its target
+  counts. Skel refuses a file of yours that has a hard link or is larger than 512 MB. If the server itself
+  writes to such a file, for example a database, name the folder or pass the path in a `variable`. Otherwise
+  it needs a new approval each time.
+- **Files that commands can change.** Skel doesn't start a server if a path in its `run` line, or in the first
+  line of a script that it runs, leads to where the session's commands can write, such as the project or
+  `/tmp`. That includes paths inside an argument, as in `--config=PATH`, links and, on Linux, other mounts of
+  the same files. The server's `PATH` leaves out such folders. What counts is what the profile lets commands
+  write, not what you allow during the session. Under `danger-full-access` Skel doesn't check this, because
+  commands could change the approval as well.
+- **The sandbox.** The rules for files are those for commands, or stricter. A server can't read Skel's keys,
+  its saved sessions or the logins of other programs, even if `commands_may_see` opens them for commands. In
+  the Skel home it can write only its own temporary files. If commands can write anywhere, a server still
+  writes only in the project and the temporary folders. Without a working sandbox it doesn't start.
+- **Temporary files.** `TMPDIR` is a folder of the server's own, which Skel deletes when the server ends.
+  Sandboxed commands and other servers can read it, but not write there.
+- **The end.** A server ends with the session, even if Skel is killed. An `unsandboxed` one can leave a
+  process behind on purpose, by giving it a session of its own. On macOS a sandboxed one may be able to do
+  that too, which nobody has tested.
+- **Time.** A server gets 30 seconds to start, or 60 if it never answers, and five minutes for a call. No
+  setting changes that.
+
+If a server ends by itself, Skel starts it again before the model's next request, up to three times in a
+session. It doesn't repeat the call that was running, and tells the model that it failed. If Skel was killed
+during a call, the resumed session [asks you before it continues](sessions.md#after-an-interrupted-command),
+and the model reads that the outcome is unknown.
 
 ## What it does not protect against
 
-- **What a server does with what it gets.** With `network` and a token it can do what the token
-  allows. `network HOST` holds it to the host, and not to what it does there. The question shows what is sent to it, not what it then does.
-- **What a program loads.** The approval covers the extension's files, the words you saw and the files
-  that they name. It does not cover what these load, such as the modules of an interpreter, what is in
-  a folder that you name, what a variable leads to, or what `npx`, `uvx` and the like fetch at each
-  start. `pnpm` and `uv` can give such a module a second name in the project by a hard link, and then
-  a command can change it. Install a server first and name its program, or put what you want to be sure
-  of into the extension.
-- **A change at the very moment of the start.** Skel looks at a file right before it starts the
-  program that reads it.
-- **`/tmp` by its name.** A server that writes there, and not in `TMPDIR`, shares it with commands.
-- **What it says to the model.** The words of a tool and its results are the server's. Skel bounds
-  them, takes text alone and gives characters that draw nothing as numbers, as it shows them to you,
-  but the text can still try to talk the model into something. Each call of a tool asks you, and each
-  command has its sandbox.
+The [limits for every extension](extensions.md#what-it-does-not-protect-against) apply here too. For a server
+there is more:
 
-## What Skel leaves out
+- **What it does with its access.** With `network` and a token, a server can do whatever the token allows.
+  `network HOST` limits where it connects, not what it does there. The approval of a call shows what is sent
+  to the server, not what it does afterwards.
+- **What its program loads.** The approval doesn't cover an interpreter's modules, the contents of a folder
+  that `run` names, what a variable points to, or what `npx` and `uvx` download at each start. `pnpm` and `uv`
+  may also hard-link such a module into the project, where a command can change it. Install a server first and
+  name its program, or copy what must not change into the extension.
+- **A change at the last moment.** Skel looks at a file right before it starts the program that reads it, and
+  doesn't notice a change after that.
+- **`/tmp`.** A server that writes there instead of in `TMPDIR` shares its files with commands.
+- **What it tells the model.** Descriptions and results are the server's own words. Skel limits their length,
+  passes on only text, and writes invisible characters as numbers for the model as it does for you. The text
+  can still try to mislead the model. That is why each call needs your approval and each command has its
+  sandbox.
 
-Servers over HTTP with their sign-in, and everything of MCP that is not a tool: a server cannot ask
-you or the model anything, and its instructions, resources, prompts, images and work in the background
-are dropped. `[mcp_servers]` in a settings file does nothing, in yours, a project's or that of another
-machine. Yours is still checked with the rest of the file, so a mistake in it stops the start.
+## What is not supported
 
-Skel speaks MCP 2026-07-28, and the older protocols down to 2024-11-05 with a server that does not
-know it. Such a server can take ten seconds longer to start, if it does not answer to the new one. The
-first request waits until each server is ready or has failed, and Esc ends the wait.
+Skel uses only the tools of a server. It ignores instructions, resources, prompts, images and background
+tasks, and a server can't ask you or the model anything. Servers over HTTP and their sign-in are not
+supported.
 
-The code is [mcp.rs](../../skel/cli/src/mcp.rs) for a session and
-[serve.rs](../../skel/cli/src/mcp/serve.rs) for the process that stands beside each server.
-[The fixture](../../scripts/verify_skel_mcp.py) drives hostile servers in the real sandbox:
+`[mcp_servers]` in a settings file does nothing, whether the file is yours, a project's or on another machine.
+Skel still reads yours, so a mistake in it keeps Skel from starting.
+
+Skel speaks MCP 2026-07-28, and with older servers the versions back to 2024-11-05. An old server that doesn't
+answer the new greeting takes up to ten seconds longer to start. Your first message waits until every server
+is ready or has failed. Esc ends the wait and the turn.
+
+To test this without a model, run the [fixture](../../scripts/verify_skel_mcp.py), which starts hostile
+servers in the real sandbox:
 
 ```sh
 python3 scripts/verify_skel_mcp.py --binary codex-rs/target/debug/skel

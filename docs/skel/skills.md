@@ -2,64 +2,82 @@
 
 Part of [Skel's guide](README.md).
 
-A skill is a folder that tells the model how to do one kind of task: a `SKILL.md`, and the texts and
-scripts that it names. It is an [extension](extensions.md), in the format of
-[agentskills.io](https://agentskills.io/specification). **Skills are off** until you switch them on,
-and each one needs your yes.
+A skill is a folder that tells the model how to do one kind of task. It contains instructions in a file
+`SKILL.md`, and any texts and scripts that they refer to. The format is that of
+[agentskills.io](https://agentskills.io/specification).
+
+Skel runs nothing from a skill by itself, and a skill can't have permissions. But the model may do what a
+skill says. If it runs one of the scripts, that is a command like any other, with the sandbox and your
+approvals. Skills are off until you turn them on, and you approve each one as an [extension](extensions.md).
 
 ## Add one
 
-Put the folder in your Skel home:
+1. Make a folder for the skill in the Skel home, here with one script:
 
-```text
-~/.skel/extensions/skill/release-notes/SKILL.md
-~/.skel/extensions/skill/release-notes/scripts/changes.sh
-```
+   ```sh
+   mkdir -p ~/.skel/extensions/skill/release-notes/scripts
+   cd ~/.skel/extensions/skill/release-notes
+   cat > scripts/changes.sh <<'END'
+   #!/bin/sh
+   git log --merges --format=%s "$1"..HEAD
+   END
+   chmod u+x scripts/changes.sh
+   ```
 
-`SKILL.md` begins with a header. The model sees the description from the start and decides by it, so
-say when to use the skill:
+   Without `chmod`, the script fails with "Permission denied" when the model runs it by its path.
 
-```markdown
----
-name: release-notes
-description: Write release notes from merged changes. Use it for a changelog or a release.
----
+2. Write the instructions into `SKILL.md`, in the same folder:
 
-Run scripts/changes.sh with the last tag. Group what it prints by ...
-```
+   ```markdown
+   ---
+   name: release-notes
+   description: Write release notes from merged changes. Use it for a changelog or a release.
+   ---
 
-Switch skills on in your own `config.toml`, or in a profile:
+   Run scripts/changes.sh with the last tag. Group what it prints into features and fixes.
+   ```
 
-```toml
-[skel]
-skills = true
-```
+   The model always sees the name and the description, and reads the rest only for a task that fits. So say in
+   the description when to use the skill.
 
-A session then says how many are on and which wait for you. The terminal interface and the window ask
-about one after the other, until you say no. A yes counts at once if the model was asked nothing yet,
-and from the next session on otherwise. For scripts and the plain prompt there is
-`skel extensions approve release-notes`. A no is not kept: take the folder away if you do not want it.
+3. Turn skills on, in your own `config.toml` or in a profile:
 
-The name is that of the folder: `a-z`, `0-9` and single hyphens, 64 at most, and not that of a tool.
+   ```toml
+   [skel]
+   skills = true
+   ```
+
+4. Look at what Skel shows you, and approve the skill:
+
+   ```sh
+   skel extensions approve skill/release-notes
+   ```
+
+When a session starts, Skel says how many skills are on and which need your approval. The terminal interface
+and the window also [ask you](extensions.md#in-a-session) about those. After a yes the skill is on at once, or
+from the next session on if the model has already been sent something.
+
+The name is that of the folder. It can have up to 64 characters from `a-z` and `0-9`, with single hyphens
+between them, and it can't be `read` or `checkpoint`, because Skel has tools of that name. In the header,
+`name` can be left out, but if it is there, it has to be the same. Other fields of the header, such as
+`allowed-tools`, do nothing.
 
 ## What the model gets
 
-- **A list** of the names and descriptions, once, marked as text that is not from you. It has room for
-  64 skills in 8 KB. Where descriptions do not fit, all are cut to the same length.
-- **`read_skill`**, a tool that reads `SKILL.md`, or another text of the skill, from the approved copy
-  that the session has in memory. It takes a name and never a path. Characters that draw nothing are
-  numbers there, as they were when you approved it, except where an emoji or a script such as Arabic
-  or Hindi uses them.
-- **The files, for commands**, in a folder under `~/.skel/extension-files` that no command in the
-  sandbox can write. One outside it can. So as a session starts, and whenever the model reads
-  `SKILL.md`, Skel puts back what is not as you approved it.
+- **A list** of names and descriptions, marked as text that isn't from you. The model gets it at the start,
+  and again if older conversation was compacted or the skills changed. The list has room for 64 skills in 8
+  KB. Of more than 64, Skel takes the first by name. It cuts a description at 1,024 bytes, or earlier if the
+  list would get too long.
+- **The tool `read_skill`**, which reads `SKILL.md` or another text file of the skill, and nothing else. It
+  reads the approved copy, which the session keeps in memory. Invisible characters appear as numbers, as they
+  did when you approved the skill, except where an emoji or a script such as Arabic or Hindi needs them.
+- **The other files, for commands,** in a folder under `~/.skel/extension-files`. Sandboxed commands can't
+  write there. A command outside the sandbox can, so Skel restores the files when a session starts and
+  whenever the model reads `SKILL.md`.
 
-**Skel runs nothing of a skill**, and a skill has no rights of its own. When the model runs one of its
-scripts, that is a command like any other, with your sandbox and approvals.
-
-Commands cannot open the files [on another machine](routes.md#run-commands-on-another-machine), or with
-a profile that lets them read the project alone, as the examples for Claude and ChatGPT do. The model
-is told so. In such a profile this line allows it:
+Commands can't open these files if they run [on another machine](routes.md#run-commands-on-another-machine),
+or if the profile lets them read only the project, as the examples for [Claude](claude-code.md) and
+[ChatGPT](chatgpt.md) do. Skel tells the model so. To allow it in such a profile, add this line:
 
 ```toml
 [permissions.project.filesystem]
@@ -70,15 +88,16 @@ is told so. In such a profile this line allows it:
 
 | What you do | What happens |
 | --- | --- |
-| Change the folder, or take it away | A session that runs goes on with what you approved. The next one does not have it, and asks about one that changed |
-| `skel extensions revoke NAME`, or a yes to another version | A session that runs reads it no more, and tells the model at its next step not to follow what it read |
-| Go on with a session under other skills than it had | You are told in one line, and the model gets the new list |
-| Switch skills off, or use `--codex-defaults` | There is no list and no tool |
+| Change or delete the folder | Sessions that are running keep what you approved. The next one doesn't have the skill, and asks about it if it changed |
+| Run `skel extensions revoke`, or approve another version | Sessions that are running can't read the old version any more. At the model's next step, Skel tells it not to follow what it read |
+| Resume a session after its skills changed | Skel tells you in one line, and the model gets the new list |
+| Turn skills off, or use `--codex-defaults` | The model gets neither the list nor the tool |
 
-A project can neither switch skills on nor bring any. The settings and folders that Codex has for
-skills, such as `[skills]` and `~/.skel/skills`, [do nothing](tools.md).
+Only you can add skills or turn them on. A project can't, and Skel never writes any itself. Codex's own
+settings and folders for skills, such as `[skills]` and `~/.skel/skills`, [do
+nothing](tools.md#other-features-and-settings).
 
 ## Do they help?
 
-That depends on the model and the skill, so [measure it](testing.md#do-skills-help). Skel does not write
-skills for itself: in that benchmark, skills that models wrote made results worse.
+Nobody has measured skills with Skel yet. It depends on the model and the skill, and you can [measure it
+yourself](testing.md#do-skills-help).

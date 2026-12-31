@@ -2,6 +2,9 @@
 
 Research note · 14 December 2026 · Toolset for Phase 5
 
+This is a proposal from before the tools were built. It is not kept up to date: see [Tools](tools.md) for how
+they are now.
+
 **Recommendation.** Keep four tools in the shared profile. Use
 one definition of each action, one set of execution checks and a small adapter
 for each supported protocol. Qualify individual model and server revisions.
@@ -14,12 +17,12 @@ establish one optimal editing format for every model.
 | Tool | Proposed minimal input | Contract |
 | --- | --- | --- |
 | `exec_command` | `cmd` string | Start a command in the approved workspace. Return bounded output and either an exit status or a live session ID. Use for search, builds and tests. |
-| `write_stdin` | `session_id` integer, `chars` string | Continue an owned, live process. An empty string polls. Reject stale sessions. Never relaunch the command to poll it. |
+| `write_stdin`, now `wait_command` | `session_id` integer, `chars` string | Continue an owned, live process. An empty string polls. Reject stale sessions. Never relaunch the command to poll it. |
 | `apply_patch` | `patch` string | Propose a create, update or deletion. Parse the complete patch and use the existing verification, permissions and approval path. |
 | [`read`](../../skel/cli/src/read.rs) | `path` string, optional integer `offset` and `limit` | Return numbered UTF-8 text under the turn’s filesystem permissions without shell quoting. Start at line 1 by default. Return the next line number or null at EOF. |
 
 These are proposed minimal arguments for a portable profile. The existing
-[shell schemas](../../codex-rs/core/src/tools/handlers/shell_spec.rs#L32)
+[shell schemas](../../codex-rs/core/src/tools/handlers/shell_spec.rs)
 also expose optional controls. Keep host defaults for time and output limits.
 Retain required approval and execution settings. Test interactive commands
 separately since some require a PTY. A profile that needs more fields should
@@ -39,10 +42,10 @@ A read-only profile must enforce read-only access independently.
 
 ## Where protocols differ
 
-| Route | Required adapter behavior | Skel status |
+| Route | Required adapter behavior | Skel status on 14 December 2026 |
 | --- | --- | --- |
 | OpenAI Responses, including a qualified ChatGPT sign-in route | Pair function outputs by call ID and preserve required reasoning items. Keep the existing native patch representation where supported. [Function calling](https://developers.openai.com/api/docs/guides/function-calling) | Responses exists. [Subscription sign-in](https://developers.openai.com/codex/auth) and billing isolation in Skel still require Phase 4 checks. |
-| Chat Completions | Reassemble argument strings, group assistant calls, return matching tool messages. Skel already [wraps patch text in JSON](../../codex-rs/core/src/client/chat.rs#L94). [OpenAI tool calls](https://developers.openai.com/api/docs/guides/function-calling) | Local fixtures passed. Check each server's model template, IDs, finish and replay behavior. |
+| Chat Completions | Reassemble argument strings, group assistant calls, return matching tool messages. Skel already [wraps patch text in JSON](../../codex-rs/core/src/client/chat.rs). [OpenAI tool calls](https://developers.openai.com/api/docs/guides/function-calling) | Local fixtures passed. Check each server's model template, IDs, finish and replay behavior. |
 | Claude Messages | Declare client tools with input schemas. Return results linked to the original tool-use blocks. [Anthropic tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/overview) | Technically feasible. Direct API access is outside the subscription-only experiment. |
 | Claude Code with a Team seat | Keep built-in tools off and MCP empty. Accept a single validated proposal per process. The CLI's [structured output option](https://code.claude.com/docs/en/cli-reference) applies to the final result. It does not supply Skel's tool loop. | The [probe](claude-probe.md) uses a fixed read, replace and final sequence. It has no general shell or patch integration. Keep credentials with the official CLI and review [usage conditions](https://code.claude.com/docs/en/legal-and-compliance) before integration or distribution. |
 | Gemini native | Map declarations and results to Gemini's API. For stateless Interactions replay, retain all returned model steps, including required signatures. [Google function calling](https://ai.google.dev/gemini-api/docs/function-calling) | Would need a native adapter or a separately qualified compatible endpoint. |
@@ -77,9 +80,10 @@ meet the contract should remain text-only or unsupported.
 
 ## Implementation and decision test
 
-1. Reuse [Core tool planning](../../codex-rs/core/src/tools/spec_plan.rs#L1769)
-   and [patch handling](../../codex-rs/core/src/tools/handlers/apply_patch.rs#L304).
-   Patch registration currently depends on model metadata. Explicitly qualify
+1. Reuse [Core tool planning](../../codex-rs/core/src/tools/spec_plan.rs)
+   and [patch handling](../../codex-rs/core/src/tools/handlers/apply_patch.rs).
+   Patch registration depended on model metadata then. Every model has the
+   patch tool now. Explicitly qualify
    a JSON binding before offering it on a new route. Never override policy.
    Avoid a new service. [MCP](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
    can expose tool schemas to clients but still leaves model formatting and

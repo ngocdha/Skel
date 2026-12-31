@@ -5,9 +5,12 @@ Research of 26 December 2026. It compares Skel at `19fca708f3` with
 (`3e8f3b9d5a`, MIT), from the source and side by side on screen: both ran in a sandbox without a
 network, against one local stand-in for a model that gave both the same answers and tool calls.
 
+It is not kept up to date. Skel now also has a [desktop window](desktop.md) with tabs, several sessions, panels and
+pictures. See the [design note](terminal-interface-design.md) for the terminal interface as it is.
+
 ## Two different things
 
-| | Skel | opencode-native |
+| | Skel then | opencode-native |
 | --- | --- | --- |
 | What it is | The agent itself, with its interface in the same process | A client of the TypeScript OpenCode server, which it ships |
 | Interface | One, in the terminal's own scrollback | A full screen one, and `mini` in the scrollback |

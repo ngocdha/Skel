@@ -1,144 +1,218 @@
-# Use Claude Code
+<a id="use-claude-code"></a>
+
+# Use your Claude plan
 
 Part of [Skel's guide](README.md).
 
-**Experimental since 16 December 2026**, and not supported in a release. The
-route was rebuilt on 25 December 2026 to keep one Claude Code process for a whole
-conversation. That version passed its offline checks on Linux, also with the real
-CLI against a model server on the same machine. One live repair and cold resume
-passed there on Sonnet 5.6, on a Team seat with usage credits off.
+With a Claude plan, Skel can use Claude's models without an API key. It does this through Claude Code,
+Anthropic's own program, which signs in and talks to Anthropic. The prompt, the tools, the sandbox, approvals
+and saved sessions stay Skel's.
 
-This opt-in hosted route sends instructions, transcript, tool schemas and tool
-results to Claude via the official CLI. Only use it with projects approved for
-hosted processing. It requires the native Claude Code 2.1.355 installation,
-a Claude.ai login on any plan and a Claude model by its full name, such as
-`claude-haiku-5-5`, `claude-sonnet-5-6` or `claude-opus-5-6`. **First check in Claude's
-settings, under Usage, that usage credits are off**: `--verified-credits-disabled` says
-that you did. A later Claude Code may be installed beside that version. Provider keys and
-proxies in your environment are no obstacle, as Claude Code never gets them.
-The example names Haiku. Models run at medium effort unless
-`model_reasoning_effort` in the profile, or `/effort`, says `low` or `high`.
-Login and refresh stay with Claude Code. The [probe report](claude-probe.md)
-describes the billing and isolation checks.
+**This is an experiment, and not supported in a release.** Only this has been tried with a real account:
 
-Place [claude.config.toml](claude.config.toml) in the Skel home as
-`claude.config.toml`. Keep the workspace read-only and on-request defaults for
-interactive approval. Claude Code keeps its login in `~/.claude` and
-`~/.claude.json` on Linux, so Skel rejects a filesystem policy that lets
-tools read them, or `CLAUDE_CONFIG_DIR` when set. Start in a project, not in
-your home directory itself. The example selects the built-in catalog. Remove any inherited
-`model_catalog_json` or Responses-only settings from this profile.
-Skel knows a Claude profile by `model_provider = "claude_code"`, not by its file's name.
-For a second model, copy the file as, say, `opus.config.toml`, change `model` and use
-`--profile opus`. Every such profile needs the flag below and gets the same checks.
-A [session that can detach](sessions.md#leave-a-session-running) needs it from each terminal that joins, and checks
-it itself. An older Skel does not pass it on, so it cannot join.
-The `chat` setting selects the ordered text and tool projection. The
-`claude-code://team` marker cannot serve HTTP requests.
+- The current connection, from 25 December 2026, made one repair and then resumed the session. That was with
+  Sonnet 5.6 on Linux, on a Team plan with usage credits off. Nobody has tried it with a real account on
+  macOS.
+- The connection before it made two repairs with Haiku 5.5 on macOS.
 
-**Before every launch**, look at the seat's usage page and check that usage credits
-are off. The flag says that you did. Skel [checks again](#never-spend-claude-credits)
-by itself. Without the flag, use the offline fixtures below.
+Everything else was tested [offline](#check-it-offline), with stand-ins for Claude Code or for Anthropic's
+API. Nobody has compared any of it with a bill.
+
+## What goes to Anthropic
+
+Skel sends your messages, the project's instructions, the descriptions of its tools, and the files and command
+output that the model reads. Use a Claude plan only for projects that you may send to a hosted service.
+
+<a id="never-spend-claude-credits"></a>
+
+## Usage credits
+
+A plan includes a certain amount of use. When it is used up, Claude stops until the limit resets, unless
+[usage credits](https://code.claude.com/docs/en/costs#add-usage-credits-to-your-subscription) are on. Then you
+pay for everything beyond the plan.
+
+**Before every start, check that usage credits are off.** Only that protects you for certain, because
+Anthropic then refuses whatever your plan doesn't cover. On claude.ai, the setting is under **Settings →
+Usage** on Pro, Max and Ultra. On Team and Enterprise it is under **Organization settings → Usage**, and only
+members with billing access can change it.
+
+With the option `--verified-credits-disabled` you tell Skel that you have checked. Without it, a Claude
+profile doesn't start.
+
+### What Skel checks
+
+Skel looks for credits too, but it knows only what Claude Code reports.
+
+| When | What Skel does |
+| --- | --- |
+| At the start | Checks that Claude Code is signed in to a Claude plan and uses no API key. If Claude Code already reports credits here, which it may not do, Skel doesn't start |
+| Before each turn | Asks Claude Code for your account's usage page, which uses no model. If the page says that credits are on, or has a value that Skel doesn't know, nothing is sent |
+| After each answer, before any of its commands run | Reads Claude Code's report of what paid. Any sign of credits ends the turn, even if the plan still paid for this answer |
+
+So if credits are on, **an answer can be charged before Skel notices**:
+
+- Claude Code often has no usage page, and **then Skel sends the message anyway**. A page can also be out of
+  date, because Claude Code may use one that it saved up to an hour ago. After a charge, Skel sends nothing
+  more until a page says that credits are off. But it forgets this when it exits, so a resumed session or
+  another `skel exec` can be charged again. Look at your account first.
+- Skel asks for the page once per turn. If credits are turned on after that, only the report after the next
+  answer shows it. A message that you send while Skel works gets no page check of its own.
+- If you stop an answer, its report may never come.
+- If Claude calls a tool that doesn't exist, or sends arguments that aren't JSON, Claude Code answers by
+  itself and sends another request before Skel can check the first. Skel then ends the turn.
+
+### Other costs
+
+- Claude Code [prefers an API key to your
+  login](https://code.claude.com/docs/en/authentication#authentication-precedence). Skel starts it without
+  your environment, so keys and proxies that you have set there neither reach it nor get in the way. Skel also
+  has it ignore keys in settings files, and stops if it still reports one.
+- On some plans, [Fable is billed to usage
+  credits](https://code.claude.com/docs/en/model-config#fable-and-usage-credits) from the start, and Claude
+  Code doesn't ask first when a program runs it. Skel uses the model that you name, and doesn't warn you.
+- [Fast mode](https://code.claude.com/docs/en/fast-mode) is always billed to credits, so Skel turns it off. It
+  also keeps Claude Code from switching to another model.
+- A long conversation uses up your limit faster. [Anthropic's
+  page](https://code.claude.com/docs/en/model-config#extended-context) mentions no extra charge for it on a
+  plan, except under model names that Skel doesn't accept. To keep conversations shorter, let Skel [compact
+  earlier](context.md#change-when-skel-compacts).
+- Skel accepts every Claude plan, even an Enterprise plan that is billed by use.
+
+Claude Code may also use up the five-hour limit faster when a program runs it than in its own interface. Users
+have [measured this](https://github.com/anthropics/claude-code/issues/97074), and Anthropic hasn't explained
+it. As long as credits are off, that costs you time, but no money.
+
+## Set it up
+
+1. **Install Claude Code 2.1.355.** Skel works only with this version, and starts it from
+   `~/.local/share/claude/versions/2.1.355`. If you already have Claude Code, run:
+
+   ```sh
+   claude install 2.1.355
+   ```
+
+   If not, run [Anthropic's installer](https://code.claude.com/docs/en/setup#install-a-specific-version):
+
+   ```sh
+   curl -fsSL https://claude.ai/install.sh | bash -s 2.1.355
+   ```
+
+   `claude` itself then stays at 2.1.355 until its next update. A newer version can stay beside it, but Claude
+   Code may delete old versions when it updates. If Skel says that it could not find 2.1.355, run the command
+   again.
+
+2. **Sign in** with `claude auth login`. Every Claude plan works, but an API key or a Console account doesn't.
+   Skel uses the login that Claude Code keeps, without reading it.
+
+3. **Add the profile.** In the folder with Skel's source, copy the [example](claude.config.toml) into the Skel
+   home, which is `~/.skel` unless you set `SKEL_HOME`:
+
+   ```sh
+   mkdir -p -m 700 ~/.skel
+   cp -n docs/skel/claude.config.toml ~/.skel/
+   ```
+
+4. **Check that [usage credits](#usage-credits) are off**, then start Skel in your project:
+
+   ```sh
+   skel --profile claude --verified-credits-disabled
+   ```
+
+The [desktop window](desktop.md#providers) can do steps 2 and 3 for you, and asks about usage credits before
+each session. `skel doctor` doesn't check Claude Code. To see how you are signed in, run `claude auth status`.
+
+With the example profile, commands can read the project, but they can't change anything or use the network,
+and Skel asks before each edit. Commands must never be able to read Claude Code's login, which on Linux is in
+`~/.claude` and `~/.claude.json`, so Skel refuses a profile that lets them. That is also why you can't start
+it in your home folder. Start at the top of your project, because with this profile Skel doesn't read the
+[project instructions](sandbox.md#project-instructions) in folders above.
+
+A Claude profile also doesn't start in these cases:
+
+- `CLAUDE_CONFIG_DIR` is set, because Skel uses only the login in the usual place.
+- `config.toml` in the Skel home has `model_catalog_json`, or settings for the Responses API such as
+  `[responses]` or `model_verbosity`.
+- Claude Code has an active plugin, other than the built-in security plugin that an organization can require.
+
+It probably doesn't work on a network that needs a proxy either, since Claude Code doesn't get your proxy
+settings.
+
+### Run a task or resume
+
+`skel exec` and `skel resume` need the option as well:
 
 ```sh
-"$agent" --profile claude --verified-credits-disabled
-"$agent" exec --profile claude --verified-credits-disabled "Read counter.py and explain increment"
-"$agent" resume --profile claude --verified-credits-disabled THREAD_ID
+skel exec --profile claude --verified-credits-disabled "Read counter.py and explain increment"
+skel resume --profile claude --verified-credits-disabled THREAD_ID
 ```
 
-Skel requires the original account, organization, policy and model for resume. A session
-goes on after Skel moves to another Claude Code version. Skel stores a fingerprint instead
-of the email and organization ID. Legacy confirmation cannot override this check. Provider
-keys, proxy variables or a changed managed plugin inventory block the run, and the message
-names the variables. Resolve the cause before explicitly resuming. No automatic model or credential fallback
-is available.
+You can resume a session only with the same Claude account, organization, managed plugins and model, and with
+the [other settings](README.md#resume-a-session) that it started with. Skel saves a fingerprint of the
+account, without your email address or organization ID. `--confirm-legacy-route` doesn't work with a Claude
+plan. If Skel has moved to another version of Claude Code since, it says so and continues.
 
-## Who does what
+Every terminal that opens a [background session](sessions.md#leave-a-session-running) needs the option too. An
+older Skel can't open one, because it doesn't pass the option on.
 
-Claude Code acts as a streaming model. It logs in, sends the requests and holds the
-live conversation. Skel keeps the turn loop, the tools, approvals, the sandbox,
-compaction and the saved history.
+### Choose a model
 
-- **Prompt.** Skel's own replaces Claude Code's. Claude Code still adds a billing line,
-  a line that calls the model a Claude agent, and a note on the environment and date.
-- **Tools.** Claude Code's own are off. Skel's go to it under their own names, over the
-  process's input and output, so no port is opened. A call stays open while Skel asks
-  for approval and runs it.
-- **Wrong calls.** Skel checks every call of an answer against its tool before any runs:
-  the arguments it takes and their types, and for `apply_patch` that the patch parses.
-  If one is wrong, none runs. Each gets an error that says what is wrong, and Claude
-  answers again in the same turn. The person sees both answers' text and only the second
-  one's calls, and Skel's history holds only those. After two answers sent back in one
-  step, a third wrong one ends the turn.
-- **Thoughts.** Skel asks Claude Code for summaries of what the model thinks. They show
-  as they are written and stay in the transcript, folded. Skel saves them with the
-  session for the person and sends them to no model: Claude Code keeps its own copy
-  while its process lives, and a new process starts without them. A thought that
-  comes after an answer's text has begun is not shown.
-- **Effort.** Low, medium or high, as an argument to Claude Code. A change starts another
-  process, which has no prompt cache. Claude Code also takes `xhigh` and `max`, which
-  only some models do, so Skel does not offer them.
-- **History.** A second prompt, or a message sent while a command runs, goes to the same
-  process. After a stop, a rollback, a compaction or a resume Skel starts another and
-  gives it the saved conversation as data. The new process has no prompt cache.
-- **Project files.** The process runs in the project folder. It loads no settings, hooks,
-  servers or `CLAUDE.md` from there, and does not read a file that a message names with `@`.
-- **Name.** Requests carry the name `skel` in `CLAUDE_CODE_ENTRYPOINT`. Anthropic has not
-  said whether a program may set its own. `SKEL_CLAUDE_LABEL=off` leaves Claude Code's name
-  for print mode, `sdk-cli`. Skel offers no other name.
+The example uses Haiku 5.5. You can set `model` to any Claude model, by its full name: `claude-sonnet-5-6`
+works, `sonnet` doesn't. To use several, copy the profile, for example to `opus.config.toml`, change its
+`model` and start it with `--profile opus`. Skel recognizes a Claude profile by
+`model_provider = "claude_code"`, so each copy needs the option and gets the same checks. Leave the part under
+`[model_providers.claude_code]` as it is.
 
-Skel gives a conversation on this route 976,000 tokens with most models, and replaces its
-older part from 878,400. That is what Claude Code 2.1.355 takes before it calls the next prompt
-too long: the window of 1,000,000 that it has for Haiku 5.5 and Sonnet 5.6, less the 24,000 it keeps
-back for the answer. If Claude Code or Anthropic still calls a conversation too long,
-Skel shortens it and asks again, as on the other routes. Opus, Sonnet and Fable from 4.8 on
-went on after 800,000 in the same offline check. Sonnet 4.6, Haiku 4.5 and models that Skel
-does not know get 176,000. Until 26 December 2026 the
-route had 65,536 tokens and a limit of 256 KiB, from when a process answered once, and
-Skel set `CLAUDE_CODE_DISABLE_1M_CONTEXT`, with which Claude Code takes 176,000. A long
-conversation uses up the plan's limit faster. Whether a plan is charged for the
-part above 200,000 tokens [is not known](#never-spend-claude-credits).
+The reasoning effort is medium. To change it, set `model_reasoning_effort` in the profile, or use `/effort`,
+to `low` or `high`. Skel doesn't offer Claude's higher efforts, and never switches to another model or login
+by itself.
 
-A preflight command has ten seconds, and an
-answer may be silent for two minutes. Text shows as it comes, but Skel checks the whole
-answer before a call can run. Anything unexpected ends the process and the turn: another
-model or login, a retry, a compaction, a hook or a cut-off answer. So does a call to a
-tool that does not exist, or one whose arguments are not JSON. Claude Code answers those
-itself and asks the model again before Skel has read what paid for the first answer.
+| Model | Context window | Skel compacts at |
+| --- | --- | --- |
+| Haiku 5.5, Sonnet 5 to 5.6, Opus 4.8 to 5.6, Fable 5.2 | 976,000 tokens | 878,400 |
+| Haiku 4.5, Sonnet 4.6, and every model that Skel doesn't know | 176,000 tokens | 158,400 |
 
-The message that ends a turn says which it was and what to do: the plan's limit with the
-time until it resets, an overloaded API, a conversation too long for the model, a login
-that was rejected, another version of Claude Code, and so on.
-The trace records `claude_code_session`. Haiku Low is reserved for
-[plumbing checks](claude-probe.md#reproduce).
+That is what Claude Code 2.1.355 accepts: the model's window, less 24,000 tokens for the answer. It was
+measured with Haiku 5.5 and Sonnet 5.6, against a stand-in for the API. The other large ones were tried only
+up to 800,000 tokens. If Claude still finds a conversation too long, Skel compacts it and tries again.
 
-## Never spend Claude credits
+## How it works
 
-What the plan includes is used up as with any Claude Code session. These are the ways
-in which Claude Code could charge for more, and what Skel does about each.
+Claude Code acts only as the model. Its own tools are off, and it loads no settings, hooks, MCP servers or
+`CLAUDE.md` from the project. An `@file` in your message is just text to it. Claude gets Skel's tools through
+the program's standard input and output, so no port is opened. A call waits while Skel asks for your approval
+and runs it.
 
-| What could cost money | What Skel does |
-| --- | --- |
-| [Usage credits](https://code.claude.com/docs/en/costs#add-usage-credits-to-your-subscription) carry on when the plan's limit is reached. | Before every prompt it asks Claude Code for the seat's usage page, which starts no model. If the page says that credits are on or can pay, or something that Skel does not know, it sends nothing. Claude Code answers from its own copy of the page, so a change at the account can take minutes to show, and it often has no copy. A missing page does not hold a prompt back, unless a prompt of the session already failed over credits or billing. |
-| Credits are turned on in the middle of a turn. | It reads what paid for each answer before a call can run. Any sign of credits ends the turn. One answer may have been charged by then, and so may one that is stopped before the report. |
-| An API key takes [precedence over the login](https://code.claude.com/docs/en/authentication#authentication-precedence). | It starts Claude Code without your environment, so no provider key or proxy reaches it, ignores keys and helpers in settings files, and checks which login the process uses. |
-| A [model](https://code.claude.com/docs/en/model-config#fable-and-usage-credits) or [fast mode](https://code.claude.com/docs/en/fast-mode) that is billed to credits. In print mode Claude Code does not ask first. | It takes the model you name, and turns off fast mode and model fallbacks. With credits off, a model that needs them is refused. |
-| A long conversation. Models run with their whole window of 1,000,000 tokens since 26 December 2026, and it is not known whether a plan is charged for the part above 200,000. | Nothing of its own. The two rows on usage credits apply: with credits off nothing is sent, and credits that Claude Code reports as in use end the turn. |
-| Another plan, which may have no included usage. | It takes any plan. Check yourself that credits are off. |
+Skel's prompt replaces Claude Code's. Claude Code still adds a line for billing, a line that calls the model a
+Claude agent, and a note on the environment and the date. The requests carry the name `skel`. Anthropic hasn't
+said whether a program may set its own. `SKEL_CLAUDE_LABEL=off` leaves the one that Claude Code uses when a
+program runs it, `sdk-cli`. You can't set any other name.
 
-**The sure way is the account itself.** With usage credits off, a request over the limit
-is refused, whatever a program does. On a Team plan an owner turns them off under
-**Organization settings → Usage**.
+**Wrong calls.** Skel checks every call in an answer before it runs any: whether the arguments exist and have
+the right type, and whether a patch can be read. If one is wrong, none runs. Claude is told why and answers
+again in the same turn. You see the text of both answers but only the calls of the second, and the session
+keeps the same. After a third wrong answer in a row, the turn ends.
 
-Users have [measured](https://github.com/anthropics/claude-code/issues/97074) that print
-mode uses up the five-hour limit faster than the terminal interface. Anthropic has not
-explained it. This costs time, not money, as long as credits are off.
+**Thoughts.** You see summaries of what the model thinks. Skel saves them with the session, but never sends
+them to a model. Claude Code keeps its own copy while it runs, and a new process starts without them. Thoughts
+that come after an answer's text has started aren't shown.
+
+**Processes.** One Claude Code process serves the whole conversation, including messages that you send while a
+command runs. Skel starts another after you stop an answer, rewind, compact or resume, after a failed turn,
+and when the effort, the tools or the instructions change, for example when you turn on read-only. The new
+process gets the saved conversation as text and has no prompt cache, so its first answer probably takes longer
+and uses more of your plan. Skel tells Claude Code not to save the conversation itself.
+
+**Limits.** Each check before a start may take 10 seconds. During an answer, Claude Code may be silent for two
+minutes, and otherwise for 30 seconds. One answer may have up to 64 calls and 1 MiB of text.
+
+**What ends a turn.** You see text as it is written, but Skel checks the whole answer before it runs a call.
+It ends the turn, and the process, if an answer is cut off or comes from another model, or if Claude Code
+retries a request, compacts the conversation or runs a hook by itself. The message says why, and what you can
+do. If you sign in to another account meanwhile, Skel notices when it starts the next process.
 
 ## Check it offline
 
-The [Claude verifier](../../scripts/verify_skel_claude.py) defaults to a
-fixture-only build. This build cannot start the installed Claude CLI.
-Copy it before rebuilding the regular binary.
+These tests cost nothing and never use your login. Run them in the folder with Skel's source:
 
 ```sh
 (cd codex-rs && cargo build --locked -p skel --features claude-fixtures)
@@ -147,20 +221,31 @@ python3 scripts/verify_skel_claude.py --binary codex-rs/target/debug/skel-fixtur
 (cd codex-rs && cargo build --locked -p skel)
 ```
 
-The same build can run the real CLI with a dummy key, an empty home and a
-[model server on this machine](../../scripts/verify_skel_claude_cli.py). It checks what
-Claude Code sends and that nothing in the project reaches it: the effort, the request
-for summaries of thoughts, and Skel's error for a wrong call as that call's result. Run
-it when the pinned version changes.
+They need a special build, which runs a stand-in for Claude Code. The copy keeps it, because the last command
+puts the regular `skel` in its place.
+
+The same build can run the real Claude Code, with a dummy key, a home folder without a login and a stand-in
+for Anthropic's API on this machine:
 
 ```sh
 python3 scripts/verify_skel_claude_cli.py --binary codex-rs/target/debug/skel-fixture \
   --cli ~/.local/share/claude/versions/2.1.355
 ```
 
-After verifying the seat, use the regular binary with
-`python3 scripts/verify_skel_claude.py --binary "$agent" --live --verified-credits-disabled`
-for two synthetic repairs. Add `--model claude-sonnet-5-6` for Sonnet, and `--case ok`
-for the first repair alone. The batch case grants workspace writes in a disposable
-checkout, then verifies a cold resume. The terminal case approves only the
-expected one-line patch. Both cases consume included subscription usage.
+This checks what Claude Code sends: the effort, the request for summaries of thoughts, Skel's error as the
+result of a wrong call, and that the project's own Claude settings change nothing. Run it when Skel moves to
+another version of Claude Code.
+
+To test with your own account, **which uses up some of your plan**, check your usage credits and then use the
+regular build:
+
+```sh
+python3 scripts/verify_skel_claude.py --binary codex-rs/target/debug/skel --live --verified-credits-disabled
+```
+
+It makes two small repairs in throwaway checkouts. In the first, Skel may edit the files without asking, and a
+new process then resumes the session. In the second, the script approves only the one-line patch that it
+expects. `--case ok` runs just the first, and `--model claude-sonnet-5-6` uses Sonnet instead of Haiku.
+
+The [probe report](claude-probe.md) records the first experiments of 14 December 2026, and how billing was
+checked then.

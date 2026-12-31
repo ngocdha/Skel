@@ -2,165 +2,179 @@
 
 Part of [Skel's guide](README.md).
 
-## Get called back
+Skel saves every session as it runs, so you can [resume it](README.md#resume-a-session). This page covers what
+else you can do with a session, and what to do after a crash.
 
-Skel alerts you when an approval waits for a second, and when a turn finishes
-or fails, but only while its window is out of focus. A turn that you stopped,
-or that a kept message follows at once, is no reason to call. Notifications
-name the folder and never a command or an answer.
+<a id="get-called-back"></a>
+## Notifications
 
-- **How.** Ghostty, iTerm2, kitty, WezTerm and Warp get a desktop
-  notification. Other terminals, tmux, Zellij and GNU Screen get the bell.
-- **Settings.** Skel reads the stock ones under `[tui]`:
+Skel notifies you when an approval is waiting and when a turn finishes or fails. By default it does so only
+while the terminal window is out of focus, and only if the state has lasted a second. A turn that you stopped
+sends no notification, and neither does one that is followed at once by a queued message. The text names the
+folder, and never a command or an answer.
 
-  | Setting | Values |
-  | --- | --- |
-  | `notifications` | `true` (default), `false`, or a list of `"approval-requested"` and `"agent-turn-complete"` |
-  | `notification_method` | `"auto"` (default), `"osc9"`, `"osc777"` or `"bel"` |
-  | `notification_condition` | `"unfocused"` (default) or `"always"` |
+Ghostty, iTerm2, kitty, WezTerm and Warp show a desktop notification. Other terminals, tmux, Zellij and GNU
+Screen ring the bell. To change this, use Codex's settings under `[tui]`:
 
-- **While your editor is open** with Ctrl+G, only the command below calls you.
-- **When focus is unknown** Skel stays silent. Some terminals report the focus
-  only when it changes, so leave the window once and come back. tmux reports it
-  only with `set -g focus-events on`, set before you attach. Without that, use
-  `notification_condition = "always"`. A notification method that you choose
-  yourself needs `set -g allow-passthrough on` in tmux.
-- **A command of yours** can play a sound or message a phone. Name it in the
-  Skel home, in `config.toml` or a profile:
+| Setting | Values |
+| --- | --- |
+| `notifications` | `true` (default), `false`, or a list of `"approval-requested"` and `"agent-turn-complete"`, which includes failed turns |
+| `notification_method` | `"auto"` (default), `"osc9"`, `"osc777"` or `"bel"` |
+| `notification_condition` | `"unfocused"` (default) or `"always"` |
 
-  ```toml
-  [skel]
-  alert_command = ["sh", "-c", "notify-send Skel \"$SKEL_ALERT in $SKEL_ALERT_FOLDER\""]
-  ```
+If no notification comes, Skel may not know whether the window has the focus, and then it stays silent. Some
+terminals report the focus only when it changes, so switch to another window once and back. tmux reports it
+only if you ran `set -g focus-events on` before you attached. If that doesn't help, set
+`notification_condition = "always"`. In tmux, a `notification_method` that you choose yourself also needs
+`set -g allow-passthrough on`.
 
-  `SKEL_ALERT` is `needs-approval`, `finished` or `failed`. The command runs in
-  the Skel home, has ten seconds, and gets no inference credentials. Other
-  variables, such as `GITHUB_TOKEN`, stay. It ends when you leave Skel. With
-  `notifications = false` it still runs, and with `notifications = []` nothing
-  does.
+To play a sound or message your phone, name a command in `config.toml` or a profile in the Skel home:
 
-`[skel]` counts only in your own files. In a trusted project's
-`.codex/config.toml` it is ignored with a warning, and in `/etc/codex` without
-one. A trusted project can change the `[tui]` settings, so it can change when
-your command runs, but not which one. Alerts are for the terminal interface:
-`exec`, `--json` and `--plain` send none. A Skel from before this setting
-refuses a home that has `[skel]` in it.
+```toml
+[skel]
+alert_command = ["sh", "-c", "notify-send Skel \"$SKEL_ALERT in $SKEL_ALERT_FOLDER\""]
+```
+
+`SKEL_ALERT` is `needs-approval`, `finished` or `failed`, and `SKEL_ALERT_FOLDER` is the whole path. The
+program has to be an absolute path or a name on `PATH`. It runs in the Skel home and is stopped after ten
+seconds, or when Skel exits. It doesn't get the keys that your profiles use for models, but it does get other
+variables, such as `GITHUB_TOKEN`.
+
+The command follows the same settings, with two differences. It still runs with `notifications = false`, so
+you can have it alone; `notifications = []` turns off both. It also runs while your editor is open with
+Ctrl+G, when Skel can't send a notification to the terminal.
+
+Only your own files can set the command. Skel ignores `[skel]` in a project's `.codex/config.toml`, with a
+warning, and in `/etc/codex`, without one. A trusted project can change the `[tui]` settings, and so when your
+command runs.
+
+The desktop window sends [its own notifications](desktop.md#approvals) and doesn't run the command. `exec`,
+`--json` and `--plain` send none.
 
 ## Work in a worktree
+
+To keep a session's changes apart from your checkout, start it in a Git worktree:
 
 ```sh
 skel --profile NAME --worktree BRANCH
 ```
 
-This starts the session in the Git worktree that has `BRANCH` checked out, in
-the same subfolder you are in. If there is none, Skel makes one under
-`~/.skel-worktrees`, or beside `SKEL_HOME` if you moved that. A branch that
-does not exist is made too: from the one remote that has it, else from the
-current commit. A worktree and its branch stay until you delete them, or until
-you [prune](#list-prune-and-export-sessions) and nothing needs them. The
-[desktop window](desktop.md#changes) can bring the work into your checkout.
+Skel uses the worktree that has `BRANCH` checked out, and starts in the same subfolder you are in. If there is
+none, it makes one in `~/.skel-worktrees`, or next to `SKEL_HOME` if you moved that. It also creates the
+branch if it doesn't exist: from the remote that has it, or else from the current commit. If several remotes
+have it, Skel stops, and you create the branch yourself.
 
-- **Programs.** The repository's hooks do not run. If its own configuration
-  names a filter program that a checkout would run, as `git lfs install
-  --local` does, Skel stops and prints the `git worktree add` command for you.
-  Filters from your own Git configuration run as usual.
-- **Not supported.** Submodules, repositories kept apart from their files, and
-  files that a partial clone has yet to fetch. Git 2.36 or later is needed.
-- **Commits** ask for approval, as they do in the main checkout, because the
-  sandbox keeps Git's own folder read-only.
-- **The main checkout's `.git`** is read-only too, also when that checkout is
-  under `/tmp` or another folder that commands may write. This holds for every
-  linked worktree and in folders below the top of a checkout. To let commands
-  write it, name that `.git` itself in `writable_roots`.
+The worktree and its branch stay until you delete them or [prune](#list-prune-and-export-sessions) them. The
+desktop window can [apply the changes to your checkout](desktop.md#apply-to-my-checkout).
+
+**Commits need your approval**, as they do in the main checkout, because the sandbox keeps Git's own folder
+read-only. That includes the main checkout's `.git`, even if the checkout is in `/tmp` or another folder that
+commands may write to, and it also holds when you start below the top of a checkout. To let commands commit
+without asking, name the folders in [`writable_roots`](sandbox.md#what-commands-can-do). For the main
+checkout, that is its `.git`. For a worktree, name `.git/worktrees/NAME` in the main checkout as well, or
+`git commit` still fails.
+
+**Hooks and filters.** The repository's hooks don't run while Skel makes the worktree. If the repository's own
+Git configuration names a filter program that the checkout would run, as `git lfs install --local` does, Skel
+stops and prints the `git worktree add` command for you to run. Filters from your own Git configuration run as
+usual.
+
+**What doesn't work:** starting inside a submodule, repositories whose `.git` is kept elsewhere, and files
+that a partial clone hasn't fetched yet. Git 2.36 or later is needed.
 
 ## Leave a session running
+
+With `--detachable`, a session keeps running when you close its window, lose the SSH connection or press
+Ctrl+Q:
 
 ```sh
 skel --profile NAME --detachable
 ```
 
-A session started this way goes on when its window closes, when the SSH
-connection drops or when you press Ctrl+Q. Other sessions still stop with their
-terminal.
+Other sessions stop with their terminal. To resume or end this one:
 
 | Command | What it does |
 | --- | --- |
-| `skel resume --profile NAME [ID]` | Come back. The last messages, the last turn, a draft and any approval are there. Without an ID it is the latest session of the folder. |
-| `skel resume --profile NAME --take-over [ID]` | Move the session here from another terminal. One terminal has it at a time. |
-| `skel stop [ID]` | End it as Ctrl-C would. Without an ID it is the one session of this folder. `--cd DIR` names another folder. |
+| `skel resume --profile NAME [ID]` | Resume it, with the last messages, your draft and any approval. Without an ID, Skel takes the latest session of the folder |
+| `skel resume --profile NAME --take-over [ID]` | Move it here from another terminal. Only one terminal shows it at a time |
+| `skel stop [ID]` | End it, as Ctrl+C would. Without an ID, it has to be the only one running in this folder, or in the one that `--cd DIR` names |
 
-- **Approvals wait.** Nothing answers one but a key in the terminal that shows
-  it. Your alert command still calls you.
-- **It ends by itself** once its turn is done, no message or draft waits and
-  every command it left running has ended. Then `skel resume` goes on from what
-  was saved. After a failed turn it waits, because only the screen shows why.
-- **A server that a command started keeps the session**, since ending it would
-  stop the server too. Use `skel stop`.
-- **The environment stays** as it was at the start. After a new SSH login a
-  forwarded agent has another socket, so `git push` over it can fail.
-- **Updates.** A session goes on with the Skel it was started with. A newer one
-  that cannot show it says so and leaves it running. `/copy FILE` needs both to
-  know it, and is refused where one does not.
-- **Logout.** A system with `KillUserProcesses=yes` in `logind.conf` ends the
-  session with your login. Start it with `systemd-run --user --scope` there.
+While no terminal shows the session, approvals wait. Nothing can answer one except a key in the terminal that
+shows it. Your [`alert_command`](#notifications) still runs.
 
-Each session has one process, `skel --host`, and nothing else runs in the
-background. It is reached by a socket in `/tmp/codex-daemon-UID`, which only
-your user can open and which every sandbox hides from the commands it runs.
-What such a process says on its error output goes to
-`SKEL_HOME/detached/ID.log`, which is removed when the session ends in order.
+**When it ends.** The session ends by itself once its turn is done, no message or draft is waiting and every
+command it started has exited. `skel resume` then continues from what was saved. After a failed turn it stays,
+because only the screen shows why. A server that a command started also keeps it running, since ending the
+session would stop the server. Use `skel stop` when you no longer need it.
 
-The socket is no wall against commands that run without a sandbox, such as
-those you approved or an allow rule matched: they have your own rights. On
-macOS with network access on, the same goes for sandboxed ones, which can reach
-[other local services](README.md#local-services).
+- The environment stays as it was at the start. A new SSH login forwards its agent through another socket, so
+  a `git push` that uses the agent can fail.
+- After an update, a running session continues with the Skel it was started with. If the new version can't
+  show it, it says so and leaves the session running. `/copy FILE` is refused if either version doesn't know
+  it.
+- If `logind.conf` has `KillUserProcesses=yes`, the session ends when you log out. Start it with
+  `systemd-run --user --scope` there.
+
+Each of these sessions is one process, `skel --host`, and nothing else stays in the background. Its error
+output goes to `detached/ID.log` in the Skel home, which is removed when the session ends normally.
+
+**Who can reach it.** Terminals connect through a socket in `/tmp/codex-daemon-UID`. Only your user can open
+that folder, and the sandbox hides it from commands. A command that runs outside the sandbox, because you or a
+rule approved it, has all your permissions and can reach the socket too. So can a sandboxed command on macOS
+if network access is on, as with [other local services](sandbox.md#local-services).
 
 ## Work on another machine
 
-Skel, its profiles, keys and sessions are on the other machine. This one only
-runs your own `ssh`.
+To run a session on another machine from this terminal:
 
 ```sh
 skel --ssh HOST --profile NAME --cd project
 ```
 
-`HOST` is what you would give `ssh`, and `--cd` is a folder there, taken from
-your home. The session [can detach](#leave-a-session-running). When the
-connection is lost, Skel connects again after half a second, then waits longer
-each time, up to two minutes. Enter tries at once and Ctrl+C stops trying; the
-session goes on there either way. It is always the same session, no command
-runs twice and no prompt is sent twice.
+Skel, its profiles, keys and sessions have to be on that machine. This one only runs your `ssh`. `HOST` is
+what you would give `ssh`, and `--cd` is a folder there, relative to your home. Without `--profile`, the Skel
+there picks a profile as it would for someone at that machine, and shows which one. An older one may ask for
+the option and list its profiles.
 
-- **Come back later** with `skel --ssh HOST --profile NAME resume [ID]`. With
-  an ID the folder is known. Without one, name it with `--cd`.
-- **Without `--profile`** the Skel on `HOST` takes one as it would for someone
-  at that machine, and shows which. An older Skel there asks for the option
-  and lists its profiles.
-- **What is not tried again:** a login that fails before the session was first
-  reached, a missing Skel there, and any end of the session itself.
-- **Logins, host keys and connection settings** are `ssh`'s. Skel adds only what
-  you did not set: a keepalive that notices a dead network in little over a minute, a
-  20-second limit to connect, and a command that says the login is done. If you
-  share connections (`ControlPath`) without a `ServerAliveInterval`, Skel logs
-  in on its own, since a shared one would not notice a dead network.
-- **Keys.** A command over SSH does not read your interactive shell's files, so
-  `export DEEPSEEK_API_KEY=…` in `.bashrc` may not count. Put the
-  variable in `SKEL_HOME/.env` there. Sandboxed commands
-  [cannot read that file](README.md#run-the-host).
-- **Finding Skel.** It is looked for in `PATH`, `~/.local/bin`, `~/.cargo/bin`,
-  `/opt/homebrew/bin` and `/usr/local/bin`. Skel is never installed or updated
-  there, and nothing is copied.
-- **Attestations** such as `--verified-chatgpt-account` are for the account on
-  the other machine. They are sent again with each connection.
-- **`/copy FILE`** writes on the other machine, from your home there, and says
-  so. `scp HOST:FILE .` brings it here. `/copy` alone asks your own terminal.
-- **To end a session there** use `skel --ssh HOST stop [ID]`. `exec`, `--json`
-  and `--plain` are not for `--ssh`. Use `ssh HOST skel …`.
+If the connection drops, the session [keeps running](#leave-a-session-running) and Skel reconnects: after half
+a second at first, then after longer and longer waits of up to two minutes. Press Enter to retry at once, or
+Ctrl+C to give up. You return to the same session. No command runs twice, and no prompt is sent twice. For
+that reason you type the prompt once the session is open, and not on the command line.
 
-The plain form works too: `ssh -t HOST skel --profile NAME --detachable`. After
-a drop, run it again with `resume`. SSH passes on `TERM` but not the other
-variables that name the terminal, so only Ghostty, kitty and a WezTerm that
-sets its own `TERM` get notifications. The others get the bell.
+To return later or end the session:
+
+```sh
+skel --ssh HOST --profile NAME resume [ID]
+skel --ssh HOST stop [ID]
+```
+
+Without an ID, name the folder with `--cd`. `skel --ssh HOST sessions` lists the sessions of every folder
+there, or of the one that `--cd` names.
+
+- **Keys.** A command over SSH doesn't read your interactive shell's files, so `export DEEPSEEK_API_KEY=…` in
+  `.bashrc` may have no effect. Put the variable in `.env` in the Skel home there. [Sandboxed commands can't
+  read that file](sandbox.md#secrets).
+- **Finding Skel.** Skel is looked for in `PATH`, `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin` and
+  `/usr/local/bin`. Nothing is installed, updated or copied to the other machine.
+- **Plans.** Options such as `--verified-chatgpt-account` are about the account on the other machine, and are
+  sent again with each connection.
+- **Files.** `/copy FILE` writes on the other machine, relative to your home there, and says so.
+  `scp HOST:FILE .` brings it here. `/copy` alone uses the clipboard of your own terminal.
+- **Unattended runs.** `exec`, `--json` and `--plain` don't work with `--ssh`. Use `ssh HOST skel …`.
+
+Skel doesn't retry if the login fails before the session was first reached, if there is no Skel on the other
+machine, or if the session itself ends.
+
+Logins, host keys and other connection settings are those of `ssh`. Skel adds three things unless you have set
+them: a keepalive that notices a dead network in little over a minute, a 20-second limit for connecting, and a
+local command that tells it when the login is done. It overrides settings that would keep the session from
+being shown, such as `RemoteCommand` or `SessionType`. If you share connections (`ControlPath`) without a
+`ServerAliveInterval`, Skel opens one of its own, because a shared connection wouldn't notice a dead network.
+
+You can also connect yourself with `ssh -t HOST skel --profile NAME --detachable`, and run it again with
+`resume` after a drop. SSH passes on `TERM` but no other variable that identifies the terminal. So only
+Ghostty, kitty and a WezTerm that sets its own `TERM` get [notifications](#notifications), and others get the
+bell.
 
 ## List, prune and export sessions
 
@@ -170,176 +184,191 @@ skel sessions prune [--older-than DAYS] [--all] [--branches] [--apply]
 skel sessions export ID (--patch [--recorded] | --trace | --markdown | --atif) [--out FILE]
 ```
 
-**`list`** shows the sessions of this folder, or of every folder with `--all`.
+`list` and `prune` look at the sessions of exactly the folder you are in, without its subfolders. `--all`
+covers every folder. Sessions that you [archived in the window](desktop.md#several-sessions) are neither
+listed nor pruned, and can't be resumed until you unarchive them there. `export` takes a session's ID from any
+folder.
 
-**`prune`** only says what it would remove, until you add `--apply`. That cannot
-be undone, so read the list first. It removes:
+`--find TEXT` lists the sessions in which you or the model wrote that text. Case doesn't matter, but spaces
+do. It doesn't search commands or their output.
 
-- **Sessions** that were last used more than 30 days ago, or `DAYS`, with their
-  logs and other files. Without `--all` only those of this folder. One that runs
-  stays, and so does one that a fork still needs. Their prompts stay in
-  `prompts.jsonl`, which all sessions share and Ctrl+R searches.
-- **What ended sessions left behind**, whatever their folder: logs, saved output
-  and sockets.
-- **Worktrees** that Skel made, whatever their folder, if no remaining session
-  has its folder there, all files are committed and a branch has the commit. What
-  Git ignores there, such as build output or an `.env`, goes too, and the list
-  says so. No other worktree is touched. While a session runs that has said
-  nothing yet, all of them stay, since it could be in any.
-- **Branches** of those worktrees with `--branches`, if Git calls them merged,
-  and never the main one. The command that makes one again is printed.
+### Prune
 
-The exit status is not 0 if something could not be removed.
+`skel sessions prune` only shows what it would remove. Read that list, then add `--apply`: removing can't be
+undone. It covers:
 
-**`export --patch`** writes a patch for `git apply`:
+- **Sessions** last used more than 30 days ago, or `DAYS`, with their logs and other files. Without `--all`,
+  only those of this folder. A session that is running stays, and so does one that a fork still needs. What
+  you typed stays in `prompts.jsonl`, which all sessions share and Ctrl+R searches.
+- **Leftovers** of ended sessions in any folder, such as logs, saved output and sockets.
+- **Worktrees** that Skel made, in any folder. One goes only if no remaining session has its folder there,
+  archived ones included, all its files are committed, and a local branch has the commit. Files that Git
+  ignores, such as build output or an `.env`, are deleted with it, and the list says how many there are. Other
+  worktrees are never touched. While a session is running whose folder Skel can't find out, as before its
+  first message, no worktree is removed.
+- **Branches** of those worktrees, with `--branches`. This is whatever branch the worktree has checked out,
+  even if you created it yourself. It goes only if `git branch -d` accepts it as merged, and never if it is
+  the main branch. Skel prints the command that recreates it.
 
-- **From Git**, where the session began at a commit and its folder is still there:
-  all that differs in the folder since then, new files included. In a worktree of
-  its own that is the session's work. In a checkout you share with it, your own
-  later changes are in it too.
-- **From the session's record** otherwise, and always with `--recorded`: what its
-  own patches come to. What commands changed, such as `sed -i` or a formatter, is
-  not in it. If one of them moved lines that a later patch changed, a hunk can
-  land in the wrong place: `git apply --check -v` names those with an offset. A
-  "new" file that replaced one of yours is refused where yours is still there.
+Without `--apply`, the list can include a session that has to stay because a fork needs it. A line below the
+list says so. The exit code is 1 if something couldn't be removed.
 
-**`export --markdown`** writes the whole conversation, to read or to share. Nothing is taken out of it.
+### Export
 
-**`export --atif`** writes a trajectory in [ATIF](https://www.harborframework.com/docs/agents/trajectory-format),
-which tools such as Harbor read: each answer of the model with its thought, calls, results and tokens, and
-all that the model was told. Nothing is taken out of it. A run that was cut off has one too.
+| Option | What it writes |
+| --- | --- |
+| `--patch` | The session's changes, for `git apply` |
+| `--markdown` | What you and the model said, with a line for each command and each edited file |
+| `--atif` | The instructions, messages, thoughts, calls, results and token counts, for tools |
+| `--trace` | The session's record as JSON lines, for a bug report |
 
-**`export --trace`** writes the session's record as JSON lines for a bug report.
-Keys that Skel recognizes, your home, the session's folder, your user name and the
-machine's name are taken out. The conversation stays, with prompts, code and
-command output, so read the file before you send it.
+**Only `--trace` removes keys and names.** Read any export before you share it. Without `--out` it goes to
+stdout. With it, Skel creates a file that only you can read, and refuses one that already exists.
+
+**`--patch`** normally compares the session's folder with the commit that the session started at. It includes
+new files, but none that Git ignores. In a worktree of its own, that is the session's work. In a checkout that
+you share with it, your own later changes are in the patch too.
+
+If the session didn't start at a commit, or its folder is gone, Skel says so and builds the patch from the
+session's record. `--recorded` always does that. Such a patch has only the edits that Skel made with its patch
+tool, and nothing that commands changed, such as `sed -i` or a formatter. If a command moved lines between two
+of those edits, a hunk can land in the wrong place: `git apply --check -v` reports an offset for it. Where the
+session replaced a file of yours as if it were new, Git refuses the patch while your file is still there.
+
+**`--markdown`** leaves out what commands printed, the model's thoughts, and its calls to `read` and to MCP
+servers.
+
+**`--atif`** writes [ATIF](https://docs.harborframework.com/agents/atif) version 1.7, which tools such as
+Harbor read. It works for a session that was cut off too. The tool declarations aren't in it, and pictures
+become `[not text]`.
+
+**`--trace`** replaces the keys that Skel recognizes, your home, the session's folder, your user name and the
+machine's name. It can miss a key. The conversation stays, with prompts, code and command output, so read the
+file before you send it.
 
 ## After an interrupted command
 
-Persistent Skel threads wait for a complete response and sync the entire
-group of direct tool calls to the rollout before dispatch. Each record
-identifies the turn, model step, call ID and position within the group.
-A SHA-256 digest covers the tool name and arguments. Skel runs the group
-in order and syncs each result before it starts the next tool or model
-request. Only calls that cannot change anything run side by side, up to eight
-at a time: `read`, and commands whose sandbox has nowhere to write and no
-network, unless a rule, an approval or `allow_unix_sockets` could let them reach
-further. So this happens in read-only sessions alone. Their results are still synced one by
-one, in order. A command that returns a running terminal can still continue in
-the background. The journal metadata stays local.
-Earlier unmarked calls and `--ephemeral` sessions lack this protection.
+If Skel or the machine crashed while a command, a patch or a tool of an [MCP server](mcp.md) was running,
+nobody knows how far it got. When you resume, Skel names what was cut off and asks whether to continue. This
+includes a command that was still running in the background of an unfinished turn.
 
-On resume, Skel checks the original rollout under the writer lock, including
-records before the latest compaction. This adds a full scan on restart.
-Completed call/result pairs replay through normal history.
+1. Look at the files, at what is still running, and at anything else the command changes.
+2. Say yes. Skel doesn't run anything a second time. It tells the model that the outcome is unknown and that
+   it should check first.
 
-**After a crash the session goes on, and Skel runs nothing twice.** If a result is
-missing, the resume records one in its place:
+Until you answer, nothing goes to the model, and messages you type are queued. In the terminal interface and
+the window you can also tell Skel what to do instead: that goes to the model, and the queued messages come
+back to you. At the plain prompt, anything but `y` or `yes` is a no. After a no, Skel closes the session and
+asks again next time.
 
-- **Outcome unknown**, for a command, a patch or a tool of an [MCP server](mcp.md) that may have
-  run in whole, in part or not at all. The model is told so, and to look before it repeats anything.
-- **Not finished**, for a call that never began or could change nothing, as a `read`.
-  The model may send it again.
-
-**You are asked first if one of these was cut off**, in the terminal, in the
-window and at the plain prompt. That includes a command that still ran in the background
-of an unfinished turn. The question names it. Look at the working tree, at what still runs
-and at anything the command changes elsewhere, then say yes. Until then the model gets no
-request, and what you type waits. Words in place of a yes go to the model instead, and
-what you typed before comes back to you. After a no the session stays as it is and asks
-again the next time.
-
-An unattended resume has nobody to ask, so it ends with exit code 2 and changes nothing.
-Once you looked, add the option:
+An unattended run has nobody to ask, so it ends with exit code 2 and changes nothing. Once you have checked,
+resume it with `--confirm-cut-off` and the session's ID:
 
 ```sh
-skel resume --profile NAME --confirm-cut-off THREAD_ID "Go on."
+skel resume --profile NAME --json --confirm-cut-off THREAD_ID "Go on."
 ```
 
-A shell command can have effects outside the checkout, and a recorded result cannot
-keep a later model step from asking for the same action. A damaged record still ends the
-resume. A power loss can leave one, the end of a process cannot.
+The option works with `--json`, `--plain` or redirected input. In the terminal interface and with `--ssh` it
+is refused, because Skel asks you there.
 
-On Linux `apply_patch` replaces a file as a whole. It writes the new text to a
-temporary file beside the file, syncs it, gives it the file's name and syncs the
-directory. After a crash or a power loss the file is the old one or
-the new one, and a recorded result means that the change is on disk. So are a
-deletion and a new directory. A leftover `.skel-*.tmp` beside a file is a write
-that did not finish. Delete it.
+Even so, the model can ask for the same action again in a later step. If the record itself is damaged, which a
+power loss can cause but the end of a process cannot, the session can't be resumed. Start a new one.
 
-Some files are still written in place, as before, and then synced. A crash in
-the middle of such a write can leave a mix of old and new text:
+### Leftover `.skel-*.tmp` files and folders
 
-- a file with more than one name (hard links), so that every name sees the change;
-- a file in a directory that Skel may not write, or one that is mounted alone,
-  as a single file is in a container;
-- a file that you let a patch change outside the sandbox, since a command that
-  still runs in the sandbox can have it mounted read-only, and a new file in its
-  place would remove that mount;
-- a file whose owner, mode, flags or extended attributes a new file cannot be
-  given: one that another user owns, one with the setuid or setgid bit, and,
-  in the sandbox, one whose group is not your main group;
-- a new file on NFS, which cannot rename a file without the risk of replacing one;
-- every file on macOS and Windows, where nothing has changed;
+A crash can leave something named `.skel-*.tmp` in your project. What to do depends on whether it is a file or
+a folder, so check with `ls -ld`:
+
+- **A file** next to one of yours is a patch that wasn't finished. Delete it once no session is working there.
+- **A folder** at the top of a checkout comes from the desktop window, which moves your files there while it
+  applies, undoes or rewinds changes or switches branches. After a crash it can hold the only copy of them.
+  **Don't delete it.** The files are named by number, so look inside each one, compare it with `git status`,
+  and move it back.
+
+### If the disk is full
+
+When a session can't be saved, Skel warns you once, and once more when saving works again. Until then it runs
+no tool calls and tells the model so, and the turn ends if the results can't be saved either. What is missing
+is kept only in memory, so free some space before you quit.
+
+### What is saved, and when
+
+Skel waits for the model's complete response. If it contains tool calls, Skel writes all of them to the
+session file and syncs it to disk before it runs the first. It then runs them in order and syncs each result
+before it starts the next one. So after a crash the file shows which calls had finished. This doesn't apply to
+`--ephemeral` sessions, or to calls saved by versions that didn't record them this way.
+
+Up to eight calls run at the same time if none of them can change anything. These are commands with nowhere to
+write, no network and nothing that lets them out of the sandbox, such as a rule, an approval or
+`allow_unix_sockets`, and also `read` if the profile itself is read-only. A command that is moved to the
+background keeps running beside later calls.
+
+When you resume, Skel reads the whole session file, including what was compacted since, and adds a result for
+each call that has none:
+
+- **Outcome unknown** for a command, a patch or an MCP tool that may have run completely, partly or not at
+  all.
+- **Not finished** for a call that never started or can't change anything, such as `read`. The model may send
+  it again.
+
+### How patches are written
+
+On Linux, `apply_patch` replaces a file as a whole: it writes the new text to a temporary file, syncs it and
+renames it. After a crash or a power loss you have either the old file or the new one, and once the result is
+recorded, the change is on disk. Deleted files and new folders are synced too.
+
+A patch of several files isn't all or nothing. A crash can leave some of them changed and the rest not.
+
+In these cases Skel overwrites the file in place and then syncs it, so a crash in the middle can leave **a mix
+of old and new text**:
+
+- any file on macOS and Windows;
+- a file with several names (hard links), so that all of them get the change;
+- a file in a folder that Skel may not write to, or one that is mounted on its own, as in a container;
+- a file that you approved a patch for outside the sandbox;
+- a file whose owner, mode, flags or extended attributes Skel can't copy: one that belongs to another user,
+  has the setuid or setgid bit or, inside the sandbox, belongs to a group other than your main one;
+- a new file on NFS;
 - a file on another machine that runs an older `skel exec-server`.
 
-A patch of several files is still not all or nothing: a crash can leave some
-files changed and the rest not. A new file takes the name, so a program that
-holds the old one open sees the change only when it opens the name again. A
-container that mounts that one file keeps the old one until it is mounted again.
-
-A session replaces files without knowing the sandboxes of other sessions. If one
-of them has the file mounted read-only or hidden, its running commands lose that
-mount, as they do when an editor saves the file this way.
-
-Syncing costs a few milliseconds a file on an NVMe disk, and more while the disk
-is busy.
-
-If the calls themselves cannot be saved, as on a full disk, none of them runs.
-Each is recorded as not run, and Skel warns once that the session is not being
-saved and once when it is again. What is missing is kept in memory until then,
-so make room before you quit.
+A program that has the old file open sees the change only after it opens the file again, and a container that
+mounts that single file only after the next mount. If another session hides the file from its commands or
+mounts it read-only, the commands that are already running lose that protection, as they also do when an
+editor saves this way.
 
 ## When a model repeats itself
 
-A model can get stuck and make the same call again and again. Skel counts a
-call with the same arguments and the same result, or a round of up to eight of
-them, as long as nothing else comes between. Another time in the result, or
-another ID such as a hash or the name of a temporary file, does not make it
-another one. A number, a version or a day does.
+A model can get stuck and make the same call again and again. If Skel ends a turn for that reason, tell the
+model what to do instead, or ask it to go on. The counts start again with each turn.
+
+**The same call with the same result.** Only calls in a row count, with no other call between them. A group of
+up to eight calls that repeats as a whole counts too:
 
 - From the third time on, the result warns the model.
-- From the sixth on, the call is not run, and the model is told so. After other
-  work it runs again.
-- After three steps in a row with nothing but such calls, or four that have one
-  with little else between them, the turn ends. Say what the model should do
-  instead, or ask it to go on.
+- From the sixth time on, Skel doesn't run the call and tells the model so. It runs again after other work.
+- The turn ends after three steps in a row with nothing but refused calls. It also ends at the fourth step
+  that contains one, unless there were two steps in a row without any in between.
 
-A different patch starts the count again. The same patch, applied over and over
-with the same results around it, is a loop. `wait_command` and commands that run
-`sleep` with a number do not count, and after one of them the count starts again.
-So waiting for a server or for CI is no loop, whether the wait is in the command
-that asks or in a call of its own. They do count when they failed before they
-waited, as with a process that does not exist or with wrong arguments.
+Results count as the same if they differ only in times, process IDs, hashes, long random IDs or the names of
+temporary files. Any other number, a version or a date makes them different. A different patch starts the
+count again.
 
-Wrong calls that differ each time are no repetition, but nothing runs either.
-After eight steps in a row in which a wrong call kept everything from running,
-the turn ends too. A call that runs, or an answer without a call, starts that
-count again. `--ephemeral` sessions do not check a group of calls before it
-runs, so they have no such count.
+Waiting isn't a loop, so `wait_command` and commands that run `sleep` with a number reset the count. They do
+count if they fail before they wait, for example because of wrong arguments or a process that doesn't exist.
 
-The limits for repeated calls are
-[Plank's](https://github.com/aovestdipaperino/plank/blob/main/docs/LOOP-FINDINGS.md), found with
-recorded loops of other models. No limit has a setting.
+**Calls that can't run.** The turn also ends after eight steps in a row in which a wrong call, such as an
+unknown tool, kept everything from running. A call that runs, or an answer without a call, starts that count
+again. `--ephemeral` sessions don't check calls before they run, so they don't have this limit.
 
-The guard is on by default, also in `--ephemeral` sessions and with
-`--codex-defaults`. To turn it off, use
+The limits for repeated calls come from
+[Plank](https://github.com/aovestdipaperino/plank/blob/main/docs/LOOP-FINDINGS.md), which found them with
+recorded loops of other models. They have no settings, but you can turn off the guard:
 
 ```toml
 [features]
 skel_repeat_guard = false
 ```
 
-in your own settings. A [project's](README.md#project-permissions) cannot turn it
-off. It changes neither the prompt nor the tools, so a session resumes with it or
-without it, whichever it began with.
+This has to be in your own settings, because a [project](sandbox.md#project-settings) can't turn it off. The
+guard is on by default, also for `--ephemeral` and `--codex-defaults`. You can change it between resumes,
+since it affects neither the prompt nor the tools.

@@ -1,5 +1,7 @@
 # Live Studio comparison, 13 December 2026
 
+This is a record. It is not kept up to date: see [Unsloth Studio](../studio.md) for how it is now.
+
 This run used Unsloth Studio Desktop 0.1.934-beta with the 2026.12.8
 Unsloth package on an Apple M4 with 16 GiB unified memory. The comparison
 uses the [frozen source build](README.md) of stock Codex and the thin host

@@ -2,124 +2,150 @@
 
 Part of [Skel's guide](README.md).
 
-An extension is something you add to Skel: a [panel](desktop.md#panels) for the window, a
-[skill](skills.md) or an [MCP server](mcp.md).
+An extension adds something to Skel. There are three kinds:
 
-Skel loads an extension only if you approved it, byte for byte. Any change asks again.
+| Kind | What it adds | What it can do |
+| --- | --- | --- |
+| [Skill](skills.md) | Instructions and files for the model | Nothing by itself. If the model runs one of its scripts, that is a command like any other, with the sandbox and your approvals |
+| [MCP server](mcp.md) | Tools for the model | It is a program that Skel starts, in the sandbox and without network access unless you allow more |
+| [Panel](desktop.md#panels) | A few lines in the desktop window | If you allow it, it sees what its session used and your limits. It never sees the conversation |
+
+Skel loads an extension only if you approved it exactly as it is. If one of its files changes, Skel asks
+again. It looks for extensions only in the Skel home, so a project can't add one.
 
 ## Add one
 
-Put it in a folder of its own in the Skel home:
+Put it into a folder of its own in the Skel home:
 
 ```text
-~/.skel/extensions/panel/NAME/
 ~/.skel/extensions/skill/NAME/
 ~/.skel/extensions/mcp/NAME/
+~/.skel/extensions/panel/NAME/
 ```
 
-A name has `a-z`, `0-9`, `-` and `_`. If the extension needs to do more than its kind does, the file
-`extension.toml` in its folder says so:
+`NAME` has up to 64 characters from `a-z`, `0-9`, `-` and `_`, and starts with a letter or a digit.
+[Skills](skills.md#add-one) have a stricter rule.
+
+If the extension needs permissions, list them in `extension.toml` in the same folder:
 
 ```toml
+# ~/.skel/extensions/mcp/tracker/extension.toml
 description = "Issues from our tracker"
 may = ["run ./server --stdio", "variable TRACKER_TOKEN", "tool issue_find"]
 ```
 
-| For | In `may` | What it allows |
-| --- | --- | --- |
-| A panel | `session` | See the tokens, requests and money that the session of its window used, and its limits. Nothing that was said in it |
-| An MCP server | `run PROGRAM ARGUMENTS` | Start this program in the sandbox of the session's commands, without the network. Name it by its whole path, or as `./FILE` in the extension. Skel looks it up nowhere else and starts it in the folder of the approved copy. No shell reads the line, so there are no quotes, and code as in `sh -c` is refused |
-| An MCP server | `network` | Use the network from there, to any host |
-| An MCP server | `network HOST` | Reach this host alone, or all below it as in `network *.example.com`, [by Skel's proxy](mcp.md#add-one) |
-| An MCP server | `unsandboxed` | Start outside the sandbox. **It can then do whatever you can** |
-| An MCP server | `variable NAME` | Get the value of this environment variable. Without it the program gets the usual ones alone, such as `HOME` and `PATH`. The keys of your models are refused |
-| An MCP server | `tool NAME` | Offer the model this tool. [Each call asks you](mcp.md#each-call-asks-you) |
+`description` is a single line of up to 200 characters, and `may` takes up to 40 permissions. A server needs
+`run` and can ask for [several others](mcp.md#permissions). A panel can only ask for `session`, to see the
+tokens, requests and money that its session used, and your limits. A skill can't ask for any. Skel refuses an
+extension with anything else in this file.
 
-A skill can ask for nothing. A script in it runs only as a command that the model writes, in your
-sandbox and with your approvals. Skel refuses an extension that asks for anything else. There is no right
-for one folder, since nothing would hold a program to it.
+If the extension comes with a program, make that file executable before you approve it, as with
+`chmod u+x ~/.skel/extensions/mcp/tracker/server`. Doing it later counts as a change.
 
 ## Approve it
 
 ```sh
-skel extensions                  # what there is, and what waits for you
-skel extensions show NAME        # what it may do and what is in it
-skel extensions approve NAME     # the same, then the question
-skel extensions revoke NAME      # forget the yes
+skel extensions                        # list them, and say which need your approval
+skel extensions approve mcp/tracker    # show one, then ask
+skel extensions show mcp/tracker       # show it without asking
+skel extensions revoke mcp/tracker     # take the approval back
 ```
 
-Where two kinds have the same name, write `skill/NAME`. `approve` asks on your terminal and takes only
-`yes`. No option answers for you. Without a terminal, or in a command of a session, it approves
-nothing and exits with 3. That is there against mistakes: a program can open a terminal of its own
-and type in it. What stops a command of a session is the sandbox, in which it cannot write an
-approval.
+You can leave out the kind if no other extension has the same name.
 
-What matters most is right above the question: what the extension may do, and how many of its files
-you are not shown. If you approved an earlier version, you see what is different.
+`approve` asks on your terminal and accepts only `yes`. No option answers for you. After any other answer,
+without a terminal, or in a command that a session runs, it approves nothing and exits with 3. This only
+prevents mistakes, since a program can open a terminal of its own and type into it. What stops a session's
+commands is the sandbox, where they can't write an approval.
 
-- **`not shown`** names what is not text, or too much to read here: over 64 KB of changes in a file,
-  256 KB in all, or 100 files. `extension.toml` comes first, then programs and `SKILL.md`, then the
-  rest.
-- **`look closely`** names what is easily missed: a line that reads as before and is not, other line
-  ends, characters that do not show, a very long line, text behind many empty lines, and letters of
-  another alphabet in a word or a name.
-- **`elsewhere`** names the files outside the extension that the command of a server names. Skel shows
-  their sizes and not what is in them.
+You see all files of a new extension and what it may do. If you approved an earlier version, you see what is
+different. Once an extension is approved as it is, `show` only says so. You find its permissions in its
+`extension.toml`.
 
-The [desktop window](desktop.md#panels) asks the same about whatever waits, once the session is there,
-and the terminal interface about skills and MCP servers. What matters most is at the top there, and a yes
-counts as one at a terminal does. The skills come first and then the servers, one question at a time. A
-no ends those of its kind alone, and the next session asks again. For one that may leave the sandbox or
-use the network a digit only marks an answer, and Enter gives it: the model can ask for something with
-the same key right before.
+What it may do comes last, right above the question. Read these lists as well:
 
-## What a yes covers
+- **`not shown`** names files that you don't get to see, because they aren't text or are too much to read:
+  over 64 KB of changes in a file, 256 KB in all, or 100 files. `extension.toml` has priority, then programs
+  and `SKILL.md`, then the rest. The question itself says how many files are missing.
+- **`look closely`** points out what is easy to miss, such as a line that looks the same as before but isn't,
+  different line endings, invisible characters, very long lines, text after many empty lines, words that mix
+  two alphabets, and file names that aren't plain ASCII.
+- **`elsewhere`** names files outside the extension that a server's `run` line uses, except those that only
+  root can change. You see their size, or where your link leads, but not their contents.
 
-- **Everything.** The kind, the name, the rights, and each file's path, permission bits and bytes.
-  No file is skipped, hidden ones included. Empty folders are not part of an extension.
-- **What the command of a server names elsewhere**, by its bytes: a program, a script, a settings file,
-  and the interpreter in the first line of a script. [Skel looks at them](mcp.md#what-holds-a-server) at
-  each start of the server, unless only root can change them.
-- **A copy.** Skel reads the folder once, shows you that, and keeps those bytes in
-  `~/.skel/extension-approvals`. It loads this copy, checked against its SHA-256, and never the folder.
-  A program finds its files in `~/.skel/extension-files`. Skel puts them right at each start, and
-  whatever was written beside them is gone then.
-- **Until something changes.** A changed extension is not loaded, in its old version either, until you
-  approve the new one. One whose folder is gone is not loaded. A damaged approval is none. A session
-  looks at the folder once, as it starts, so a change counts from the next one on. What you revoke
-  goes sooner: a panel with the next numbers that it would get, a skill with the model's next step, an
-  MCP server within seconds.
-- **You, on this machine.** A home that you clone, or copy to another machine, brings no approvals
-  along. Approve them again there. Many containers have no machine ID: a yes that you give in one
-  counts in every other place without an ID.
+### In a session
 
-Skel refuses a skill [without a proper `SKILL.md`](skills.md#add-one), and any extension with a link, a
-hard link, a socket or another special file, a set-user or set-group bit, a file that others can write
-to, or a name that is not UTF-8, has invisible characters or differs from another only in case or
-accents. It also refuses more than 2,000 files and folders, a file over 8 MB or 32 MB in all, and `run`
-with `..`, with a program such as `env`, which only starts another one, with code for an interpreter, or
-with a file elsewhere over 512 MB. Your group may write to the files, but not to the Skel home: approvals
-do not count if anyone else on the machine can write there.
+When a session opens, the [desktop window](desktop.md#panels) and the terminal interface ask about extensions
+that need your approval. They show the same, and a yes there counts the same.
 
-**A project has no say.** Skel looks for extensions in your home only.
+The window asks about each panel first, and a no is only for that panel. Both then ask about skills, if you
+[turned them on](skills.md#add-one), and after that about servers, one at a time in alphabetical order. A no
+ends the questions about that kind until the next session. If you don't want an extension at all, delete its
+folder.
+
+"No" is selected at first. If a server asks for `unsandboxed` or the whole `network`, a number key only
+selects an answer and Enter gives it, because the model could have made you press the same key for something
+else right before. With `network HOST`, as everywhere else, a number answers at once.
+
+`skel exec` and the plain prompt never ask. Approve what they need in a terminal beforehand.
+
+## What an approval covers
+
+An approval covers the extension's kind, name and permissions, and the path, contents and mode of every file.
+Hidden files count too, so a backup that your editor leaves in the folder makes Skel ask again. Empty folders
+don't count. For a server, the approval also covers [files elsewhere](mcp.md#what-holds-a-server) that its
+`run` line names.
+
+**Skel uses a copy.** It reads the folder once, shows you that, and after your yes saves it in
+`~/.skel/extension-approvals`. From then on it loads this copy, after checking its SHA-256, and never the
+folder. Programs find their files in `~/.skel/extension-files`, where Skel restores them at each start and
+deletes everything else.
+
+**After a change,** Skel loads neither the old nor the new version until you approve again. It doesn't load an
+extension whose folder is gone or whose approval is damaged. A session looks at the folders only when it
+starts, so a change affects the next one. If you revoke an extension or approve another version, sessions that
+are running lose the old one: a panel with its next numbers, a skill at the model's next step, and a server
+within seconds.
+
+**It is valid for you on this machine.** If you clone the Skel home or copy it to another machine, approve the
+extensions there again. Many containers have no machine ID, and Skel can't tell those apart. An approval from
+one also counts in another that has a copy of the home and the same user ID.
+
+If an update of Skel changes what a permission means, Skel asks again about every extension of that kind.
+
+## What Skel refuses
+
+Skel doesn't load an extension, or even ask about it, if it finds one of these. `skel extensions` says what is
+wrong.
+
+- a link, a hard link, or a special file such as a socket
+- a file with a set-user, set-group or sticky bit, or one that everyone on the machine can write to
+- a name that isn't UTF-8, contains invisible or misleading characters, or differs from another only in case
+  or accents
+- more than 2,000 files and folders, a path over 1,024 bytes, a file over 8 MB, or more than 32 MB in all
+
+A skill also needs [a proper `SKILL.md`](skills.md#add-one). A panel consists of `panel.js`, up to 64 KB of
+text, and can have an `extension.toml`, but no other files. The `run` line of a server has [rules of its
+own](mcp.md#permissions).
+
+Your group may have write access to these files, but not to the Skel home. If your group or everyone can write
+there, no approval counts.
 
 ## What it does not protect against
 
-- **What runs outside the sandbox has your own rights.** It can write an approval as you can. That is
-  a command or a patch that you let out of the sandbox, every command under `danger-full-access`, any
-  other program you start, and an MCP server with the right `unsandboxed`. A command that you let
-  write in `~` can change what such a program does, as in `~/.bashrc`.
-- **What an extension does with its rights.** Skel shows you what it asks for. Whether to trust it is up
-  to you, and `description` is only its own word.
-- **What a program loads and fetches.** With `run`, the approval covers the extension's own files, the
-  words you saw and the files that they name. What these load or download by themselves can change
-  without asking again, such as the modules of an interpreter.
-- **A `~/.skel` that is not there.** If you set `SKEL_HOME`, a session that works in `~` can make one,
-  and a Skel that you start without the variable takes it. Work in a folder below `~`.
-- **A name of the home that Skel does not find.** It follows links and, on Linux, other mounts of the
-  same file system. An overlay, or a file system that a program or a server offers, such as `bindfs`,
-  can show the same files as files of its own. Nothing keeps commands from them there.
-- **A second mount of the home made while a command runs.** Skel reads the mounts at each launch, so a
-  mount you or the system add after a command has begun is not kept from that command until the next one.
-- **A copy of the home on the same machine.** A snapshot or backup of the home is a readable copy of its
-  keys, as it is not where the home is, and pointing `SKEL_HOME` at it brings the approvals along.
+- **Programs outside the sandbox.** They can do what you can, including writing an approval. These are the
+  commands that you or a rule let out of the sandbox, every command under `danger-full-access`, MCP servers
+  with `unsandboxed`, and any other program you start. A patch that you approve can write an approval too, and
+  a command that you let write in `~` can change what your own programs do, for example in `~/.bashrc`.
+- **What an extension does with its permissions.** Skel shows you what it asks for, and you decide whether to
+  trust it. `description` is only what the author says.
+- **What a program loads or downloads.** For a server, the approval covers its own files, the `run` line and
+  the files that this line names. What these load later, such as the modules of an interpreter, can change
+  without another question.
+- **Another way to the Skel home.** A command that can write to the home under a path that Skel [can't
+  recognize](sandbox.md#what-stays-unprotected), for example in an overlay, can write an approval there. That
+  includes a `~/.skel` that doesn't exist yet: if you set `SKEL_HOME`, a session that works in `~` can create
+  one, and a Skel that you start without the variable uses it. Create an empty `~/.skel`, or work in a folder
+  below `~`.
+- **A copy of the Skel home.** If you point `SKEL_HOME` at a snapshot or backup on the same machine, its
+  approvals count.

@@ -1,6 +1,7 @@
 # Verify DeepSeek Responses
 
-Part of [Skel's guide](README.md).
+Record of 15 to 23 December 2026, with the commit of each build beside its results. It is not kept up to date: see
+[Use DeepSeek](routes.md#use-deepseek) and [Context](context.md) for how it is now. Part of [Skel's guide](README.md).
 
 The [live verifier](../../scripts/qualify_skel_deepseek.py) uses a temporary
 Skel home and synthetic Git checkout for each case. The suite uses billable
@@ -104,7 +105,7 @@ context no longer matches. It passes when each error reached the model,
 the `read` error named every parameter, the counters recorded both, and
 the model then read correctly and made the patch's intended change. Only
 whether the error text named the right things is kept, never the text.
-Both `skel_tools` and `skel_prompt` are on, at high effort.
+Both `skel_tools` and `skel_prompt` are on, as they are by default now, at high effort.
 
 ```sh
 python3 scripts/qualify_skel_deepseek_task.py --self-check
@@ -119,8 +120,8 @@ which must refuse it, and a corrected one, which must apply.
 A stage that runs out of time is interrupted, not killed, here and in the
 checkpoint runner, and the script prints the counters of its
 `turn.cancelled` record. The [benchmark runner](benchmark.md) builds on
-this task: it adds a spend ceiling, one label per attempt and a read-only
-task.
+this task: it adds a spend ceiling, one label per attempt and three more
+tasks.
 
 On 19 December 2026 the live task passed on a debug build of `ee74fe4655`,
 Linux x86-64, SHA-256
@@ -235,9 +236,9 @@ its input tokens cached. The first run's stages:
 - **The accepted reading is low by the tool declarations.** The result
   reads 7% to 9%, which is Skel's estimate of the new view. The next
   response reports about 20%. The estimate leaves out the declarations,
-  about 2,600 tokens here. Against the default trigger of 244,800 that is
+  about 2,600 tokens here. Against 244,800, the default trigger then, that is
   one point.
-- **A cold resume after a checkpoint misses the provider's cache.** In all
+- **A cold resume after a checkpoint missed the provider's cache.** In all
   four it returned the right ticket, and only the first 2,816 tokens were
   cached, which is the prompt, the declarations and the task. Skel's own
   traces of runs 2, 3 and 5 show that the resumed request repeats the last
@@ -269,8 +270,8 @@ it called within two points of the number it was given: 86% and 83%, then
 69% and 68%. In the other eight it took no notice of the number: it called
 on the last step before the fallback in three and never in five. The
 description is read once, at the start of the task. The meter is the only
-thing in front of the model at each step, and it says nothing about
-`checkpoint`.
+thing in front of the model at each step, and it said nothing about
+`checkpoint` then.
 
 Last, ten surveys ran with a cue in the meter line: from 85% on it ends
 with `Past 85%: call checkpoint.` Five used a description that said "about
@@ -306,9 +307,9 @@ then was, "about 85%", beginning `fe8e1e4ac41a09f6`. All ten passed.
   [afterwards](#why-a-cold-resume-after-a-checkpoint-misses-the-cache).
 
 Two more surveys then ran on the default window, one with each
-description, where the fallback's trigger is 244,800 tokens and the cue
-starts near 208,000. `--real-size` sets that up: 70 reports of 120 lines,
-about 3,050 tokens each as DeepSeek counts them. Both passed.
+description, where the fallback's trigger was 244,800 tokens and the cue
+started near 208,000. Since 27 December 2026 the default trigger is 943,718.
+`--real-size` set that up: 70 reports of 120 lines, about 3,050 tokens each as DeepSeek counts them. Both passed.
 
 | Description says | Seconds | Requests | Reading before the call | Reports done by then | Peak reported input tokens | Summary bytes | Input tokens | Cached |
 | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
@@ -446,7 +447,7 @@ guide asks for.
 `--runs N` repeats the survey with one key prompt. `--trace DIR` keeps
 Skel's own trace of each run, which holds the requests it sent and the
 model's text, and checks that the key is not in it. `--binary` and `--note`
-can be repeated to compare builds under one key prompt. `--real-size` uses
-the default window with the larger survey, `--then-real-size` adds one such
-run after the others, and `--stage-timeout` allows a stage more than its
+can be repeated to compare builds under one key prompt. Do not use `--real-size` and
+`--then-real-size`: their survey was sized for the old default window and is too small to fill the
+present one, so a run would cost money and most likely fail. `--stage-timeout` allows a stage more than its
 900 seconds. `--fallback` runs the survey with the setting off.

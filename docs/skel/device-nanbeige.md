@@ -2,6 +2,9 @@
 
 14 December 2026 · macOS arm64 · Apple M4 · 16 GiB · Rust 1.100.1
 
+This is a record of 14 and 15 December, from `f8a7083f72` on. It is not kept up to date: see
+[Routes](routes.md) and [Qwen3.5-4B](device-qwen.md), the present test model, for how it is now.
+
 **Both device protocols passed the read, repair and resume trial, including
 [three repeats under build pressure](#pressure-repeat).** No run wrote
 [outside its permission policy](#write-isolation). One earlier trial
@@ -137,7 +140,8 @@ passes 2 and 3. The counters cover the whole machine, which also ran desktop
 applications and a second, idle copy of the model that macOS had swapped
 out. The growth cannot be attributed to the trial. The
 [release rule](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#measurements-and-release-rule) on swap
-growth during an ordinary run still needs a quiet machine.
+growth during an ordinary run would need a quiet machine. The plan that set
+it was dropped on 31 December 2026.
 
 ## Write isolation
 
@@ -247,9 +251,10 @@ cases use the native tool sandbox separately. The later
 [Qwen repair check](device-qwen.md#network-check-during-repair) samples
 host connections while the model runs a sandboxed test. Continuous host
 enforcement during repairs, indirect network access through system services
-and native Linux qualification remain open.
+and this trial on native Linux remain open.
 
-Run these from the repository root with the local files described below.
+These need macOS, as they use Seatbelt. Run them from the repository root with
+the local files described below.
 The second command manages its own server and needs no running listener.
 
 ```sh
@@ -276,7 +281,7 @@ The model snapshot was `fe50591c889c2beeb957f0bc39a9bec23783846f`.
 The script checks model bytes, server build, template digest and slot size.
 
 Set `server`, `model` and `agent` to local paths. Choose an unused loopback
-port. Use a fresh temporary home for the server. This command starts a
+port. Use a fresh temporary home for the server. This command needs macOS and starts a
 dedicated local instance. Stop it after the test.
 
 ```sh
