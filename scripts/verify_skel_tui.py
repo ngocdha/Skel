@@ -1718,7 +1718,9 @@ def edits(start):
     name.write_text("one\n")
     s.until(READY)
     s.say("edit it")
-    s.until("Change this file?", "enter choose", "Yes, for this file until")
+    # It goes beyond the sandbox, so Enter alone does not allow it.
+    s.until("Change this file?", "outside this folder", "› 2 No", "Yes, for this file until")
+    s.until("enter choose")
     s.forget()
     s.key("4")
     s.until("Both.", OVER)

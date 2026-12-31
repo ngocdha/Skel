@@ -2379,7 +2379,7 @@ fn limits(own: &SkelToml) -> (crate::budget::Asked, Option<SkelPrice>) {
         tokens: own.max_tokens,
         spend: own.max_spend,
     };
-    (asked, own.price.clone())
+    (asked, own.price)
 }
 
 /// The tools of MCP servers, as `SERVER/TOOL`, that the user's own files let a run call where nobody

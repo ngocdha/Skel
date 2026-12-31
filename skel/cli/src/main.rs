@@ -1768,7 +1768,7 @@ async fn start(
         extensions.model_request_contributor(budget);
     }
     let earlier = route::earlier(&config, &info, &auth, &route)?;
-    let now = route.clone();
+    let (now, own_route) = (route.clone(), route.clone());
     let check = Arc::new(move |saved: &SessionRoute| route::resumes(saved, &now, &earlier));
     let forked = match fork {
         Some(fork) => Some(
@@ -1918,6 +1918,13 @@ async fn start(
                 .map(Into::into);
             if !interface && let Some(began) = &model.began {
                 eprintln!("{}", other_version(began));
+            }
+            let more = meta.meta.route.as_deref();
+            if let Some(more) = more.and_then(|saved| route::more_sites(saved, &own_route)) {
+                config.startup_warnings.push(format!(
+                    "commands can now also reach {more}, which `sites` did not list when this \
+                     session started"
+                ));
             }
         }
         model.skills = guards.skills.unlike(&history.items);
