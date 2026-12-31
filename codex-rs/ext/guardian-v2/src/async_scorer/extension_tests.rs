@@ -1217,8 +1217,15 @@ async fn sample_configured_conversation_history_with_delivery(
                 .as_mut()
                 .expect("reviewer model should have model messages")
                 .auto_review
-                .as_mut()
-                .expect("reviewer model should have Guardian policy")
+                // Skel's own list of models has no policy for the reviewer.
+                .get_or_insert(codex_protocol::openai_models::AutoReviewMessages {
+                    deny_threshold_basis_points: None,
+                    policy: None,
+                    policy_template: None,
+                    node_repl_policy: None,
+                    rejection_instructions: None,
+                    timeout_instructions: None,
+                })
                 .policy = Some(TEST_CATALOG_GUARDIAN_POLICY.into());
         })
         .with_model("gpt-5.5")
