@@ -15,3 +15,16 @@ pub fn confine(on: bool) {
 pub fn confined() -> bool {
     CONFINED.load(Ordering::Relaxed)
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn it_says_what_was_said_last() {
+        // Nothing else in these tests asks.
+        let said = [true, false].map(|on| {
+            super::confine(on);
+            super::confined()
+        });
+        assert_eq!(said, [true, false]);
+    }
+}

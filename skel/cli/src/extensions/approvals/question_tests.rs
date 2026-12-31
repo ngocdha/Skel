@@ -108,6 +108,7 @@ fn what_a_yes_means_goes_with_the_tag() {
             Right::Tool(a.clone()),
         ][..],
         &[run.clone(), Right::Network],
+        &[run.clone(), Right::Site(a.clone()), Right::Site(b.clone())],
         &[
             run,
             Right::Network,
@@ -131,6 +132,9 @@ fn what_a_yes_means_goes_with_the_tag() {
          use the network, so it can send anything that it reads to any host\n\
          start \"/bin/sh a\" in the sandbox, where it can read and write what a command of the \
          session can\n\
+         start \"/bin/sh a\" in the sandbox, where it can read and write what a command of the \
+         session can\n\
+         use the network to reach a, b, and no other host\n\
          start as you and outside the sandbox. From then on it can do whatever you can: read and \
          change your files and keys, approve extensions, use the network\n\
          use the network\n\

@@ -781,6 +781,14 @@ pub struct SkelSampling {
     pub thinking: Option<bool>,
 }
 
+/// A service that you are signed in to.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SkelLogin {
+    /// github.com, with the login of `gh`: for `gh`, and for Git over HTTPS.
+    GitHub,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct SkelToml {
@@ -819,6 +827,11 @@ pub struct SkelToml {
     /// What commands may see that is kept from them otherwise, since it can hold a secret:
     /// variables by name, such as `GH_TOKEN`, and files or folders by path, such as `~/.aws`.
     pub commands_may_see: Option<Vec<String>>,
+    /// Services where commands act with your login, which they never see. They need the network.
+    pub commands_may_use: Option<Vec<SkelLogin>>,
+    /// The only hosts that commands with the network reach, such as `example.com`, or `*.example.com`
+    /// for all below it.
+    pub sites: Option<Vec<String>>,
     /// Keep the computer from going to sleep by itself while a turn runs. Defaults to true.
     pub keep_awake: Option<bool>,
 }

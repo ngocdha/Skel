@@ -510,6 +510,8 @@ pub struct ExecCommandToolOutput {
     pub exit_note: Option<&'static str>,
     /// The session ID under which the same command runs already.
     pub twin: Option<i32>,
+    /// The hosts that Skel's proxy kept the command from since the last result.
+    pub kept_from: Vec<String>,
 }
 
 /// Replaces the bare `Output:` line when a command exited 0 and printed nothing.
@@ -840,6 +842,13 @@ impl ExecCommandToolOutput {
                 let twin = twin.unwrap_or_default();
                 sections.push(format!("Process running with session ID {process_id}{twin}"));
             }
+        }
+
+        if !self.kept_from.is_empty() {
+            sections.push(format!(
+                "The sandbox did not let it reach {}: the user's settings do not allow that site",
+                self.kept_from.join(", ")
+            ));
         }
 
         if let Some(original_token_count) = self.original_token_count {

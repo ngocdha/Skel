@@ -220,6 +220,23 @@ impl Extensions {
         self.look_at(|own| own == kind, &|| None)
     }
 
+    /// The variables that servers ask for, whether or not the person approved these: what is handed to a
+    /// server by name is often a key. Those that every server gets are not among them.
+    pub fn variables(&self) -> BTreeSet<String> {
+        let sources = self.sources(&mut vec![]).into_iter();
+        let named = sources
+            .filter(|(kind, _)| *kind == Kind::Mcp)
+            .flat_map(|(kind, name)| bundle::variables(&self.folder(kind, &name)));
+        let every = codex_mcp::create_env_for_mcp_server(None, &[]).unwrap_or_default();
+        // Nor the way to the proxy, without which a command reaches nothing.
+        let ways = codex_network_proxy::PROXY_ENV_KEYS.iter();
+        let ways = ways.chain(&codex_network_proxy::CUSTOM_CA_ENV_KEYS);
+        named
+            .filter(|name| !every.keys().any(|own| own.eq_ignore_ascii_case(name)))
+            .filter(|name| !ways.clone().any(|own| own.eq_ignore_ascii_case(name)))
+            .collect()
+    }
+
     /// Looks at the servers alone, for a session where each gets `search` as its `PATH`.
     pub fn look_for_servers(&self, search: impl Fn() -> OsString) -> Found {
         self.look_at(|own| own == Kind::Mcp, &|| Some(search()))

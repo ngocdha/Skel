@@ -5,7 +5,7 @@
 //! did not end them, nor did a refusal: a model that is told the same thing answers the same way,
 //! so in the end the turn stops. Unlike Plank's, this guard also compares the results, and a call
 //! counts only while the calls before it repeat as well. So a test that runs again after an edit,
-//! or that says something else, is no repetition.
+//! or that says something else than another time or ID, is no repetition.
 //!
 //! It also stops a model that keeps sending wrong calls. Those can differ each time, so what is
 //! counted is the steps in a row in which nothing ran because of one.
@@ -218,7 +218,7 @@ impl RepeatGuard {
             _ => format!("The last {round} calls were made {times} times with the same results"),
         };
         Some(format!(
-            "[{what}, apart from how long things took. Do not repeat it. Use what the results \
+            "[{what}, apart from times and IDs. Do not repeat it. Use what the results \
              say, try something else, or tell the user what is in the way. To wait for something, \
              run `sleep` with a number of seconds first. To run something several times on \
              purpose, put a loop in one command.]"
@@ -292,7 +292,9 @@ fn call_in_text<'a>(text: &str, tools: impl Iterator<Item = &'a str>) -> Option<
     let begins = text[..at].trim_end_matches([' ', '\t']);
     let starts_line = begins.is_empty() || begins.ends_with('\n');
     let in_code = text[..at].matches("```").count() % 2 == 1;
-    let last = text.rfind(close).map_or("", |end| &text[end + close.len()..]);
+    let last = text
+        .rfind(close)
+        .map_or("", |end| &text[end + close.len()..]);
     let nothing_after = close.is_empty() || last.trim().is_empty() || last.trim().starts_with("</");
     if !starts_line || in_code || !nothing_after {
         return None;
@@ -346,12 +348,31 @@ fn sleeps(command: &str) -> bool {
         .is_some_and(|sleeps| sleeps.is_match(command))
 }
 
-/// A result without what differs each time: the number of the output, and how long things took.
+/// A result without what differs each time: how long things took, what time it was, and the IDs that a
+/// program makes up. A day alone stays, since none passes between two calls, and so does a time
+/// without seconds unless a date is before it: `12:34` can be the line and column of an error.
 fn fingerprint(result: &ResponseItem) -> u64 {
     static DIFFERS: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        Regex::new(
-            r"Chunk ID: \w+|\b\d+(?:\.\d+)?\s?(?:ns|[µμu]s|ms|s|secs?|seconds?|m|mins?|minutes?)\b",
-        )
+        Regex::new(concat!(
+            r"Chunk ID: \w+",
+            // How long: 1m30s, and one number with its unit.
+            r"|\b(?:\d+h)?(?:\d+m)?\d+(?:\.\d+)?s\b",
+            r"|\b\d+(?:\.\d+)?\s?(?:ns|[µμu]s|ms|s|secs?|seconds?|m|mins?|minutes?)\b",
+            // What time: after a date, with seconds, with AM or PM, and as in the name of a file.
+            r"|\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?(?:[.,]\d+)?(?:Z|\s?[+-]\d\d:?\d\d)?",
+            r"|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d\d? +\d\d:\d\d(?::\d\d)?",
+            r"|\b[0-2]?\d:[0-5]\d:[0-5]\d(?:[.,]\d+)?(?:Z|\s?[+-]\d\d:?\d\d)?",
+            r"|\b[01]?\d:[0-5]\d\s?[AaPp][Mm]\b",
+            r"|\b20\d\d(?:0[1-9]|1[0-2])(?:[0-2]\d|3[01])[T_-]?[0-2]\d[0-5]\d(?:[0-5]\d)?Z?\b",
+            r"|\b1[789]\d{8}\.\d+",
+            r#"|\b(?i:t|ts|time|timestamp|epoch|date|now|at)["']?\s*[:=]\s*["']?1[789]\d{8}(?:\d{3}){0,3}(?:\.\d+)?\b"#,
+            // What is called an ID, however short. After `content_digest.rs` of IronClaw.
+            r#"|\b(?i:(?:request|trace|correlation)[_-]?id|idempotency[_-]?key)["']?\s*[:=]\s*["']?[\w-]+"#,
+            // Processes and threads, and the names of temporary files.
+            r"|\b(?i:pid)\W{0,3}\d+|\bthread '[^']*' \(\d+\)",
+            r"|/\.?tmp[._-]?[A-Za-z0-9_]{6,12}\b|\bpytest-\d+\b",
+            r"|\b[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\b",
+        ))
         .ok()
     });
     let (ResponseItem::FunctionCallOutput { output, .. }
@@ -360,11 +381,36 @@ fn fingerprint(result: &ResponseItem) -> u64 {
         return 0;
     };
     let text = output.to_string();
-    let same = match DIFFERS.as_ref() {
+    let text = match DIFFERS.as_ref() {
         Some(differs) => differs.replace_all(&text, ""),
         None => text.as_str().into(),
     };
-    BuildHasherDefault::<DefaultHasher>::default().hash_one(&*same)
+    let word = |c: char| c.is_ascii_alphanumeric();
+    let same: Vec<&str> = text
+        .split_inclusive(|c| !word(c))
+        .map(|own| match is_id(own.trim_end_matches(|c| !word(c))) {
+            true => own.trim_start_matches(word),
+            false => own,
+        })
+        .collect();
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(same.concat())
+}
+
+/// Whether a word of letters and digits was made up by a program: a hash or an address in hexadecimal, or
+/// a long random name. A number is none, also with its unit or an exponent, as in `1048576b` and `12345e`.
+fn is_id(word: &str) -> bool {
+    let digits = word.bytes().filter(u8::is_ascii_digit).count();
+    let is_hex = |own: &str| own.bytes().all(|own| own.is_ascii_hexdigit());
+    if let Some(address) = word.strip_prefix("0x") {
+        // Shorter ones are places in a file, or sizes.
+        return address.len() >= 9 && is_hex(address);
+    }
+    let number = word.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let is_number = word.len() - number.len() <= 1 && number.bytes().all(|own| own.is_ascii_digit());
+    if is_number {
+        return false;
+    }
+    (digits > 0 && word.len() >= 7 && is_hex(word)) || (digits >= 3 && word.len() >= 20)
 }
 
 #[cfg(test)]

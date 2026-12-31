@@ -516,6 +516,8 @@ struct NetworkProxyRuntimeSettings {
     allow_unix_sockets: Arc<[String]>,
     dangerously_allow_all_unix_sockets: bool,
     mitm_ca_trust_bundle: Option<crate::certs::ManagedMitmCaTrustBundle>,
+    loopback_of_its_own: bool,
+    login: Option<crate::Login>,
 }
 
 impl NetworkProxyRuntimeSettings {
@@ -547,6 +549,8 @@ impl NetworkProxyRuntimeSettings {
             dangerously_allow_all_unix_sockets: !cfg!(target_os = "windows")
                 && config.dangerously_allow_all_unix_sockets.unwrap_or(false),
             mitm_ca_trust_bundle,
+            loopback_of_its_own: config.loopback_of_its_own,
+            login: config.login.clone().filter(|_| config.enabled),
         })
     }
 }
@@ -890,6 +894,7 @@ pub fn is_managed_proxy_env_var(key: &str, value: &str) -> bool {
 pub fn strip_managed_proxy_env(env: &mut HashMap<String, String>) {
     let brokered_credential_dummy_env_keys =
         crate::credential_broker::marked_credential_dummy_env_keys(env);
+    crate::login::take_back(env);
     env.retain(|key, value| {
         !brokered_credential_dummy_env_keys.contains(key) && !is_managed_proxy_env_var(key, value)
     });
@@ -964,6 +969,7 @@ fn apply_proxy_env_overrides(
     socks_addr: SocketAddr,
     socks_enabled: bool,
     allow_local_binding: bool,
+    loopback_of_its_own: bool,
     mitm_ca_trust_bundle: Option<&crate::certs::ManagedMitmCaTrustBundle>,
 ) {
     let http_proxy_url = format!("http://{http_addr}");
@@ -1008,7 +1014,9 @@ fn apply_proxy_env_overrides(
 
     // Keep local targets direct only when local binding is enabled. Otherwise route them through
     // the proxy so explicit literal allowlists and local-network restrictions can be enforced.
-    let no_proxy = if allow_local_binding {
+    let no_proxy = if loopback_of_its_own {
+        "localhost,127.0.0.1,::1"
+    } else if allow_local_binding {
         DEFAULT_NO_PROXY_VALUE
     } else {
         ""
@@ -1200,6 +1208,11 @@ impl NetworkProxy {
         };
         broker_only_config.set_credential_broker_enabled(/*enabled*/ true);
         broker_only_config.set_allowed_domains(vec!["*".to_string()]);
+        // A login stays in this process. Commands of another machine have none.
+        if config.login.take().is_some() && config.mitm_hooks.is_empty() && config.mitm_ca.is_none()
+        {
+            config.mitm = config.credential_broker;
+        }
         // Omission and explicit false have the same effective broker-only permissions.
         if !config.dangerously_allow_all_unix_sockets.unwrap_or(false) {
             broker_only_config.dangerously_allow_all_unix_sockets =
@@ -1391,6 +1404,7 @@ impl NetworkProxy {
             addrs.socks_addr,
             local.socks_enabled,
             runtime_settings.allow_local_binding,
+            runtime_settings.loopback_of_its_own,
             runtime_settings.mitm_ca_trust_bundle.as_ref(),
         );
         let credential_environment_id = environment_id
@@ -1402,6 +1416,10 @@ impl NetworkProxy {
             .or(self.state.environment_id());
         self.state
             .virtualize_child_credentials_for_environment(env, credential_environment_id);
+        match &runtime_settings.login {
+            Some(login) if client == EnvironmentProxyClient::SandboxedProcess => login.lend(env),
+            _ => crate::login::take_back(env),
+        }
         if let Some(execution_scope) = self.execution_scope.as_ref() {
             env.insert(
                 PROXY_ATTRIBUTION_TOKEN_ENV_KEY.to_string(),
@@ -3183,6 +3201,7 @@ mod tests {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8081),
             /*socks_enabled*/ true,
             /*allow_local_binding*/ false,
+            /*loopback_of_its_own*/ false,
             /*mitm_ca_trust_bundle*/ None,
         );
 
@@ -3239,6 +3258,7 @@ mod tests {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8081),
             /*socks_enabled*/ true,
             /*allow_local_binding*/ true,
+            /*loopback_of_its_own*/ false,
             /*mitm_ca_trust_bundle*/ None,
         );
 
@@ -3257,6 +3277,7 @@ mod tests {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8081),
             /*socks_enabled*/ true,
             /*allow_local_binding*/ false,
+            /*loopback_of_its_own*/ false,
             /*mitm_ca_trust_bundle*/ None,
         );
 
@@ -3284,6 +3305,7 @@ mod tests {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8081),
             /*socks_enabled*/ true,
             /*allow_local_binding*/ false,
+            /*loopback_of_its_own*/ false,
             Some(&mitm_ca_trust_bundle),
         );
 
@@ -3329,6 +3351,7 @@ mod tests {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8081),
             /*socks_enabled*/ true,
             /*allow_local_binding*/ false,
+            /*loopback_of_its_own*/ false,
             Some(&mitm_ca_trust_bundle),
         );
 
@@ -3355,6 +3378,7 @@ mod tests {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8081),
             /*socks_enabled*/ false,
             /*allow_local_binding*/ true,
+            /*loopback_of_its_own*/ false,
             /*mitm_ca_trust_bundle*/ None,
         );
 
@@ -3374,6 +3398,7 @@ mod tests {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8081),
             /*socks_enabled*/ true,
             /*allow_local_binding*/ false,
+            /*loopback_of_its_own*/ false,
             /*mitm_ca_trust_bundle*/ None,
         );
 
@@ -3423,6 +3448,7 @@ mod tests {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8081),
             /*socks_enabled*/ true,
             /*allow_local_binding*/ false,
+            /*loopback_of_its_own*/ false,
             /*mitm_ca_trust_bundle*/ None,
         );
 
@@ -3446,6 +3472,7 @@ mod tests {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 48081),
             /*socks_enabled*/ true,
             /*allow_local_binding*/ false,
+            /*loopback_of_its_own*/ false,
             /*mitm_ca_trust_bundle*/ None,
         );
 
@@ -3470,6 +3497,7 @@ mod tests {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 48081),
             /*socks_enabled*/ true,
             /*allow_local_binding*/ false,
+            /*loopback_of_its_own*/ false,
             /*mitm_ca_trust_bundle*/ None,
         );
 

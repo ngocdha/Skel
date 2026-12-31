@@ -300,8 +300,9 @@ so make room before you quit.
 
 A model can get stuck and make the same call again and again. Skel counts a
 call with the same arguments and the same result, or a round of up to eight of
-them, as long as nothing else comes between. The time that a call took does not
-make its result another one.
+them, as long as nothing else comes between. Another time in the result, or
+another ID such as a hash or the name of a temporary file, does not make it
+another one. A number, a version or a day does.
 
 - From the third time on, the result warns the model.
 - From the sixth on, the call is not run, and the model is told so. After other

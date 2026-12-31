@@ -315,3 +315,24 @@ async fn split_upstreams_attribute_only_the_selected_hop_regardless_of_origin_po
         }
     }
 }
+
+#[test]
+fn an_error_that_is_its_own_cause_is_looked_through_once() {
+    use crate::connect_policy::ResolvedTargetsDenied;
+
+    #[derive(Debug)]
+    struct Own;
+    impl std::fmt::Display for Own {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("own")
+        }
+    }
+    impl std::error::Error for Own {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(self)
+        }
+    }
+    assert!(!ResolvedTargetsDenied::caused(&Own));
+    let denied = anyhow::Error::new(ResolvedTargetsDenied).context("a").context("b");
+    assert!(ResolvedTargetsDenied::caused(denied.as_ref()));
+}

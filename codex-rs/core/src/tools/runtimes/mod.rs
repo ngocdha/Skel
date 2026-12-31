@@ -266,6 +266,7 @@ pub(crate) fn unset_excluded_env(
     command: &mut [String],
     shell_type: ShellType,
     policy: &ShellEnvironmentPolicy,
+    env: &HashMap<String, String>,
 ) {
     if !matches!(shell_type, ShellType::Bash | ShellType::Zsh | ShellType::Sh) {
         return;
@@ -286,6 +287,10 @@ pub(crate) fn unset_excluded_env(
     if let Some(found) = names_by_pattern(policy) {
         words.push(' ');
         words.push_str(&found);
+    }
+    // The token that the proxy lent, over whatever a startup file has under its name.
+    if codex_network_proxy::lent_token(env).is_some() {
+        *script = format!("{}; {script}", codex_network_proxy::SET_AGAIN);
     }
     if !words.is_empty() {
         *script = format!("unset {} 2>/dev/null; {script}", words.trim_start());

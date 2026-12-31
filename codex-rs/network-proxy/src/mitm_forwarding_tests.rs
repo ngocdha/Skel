@@ -599,6 +599,9 @@ async fn forwards_substituted_body_before_signing() {
     );
 }
 
+#[path = "login_forwarding_tests.rs"]
+mod login_forwarding_tests;
+
 #[path = "credential_file_forwarding_tests.rs"]
 mod credential_file;
 

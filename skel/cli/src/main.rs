@@ -19,6 +19,7 @@ mod init;
 mod key_file;
 mod mcp;
 mod models;
+mod network;
 #[cfg(unix)]
 mod panels;
 mod preview;
@@ -948,6 +949,7 @@ async fn session(
     if args.codex_defaults {
         config::use_codex_defaults(&mut config)?;
     }
+    network::apply(&mut config).await?;
     let folder = config.cwd.to_path_buf();
     let settings = config::settings(&config)?;
     // The profile says what the session may do at the most. The mode narrows this run alone.

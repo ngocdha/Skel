@@ -31,7 +31,13 @@ use std::time::Instant;
 use anyhow::Context as _;
 use anyhow::bail;
 use anyhow::ensure;
+use codex_core::config::OwnNetwork;
 use codex_core_api::AbsolutePathBuf;
+use codex_network_proxy::LocalBindingPolicy;
+use codex_network_proxy::ManagedProxyLaunch;
+use codex_network_proxy::ManagedProxyRouting;
+use codex_network_proxy::NetworkProxy;
+use codex_network_proxy::NetworkProxyHandle;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::SandboxEnforcement;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
@@ -89,7 +95,16 @@ pub(crate) fn run(home: &Path, launch: &str, helper: Option<&Path>) -> anyhow::R
     let own = extensions.again(Kind::Mcp, &launch.name, &launch.digest)?;
     let folder = extensions.unpack(&own)?;
     let temporary = Temporary::new(home, &launch.name).context("make its temporary folder")?;
-    let command = command(&own, folder, &launch, &temporary.path, helper)?;
+    // It has to be there as long as the server is.
+    let proxy = Proxy::of(&Allowed::of(&own))?;
+    let command = command(
+        &own,
+        folder,
+        &launch,
+        &temporary.path,
+        helper,
+        proxy.as_ref(),
+    )?;
     let status = attend(command, || extensions.holds(&own), &temporary)?;
     // A signal has no code of its own. A shell says it this way.
     let code = status.code().or(status.signal().map(|signal| 128 + signal));
@@ -200,6 +215,8 @@ fn unlock(above: RawFd, name: &CStr) {
 struct Allowed<'a> {
     words: &'a [String],
     network: bool,
+    /// The hosts that it reaches without the whole network.
+    sites: Vec<String>,
     unsandboxed: bool,
     variables: Vec<&'a str>,
 }
@@ -211,6 +228,7 @@ impl<'a> Allowed<'a> {
             // A right that is new has to be seen to here.
             match right {
                 Right::Network => allowed.network = true,
+                Right::Site(host) => allowed.sites.push(host.clone()),
                 Right::Unsandboxed => allowed.unsandboxed = true,
                 Right::Variable(name) => allowed.variables.push(name),
                 Right::Run(words) => allowed.words = words,
@@ -222,6 +240,60 @@ impl<'a> Allowed<'a> {
     }
 }
 
+/// The only way out of a server that has no more than single hosts. It runs in this process.
+struct Proxy {
+    own: NetworkProxy,
+    _handle: NetworkProxyHandle,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl Proxy {
+    /// `None` if the server gets the whole network, or none of it.
+    fn of(allowed: &Allowed<'_>) -> anyhow::Result<Option<Self>> {
+        if allowed.unsandboxed || allowed.network || allowed.sites.is_empty() {
+            return Ok(None);
+        }
+        let config = OwnNetwork {
+            sites: Some(allowed.sites.clone()),
+            login: None,
+        }
+        .config();
+        // This process can be in a runtime already, where nothing may wait for another one.
+        let started = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()?;
+            let started = runtime.block_on(async {
+                let launch = ManagedProxyLaunch::local(
+                    config,
+                    Default::default(),
+                    Default::default(),
+                    LocalBindingPolicy::DefaultFalse,
+                )?;
+                let routing = ManagedProxyRouting::DedicatedListeners;
+                NetworkProxy::start_managed(launch, routing, None, None).await
+            });
+            let (own, handle) = started?;
+            anyhow::Ok(Self {
+                own,
+                _handle: handle,
+                runtime: Some(runtime),
+            })
+        });
+        let started = started.join().ok().context("start its proxy")?;
+        Ok(Some(started.context("start its proxy")?))
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
 /// The command that starts `own` in `folder`, with all that holds it.
 fn command(
     own: &Approved,
@@ -229,6 +301,7 @@ fn command(
     launch: &Launch,
     temporary: &Path,
     helper: Option<&Path>,
+    proxy: Option<&Proxy>,
 ) -> anyhow::Result<Command> {
     let allowed = Allowed::of(own);
     let (program, arguments) = own
@@ -324,7 +397,8 @@ fn command(
                 preference: SandboxablePreference::Require,
                 windows_sandbox: SandboxType::None,
             },
-            network: SandboxNetwork::default(),
+            // It has no network then, but for the way to the proxy.
+            network: SandboxNetwork::new(proxy.is_some(), proxy.map(|own| &own.own), None),
             sandbox_policy_cwd: &project,
             executables: SandboxExecutables::Launcher(helper),
             use_legacy_landlock: launch.legacy_landlock,
@@ -339,6 +413,20 @@ fn command(
 pub(super) fn search(commands: &PermissionProfile, cwd: &Path) -> OsString {
     let given = crate::detach::path().unwrap_or_default();
     Writes::of(commands, cwd).search(&given)
+}
+
+/// The program `name` in the person's `PATH`, less where a command of a session with these `commands` could
+/// have put or changed it, and that `PATH`.
+pub(crate) fn program(
+    commands: &PermissionProfile,
+    cwd: &Path,
+    name: &str,
+) -> Option<(PathBuf, OsString)> {
+    let search = search(commands, cwd);
+    let mut there = std::env::split_paths(&search).map(|folder| folder.join(name));
+    let own = there.find(|own| own.is_file())?;
+    let safe = Writes::of(commands, cwd).changed(&own).is_none();
+    safe.then_some((own, search))
 }
 
 /// What commands of the session may write, which must be nothing of a server.

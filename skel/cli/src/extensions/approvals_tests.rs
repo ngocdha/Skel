@@ -308,6 +308,23 @@ fn a_copy_that_changed_or_is_gone_is_no_approval() {
 }
 
 #[test]
+fn a_digest_is_the_name_of_a_file_and_never_a_way_to_one() {
+    let digest = bundle::digest(b"x");
+    assert!(is_digest(&digest));
+    for wrong in [
+        "",
+        "../../x",
+        &digest[1..],
+        &format!("{digest}0"),
+        &digest.to_uppercase(),
+        &format!("/{}", &digest[1..]),
+        &format!("g{}", &digest[1..]),
+    ] {
+        assert!(!is_digest(wrong), "{wrong}");
+    }
+}
+
+#[test]
 fn a_record_that_is_damaged_unknown_or_of_another_extension_is_no_approval() {
     let home = Home::new();
     home.approve();
@@ -994,6 +1011,40 @@ fn asking(kind: Kind, may: &[&str]) -> Result<BTreeSet<Right>, String> {
 }
 
 #[test]
+fn it_tells_which_variables_servers_ask_for_whether_or_not_they_are_approved() {
+    let home = Home::new();
+    let write = |place: &str, text: &str| {
+        let folder = home.path().join("extensions").join(place);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(ABOUT), text).unwrap();
+    };
+    write(
+        "mcp/docs",
+        "may = ['run /bin/cat', 'variable DOCS_KEY', \"variable HOME\", 'variable PATH', 'variable HTTPS_PROXY']",
+    );
+    // Written in another way, it is the same name.
+    write(
+        "mcp/other",
+        "may = [\"variable\\u0020ESC_KEY\", \"variable ESC\\u005fTOO\"]",
+    );
+    // A file that somebody works on names its key all the same.
+    write(
+        "mcp/half",
+        "may = ['variable HALF_KEY', 'variable 1', 'variable A B'\n[",
+    );
+    write("mcp/none", "description = 'it needs no variable NONE'");
+    // Such a one gets no variable.
+    write("panel/clock", "may = ['variable PANEL_KEY']");
+    let all = home.all().variables();
+    let own = ["DOCS_KEY", "ESC_KEY", "ESC_TOO", "HALF_KEY"];
+    assert_eq!(all, own.map(String::from).into());
+    assert_eq!(
+        Extensions::of(&home.path().join("gone")).variables(),
+        BTreeSet::new()
+    );
+}
+
+#[test]
 fn each_kind_asks_only_for_what_something_enforces() {
     let words = |text: &str| text.split(' ').map(str::to_string).collect();
     let session = BTreeSet::from([Right::Session]);
@@ -1001,11 +1052,18 @@ fn each_kind_asks_only_for_what_something_enforces() {
     for kind in Kind::ALL {
         assert_eq!(asking(kind, &[]), Ok(BTreeSet::new()));
         // What nothing would hold back, and what no version of Skel knows.
-        for right in ["network a.example", "network *", "read /etc", "fly", ""] {
+        for right in [
+            "network *",
+            "network https://a.example",
+            "network A.example",
+            "network a.example b.example",
+            "read /etc",
+            "fly",
+            "",
+        ] {
             let refused = asking(kind, &[right]).unwrap_err();
-            // A server has the network or not. Nothing holds it to a single host.
             let why = match (kind, right.starts_with("network")) {
-                (Kind::Mcp, true) => "takes nothing after it",
+                (Kind::Mcp, true) => "has to name one host alone",
                 _ => "is nothing that a",
             };
             assert!(refused.contains(why), "{kind:?} {right}: {refused}");
@@ -1014,6 +1072,7 @@ fn each_kind_asks_only_for_what_something_enforces() {
     for (kind, right) in [
         (Kind::Panel, "run /bin/sh"),
         (Kind::Panel, "network"),
+        (Kind::Panel, "network a.example"),
         (Kind::Panel, "variable HOME"),
         (Kind::Panel, "tool a"),
         (Kind::Skill, "unsandboxed"),
@@ -1037,6 +1096,9 @@ fn each_kind_asks_only_for_what_something_enforces() {
         let all = BTreeSet::from([Right::Run(words(own)), Right::Variable("HOME".into())]);
         assert_eq!(asked, Ok(all), "{own}");
     }
+    let sites = ["network a.example", "network *.b.example"];
+    let all = ["a.example", "*.b.example"].map(|own| Right::Site(own.into()));
+    assert_eq!(asking(Kind::Mcp, &sites), Ok(all.into()));
     let more = ["tool b/c-d_e.f", "unsandboxed", "tool A", "network"];
     let tools = ["A", "b/c-d_e.f"].map(|name| Right::Tool(name.into()));
     let mut all = BTreeSet::from([Right::Network, Right::Unsandboxed]);

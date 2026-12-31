@@ -1705,9 +1705,19 @@ impl Session {
                 .set_snapshot_credential_broker(SnapshotCredentialBrokerState::Inactive);
             return;
         }
+        // Skel only: as `TurnContext::network_for` has it for commands that begin now.
+        let has_network = session_configuration
+            .permission_profile()
+            .network_sandbox_policy()
+            .is_enabled()
+            || session_configuration
+                .original_config_do_not_use
+                .managed_network_requirements_enabled();
+        // The shells' snapshots go by the broker as before.
+        let broker_enabled = spec.credential_broker_enabled();
+        let spec = if has_network { spec } else { spec.shut() };
         let managed_proxy_routing =
             managed_proxy_routing_for_windows_sandbox(session_configuration.windows_sandbox_type);
-        let broker_enabled = spec.credential_broker_enabled();
         let started_proxy = self.services.network_proxy.load_full();
         let network_policy_decider = started_proxy
             .as_ref()

@@ -193,7 +193,12 @@ pub(super) fn credential_providers() -> impl Iterator<Item = &'static Credential
     CREDENTIAL_PROVIDERS.iter().copied()
 }
 
-pub(super) fn translate_standard_request_header(
+/// A token of the same kind as `real` that is worth nothing.
+pub(crate) fn github_dummy(real: &str) -> String {
+    github::PROVIDER.dummy_value(real)
+}
+
+pub(crate) fn translate_standard_request_header(
     headers: &HeaderMap,
     expected_value: &str,
     replacement_value: &str,

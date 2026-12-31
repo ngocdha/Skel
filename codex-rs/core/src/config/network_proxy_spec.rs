@@ -68,6 +68,21 @@ impl NetworkProxySpec {
         self.config.enabled
     }
 
+    /// The same for commands that have no network: it lets nothing through and lends no login. A command that
+    /// began with the network can still run. It stays enabled, as one that runs cannot be turned off.
+    pub(crate) fn shut(mut self) -> Self {
+        self.config.set_allowed_domains(vec![]);
+        self.config.set_allow_unix_sockets(vec![]);
+        self.config.dangerously_allow_all_unix_sockets = None;
+        self.config.login = None;
+        self
+    }
+
+    /// What it was made of, before managed requirements.
+    pub(super) fn configured(&self) -> NetworkProxyConfig {
+        self.base_config.clone()
+    }
+
     pub(crate) fn credential_broker_enabled(&self) -> bool {
         self.enabled() && self.config.credential_broker && self.constraints.enabled != Some(false)
     }

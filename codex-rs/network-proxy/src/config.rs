@@ -88,6 +88,13 @@ pub struct NetworkProxyConfig {
     pub dangerously_allow_plaintext_credential_injection: bool,
     #[serde(default)]
     pub mitm_hooks: Vec<MitmHookConfig>,
+    /// Whether each command has a loopback of its own, which leads to nothing but what it starts itself.
+    /// Its clients then go there without the proxy, and the proxy still reaches no private address.
+    #[serde(skip)]
+    pub loopback_of_its_own: bool,
+    /// A login that commands use and never see. It stays in this process: see [`Self::set_login`].
+    #[serde(skip)]
+    pub login: Option<crate::Login>,
 }
 
 impl Default for NetworkProxyConfig {
@@ -116,11 +123,19 @@ impl Default for NetworkProxyConfig {
             credential_broker_context: crate::CredentialBrokerContext::default(),
             dangerously_allow_plaintext_credential_injection: false,
             mitm_hooks: Vec::new(),
+            loopback_of_its_own: false,
+            login: None,
         }
     }
 }
 
 impl NetworkProxyConfig {
+    /// Lends commands this login. The proxy has to read their requests to its hosts for that.
+    pub fn set_login(&mut self, login: Option<crate::Login>) {
+        self.mitm |= login.is_some();
+        self.login = login;
+    }
+
     pub fn allow_local_binding(&self) -> bool {
         self.allow_local_binding.unwrap_or(false)
     }
@@ -682,6 +697,8 @@ mod tests {
                 credential_broker_context: crate::CredentialBrokerContext::default(),
                 dangerously_allow_plaintext_credential_injection: false,
                 mitm_hooks: Vec::new(),
+                loopback_of_its_own: false,
+                login: None,
             }
         );
     }

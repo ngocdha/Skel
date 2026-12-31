@@ -40,8 +40,13 @@ pub(crate) struct ResolvedTargetsDenied;
 
 impl ResolvedTargetsDenied {
     pub(crate) fn caused(error: &(dyn Error + 'static)) -> bool {
+        // An error can name itself as its cause, as that of a proxy that cannot be reached does, and
+        // without an end the thread would look for ever.
         let mut cause = Some(error);
-        while let Some(error) = cause {
+        for _ in 0..64 {
+            let Some(error) = cause else {
+                return false;
+            };
             if error.is::<Self>() {
                 return true;
             }

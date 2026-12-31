@@ -106,8 +106,10 @@ impl Redactor {
             .chain(keys.iter().map(String::as_str));
         let mut secrets: Vec<String> = keys.filter_map(|key| std::env::var(key).ok()).collect();
         // What else is kept from commands can still have come up, as in what the person typed.
+        let asked = crate::extensions::Extensions::of(home).variables();
         let others = std::env::vars_os().filter_map(|(name, value)| {
-            let own = config::is_secret_name(name.to_str()?);
+            let name = name.to_str()?;
+            let own = config::is_secret_name(name) || asked.contains(name);
             own.then(|| value.into_string().ok())?
         });
         secrets.extend(others);
