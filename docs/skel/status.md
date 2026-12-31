@@ -12,7 +12,7 @@ Leaderboard can run.
 | --- | --- | --- |
 | [Qwen3.5-4B](device-qwen.md) on llama.cpp | macOS | Reading, a repair and a resume over both APIs, in 20 of 20 trials on 15 December 2026 and again in nine the next day |
 | [Nanbeige4.3-3B](device-nanbeige.md) on llama.cpp | macOS | The same trial with a short prompt. It failed with the longer default prompt of that time |
-| Qwen3-4B on llama.cpp | Linux | A one-line repair on 31 December 2026: three of three tries over Chat Completions, two of three over Responses. No resume, and no record of the runs was kept |
+| Qwen3-4B on llama.cpp | Linux | A one-line repair on 31 December 2026: three of three tries over Chat Completions, with its thinking sent back, and two of three over Responses. No resume, and no record of the runs was kept |
 | Nanbeige4.3-3B on [Unsloth Studio](studio.md) | macOS | A [repair and a resume](baseline/nanbeige.md) |
 | Qwen4-35B-A3B on [Unsloth Studio](studio.md#read-test-on-linux) | Linux | Reading only, once |
 | [DeepSeek V4.1 Flash](deepseek-verification.md), over its Responses API | macOS, Linux | Repairs and resumes on macOS. On Linux, a larger task with three bugs, twice, and 36 runs with a long context |

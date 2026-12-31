@@ -298,10 +298,11 @@ report counts. If its numbers don't add up, Skel uses the larger total and compa
 
 **Thinking.** Skel shows and saves thoughts that arrive as `reasoning_content` or `reasoning`. It sends each
 one back with its answer, under the same name, also after you resume. DeepSeek [refuses requests with
-tools](https://api-docs.deepseek.com/guides/thinking_mode) that leave them out. This has been tested only with
-stand-ins. Thoughts that arrive after the answer's text has started are dropped. Sessions from before 31
-December 2026 don't record the name, so their older thoughts aren't sent back. You can turn thinking off only
-on your own server, with [`thinking = false`](#sampling).
+tools](https://api-docs.deepseek.com/guides/thinking_mode) that leave them out. This has been tested with
+stand-ins and with Qwen3-4B on a local llama.cpp, but never with a hosted service. Thoughts that arrive after
+the answer's text has started are dropped. Sessions from before 31 December 2026 don't record the name, so
+their older thoughts aren't sent back. You can turn thinking off only on your own server, with
+[`thinking = false`](#sampling).
 
 **When a response is damaged,** the turn ends with `Incomplete response returned` and the reason, and none of
 its calls run. This happens if:
