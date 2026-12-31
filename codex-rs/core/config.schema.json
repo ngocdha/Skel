@@ -5608,6 +5608,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "images": {
+          "description": "Whether the model can be shown pictures. By default Skel goes by its list of models, and shows none to a model on a server of your own.",
+          "type": "boolean"
+        },
         "keep_awake": {
           "description": "Keep the computer from going to sleep by itself while a turn runs. Defaults to true.",
           "type": "boolean"

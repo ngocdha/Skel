@@ -1944,7 +1944,8 @@ async fn start(
     // The model and its wire are fixed for the session.
     let images = read::accepts_images(
         &info,
-        config.model_provider.wire_api,
+        config.model_images,
+        config.model_provider_id == config::CLAUDE,
         config.model_provider.is_self_hosted(),
     );
     let skel_tools = config.features.enabled(Feature::SkelTools);

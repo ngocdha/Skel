@@ -218,6 +218,7 @@ pub(crate) struct ModelInfoOverrides {
     pub(crate) base_instructions: Option<String>,
     pub(crate) direct_tools: bool,
     pub(crate) declare_apply_patch: bool,
+    pub(crate) images: Option<bool>,
 }
 
 impl From<ModelsManagerConfig> for ModelInfoOverrides {
@@ -229,6 +230,7 @@ impl From<ModelsManagerConfig> for ModelInfoOverrides {
             base_instructions: config.base_instructions,
             direct_tools: config.direct_tools,
             declare_apply_patch: config.declare_apply_patch,
+            images: config.images,
         }
     }
 }
@@ -248,6 +250,7 @@ impl ModelInfoOverrides {
             model_catalog: None,
             direct_tools: self.direct_tools,
             declare_apply_patch: self.declare_apply_patch,
+            images: self.images,
         }
     }
 }

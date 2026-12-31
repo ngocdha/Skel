@@ -195,7 +195,9 @@ async fn a_conversation_too_long_for_the_model_is_an_overflow() {
 fn only_the_models_window_limits_a_request() {
     let long = "x".repeat(600 * 1024);
     let said = vec![
-        ChatMessage::User { content: long },
+        ChatMessage::User {
+            content: long.into(),
+        },
         ChatMessage::Assistant {
             content: Some("ok".into()),
             thought: None,

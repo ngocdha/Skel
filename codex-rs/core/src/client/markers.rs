@@ -5,7 +5,9 @@
 //! Whatever goes to such a server therefore has a space after the first sign of each marker, and one
 //! more where there are spaces already. What comes back loses one space again. So a patch or a command
 //! has what the file has, and the saved history never holds the changed form.
+use codex_api::ChatContent;
 use codex_api::ChatMessage;
+use codex_api::ChatPart;
 use codex_api::ChatRequest;
 use codex_api::ChatTool;
 use codex_api::ResponseEvent;
@@ -241,8 +243,19 @@ pub(super) fn break_chat(request: &mut ChatRequest) {
     for message in &mut request.messages {
         match message {
             ChatMessage::System { content }
-            | ChatMessage::User { content }
+            | ChatMessage::User {
+                content: ChatContent::Text(content),
+            }
             | ChatMessage::Tool { content, .. } => set(content, broken),
+            ChatMessage::User {
+                content: ChatContent::Parts(parts),
+            } => {
+                for part in parts {
+                    if let ChatPart::Text { text } = part {
+                        set(text, broken);
+                    }
+                }
+            }
             ChatMessage::Assistant {
                 content,
                 thought,

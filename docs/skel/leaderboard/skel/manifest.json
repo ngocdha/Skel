@@ -31,6 +31,9 @@
         "sandbox_mode": "danger-full-access",
         "approval_policy": "never",
         "check_for_update_on_startup": false,
+        "skel": {
+          "images": "<images>"
+        },
         "model_providers": {
           "board": {
             "name": "Harness Leaderboard meter",
@@ -59,7 +62,7 @@
   "board": {
     "command": "skel exec --profile board --background detached --json -- <task>",
     "wire_api": "Speaks Chat Completions through a provider in its profile, pointed at our proxy.",
-    "deviations": "Runs headless (skel exec) without Skel's own sandbox and without approvals, since the task's container is the sandbox. A rule allows rm -f and rm -rf as plain commands, which an unattended run otherwise refuses; inside loops and with redirections they stay refused. Servers that the agent starts in the background are left running (--background detached). The profile names the route model, its context window and the run's effort. Prompt, tools and compaction as shipped."
+    "deviations": "Runs headless (skel exec) without Skel's own sandbox and without approvals, since the task's container is the sandbox. A rule allows rm -f and rm -rf as plain commands, which an unattended run otherwise refuses; inside loops and with redirections they stay refused. Servers that the agent starts in the background are left running (--background detached). The profile names the route model, its context window, whether it takes images and the run's effort. Prompt, tools and compaction as shipped."
   },
   "settings": {
     "context_window": {
@@ -74,8 +77,9 @@
       "source": "https://github.com/ngocdha/Skel/blob/v0.1.0/docs/skel/routes.md#chat-completions"
     },
     "input_modalities": {
-      "given": false,
-      "assumes": "text only: Skel sends no images over Chat Completions",
+      "given": true,
+      "path": ["files", "$HOME/.skel/board.config.toml", "content", "skel", "images"],
+      "assumes": "images = whether the model takes them: its read tool then opens PNG, JPEG, GIF and WebP files",
       "source": "https://github.com/ngocdha/Skel/blob/v0.1.0/docs/skel/routes.md#chat-completions"
     },
     "compaction": {

@@ -832,6 +832,9 @@ pub struct SkelToml {
     /// The only hosts that commands with the network reach, such as `example.com`, or `*.example.com`
     /// for all below it.
     pub sites: Option<Vec<String>>,
+    /// Whether the model can be shown pictures. By default Skel goes by its list of models, and shows
+    /// none to a model on a server of your own.
+    pub images: Option<bool>,
     /// Keep the computer from going to sleep by itself while a turn runs. Defaults to true.
     pub keep_awake: Option<bool>,
 }

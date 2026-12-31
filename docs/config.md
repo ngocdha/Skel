@@ -43,6 +43,7 @@ These go under `[skel]`, in `config.toml` or a profile. In a project's settings 
 | `sites` | all | The only [hosts](skel/sandbox.md#sites) that sandboxed commands with network access can reach. MCP servers aren't limited |
 | `allow_unix_sockets` | `false` | Lets commands use [local services](skel/sandbox.md#local-services). They can then leave the sandbox |
 | `max_requests`, `max_tokens`, `max_spend` | none | [Limits](skel/exec.md#limits) on requests, tokens and money. `max_spend` needs a `[skel.price]` |
+| `images` | | Whether the [model accepts images](skel/routes.md#models-that-skel-knows). Without it, Skel goes by its list of models, and shows none to a model on your own server |
 | `skills` | `false` | Offers the model the [skills](skel/skills.md) that you approved |
 | `mcp_unattended` | | Tools of [MCP servers](skel/mcp.md#each-call-asks-you) that an unattended run may call, as `SERVER/TOOL` |
 | `alert_command` | | A [command](skel/sessions.md#notifications) to run when Skel needs you, finishes or fails |

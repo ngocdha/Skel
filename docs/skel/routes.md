@@ -287,9 +287,14 @@ Support for Chat Completions is experimental. Repairs with local models have pas
 been tried. To change between the two APIs, start a new session. Skel doesn't switch by itself.
 
 **What Skel sends.** Each request goes to `/chat/completions` under the base URL, with the whole conversation
-as text and the tools as functions. `apply_patch` is a function that takes one string, `patch`. Skel can't
-send images here, and doesn't send `parallel_tool_calls`. It asks for token counts. If your server refuses
+as text and the tools as functions. `apply_patch` is a function that takes one string, `patch`. Skel doesn't
+send `parallel_tool_calls`. It asks for token counts. If your server refuses
 that, [turn it off](context.md#token-counts-on-chat-servers).
+
+**Images.** `read` can open a picture if the [model accepts them](#models-that-skel-knows). Many servers take
+only text as a tool's result, so the picture follows in a message with the role `user`, marked as put there by
+Skel. A request carries at most 16 MiB of pictures. Beyond that Skel leaves out the oldest, with a note in
+their place. This has been tested with stand-ins only.
 
 **Reasoning effort.** If the profile sets `model_reasoning_effort`, Skel sends it as `reasoning_effort` with
 every request, summaries included. Without the setting it sends none, and `/effort` offers nothing to choose.
@@ -447,8 +452,10 @@ that anyone has tried it with Skel.
   it up to the largest that any host publishes. Skel doesn't start with a higher number.
 - **Names have to match.** Skel knows a popular model by its OpenRouter ID, its Hugging Face ID or its maker's
   name for it. The windows are those that most hosts publish on [models.dev](https://models.dev).
-- **Images.** If a listed model accepts them, `read` can open them for hosted services with the Responses API.
-  For your own server you have to select a catalog that says so, because a local build may not support images.
+- **Images.** If a listed model accepts them, `read` can open them for hosted services. For your own server, or
+  a model that isn't listed, set `images = true` under `[skel]` in the profile, because Skel can't tell whether
+  that build supports them. `images = false` turns them off, for example if a host refuses them. Claude plans
+  get no images.
 
 To use your own catalog, name its file as `model_catalog_json`. It has to contain a prompt for every model in
 it. If you turn off [Skel's prompt](tools.md#skels-prompt), the models in the built-in list get the same

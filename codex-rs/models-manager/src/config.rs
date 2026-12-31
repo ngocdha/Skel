@@ -13,4 +13,6 @@ pub struct ModelsManagerConfig {
     pub direct_tools: bool,
     /// Declare the patch tool for models whose catalog entry declares none.
     pub declare_apply_patch: bool,
+    /// Whether the model takes images, whatever its catalog entry says.
+    pub images: Option<bool>,
 }

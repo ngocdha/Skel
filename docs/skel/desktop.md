@@ -125,7 +125,7 @@ the turn or it fails, they go back into the message box unsent.
   or remove. All of it is sent. Links and tables from rich text arrive as Markdown.
 - **Pictures** can be pasted once the session is open: PNG or JPEG, up to 10 MB each and 10 in a message. The
   window keeps them in a private file until the session ends, and the message names it. The model has to
-  accept images, and the profile has to let commands read `~/.skel/skel-output`.
+  [accept images](routes.md#models-that-skel-knows), and the profile has to let commands read `~/.skel/skel-output`.
 - **Saved prompts.** "Save the message as a prompt" in Ctrl+K gives it a name, and `/name` then puts it into
   the message box. The settings list and remove them.
 - **Drafts**, including unsent comments, come back with their session. A draft for a new session is kept only

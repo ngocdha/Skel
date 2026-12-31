@@ -101,6 +101,8 @@ pub use crate::requests::Compression;
 pub use crate::requests::chat::ChatCall;
 pub use crate::requests::chat::ChatFunction;
 pub use crate::requests::chat::ChatMessage;
+pub use crate::requests::chat::ChatContent;
+pub use crate::requests::chat::ChatPart;
 pub use crate::requests::chat::ChatRequest;
 pub use crate::requests::chat::ChatThought;
 pub use crate::requests::chat::ChatTool;
