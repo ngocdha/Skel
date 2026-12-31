@@ -495,11 +495,11 @@ async fn a_saved_thought_is_plain_text_under_the_group_of_its_answer() {
         panic!("{events:?}");
     };
     let group = message.id().unwrap().strip_prefix("msg_chat_").unwrap();
-    // What Core's Chat history leaves out of every request: a thought with
-    // nothing sealed in it. It reads back from the session file as it was.
+    // Its ID has the name of the server's field, for the requests that return it.
+    // It reads back from the session file as it was.
     let saved = serde_json::to_value(thought).unwrap();
     assert_eq!(saved["type"], "reasoning");
-    assert_eq!(saved["id"], format!("rs_chat_{group}"));
+    assert_eq!(saved["id"], format!("rs_chat_reasoning_{group}"));
     assert_eq!(
         saved["summary"],
         json!([{"type":"summary_text","text":"Hm."}])
@@ -1412,7 +1412,11 @@ fn a_reply_that_goes_round_in_a_circle_is_stopped_with_the_reason() {
         let Some(ApiError::ResponseIncomplete(error)) = error else {
             panic!("{field}: {error:?}");
         };
-        assert!(error.reason.ends_with(ReplyLoop::REASON), "{}", error.reason);
+        assert!(
+            error.reason.ends_with(ReplyLoop::REASON),
+            "{}",
+            error.reason
+        );
     }
 }
 

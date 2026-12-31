@@ -1,4 +1,4 @@
-"""Score a benchmark ledger against the release rule in docs/skel-plan.md.
+"""Score a benchmark ledger against the release rule of Skel's first plan (docs/skel-plan.md at e046a03a1e).
 
   python3 scripts/bench_stats.py LEDGER --control ARM --candidate ARM --seed N
 

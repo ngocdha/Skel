@@ -122,7 +122,7 @@ test binaries, vendored assets and installed helpers still need verification.
 
 Stock Codex stayed intact through Phase 4. [Phase 6](skel/phase-6.md) then
 deleted what this union does not reach. Core stayed whole until
-[26 December](skel-plan.md#keep-core-whole).
+[26 December](skel/decisions.md#keep-core-whole).
 
 ## Original Codex control
 

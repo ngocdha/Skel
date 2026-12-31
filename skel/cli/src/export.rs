@@ -5,6 +5,7 @@
 //! the commit it began at, whoever changed it. The record has each patch that the session applied
 //! with `apply_patch`, with the lines it was applied at, and nothing of what commands changed.
 
+mod atif;
 mod markdown;
 mod recorded;
 mod redact;
@@ -34,7 +35,7 @@ pub struct Options {
     thread_id: ThreadId,
     /// All that differs in the session's folder since the commit it began at, as a patch for
     /// `git apply`. Without that commit, the patches on the session's record.
-    #[arg(long, required_unless_present_any = ["trace", "markdown"], conflicts_with = "trace")]
+    #[arg(long, required_unless_present_any = ["trace", "markdown", "atif"], conflicts_with = "trace")]
     patch: bool,
     /// Take the patches that the session itself applied, and nothing that commands changed.
     #[arg(long, requires = "patch", conflicts_with = "trace")]
@@ -47,6 +48,10 @@ pub struct Options {
     /// files that were edited. Nothing is taken out of it.
     #[arg(long, conflicts_with_all = ["patch", "trace"])]
     markdown: bool,
+    /// Everything the model was told, thought, said and did, as a trajectory in ATIF for tools such
+    /// as Harbor. Nothing is taken out of it.
+    #[arg(long, conflicts_with_all = ["patch", "trace", "markdown"])]
+    atif: bool,
     /// Write to FILE, which must not exist yet, instead of stdout.
     #[arg(long, value_name = "FILE")]
     out: Option<PathBuf>,
@@ -67,6 +72,7 @@ pub async fn run(home: &AbsolutePathBuf, options: &Options) -> anyhow::Result<()
     let text = match options.trace {
         true => trace(home, &file, &meta).await?,
         false if options.markdown => markdown::read(&file, &meta).await?.into_bytes(),
+        false if options.atif => atif::read(&file, &meta).await?.into_bytes(),
         false => patch(&file, &meta, options.recorded).await?,
     };
     match &options.out {

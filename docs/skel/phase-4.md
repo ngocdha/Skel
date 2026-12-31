@@ -268,7 +268,7 @@ with a live model on a quiet machine remain open.
 
 ## Failure matrix
 
-On 16 December 2026 each row of the [failure matrix](../skel-plan.md#qualification-matrix)
+On 16 December 2026 each row of the [failure matrix](decisions.md#qualification-matrix)
 was compared with the tests that run in [the suite](testing.md#verify-without-a-model).
 Missing checks on the two release routes, device Responses and custom hosted
 Responses, were added. All rows use local fixtures. They do not certify a

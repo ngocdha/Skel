@@ -116,7 +116,10 @@ async fn a_thought_is_an_item_of_its_own_before_the_text() {
         text("Looking."),
         // The text is Core's open item by now, so this one is left out.
         thought("LATE"),
-        Ok(done("Looking.", vec![call("a", "read", json!({"path":"1"}))])),
+        Ok(done(
+            "Looking.",
+            vec![call("a", "read", json!({"path":"1"}))],
+        )),
     ])
     .await;
     let events: Vec<_> = events.into_iter().map(|e| e.unwrap()).collect();
@@ -195,6 +198,7 @@ fn only_the_models_window_limits_a_request() {
         ChatMessage::User { content: long },
         ChatMessage::Assistant {
             content: Some("ok".into()),
+            thought: None,
             tool_calls: vec![],
         },
     ];

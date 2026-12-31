@@ -15,7 +15,7 @@ Finished: [0](#phase-0-freeze-the-control) · [1](#phase-1-replace-the-front-end
 
 1. Preserve the base revision, toolchain, lockfile, build flags and release binary
    outside the future deletion set. Record the actual hash and helper paths. The
-   [original experiment](skel-plan.md#what-i-reproduced) used the installed `0.177.1` CLI and
+   [original experiment](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#what-i-reproduced) used the installed `0.177.1` CLI and
    a mock Responses server. Repeat it against a pinned build. If the unrelated V8
    fetch blocks Cargo, use the [verified temporary projection](codex-dependency-assessment.md#reproduce-the-graph)
    for direct-tool runs and explicitly record the missing Code Mode host.
@@ -81,7 +81,7 @@ Passing this check does not authorize removal of stock Codex.
 
 ## Phase 2. Separate protocol from location
 
-1. Implement [the four routes](skel-plan.md#responses-and-chat-completions) with existing
+1. Implement [the four routes](skel/decisions.md#responses-and-chat-completions) with existing
    `model_providers` entries. In [model-provider-info](../codex-rs/model-provider-info/src/lib.rs#L115)
    add `WireApi::Chat` with spelling `"chat"`. Keep `"responses"` as the default.
    Update display, deserialization, validation, JSON Schema, the
@@ -181,7 +181,7 @@ independent. Defer Phase 3.5 if any check fails or remains unverified.
    Port cases for grouping calls, fragmented arguments and multiple calls. The
    old decoder completed at `stop` before optional usage, accepted a bare
    terminator and mapped `length` to context overflow. Replace those behaviors
-   with the [stream rules](skel-plan.md#stream-completion-and-recovery) in the plan.
+   with the [stream rules](skel/decisions.md#stream-completion-and-recovery) in the plan.
 2. Add typed Chat request, endpoint and stream modules in `codex-api`. Keep
    conversion from core's [Prompt](../codex-rs/core/src/client_common.rs#L26) in
    `core/src/client/chat.rs`. Pass the resulting types to the API crate so the
@@ -252,7 +252,7 @@ passed again on the code with the context reset fix, and the
 passed live on both release routes. After a declined one the sandbox held,
 but Qwen repeated blocked commands without end.
 
-The [sandbox review](skel-plan.md#development-sequence) due at this phase boundary was put
+The [sandbox review](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#development-sequence) due at this phase boundary was put
 off. The last one reached upstream `d073668a91`. Codex had 56 newer commits on
 17 December, three of them in sandbox or network code: `640b7d7031`,
 `5158940af5` and `f0f8af0cac`. The tag does not include them. Reviews on 20,
@@ -266,11 +266,11 @@ block every other connection during startup, reads, an outage and resume on
 macOS. During live repairs connections were [sampled](skel/device-qwen.md#network-check-during-repair),
 so a brief one could be missed.
 
-1. Run the [failure matrix](skel-plan.md#qualification-matrix) on all four routes using
+1. Run the [failure matrix](skel/decisions.md#qualification-matrix) on all four routes using
    loopback fixtures. Then test a pinned live provider/model for each advertised
    combination. That means the release routes: device Responses and custom
    hosted Responses. The built-in OpenAI route needs fixtures only. Live Chat
-   checks are optional while Chat work is [paused](skel-plan.md#chat-work-is-paused).
+   checks are optional while Chat work is [paused](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#chat-work-is-paused).
    Record unsupported or untested cells explicitly. A simulated success cannot certify a real server.
    The [subscription profiles](#subscription-only-qualification) need fixtures only.
 2. Persist route identity, schema version and call-group boundaries in the
@@ -405,7 +405,7 @@ retired without a helper, and `app-server/tests/common` went too.
 
 **Runs after Phase 4 and before Phase 5.** This was decided on 16 December
 2026. It replaces the split that held the optional runtimes until after
-Phase 5. [Core stays whole](skel-plan.md#keep-core-whole). Delete in two commits, so that
+Phase 5. [Core stays whole](skel/decisions.md#keep-core-whole). Delete in two commits, so that
 either one can be reverted.
 
 | Commit | What goes |
@@ -439,7 +439,7 @@ have tests that stop passing.
    it outside the repository. The [baseline build](skel/baseline/README.md)
    is for macOS and has no Code Mode host. The binary no longer has to run
    against DeepSeek before anything is deleted, because Git can always restore
-   the source. Capture the [stock exec event mapping](skel-plan.md#measurements-and-release-rule)
+   the source. Capture the [stock exec event mapping](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#measurements-and-release-rule)
    while that crate is still here.
 2. **Record Core's test results first.** Run Core's integration tests with the
    old binaries built and save the results. Without this record, an old failure

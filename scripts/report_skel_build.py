@@ -35,7 +35,10 @@ RUNS = 5
 SETTLE = 2.0
 
 
-def host_target():
+def build_target():
+    """What Cargo builds for: the host, unless the environment names another target."""
+    if named := os.environ.get("CARGO_BUILD_TARGET"):
+        return named
     verbose = subprocess.check_output(["rustc", "-vV"], cwd=WORKSPACE, text=True)
     return next(
         line.split()[1] for line in verbose.splitlines() if line.startswith("host:")
@@ -54,7 +57,7 @@ def graph(offline):
         for line in difflib.unified_diff(recorded, now, lineterm="", n=0)
         if line[:1] in "+-" and line[:3] not in ("+++", "---")
     ]
-    target = host_target()
+    target = build_target()
     tree = subprocess.check_output(
         [
             "cargo",
@@ -255,7 +258,8 @@ def main():
         report = json.loads(args.out.read_text())
     report["graph"] = graph(args.offline)
     if args.build:
-        built = WORKSPACE / "target/release/skel"
+        named = os.environ.get("CARGO_BUILD_TARGET", "")
+        built = WORKSPACE / "target" / named / "release/skel"
         report["cold_build_was_cold"] = not built.exists()
         report["cold_build_seconds"] = build(args.offline)
     if args.rebuild:

@@ -167,7 +167,7 @@ sets its own `TERM` get notifications. The others get the bell.
 ```sh
 skel sessions [list] [--all] [--most N] [--find TEXT]
 skel sessions prune [--older-than DAYS] [--all] [--branches] [--apply]
-skel sessions export ID (--patch [--recorded] | --trace | --markdown) [--out FILE]
+skel sessions export ID (--patch [--recorded] | --trace | --markdown | --atif) [--out FILE]
 ```
 
 **`list`** shows the sessions of this folder, or of every folder with `--all`.
@@ -204,6 +204,10 @@ The exit status is not 0 if something could not be removed.
   "new" file that replaced one of yours is refused where yours is still there.
 
 **`export --markdown`** writes the whole conversation, to read or to share. Nothing is taken out of it.
+
+**`export --atif`** writes a trajectory in [ATIF](https://www.harborframework.com/docs/agents/trajectory-format),
+which tools such as Harbor read: each answer of the model with its thought, calls, results and tokens, and
+all that the model was told. Nothing is taken out of it. A run that was cut off has one too.
 
 **`export --trace`** writes the session's record as JSON lines for a bug report.
 Keys that Skel recognizes, your home, the session's folder, your user name and the

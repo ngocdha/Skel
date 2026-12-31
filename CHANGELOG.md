@@ -2,13 +2,20 @@
 
 ## Unreleased
 
+- **Chat Completions returns the model's thinking** with its answer, in the field that the server used, as DeepSeek
+  wants it. Until now its next request after a tool call was refused. Core edits: `client/chat.rs`, `client/markers.rs`
+  and `codex-api`.
+- **`skel sessions export --atif`** writes a session as a trajectory that Harbor and its benchmarks read.
+- **A [new plan](docs/skel-plan.md)**: a release that the Harness Leaderboard can run. The old phases are dropped, and
+  what holds of them is in the [design decisions](docs/skel/decisions.md).
+- **A packed Skel holds the license texts** of the crates it is built from, in `THIRD-PARTY-LICENSES.txt`.
 - **A subagent keeps its main session** when it reports just as that session ends and is resumed. Core forgot the
   session for good. Skel itself runs no subagents. Core edit: `agent/control.rs`.
 - **Commands no longer see the variables that an extension asks for**, such as `DOCS_KEY`, whose name does not
   tell of a secret. `commands_may_see` lets one go.
 - **Commands can [use your GitHub login without seeing it](docs/skel/README.md#a-login-that-commands-use-unseen)**, with
   `commands_may_use = ["github"]`: `gh`, and Git over HTTPS. They get a token that is worth nothing, and Skel's proxy
-  puts the real one in on the way to GitHub. Off by default.
+  puts the real one in on the way to GitHub. Off by default, and experimental: no real login was tried.
 - **[`sites`](docs/skel/README.md#sites) limits which hosts commands reach.** Another one is an ordinary error, and
   the command goes on. An MCP server can ask for [`network HOST`](docs/skel/mcp.md#add-one) in place of all of it.
 - **A read-only session has no network through `network_proxy` either**, also for a command that still runs. With
@@ -813,7 +820,7 @@
   - A `/* … */` comment over several lines is coloured as one.
 
 - Features in Core that Skel never runs are deleted, about 98,000 lines, tests included. This
-  amends the plan's decision to [keep Core whole](docs/skel-plan.md#keep-core-whole). Skel
+  amends the plan's decision to [keep Core whole](docs/skel/decisions.md#keep-core-whole). Skel
   had them switched off, and what it sends to a model is unchanged.
   - **Real-time voice**: the engine, its endpoint, prompts, history and settings in Core,
     `codex-api`, `codex-prompts`, `codex-thread-store` and `codex-backend-client`.
@@ -1015,7 +1022,7 @@
   the interface, or Esc miss it.
 - The two Stateright models cost less and find more, and the one of lost connections is
   gone: it ran none of the code. Five cases in the detach and SSH fixtures take its
-  place. The [plan](docs/skel-plan.md#stage-b-model-managed-context) has what was measured.
+  place. The [plan](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#stage-b-model-managed-context) has what was measured.
 - Core's integration tests run in CI with every change to Core or a crate below it.
 - New `scripts/with_slow_shell.py` runs a command where every shell starts late, to find
   tests that count on a quick one. With a delay of one second 26 of Core's integration
@@ -1080,7 +1087,7 @@
 - Updated the Skel Cargo toolchain to Rust 1.101.0, with `anyhow`, `chrono`,
   `encoding_rs`, `spiffe` and `webbrowser`. The suite passes with them on macOS.
 - Removed stock Codex's build and release tooling on 24 December 2026, in
-  [Phase 7](docs/skel-plan.md#phase-7-simplify-the-remaining-repository): 634
+  [Phase 7](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#phase-7-simplify-the-remaining-repository): 634
   files and about 117,000 lines. Bazel, the npm workspace, `sdk`,
   `codex-cli`, `patches`, the release scripts and actions under `.github`,
   the archived upstream workflows, `scripts/codex_package`,
@@ -1093,7 +1100,7 @@
   - `just argument-comment-lint` now always runs the prebuilt linter. The
     Bazel aspect it used for whole-repository runs is gone.
 - Added the session features of
-  [Phase 7.5](docs/skel-plan.md#phase-75-session-features-and-detach), after ideas
+  [Phase 7.5](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#phase-75-session-features-and-detach), after ideas
   from [herdr](https://github.com/herdrdev/herdr). What Skel sends to a model
   is unchanged. They are checked on Linux and macOS.
   - The window title shows whether Skel works, needs you, is done or failed.
@@ -1180,7 +1187,7 @@
   the installed view unchanged, after a checkpoint and after the fallback.
   This closes one of the two open Phase 5 questions. The other is decided:
   the context meter stays on every step. The
-  [plan](docs/skel-plan.md#stage-b-model-managed-context) has both.
+  [plan](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#stage-b-model-managed-context) has both.
 - New [build report](docs/skel/release.md#build-report) in each CI run's
   summary: graph drift, startup time and waiting memory, and for the release
   job the cold and repeat build times and the binary and archive sizes.
@@ -1208,7 +1215,7 @@
   - A second [Stateright model](skel/cli/src/tui/model.rs) runs the
     interface and its bridge to Core in every order that keys and events can
     meet, within a small bound. It found seven faults, now fixed. The
-    [plan](docs/skel-plan.md#stage-b-model-managed-context) describes them and how
+    [plan](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#stage-b-model-managed-context) describes them and how
     useful the models have been.
   - [`verify_skel_tui.py`](scripts/verify_skel_tui.py) drives the binary in a
     pseudo-terminal and runs with the suite.

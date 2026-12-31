@@ -802,7 +802,7 @@ fn history_merges_assistant_text_only_from_the_same_model_step() {
 }
 
 #[test]
-fn a_thought_goes_to_no_model_and_parts_nothing() {
+fn a_thought_without_a_field_goes_to_no_model_and_parts_nothing() {
     let thought = |id: &str| {
         item(
             json!({"type":"reasoning","id":id,"summary":[{"type":"summary_text","text":"THOUGHT"}]}),
@@ -828,13 +828,52 @@ fn a_thought_goes_to_no_model_and_parts_nothing() {
 }
 
 #[test]
-fn a_thought_saved_from_a_chat_stream_goes_to_no_model() {
+fn a_thought_goes_back_with_its_answer_under_the_name_it_came_with() {
+    let user = || message("user", None, "go");
+    let said = || message("assistant", Some("msg_chat_g"), "checking");
+    let tail = || vec![call("fc_chat_g_0_1", "a"), reply("a", "ok")];
     // The item as the session file holds it after a Chat answer that thought.
-    let thought = || {
-        item(json!({"type":"reasoning","id":"rs_chat_g",
+    let thought = |id: &str| {
+        item(json!({"type":"reasoning","id":id,
             "summary":[{"type":"summary_text","text":"THOUGHT"}],
             "content":null,"encrypted_content":null,
             "internal_chat_message_metadata_passthrough":{"turn_id":"t"}}))
+    };
+    for field in ["reasoning_content", "reasoning"] {
+        let own = || thought(&format!("rs_chat_{field}_g"));
+        for (case, input, at) in [
+            ("calls", [vec![user(), own()], tail()].concat(), 2),
+            (
+                "text and calls",
+                [vec![user(), own(), said()], tail()].concat(),
+                2,
+            ),
+            // DeepSeek wants it from an answer without calls too, in every later turn.
+            ("text", vec![user(), own(), said(), user()], 2),
+        ] {
+            let without = input
+                .iter()
+                .filter(|item| !matches!(item, ResponseItem::Reasoning { .. }))
+                .cloned()
+                .collect();
+            let mut expected = wire_history(without).unwrap();
+            expected[at][field] = "THOUGHT".into();
+            assert_eq!(wire_history(input).unwrap(), expected, "{field}, {case}");
+        }
+        // Never with another answer, nor with one after it.
+        let other = thought(&format!("rs_chat_{field}_other"));
+        let wire = wire_history([vec![user(), other, said()], tail()].concat()).unwrap();
+        assert!(!wire.to_string().contains("THOUGHT"));
+        let wire = wire_history([vec![user(), own(), user(), said()], tail()].concat()).unwrap();
+        assert_eq!(wire.to_string().matches("THOUGHT").count(), 1);
+    }
+}
+
+#[test]
+fn a_thought_saved_by_an_older_skel_goes_to_no_model() {
+    let thought = || {
+        item(json!({"type":"reasoning","id":"rs_chat_g",
+            "summary":[{"type":"summary_text","text":"THOUGHT"}]}))
     };
     let user = || message("user", None, "go");
     let tail = || vec![call("fc_chat_g_0_1", "a"), reply("a", "ok")];

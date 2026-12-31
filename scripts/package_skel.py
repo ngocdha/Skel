@@ -1,9 +1,9 @@
 """Build Skel for release and pack it with its licenses into one archive.
 
 The archive holds the `skel` binary exactly as Cargo linked it, the licenses,
-the notice, the README and a list of every third-party crate in the build
-with its license. Beside it goes a `.sha256` file. Only the host target is
-built. The binary is not stripped or signed.
+the notice, the README, a list of every third-party crate in the build
+with its license, and the texts of those licenses. Beside it goes a `.sha256`
+file. It is built for the host, or for CARGO_BUILD_TARGET. The binary is not stripped or signed.
 
 With `--desktop` the archive holds the desktop window as well. For Linux its
 folders are those of an installation, so it unpacks into `~/.local`. For macOS
@@ -16,7 +16,9 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import plistlib
+import re
 import struct
 import subprocess
 import sys
@@ -29,6 +31,26 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE = ROOT / "codex-rs"
 DOCUMENTS = ["LICENSE", "LICENSE-MITNC", "NOTICE", "README.md"]
 THIRD_PARTY = "THIRD-PARTY.tsv"
+LICENSE_TEXTS = "THIRD-PARTY-LICENSES.txt"
+# What a crate calls the file with its license, also where it holds the code of others.
+LICENSE_FILE = re.compile(r"(licen[cs]es?|copying|copyright|notice|unlicense|ofl)([-._ ].*)?", re.I)
+# The texts of crates that come without one, each from the crate's repository.
+MISSING_TEXTS = {
+    "Inflector": "Inflector.txt",
+    "base64-simd": "simd.txt",
+    "block2": "objc2.txt",
+    "cookie-factory": "cookie-factory.txt",
+    "debugserver-types": "debugserver-types.txt",
+    "include_dir": "include_dir.txt",
+    "include_dir_macros": "include_dir.txt",
+    "mxc-sdk": "mxc.txt",
+    "objc2": "objc2.txt",
+    "objc2-encode": "objc2.txt",
+    "objc2-foundation": "objc2.txt",
+    "ts-rs": "ts-rs.txt",
+    "ts-rs-macros": "ts-rs.txt",
+    "vsimd": "simd.txt",
+}
 DESKTOP = ROOT / "desktop"
 # The oldest macOS that OpenCode builds its own window for, on the same toolkit.
 MACOS = "13.0"
@@ -84,6 +106,64 @@ def third_party(cargo, target, name="skel", workspace=WORKSPACE):
     table = ["crate\tversion\tlicense\trepository"]
     table += ["\t".join(row) for row in sorted(rows)]
     return "\n".join(table) + "\n"
+
+
+def license_files(folder):
+    """The license files of one crate, and of what others wrote in it."""
+    found = []
+    for path in sorted(folder.rglob("*")):
+        inside = path.relative_to(folder).parts[:-1]
+        named = LICENSE_FILE.fullmatch(path.name) or any(map(LICENSE_FILE.fullmatch, inside))
+        code = path.suffix in {".rs", ".py", ".c", ".h", ".star", ".toml"}
+        if named and not code and path.is_file():
+            found.append(path)
+    return found
+
+
+def license_texts(cargo, target, name="skel", workspace=WORKSPACE):
+    """The license texts of the crates that `third_party` lists, each text once. Most licenses want
+    theirs to go with a binary. A crate for which there is none stops the packing."""
+    command = ["cargo", "metadata", *cargo, "--format-version", "1", "--filter-platform", target]
+    packages = json.loads(output(command, cwd=workspace))["packages"]
+    crates = {(package["name"], package["version"]): package for package in packages}
+    table = third_party(cargo, target, name, workspace).splitlines()[1:]
+    rows = [line.split("\t")[:3] for line in table]
+    of_repository = {}
+    found = {}
+    for crate, version, _ in rows:
+        package = crates[crate, version]
+        folder = Path(package["manifest_path"]).parent
+        texts = [path.read_text("utf-8", "replace").strip() for path in license_files(folder)]
+        found[crate, version] = texts
+        if texts and package["repository"]:
+            of_repository.setdefault(package["repository"], texts)
+    users, apache, missing = {}, [], []
+    for crate, version, license in rows:
+        kept = MISSING_TEXTS.get(crate)
+        if crate.startswith("protoc-bin-vendored"):
+            kept = "protoc-bin-vendored.txt"
+        texts = found[crate, version]
+        if not texts and kept:
+            texts = [(ROOT / "scripts/license_texts" / kept).read_text("utf-8").strip()]
+        # Crates of one repository often leave the file to one of them.
+        texts = texts or of_repository.get(crates[crate, version]["repository"], [])
+        if not texts and "Apache-2.0" in license and " AND " not in license:
+            apache.append(f"{crate} {version}")
+        elif not texts:
+            missing.append(f"{crate} {version} ({license})")
+        for text in texts:
+            users.setdefault(text, {})[f"{crate} {version}"] = None
+    if missing:
+        sys.exit(f"no license text for: {', '.join(missing)}")
+    line = "=" * 80
+    parts = [f"The licenses of the crates in {name}. {THIRD_PARTY} names each crate's license."]
+    if apache:
+        parts.append(
+            "These come without a text of their own. They are used under the Apache License 2.0,\n"
+            "which is in LICENSE:\n\n" + "\n".join(apache)
+        )
+    parts += ["\n".join(names) + "\n\n" + text for text, names in users.items()]
+    return f"\n\n{line}\n".join(parts) + "\n"
 
 
 def notices(cargo, target):
@@ -226,7 +306,8 @@ def main():
         parser.error(f"no such file: {args.binary}")
 
     cargo = ["--locked"] + (["--offline"] if args.offline else [])
-    target = next(
+    # Cargo builds for this one too, if it is set.
+    target = os.environ.get("CARGO_BUILD_TARGET") or next(
         line.removeprefix("host: ")
         for line in output(["rustc", "-vV"], cwd=WORKSPACE).splitlines()
         if line.startswith("host: ")
@@ -258,6 +339,7 @@ def main():
         files = [("skel", binary.read_bytes(), 0o755)]
         files += [(doc, (ROOT / doc).read_bytes(), 0o644) for doc in DOCUMENTS]
         files.append((THIRD_PARTY, third_party(cargo, target).encode(), 0o644))
+        files.append((LICENSE_TEXTS, license_texts(cargo, target).encode(), 0o644))
 
     # The same commit and binary always give the same archive bytes.
     raw = io.BytesIO()

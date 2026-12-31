@@ -29,7 +29,7 @@ from pathlib import Path
 
 from probe_agent_profile import fixture_env, reply
 from verify_agent_routes import listener
-from verify_skel import require
+from verify_skel import loads_libraries, require
 from verify_skel_chat import ChatFixture, fixture_tls
 
 TOKEN = "synthetic-deepseek-only"
@@ -267,9 +267,10 @@ def check_inherited(binary, server, root):
                 "request",
                 (method, path),
             )
-    sockets = connections(root)
+    watched = loads_libraries(binary)
+    sockets = connections(root) if watched else []
     proxy = f"inet 127.0.0.1 {server.server_port}"
-    require(sockets, "connections", "the connection log is empty")
+    require(sockets or not watched, "connections", "the connection log is empty")
     require(
         all(line == proxy for line in sockets),
         "connections",
@@ -295,7 +296,11 @@ def check_inherited(binary, server, root):
     )
     print(
         f"startup inherited passed ({len(server.requests)} POSTs, "
-        f"{len(sockets)} connections, all to the proxy)",
+        + (
+            f"{len(sockets)} connections, all to the proxy)"
+            if watched
+            else "connections not watched: the binary is static)"
+        ),
         flush=True,
     )
 

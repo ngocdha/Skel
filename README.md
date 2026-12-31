@@ -89,10 +89,10 @@ pictures on this page show the real programs with a scripted stand-in for the mo
 
 | Checked | Not yet |
 | --- | --- |
-| **Local model.** Repairs and resumes with [Qwen3.5-4B](docs/skel/device-qwen.md) on llama.cpp, on macOS | A repair on Linux. Ollama, LM Studio |
+| **Local model.** Repairs and resumes with [Qwen3.5-4B](docs/skel/device-qwen.md) on llama.cpp, on macOS. Small ones with Qwen3-4B on Linux | Ollama, LM Studio |
 | **DeepSeek.** [Repairs and resumes](docs/skel/deepseek-verification.md#verify-deepseek-responses) on macOS and Linux | Other companies' Responses APIs |
 | **Claude and ChatGPT plans.** A few repairs each. Both are experiments | ChatGPT on Linux |
-| **Chat Completions.** Repairs with local models on macOS | A hosted provider. The work is [paused](docs/skel-plan.md#chat-work-is-paused) |
+| **Chat Completions.** Repairs with local models on macOS and Linux | A hosted provider. |
 | **Systems.** macOS on Apple silicon, Linux on x86-64 | Windows. ARM Linux with a live model |
 | **Desktop window.** Linux with Wayland, macOS on Apple silicon | X11, Windows. A screen reader |
 
@@ -111,7 +111,7 @@ add [`--read-only`](docs/skel/exec.md#read-only) for that. [Where Skel stands](d
 ## More
 
 - [Build, test, package and install](docs/skel/release.md)
-- [Plan](docs/skel-plan.md)
+- [Plan](docs/skel-plan.md) and [design decisions](docs/skel/decisions.md)
 - [Contributing](docs/contributing.md) and [security policy](SECURITY.md)
 
 ## License

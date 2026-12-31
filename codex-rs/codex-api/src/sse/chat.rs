@@ -7,6 +7,7 @@
 //! of its own. Core's Chat history sends it to no model.
 use crate::ApiError;
 use crate::ChatCall;
+use crate::ChatThought;
 use crate::PromptProgress;
 use crate::ResponseEvent;
 use crate::ResponseStream;
@@ -206,10 +207,14 @@ struct Delta {
 
 impl Delta {
     /// Thinking is text under either name. Null and other values are no thought.
-    fn thought(&self) -> Option<&str> {
-        [&self.reasoning_content, &self.reasoning]
-            .into_iter()
-            .find_map(|value| value.as_ref()?.as_str().filter(|text| !text.is_empty()))
+    fn thought(&self) -> Option<ChatThought> {
+        let text = |value: &Option<Value>| {
+            let text = value.as_ref()?.as_str()?;
+            (!text.is_empty()).then(|| text.to_owned())
+        };
+        text(&self.reasoning_content)
+            .map(ChatThought::ReasoningContent)
+            .or_else(|| text(&self.reasoning).map(ChatThought::Reasoning))
     }
 
     fn is_empty(&self) -> bool {
@@ -293,7 +298,7 @@ enum CutOff {
 /// What one chunk gives the person to read.
 #[derive(Default)]
 struct Step {
-    thought: Option<String>,
+    thought: Option<ChatThought>,
     text: Option<String>,
     progress: Option<PromptProgress>,
 }
@@ -307,8 +312,8 @@ struct Answer {
     /// Whether the model thought at all.
     thought: bool,
     /// The thought being shown. It is whole when the text starts, or before
-    /// the calls of an answer without text.
-    thinks: Option<String>,
+    /// the calls of an answer without text. The name of its first piece stands.
+    thinks: Option<ChatThought>,
     /// The finish reason as the server gave it, once there is one.
     finish: Option<String>,
     cut_off: Option<CutOff>,
@@ -410,7 +415,7 @@ impl Answer {
                 "unexpected role, refusal or legacy function call",
             ));
         }
-        let thought = delta.thought().map(str::to_owned);
+        let mut thought = delta.thought();
         if let Some(finish) = &self.finish {
             // OpenRouter ends with a usage chunk whose choice repeats the
             // finish reason. Anything more would be a second answer.
@@ -422,8 +427,13 @@ impl Answer {
             };
         }
         self.thought |= thought.is_some();
-        let looped = thought.as_ref().is_some_and(|own| self.reply.thought(own))
-            || delta.content.as_ref().is_some_and(|own| self.reply.answer(own));
+        let looped = thought
+            .as_mut()
+            .is_some_and(|own| self.reply.thought(own.text_mut()))
+            || delta
+                .content
+                .as_ref()
+                .is_some_and(|own| self.reply.answer(own));
         if looped {
             return Err(incomplete(ReplyLoop::REASON));
         }
@@ -572,11 +582,13 @@ fn message(group: &str, text: String) -> ResponseItem {
     }
 }
 
-/// What the model thought before it wrote. It is the person's to read: nothing
-/// in it is sealed, and Core's Chat history sends such an item to no model.
-fn thought(group: &str, text: String) -> ResponseItem {
+/// What the model thought before it wrote. Nothing in it is sealed. Its ID has the
+/// name that the server gave it, under which Core's Chat history returns it.
+fn thought(group: &str, mut whole: ChatThought) -> ResponseItem {
+    let id = ResponseItemId::with_suffix(whole.id_prefix(), group);
+    let text = std::mem::take(whole.text_mut());
     ResponseItem::Reasoning {
-        id: Some(ResponseItemId::with_suffix("rs_chat", group)),
+        id: Some(id),
         summary: vec![ReasoningItemReasoningSummary::SummaryText { text }],
         content: None,
         encrypted_content: None,
@@ -635,19 +647,21 @@ async fn read_answer(
             if let Some(progress) = step.progress {
                 send(tx, ResponseEvent::PromptProgress(progress)).await?;
             }
-            if let Some(part) = step.thought {
+            if let Some(mut part) = step.thought {
+                let delta = std::mem::take(part.text_mut());
                 if answer.thinks.is_none() {
-                    send(
-                        tx,
-                        ResponseEvent::OutputItemAdded(thought(group, String::new())),
-                    )
-                    .await?;
+                    let opened = thought(group, part.clone());
+                    send(tx, ResponseEvent::OutputItemAdded(opened)).await?;
                 }
-                answer.thinks.get_or_insert_default().push_str(&part);
+                answer
+                    .thinks
+                    .get_or_insert(part)
+                    .text_mut()
+                    .push_str(&delta);
                 send(
                     tx,
                     ResponseEvent::ReasoningSummaryDelta {
-                        delta: part,
+                        delta,
                         summary_index: 0,
                     },
                 )

@@ -72,6 +72,11 @@ FAILURES = (
 EXTRAS = ("thinking", "openrouter")
 MARK = "Zebrafish"
 THOUGHT = f"{MARK}: I should run the command first."
+# The field that each of these servers sends it in, with all that it sent. It goes back so.
+RETURNED = {
+    "thinking": {"reasoning_content": f"{THOUGHT} "},
+    "openrouter": {"reasoning": THOUGHT},
+}
 # A total that counts thinking outside the completion, as some servers report it.
 FIRST_USAGE = {
     "prompt_tokens": 30,
@@ -581,7 +586,13 @@ def check_compaction(cli, server, root, thinking=False):
     thoughts = [i for i in saved_items(home) if i["type"] == "reasoning"]
     require(
         len(thoughts) == (len(reported) if thinking else 0)
-        and MARK not in json.dumps(server.requests),
+        # No call goes back without its thought, also after a compaction.
+        and all(
+            (message.get("reasoning_content") == THOUGHT) == thinking
+            for request in server.requests
+            for message in request["messages"]
+            if message.get("tool_calls")
+        ),
         "thoughts of a compacted turn",
         f"{len(thoughts)} saved",
     )
@@ -599,28 +610,69 @@ def saved_items(home):
     ]
 
 
-def check_thought_saved(home, case):
+def check_thought_saved(home, case, server_case):
     """One thought, whole, before the text and calls of its answer. Nothing in it is sealed."""
     items = saved_items(home)
     thoughts = [i for i, item in enumerate(items) if item["type"] == "reasoning"]
     require(len(thoughts) == 1, "saved thought", f"{case}: {thoughts}")
+    (field,) = RETURNED[server_case]
+    prefix = f"rs_chat_{field}_"
     thought = items[thoughts[0]]
     after = items[thoughts[0] + 1]
     require(
         [part["text"].strip() for part in thought["summary"]] == [THOUGHT]
-        and thought["id"].startswith("rs_chat_")
+        and thought["id"].startswith(prefix)
         and not thought.get("content")
         and not thought.get("encrypted_content")
         and after["type"] == "message"
-        and after["id"] == thought["id"].replace("rs_chat_", "msg_chat_")
+        and after["id"] == thought["id"].replace(prefix, "msg_chat_")
         and after["content"][0]["text"] == "Checking.",
         "saved thought",
         f"{case}: {json.dumps(thought)[:300]} {json.dumps(after)[:300]}",
     )
 
 
+def check_trajectory(cli, env, thread, case, prompt, calls, results):
+    """The session in ATIF: each answer is one step, with its thought, calls, results and tokens."""
+    done = subprocess.run(
+        [cli.binary, "sessions", "export", thread, "--atif"],
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=30,
+        check=True,
+    )
+    whole = json.loads(done.stdout)
+    steps = whole["steps"]
+    said = [step for step in steps if step["source"] == "agent"]
+    first = said[0]
+    thought = next(iter(RETURNED.get(case, {}).values()), None)
+    require(
+        whole["schema_version"] == "ATIF-v1.7"
+        and whole["session_id"] == thread
+        and whole["agent"]["name"] == "skel"
+        and whole["agent"]["model_name"] == "fixture-model"
+        and [step["step_id"] for step in steps] == list(range(1, len(steps) + 1))
+        and steps[0]["source"] == "system"
+        and any(s["source"] == "user" and s["message"] == prompt for s in steps)
+        and [step["message"] for step in said] == ["Checking.", "OK"]
+        and first.get("reasoning_content") == thought
+        and [call["tool_call_id"] for call in first["tool_calls"]]
+        == [call["id"] for call in calls]
+        and all(isinstance(call["arguments"], dict) for call in first["tool_calls"])
+        and sorted(
+            (result["source_call_id"], result["content"])
+            for result in first["observation"]["results"]
+        )
+        == sorted((result["tool_call_id"], result["content"]) for result in results)
+        and "observation" not in said[1],
+        "trajectory",
+        f"{case}: {json.dumps(said)[:900]}",
+    )
+
+
 def check_terminal(cli, server, root):
-    """At the terminal a thought shows before the text. A resumed session sends it to no model."""
+    """At the terminal a thought shows before the text. A resumed session still returns it."""
     env = fixture_env(root)
     (root / "env.json").write_text(json.dumps(env))
     home = root / "home"
@@ -649,7 +701,7 @@ def check_terminal(cli, server, root):
         "thought not shown before the text",
         shown[-900:],
     )
-    check_thought_saved(home, "terminal")
+    check_thought_saved(home, "terminal", "thinking")
     session = Session(cli, root, server, arguments=("resume", thread))
     try:
         session.until("Checking.", "resumed", READY)
@@ -659,10 +711,10 @@ def check_terminal(cli, server, root):
         session.leave()
     finally:
         session.close()
-    check_thought_saved(home, "resumed terminal")
+    check_thought_saved(home, "resumed terminal", "thinking")
     require(
-        len(server.requests) == 3 and MARK not in json.dumps(server.requests),
-        "thinking was sent back",
+        [json.dumps(request).count(MARK) for request in server.requests] == [0, 1, 1],
+        "thinking was not returned once",
         "terminal",
     )
 
@@ -1115,19 +1167,17 @@ def check(cli, server, case, root):
         second["messages"][: len(prefix)] == prefix
         and len(group) == len(calls) + 1
         and group[0]
-        == {"role": "assistant", "content": "Checking.", "tool_calls": calls},
+        == {
+            "role": "assistant",
+            "content": "Checking.",
+            **RETURNED.get(case, {}),
+            "tool_calls": calls,
+        },
         "history",
         f"{case}: {str(group)[:900]}",
     )
     if case in EXTRAS:
-        # Thinking is saved for the person and never sent back.
-        check_thought_saved(home, case)
-        require(
-            MARK not in json.dumps(server.requests)
-            and all("reasoning" not in key for m in second["messages"] for key in m),
-            "thinking was sent back",
-            case,
-        )
+        check_thought_saved(home, case, case)
     for call, result in zip(calls, group[1:], strict=True):
         require(
             result["role"] == "tool" and result["tool_call_id"] == call["id"],
@@ -1192,6 +1242,7 @@ def check(cli, server, case, root):
         require("café\nline 2" in group[1]["content"], "unicode", str(group[1]))
     if case == "batch":
         require("second" in group[2]["content"], "interleaved result", case)
+    check_trajectory(cli, env, thread, case, prompt, calls, group[1:])
     require(run(thread) == thread and len(server.requests) == 3, "resume", case)
     replay = server.requests[-1]["messages"]
     require(
@@ -1200,9 +1251,8 @@ def check(cli, server, case, root):
         "cold replay",
         case,
     )
-    require(MARK not in json.dumps(server.requests), "thinking was replayed", case)
     if case in EXTRAS:
-        check_thought_saved(home, f"resumed {case}")
+        check_thought_saved(home, f"resumed {case}", case)
     if case == "wide-batch":
         require(
             journal_records(path.read_text()) == records

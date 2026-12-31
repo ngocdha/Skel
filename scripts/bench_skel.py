@@ -864,6 +864,7 @@ def preflight(arm, model):
     warned = any(w in run.stderr for w in SANDBOX_WARNINGS)
     if finished or warned or run.sandbox == "unavailable":
         return "sandbox"
+    print(f"The preflight said: {run.stderr[-900:]}", file=sys.stderr)
     return "agent-did-not-run"
 
 

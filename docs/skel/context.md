@@ -158,7 +158,7 @@ In live runs of four to five compactions on a 12,000-token trigger, the stale
 cue went from every fallback view to none, and a changed file was still in the
 request at the end in 4 of 5 checkpoint runs, against 3 of 5 before. What the
 model's own summary carries still varies from run to run. The
-[plan](../skel-plan.md#stage-b-model-managed-context) has the other figures.
+[plan](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#stage-b-model-managed-context) has the other figures.
 
 ## Model-chosen checkpoints
 

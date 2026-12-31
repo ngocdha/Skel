@@ -1342,9 +1342,21 @@ async fn deferred_executor_updates_only_its_own_context_when_startup_completes()
     let http_client =
         codex_exec_server::Environment::create_for_tests(/*exec_server_url*/ None)?
             .get_http_client();
+    // Tools of an environment are offered once it has described itself, so the MCP server must
+    // not become ready before that.
     let executor = tokio::spawn(async move {
+        let mut described = false;
+        let mut held = std::collections::VecDeque::new();
         loop {
-            let request = read_exec_server_json(&mut websocket).await;
+            let request = if described && let Some(request) = held.pop_front() {
+                request
+            } else {
+                read_exec_server_json(&mut websocket).await
+            };
+            if !described && request["method"] == "http/request" {
+                held.push_back(request);
+                continue;
+            }
             let Some(id) = request.get("id") else {
                 continue;
             };
@@ -1364,6 +1376,7 @@ async fn deferred_executor_updates_only_its_own_context_when_startup_completes()
                 }
                 messages.insert(0, json!({ "id": id, "result": response }));
             } else if request["method"] == "environment/info" {
+                described = true;
                 messages.push(json!({ "id": id,
                     "result": { "shell": { "name": "zsh", "path": "/bin/zsh" } }
                 }));
