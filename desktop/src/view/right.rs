@@ -69,7 +69,7 @@ pub fn divider(app: &App, p: &Pal) -> El {
         .role("separator")
         .orientation(rune::Orientation::Vertical)
         .label("Width of the right side")
-        .help("Drag it, or press it twice for the normal width")
+        .help("Drag to resize, double-click for the default width")
         .range_value(percent(share), percent(least), percent(most))
         .range_step(2.0)
         .w(GRIP)
@@ -113,7 +113,7 @@ pub fn view(app: &App, p: &Pal) -> El {
     col()
         .key("changes-panel")
         .role("region")
-        .label("Beside the session")
+        .label("Right side")
         .h_full()
         .fill(p.bg_base)
         .border_sides([0.0, 0.0, 0.0, line], p.border_muted)
@@ -146,8 +146,8 @@ fn top(app: &App, p: &Pal) -> El {
     }
     if app.wide() {
         let (label, glyph) = match over {
-            true => ("Beside the session", &icons::LAYOUT_RIGHT),
-            false => ("Whole width", &icons::OUTLINE_MAXIMIZE),
+            true => ("Side by side", &icons::LAYOUT_RIGHT),
+            false => ("Full width", &icons::OUTLINE_MAXIMIZE),
         };
         let own = parts::icon_button(p, "beside-whole", label, glyph, App::grow);
         bar = bar.child(own.help_keys(keys::ALL[keys::WHOLE].caps()));
@@ -227,7 +227,7 @@ fn about(p: &Pal, tab: &BesideTab) -> Vec<El> {
     match &tab.holds {
         Holds::File(own) => {
             let words = match own.text.wrap() {
-                true => "Do not wrap",
+                true => "Don't wrap lines",
                 false => "Wrap lines",
             };
             let wrap = parts::quiet_button(p, "beside-wrap", words.into());
@@ -235,7 +235,7 @@ fn about(p: &Pal, tab: &BesideTab) -> Vec<El> {
             let wrap = shown.then(|| wrap.shrink_by(0.0).on_press(App::toggle_wrap));
             let path = named(one_row(&own.path.to_string_lossy()));
             let outside = shown.then(|| {
-                let own = parts::quiet_button(p, "beside-outside", "Open in your editor".into());
+                let own = parts::quiet_button(p, "beside-outside", "Open in default app".into());
                 own.shrink_by(0.0).on_press(App::open_outside)
             });
             let mut all = vec![path, spacer()];
@@ -260,10 +260,10 @@ fn about(p: &Pal, tab: &BesideTab) -> Vec<El> {
         }
         Holds::Overview(_) => {
             let copy = parts::quiet_button(p, "beside-diagnostics", "Copy diagnostics".into());
-            let copy = copy
-                .help("Versions, settings and counts, to report a fault. Nothing that was said");
+            let copy =
+                copy.help("Versions, settings and counts for a bug report, without your messages");
             vec![
-                named("The session at a glance".into()),
+                named("Overview of the session".into()),
                 spacer(),
                 copy.shrink_by(0.0).on_press(App::copy_diagnostics),
             ]
@@ -293,7 +293,7 @@ fn body(app: &App, p: &Pal, tab: &BesideTab) -> El {
             let said = match &sheet.fault {
                 Some(why) => Some(why.as_str()),
                 None if sheet.text.content().is_text() && sheet.text.line_count() == 0 => {
-                    Some("It is empty.")
+                    Some("This file is empty.")
                 }
                 None => None,
             };
@@ -344,7 +344,7 @@ fn body(app: &App, p: &Pal, tab: &BesideTab) -> El {
 
 /// A small button in a row of the transcript, which opens beside the session what the row is about.
 fn opens(p: &Pal, key: String, label: String, does: impl Fn(&mut App, &mut Tx) + 'static) -> El {
-    parts::small_icon(p, key, label, &icons::LAYOUT_RIGHT, does).help("Open beside the session")
+    parts::small_icon(p, key, label, &icons::LAYOUT_RIGHT, does).help("Open on the right")
 }
 
 /// The same for a file. There is none for one outside of the session's folder, which is not opened.
@@ -354,7 +354,7 @@ fn opens_file(app: &App, p: &Pal, key: &str, path: &str, lines: Option<Lines>) -
     if own.is_absolute() && !own.starts_with(folder) {
         return None;
     }
-    let label = format!("Open {} beside the session", words::name(own));
+    let label = format!("Open {} on the right", words::name(own));
     let path = path.to_owned();
     let does = move |app: &mut App, tx: &mut Tx| app.open_shown(&path, lines, tx);
     Some(opens(p, format!("opens-{key}"), label, does))
@@ -381,7 +381,7 @@ fn opens_call(app: &App, p: &Pal, call: &Call) -> Option<El> {
         if *call.status != ToolStatus::Running && output_len(call) == 0 {
             return None;
         }
-        let label = format!("Open the output of {what} beside the session");
+        let label = format!("Open the output of {what} on the right");
         let id = call.id.to_owned();
         let does = move |app: &mut App, tx: &mut Tx| app.open_output(&id, tx);
         opens(p, format!("opens-{}", call.id), label, does)
@@ -420,7 +420,7 @@ pub fn of_changed(app: &App, p: &Pal, file: ChangedFile, row: &str) -> Option<El
     let undo = parts::small_icon(
         p,
         format!("undo-{row}"),
-        format!("Undo what this turn did to {name}"),
+        format!("Undo this turn's changes to {name}"),
         &icons::OUTLINE_UNDO,
         move |app: &mut App, tx: &mut Tx| app.ask_undo(&own, &path, tx),
     );

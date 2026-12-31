@@ -74,7 +74,7 @@ pub fn over_the_box(p: &Pal, width: f32, cx: &Cx<App>) -> El {
     col()
         .key("keys")
         .role("status")
-        .label("Keys")
+        .label("Keyboard shortcuts")
         .w_full()
         .padding(12.0)
         .radius(style::COMPOSER_RADIUS)
@@ -94,14 +94,19 @@ pub fn dialog(p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .autofocus();
     let card = dialog_card(p, DialogKind::Form)
         .key("keys")
-        .label("Keys")
+        .label("Keyboard shortcuts")
         .modal_tx(true, close)
         .child(
             col()
                 .w_full()
                 .padding(16.0)
                 .gap(10.0)
-                .child(text("Keys").role("heading").font(BODY_MED).color(p.text))
+                .child(
+                    text("Keyboard shortcuts")
+                        .role("heading")
+                        .font(BODY_MED)
+                        .color(p.text),
+                )
                 .child(table(p, 0.0, cx.window_size().1 * 0.6)),
         )
         .child(row().w_full().px(16.0).pb(16.0).child(spacer()).child(done));

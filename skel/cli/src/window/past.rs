@@ -21,7 +21,7 @@ const COMMANDS: usize = 50;
 
 async fn items(file: &Path) -> anyhow::Result<Vec<RolloutItem>> {
     let read = RolloutRecorder::load_rollout_items(file).await;
-    Ok(read.context("the session's record cannot be read")?.0)
+    Ok(read.context("could not read the session's record")?.0)
 }
 
 /// The turns on record in `file` that a message of the person began, the oldest first.
@@ -88,7 +88,7 @@ fn since_in(items: &[RolloutItem], turn: &str) -> anyhow::Result<Done> {
         EventMsg::TurnStarted(own) if own.turn_id == turn => Some(own.started_at),
         _ => None,
     });
-    let at = at.context("the session has no such turn")?;
+    let at = at.context("could not find this turn in the session")?;
     let mut done = Done {
         turn: turn.into(),
         at: at.and_then(|at| at.try_into().ok()),

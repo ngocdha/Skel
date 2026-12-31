@@ -146,7 +146,7 @@ fn a_commit_has_the_files_that_were_chosen_as_they_were_shown() {
     w.rt.update(|app, tx| app.tick_loose(Path::new("/b.rs"), tx));
     // While they wrote a file became another one. A press right then does nothing.
     w.hears(Down::Compared(compared("two")));
-    assert!(w.reads("look at them again: a.rs"));
+    assert!(w.reads("Look at them again: a.rs"));
     w.click("commit-yes");
     assert_eq!(w.wants(), []);
     w.waits(0.6);
@@ -166,7 +166,7 @@ fn a_commit_has_the_files_that_were_chosen_as_they_were_shown() {
     w.hears(Down::Committed(Committed::Refused {
         why: "no\u{202e}".into(),
     }));
-    assert!(w.reads("Nothing was done. no\\u{202e}") && w.reads("Say b"));
+    assert!(w.reads("Nothing was changed. no\\u{202e}") && w.reads("Say b"));
     w.hears(Down::Committed(Committed::Done {
         branch: "main".into(),
         commit: "abc1234".into(),
@@ -174,7 +174,7 @@ fn a_commit_has_the_files_that_were_chosen_as_they_were_shown() {
         push: "git push".into(),
         note: None,
     }));
-    assert!(w.reads("1 file committed on main as abc1234.") && w.reads("git push"));
+    assert!(w.reads("1 file committed to main as abc1234.") && w.reads("git push"));
     assert!(!w.has("commit-yes"));
     assert_eq!(w.talks().review.commit.message, "");
 }
@@ -219,7 +219,7 @@ fn the_changes_can_be_narrowed_and_come_back() {
     w.rt.update(|app, tx| app.narrow_changes(|own| own.no_space = true, tx));
     w.waits(0.2);
     assert_eq!(names(&w), ["a.rs", "b.rs"]);
-    assert!(w.reads("1 file differs in white space alone"));
+    assert!(w.reads("1 file differs only in white space"));
     w.sound();
     // What was seen stays seen, whatever else is shown.
     w.sees("b.rs");
@@ -233,7 +233,7 @@ fn the_changes_can_be_narrowed_and_come_back() {
     w.click("changes-names");
     w.types("nothing");
     w.waits(0.2);
-    assert!(names(&w).is_empty() && w.reads("No file is like that."));
+    assert!(names(&w).is_empty() && w.reads("No file matches the filter."));
     w.rt.update(|app, tx| app.show_all_changes(tx));
     w.waits(0.2);
     assert_eq!(names(&w), ["a.rs", "b.rs", "c.rs"]);
@@ -278,7 +278,7 @@ fn a_session_goes_back_to_the_message_that_was_meant() {
     w.hears(Down::Back(back.clone()));
     w.waits(0.3);
     assert!(w.reads("b.rs changed since") && w.reads("make\\u{202e}"));
-    assert!(w.reads("As they were before it: a.rs"));
+    assert!(w.reads("These files will be restored: a.rs"));
     w.sound();
     // A yes counts only once that could be read.
     w.click("rewind-both");
@@ -410,7 +410,7 @@ fn a_side_chat_says_nothing_to_the_session() {
     // It is not saved, so it does not go by one key.
     w.chord('w', false);
     w.waits(0.2);
-    assert!(w.rt.state.chat().is_some() && w.reads("End this side chat?"));
+    assert!(w.rt.state.chat().is_some() && w.reads("Close this side chat?"));
     w.click("end-chat-yes");
     w.waits(0.2);
     assert!(w.rt.state.chat().is_none() && w.rt.state.dialog.is_none());
@@ -454,7 +454,7 @@ fn what_was_said_is_searched_only_when_it_is_asked_for() {
             words: words.clone()
         })
     );
-    assert!(w.reads("Looking through the sessions") && w.has("palette"));
+    assert!(w.reads("Searching your sessions") && w.has("palette"));
     let listed = Listed {
         id: "far".into(),
         asked: "Fix it".into(),
@@ -474,11 +474,11 @@ fn what_was_said_is_searched_only_when_it_is_asked_for() {
     })))
     .unwrap();
     w.waits(0.2);
-    assert!(w.reads("a sentinel\\u{202e} here") && w.reads("There can be more"));
+    assert!(w.reads("a sentinel\\u{202e} here") && w.reads("There may be more"));
     w.sound();
     // Other words are another search.
     w.types("s");
-    assert!(!w.reads("There can be more"));
+    assert!(!w.reads("There may be more"));
 }
 
 #[test]
@@ -518,7 +518,7 @@ fn what_the_sessions_used_is_told_by_model_and_day() {
     says.send(Word::Says(Down::Spending(spending(7)))).unwrap();
     w.waits(0.2);
     assert!(w.reads("$1.50") && w.reads("$1.50 and more") && w.reads("2026-12-29"));
-    assert!(w.reads("less than all"));
+    assert!(w.reads("the real numbers are higher"));
     w.sound();
 }
 
@@ -572,13 +572,13 @@ fn a_conversation_goes_only_to_the_file_that_was_named() {
     w.sound();
     w.rt.update(|app, _| app.past.export = TextEdit::new("here.md"));
     w.click("export-yes");
-    assert!(w.reads("Name a file, from / or ~") && asked.try_recv().is_err());
+    assert!(w.reads("Enter a file path that starts with / or ~") && asked.try_recv().is_err());
     w.rt.update(|app, _| app.past.export = TextEdit::new("/x/here.md"));
     w.click("export-yes");
     let (session, file) = ("t".into(), "/x/here.md".into());
     assert_eq!(asked.try_recv(), Ok(Up::Export { session, file }));
-    let why = Some("/x/here.md is there already".into());
+    let why = Some("/x/here.md already exists".into());
     says.send(Word::Says(Down::Exported { why })).unwrap();
     w.waits(0.2);
-    assert!(w.reads("is there already"));
+    assert!(w.reads("already exists"));
 }

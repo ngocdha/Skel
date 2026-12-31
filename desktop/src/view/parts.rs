@@ -168,7 +168,7 @@ pub fn search_button(p: &Pal) -> El {
     icon_button(
         p,
         "search-button",
-        "Find a command or a session",
+        "Find a command, a message or a session",
         &icons::MAGNIFYING_GLASS,
         App::open_palette,
     )

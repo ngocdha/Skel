@@ -43,12 +43,12 @@ pub fn failure(text: &str, cause: Cause, session: &Session, kept: bool) -> Strin
             format!("Check the network. {again}"),
         ),
         Cause::Key => (
-            format!("{host} does not accept the login or key"),
+            format!("{host} rejected the login or API key"),
             match (&session.login, &session.key) {
                 (Some(login), _) => format!("Run this in a terminal: {login}\n{again}"),
                 (None, Some(key)) => format!(
-                    "Put {}=... into .env in Skel's home, then resume the session: Skel reads it \
-                     only as it starts.",
+                    "Change the key, {}, in Settings → Providers, then resume the session: Skel \
+                     reads the key only when a session starts.",
                     one_row(key)
                 ),
                 (None, None) => "Check the profile, then resume the session.".into(),
@@ -56,7 +56,7 @@ pub fn failure(text: &str, cause: Cause, session: &Session, kept: bool) -> Strin
         ),
         Cause::Model => (
             format!(
-                "{host} has no model {}, or nothing at this address",
+                "{host} has no model {}, or there is nothing at this address",
                 one_row(&session.model)
             ),
             format!(
@@ -67,23 +67,23 @@ pub fn failure(text: &str, cause: Cause, session: &Session, kept: bool) -> Strin
         ),
         Cause::Spent => (
             format!("The plan, quota or balance at {host} is used up"),
-            format!("Once there is more: {again}"),
+            format!("Wait until it resets, or top it up. {again}"),
         ),
         Cause::Busy => (
-            format!("{host} is busy, or was asked too often"),
+            format!("{host} is busy or limiting your requests"),
             format!("Wait a little. {again}"),
         ),
-        Cause::Broke => (format!("{host} failed while it answered"), again.into()),
+        Cause::Broke => (format!("{host} failed while answering"), again.into()),
         Cause::Ceiling => (
-            "The session is at a ceiling you set".into(),
-            "Nothing more is sent to the model. To go on, resume it from a terminal with a higher \
-             ceiling."
+            "The session has reached a limit you set".into(),
+            "Skel sends nothing more to the model. To continue, close the session and resume it. \
+             Raise a limit on tokens or spending first; one on requests starts again at 0."
                 .into(),
         ),
         Cause::Full => {
             // The engine's words for this name what cannot be done here.
-            return "The context is full\nSkel could not make it smaller, and kept all of it. \
-                    Start a new session."
+            return "The context window is full\nSkel couldn't compact the conversation, \
+                    and kept all of it. Start a new session."
                 .into();
         }
     };
@@ -93,12 +93,13 @@ pub fn failure(text: &str, cause: Cause, session: &Session, kept: bool) -> Strin
 /// Why a session did not start, where the engine's own words speak of its insides.
 pub fn not_started(why: &str) -> String {
     if why.contains("filesystem policy excluding its login") {
-        return "From this folder the profile could read Claude Code's login. Choose a project's \
-                folder, not your home folder. If it is one, let the profile read less."
+        return "From this folder, the profile's commands could read Claude Code's login. Choose \
+                a project's folder, not your home folder. If you did, restrict what the profile \
+                may read."
             .into();
     }
     if why.contains("already has an active writer") || why.contains("open elsewhere") {
-        return "It is open in another window or terminal. Leave it there first.".into();
+        return "This session is open in another window or terminal. Close it there first.".into();
     }
     why.into()
 }

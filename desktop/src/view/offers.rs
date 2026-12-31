@@ -164,7 +164,7 @@ pub fn models(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     };
     let mut rows = col().w_full().padding(6.0).gap(2.0);
     if count == 0 {
-        let none = text("No model has these words").role("status");
+        let none = text("No model matches").role("status");
         let none = none.font(style::UI).color(p.muted);
         rows = rows.child(row().px(8.0).min_h(28.0).center_y().child(none));
     }
@@ -179,7 +179,7 @@ pub fn models(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
             at += 1;
         }
         if group.more > 0 {
-            let more = format!("{} more. Write a part of the name to find one.", group.more);
+            let more = format!("{} more. Type part of a name to find one.", group.more);
             let more = text(more).font(style::UI_SMALL).color(p.muted);
             rows = rows.child(more.key(format!("more-{nth}")).px(8.0).py(4.0));
         }
@@ -259,7 +259,7 @@ fn pick(app: &App, p: &Pal, own: &Pick, at: usize, marked: bool, now: Option<&Mo
     let star = id.map(|id| {
         let on = app.is_starred(profile, id);
         let (of, model) = (profile.clone(), id.clone());
-        let word = if on { "Remove the star" } else { "Star" };
+        let word = if on { "Remove star" } else { "Star" };
         row()
             .key(format!("star-{profile}-{id}"))
             .role("button")
@@ -286,7 +286,7 @@ fn pick(app: &App, p: &Pal, own: &Pick, at: usize, marked: bool, now: Option<&Mo
 pub fn folders(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let last = app.places.len();
     let marked = app.palette_at.min(last);
-    let words = "Find a folder, or write a path from ~ or /";
+    let words = "Find a folder, or type a path from ~ or /";
     let field = style::field(&app.palette, style::UI)
         .key(FOLDERS)
         .label("Folder")
@@ -311,10 +311,10 @@ pub fn folders(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         });
     let mut rows = col().w_full().padding(6.0).gap(2.0);
     let head = match app.places.first() {
-        Some(own) if own.used => Some("Used before"),
+        Some(own) if own.used => Some("Recent folders"),
         Some(_) => Some("Folders"),
         None if app.palette.text.trim().is_empty() => None,
-        None => Some("No folder fits"),
+        None => Some("No folder matches"),
     };
     rows = rows.children(head.map(|words| {
         let head = text(words).key("folders-head").font(style::UI_SMALL);
@@ -336,7 +336,7 @@ pub fn folders(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     rows = rows.child(own);
     rows = rows.children(app.no_browse.as_ref().map(|why| {
         let why = text(format!(
-            "The system's dialog did not come: {}",
+            "Couldn't open the system's folder dialog: {}",
             one_row(why)
         ));
         let why = why.key("no-browse").role("status").font(style::UI_SMALL);
@@ -349,7 +349,7 @@ pub fn folders(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .min_h(0.0)
         .shrink();
     let list = scroller("folders-list").build::<App>(p, port, rows);
-    let hint = text("tab goes into a folder · enter takes it")
+    let hint = text("tab opens a folder · enter chooses it")
         .font(style::UI_SMALL)
         .color(p.muted);
     let card = dialog_card(p, DialogKind::List)
@@ -402,7 +402,7 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     };
     let mut rows = col().w_full().padding(6.0).gap(2.0);
     if all.is_empty() && app.said_in().is_none() {
-        let none = text("Nothing has these words").role("status");
+        let none = text("Nothing matches").role("status");
         let none = none.font(style::UI).color(p.muted);
         rows = rows.child(row().px(8.0).min_h(28.0).center_y().child(none));
     }
@@ -446,15 +446,15 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                 ("Saved sessions", name, place, ago, Some(end))
             }
             Found::Search(words) => {
-                let name = format!("Search what was said for “{}”", one_row(words));
+                let name = format!("Search your saved sessions for “{}”", one_row(words));
                 let none = String::new;
-                ("In every session", name, none(), none(), None)
+                ("Search", name, none(), none(), None)
             }
             Found::Said(own, around) => {
                 let ago = words::ago(own.used, now);
                 let end = text(ago.clone()).font(style::UI_SMALL).color(p.muted);
                 (
-                    "They say it",
+                    "Matching sessions",
                     one_row(around.trim()),
                     asked(own),
                     ago,
@@ -480,15 +480,15 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         rows = rows.child(own);
     }
     let said_so = match app.said_in() {
-        Some(Known::Asked) => Some("Looking through the sessions".to_owned()),
+        Some(Known::Asked) => Some("Searching your sessions".to_owned()),
         Some(Known::Failed(why)) => Some(skel_events::printable(why)),
         Some(Known::Is(own)) if own.sessions.is_empty() && own.cut => {
-            Some("The search took too long. More words can find fewer.".into())
+            Some("The search took too long. Try more specific words.".into())
         }
         Some(Known::Is(own)) if own.sessions.is_empty() => {
-            Some("No saved session says that".into())
+            Some("No saved session contains this".into())
         }
-        Some(Known::Is(own)) if own.cut => Some("There can be more than these".into()),
+        Some(Known::Is(own)) if own.cut => Some("There may be more".into()),
         _ => None,
     };
     rows = rows.children(said_so.map(|own| {
@@ -509,11 +509,11 @@ pub fn palette(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     // The keys that work now, and no others.
     let closes = ALL[PALETTE_KEY].written();
     let hint = match (all.is_empty(), app.palette.text.is_empty()) {
-        (true, _) => format!("esc or {closes} closes"),
+        (true, _) => format!("esc or {closes} close"),
         (_, true) => {
-            format!("write to find more · ↑ ↓ mark · enter does it · esc or {closes} closes")
+            format!("type to find more · ↑ ↓ select · enter choose · esc or {closes} close")
         }
-        _ => format!("↑ ↓ mark · enter does it · esc or {closes} closes"),
+        _ => format!("↑ ↓ select · enter choose · esc or {closes} close"),
     };
     let hint = text(hint).key("palette-hint").font(style::UI_SMALL);
     let hint = hint.color(p.muted).truncate();

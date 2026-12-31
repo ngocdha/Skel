@@ -228,8 +228,8 @@ impl App {
     pub fn set_follow(&mut self, follow: bool, tx: &mut Tx) {
         self.stays = !follow;
         let said = match follow {
-            true => "The view follows new output",
-            false => "The view stays where it is",
+            true => "Following new output",
+            false => "No longer following new output",
         };
         if follow && let Some(talk) = &self.talk {
             let name = talk.feed.name().to_owned();

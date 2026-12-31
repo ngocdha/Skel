@@ -149,15 +149,15 @@ impl App {
     /// What `profile` needs before it answers.
     fn unready(&self, profile: &Profile) -> Option<&'static str> {
         if profile.fault.is_some() {
-            return Some("Its file has a mistake");
+            return Some("Fix its profile file");
         }
         match self.standings.get(&profile.name) {
             Some(Known::Is(own)) => match own {
-                Standing::None { missing: Some(_) } => Some("Add its key"),
+                Standing::None { missing: Some(_) } => Some("Add its API key"),
                 Standing::None { missing: None } | Standing::Ready { .. } => None,
                 Standing::SignedOut { .. } => Some("Sign in"),
                 Standing::NotInstalled { .. } => Some("Install Claude Code"),
-                Standing::WrongAccount { .. } => Some("Sign in with another account"),
+                Standing::WrongAccount { .. } => Some("Sign in again"),
                 Standing::CreditsOn { .. } | Standing::Unknown { .. } => Some("See what is wrong"),
             },
             // It may well be ready.
@@ -264,7 +264,7 @@ impl App {
             && let Some(profile) = self.chosen().filter(|own| self.unready(own).is_none())
         {
             groups.push(Group {
-                name: "By its name".into(),
+                name: "By model ID".into(),
                 picks: vec![Pick::Named {
                     profile: profile.name.clone(),
                     id: words.into(),

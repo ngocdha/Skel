@@ -87,13 +87,13 @@ fn changed_twice() -> (Window, Vec<Change>) {
 #[test]
 fn what_a_turn_did_to_a_file_is_undone_after_a_yes() {
     let (mut w, own) = changed_twice();
-    let undo = w.called("Undo what this turn did to a.rs");
+    let undo = w.called("Undo this turn's changes to a.rs");
     // In the card of the turn alone.
     assert_eq!(undo.len(), 1, "{undo:?}");
-    assert_eq!(w.called("Undo what this turn did to b.rs").len(), 1);
+    assert_eq!(w.called("Undo this turn's changes to b.rs").len(), 1);
     w.click(&undo[0]);
     w.waits(0.3);
-    assert!(w.has("undo-yes") && w.tells("Undo what this turn did to the file?"));
+    assert!(w.has("undo-yes") && w.tells("Undo this turn's changes to the file?"));
     assert_eq!(w.faults(), [""; 0]);
     // No is what the keys are at.
     w.key(Key::Enter);
@@ -111,22 +111,22 @@ fn what_a_turn_did_to_a_file_is_undone_after_a_yes() {
     w.hears(Down::Undone { why: Some(why) });
     w.waits(0.5);
     assert!(w.tells("a.rs changed since"));
-    let undo = w.called("Undo what this turn did to a.rs");
+    let undo = w.called("Undo this turn's changes to a.rs");
     w.click(&undo[0]);
     w.waits(0.3);
     w.click("undo-yes");
     assert_eq!(w.undoes(), [own]);
     w.hears(Down::Undone { why: None });
     w.waits(0.5);
-    assert!(w.tells("Undid what that turn did to a.rs. The model was not told."));
-    assert!(w.called("Undo what this turn did to a.rs").is_empty());
-    assert_eq!(w.called("Undo what this turn did to b.rs").len(), 1);
+    assert!(w.tells("Undid that turn's changes to a.rs. The model wasn't told."));
+    assert!(w.called("Undo this turn's changes to a.rs").is_empty());
+    assert_eq!(w.called("Undo this turn's changes to b.rs").len(), 1);
 }
 
 #[test]
 fn nothing_is_undone_while_skel_works_or_cannot_tell() {
     let (mut w, _) = changed_twice();
-    let undo = w.called("Undo what this turn did to a.rs");
+    let undo = w.called("Undo this turn's changes to a.rs");
     w.click(&undo[0]);
     w.waits(0.3);
     // A turn begins while the question is open.
@@ -137,7 +137,7 @@ fn nothing_is_undone_while_skel_works_or_cannot_tell() {
     assert!(w.has("undo-yes") && w.undoes().is_empty());
     // Once it is over the same question can be answered.
     w.ends();
-    assert!(w.tells("a.rs will be as it was before that turn"));
+    assert!(w.tells("This restores a.rs to how it was before this turn"));
     w.click("undo-yes");
     assert_eq!(w.undoes().len(), 1);
 
@@ -149,7 +149,7 @@ fn nothing_is_undone_while_skel_works_or_cannot_tell() {
     }));
     w.patches("p", vec![change("/a.rs", Edit::Added("x\n".into()))]);
     w.ends();
-    assert!(w.called("Undo what this turn did to a.rs").is_empty());
+    assert!(w.called("Undo this turn's changes to a.rs").is_empty());
 }
 
 #[test]
@@ -166,7 +166,7 @@ fn a_file_that_was_moved_goes_back_whole() {
     w.hears(Down::Compared(Compared::default()));
     w.ends();
     for (name, own) in [("new.rs", vec![moved, after]), ("old.rs", vec![again])] {
-        let undo = w.called(&format!("Undo what this turn did to {name}"));
+        let undo = w.called(&format!("Undo this turn's changes to {name}"));
         w.click(&undo[0]);
         w.waits(0.3);
         w.click("undo-yes");

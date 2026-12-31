@@ -176,7 +176,9 @@ impl Chat {
                         engine.leave();
                     }
                     let why = self.over.take().or(why);
-                    self.over = Some(why.unwrap_or_else(|| "It ended".into()));
+                    self.over = Some(
+                        why.unwrap_or_else(|| "The engine stopped without saying why.".into()),
+                    );
                     (self.run, self.works) = (None, false);
                     self.waits.clear();
                     break;
@@ -272,7 +274,7 @@ impl App {
             };
             let profile = self.profiles().iter().find(|own| own.name == open.profile);
             let Some(profile) = profile else {
-                return tx.announce("Its profile is not there any more", LiveRegion::Polite);
+                return tx.announce("Its profile no longer exists", LiveRegion::Polite);
             };
             if let Err(why) = self.confirmed(profile, &mut open) {
                 return tx.announce(why.to_owned(), LiveRegion::Polite);

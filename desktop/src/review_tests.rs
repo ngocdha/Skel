@@ -248,13 +248,13 @@ fn the_files_are_listed_once_with_all_that_was_done_to_them() {
     ];
     assert_eq!(w.files(), names);
     assert!(w.at("limit line 2").is_some() && w.at("made line 0").is_some());
-    assert!(w.reads("0 of 2 seen") && w.reads("no text, or too large"));
-    assert!(w.reads("others changed in this folder"));
+    assert!(w.reads("0 of 2 viewed") && w.reads("not text, or too large"));
+    assert!(w.reads("others made in this folder"));
     // The edits are another list.
     w.rt.update(|app, tx| app.choose_scope(Scope::Edits, tx));
     w.waits(0.2);
     assert_eq!(w.files(), ["w/limit.rs", "w/limit.rs · change 2"]);
-    assert!(!w.reads("others changed in this folder"));
+    assert!(!w.reads("others made in this folder"));
     w.rt.update(|app, tx| app.choose_scope(Scope::Began, tx));
     w.waits(0.2);
     assert_eq!(w.files(), names);
@@ -264,12 +264,12 @@ fn the_files_are_listed_once_with_all_that_was_done_to_them() {
         untold: vec!["/w/logo.png".into()],
         ..Compared::default()
     });
-    assert!(w.has(FILES) && w.reads("None of these has lines to show."));
+    assert!(w.has(FILES) && w.reads("None of these files can be shown as text."));
     // In a folder of its own nobody else works.
     w.compares(apart("1", &all));
     assert!(w.at("limit line 2").is_some() && !w.has("changes-about"));
     w.compares(compared(&[]));
-    assert!(!w.has(FILES) && w.reads("Nothing differs since the session began."));
+    assert!(!w.has(FILES) && w.reads("No changes since the session started."));
 }
 
 #[test]
@@ -373,8 +373,8 @@ fn where_nothing_can_be_compared_the_edits_are_there() {
     };
     w.compares(fault("This folder is in no Git repository"));
     assert_eq!(w.files(), ["w/limit.rs"]);
-    assert!(w.reads("This folder is in no Git repository. So this is each edit"));
-    assert!(w.reads("Each edit"));
+    assert!(w.reads("This folder is in no Git repository. This shows Skel's edits"));
+    assert!(w.reads("Skel's edits"));
     // More edits come in as before.
     for event in changes_a_file("b") {
         w.happens(event);
@@ -382,11 +382,11 @@ fn where_nothing_can_be_compared_the_edits_are_there() {
     assert_eq!(w.files().len(), 2);
     // It is tried again, and there it is.
     w.answers(fault("Git took too long."));
-    assert!(w.reads("Git took too long. So this is"));
+    assert!(w.reads("Git took too long. This shows"));
     w.rt.update(|app, tx| app.choose_scope(Scope::Began, tx));
     w.compares(compared(&[added("/w/limit.rs", &lines("x", 1))]));
     assert_eq!(w.files(), ["w/limit.rs"]);
-    assert!(w.reads("Since the session began") && !w.reads("Git took too long"));
+    assert!(w.reads("Since the session started") && !w.reads("Git took too long"));
 }
 
 #[test]
@@ -465,7 +465,7 @@ fn an_edit_that_is_not_compared_is_told_of() {
     w.compares(compared(&[own("/w/a")]));
     assert!(w.button() == "3 files" && !w.reads("Skel also edited"));
     w.answers(compared(&[own("/w/a")]));
-    assert!(w.reads("Skel also edited 2 files that are not here: see Each edit."));
+    assert!(w.reads("Skel also edited 2 files that aren't listed here: see Skel's edits."));
     // Of the ignored one it is not known whether it still differs. The other one counts.
     assert_eq!(w.button(), "2 files");
     w.answers(compared(&[]));
@@ -477,8 +477,8 @@ fn an_edit_that_is_not_compared_is_told_of() {
     w.compares(compared(&[]));
     w.rt.update(|app, tx| app.choose_scope(Scope::Began, tx));
     w.waits(0.2);
-    assert!(w.reads("Nothing differs since the session began.") && w.button() == "1 file");
-    assert!(w.reads("Skel also edited 3 files that are not here"));
+    assert!(w.reads("No changes since the session started.") && w.button() == "1 file");
+    assert!(w.reads("Skel also edited 3 files that aren't listed here"));
     // Once nothing is compared all of them are in the list.
     w.compares(Compared {
         fault: Some("Git is gone".into()),
@@ -698,7 +698,7 @@ fn a_comment_that_is_being_written_survives_every_answer() {
     w.compares(compared(&now[..1]));
     assert_eq!(w.files(), ["a", "d · earlier"]);
     w.types("this.");
-    assert!(w.has(NOTE) && w.reads("Send the comment"));
+    assert!(w.has(NOTE) && w.reads("Send comment"));
     w.key(Key::Enter);
     w.waits(0.2);
     assert!(w.has("note-0"));
@@ -810,8 +810,8 @@ fn a_seen_file_is_folded_until_it_is_another_one() {
     w.said();
     w.click(&box_of("d"));
     assert_eq!((w.progress(), w.folded()), ((1, 3), vec!["d"]));
-    assert!(w.reads("1 of 3 seen"));
-    assert_eq!(w.said(), "d seen. 1 of 3 seen");
+    assert!(w.reads("1 of 3 viewed"));
+    assert_eq!(w.said(), "d viewed. 1 of 3 viewed");
     assert_eq!(w.questions(), 0);
     // Whatever comes beside it changes nothing of that.
     let mut now = vec![long("/a", "a")];
@@ -869,7 +869,7 @@ fn the_key_for_seen_goes_on_to_the_next_file() {
     let v = || Key::Text("v".into());
     w.rt.update(|app, tx| app.enter_changes(tx));
     w.waits(0.1);
-    assert!(w.reads("v seen"));
+    assert!(w.reads("v viewed"));
     // From the middle of a file its name is at the top, and the next one is under it.
     for _ in 0..40 {
         w.key(Key::Down);
@@ -923,7 +923,7 @@ fn the_list_of_files_works_by_key() {
     w.key(Key::Tab);
     assert_eq!(w.focused(), "input", "the filter comes before them");
     w.key(Key::Tab);
-    assert!(w.shows(FILES) && w.reads("enter shows it"));
+    assert!(w.shows(FILES) && w.reads("enter show"));
     let at = |w: &Window| {
         let talk = w.rt.state.talk.as_ref().unwrap();
         talk.review.name(talk.review.marked()).map(str::to_owned)
@@ -988,7 +988,7 @@ fn the_list_answers_no_question_and_can_be_folded() {
     w.key(Key::Escape);
     assert_eq!(w.told(), answers(1, false));
     w.click("changes-list");
-    assert!(!w.has(FILES) && w.reads("of 2 seen"));
+    assert!(!w.has(FILES) && w.reads("of 2 viewed"));
     // Without a line and without the list the keys have somewhere to be.
     w.sees("b");
     w.sees("d");
@@ -1167,7 +1167,7 @@ fn the_work_goes_into_the_checkout_only_after_a_yes() {
     w.waits(0.3);
     assert!(w.shows("bring-not"));
     assert!(w.reads("2 files will change in /home/you/parser, which has main checked out."));
-    assert!(w.reads("Nothing is committed there"));
+    assert!(w.reads("Nothing is committed"));
     let found = w.rt.a11y_audit();
     assert!(found.is_empty(), "{found:#?}");
     // Nobody can have read it yet.
@@ -1181,7 +1181,7 @@ fn the_work_goes_into_the_checkout_only_after_a_yes() {
     assert!(w.rt.state.dialog.is_none());
     assert_eq!(w.brings(), ["one"]);
     // While it runs it cannot be pressed.
-    assert!(w.reads("Bringing it there"));
+    assert!(w.reads("Applying"));
     w.click("bring");
     w.rt.update(|app, tx| app.ask_bring_back(tx));
     w.waits(0.2);
@@ -1191,7 +1191,7 @@ fn the_work_goes_into_the_checkout_only_after_a_yes() {
         into: "/home/you/parser".into(),
         files: 2,
     }));
-    let said = "2 files are changed in /home/you/parser now. Nothing is committed there.";
+    let said = "2 files changed in /home/you/parser. Nothing is committed there.";
     assert!(w.reads(said) && w.said().contains(said));
     // It is looked at again, and the work can be brought once more.
     assert_eq!(w.questions(), 1);
@@ -1205,11 +1205,11 @@ fn the_work_goes_into_the_checkout_only_after_a_yes() {
     w.hears(Down::Brought(Brought::Refused {
         why: "b was changed there too\u{202e}".into(),
     }));
-    assert!(w.reads("Nothing was brought there. b was changed there too\\u{202e}"));
+    assert!(w.reads("Nothing was applied. b was changed there too\\u{202e}"));
     // What became of it is no news in the next turn.
     w.happens(done());
     w.happens(Event::TurnStarted);
-    assert!(!w.reads("Nothing was brought there"));
+    assert!(!w.reads("Nothing was applied"));
 }
 
 #[test]
@@ -1223,8 +1223,8 @@ fn a_yes_is_to_the_work_that_was_shown() {
     // It changes while they read, and they press for what it was.
     let before = w.rt.state.about();
     w.compares(apart("two", &files[..1]));
-    assert!(w.reads("The work changed since this was asked"));
-    assert!(w.reads("1 file will change in") && w.said().contains("The work changed"));
+    assert!(w.reads("The changes are different now"));
+    assert!(w.reads("1 file will change in") && w.said().contains("The changes are different now"));
     w.click("bring-yes");
     w.rt.update(|app, tx| app.bring_back("one", tx));
     // The system says only now that this one was on the screen.
@@ -1303,7 +1303,7 @@ fn what_is_in_the_way_of_the_work_is_said() {
     w.compares(blocked("one"));
     assert!(w.reads(why) && !w.has("bring-yes") && w.has("bring-not"));
     w.compares(compared(&[]));
-    assert!(w.reads("There is nothing to bring any more.") && !w.has("bring-yes"));
+    assert!(w.reads("There is nothing left to apply.") && !w.has("bring-yes"));
     w.key(Key::Enter);
     w.waits(0.2);
     assert!(w.rt.state.dialog.is_none());
@@ -1315,12 +1315,12 @@ fn all_of_the_work_is_shown_before_it_can_be_brought() {
     let mut w = Window::works_apart(&[long("/b", "b"), long("/d", "d")]);
     w.rt.update(|app, tx| app.choose_scope(Scope::Edits, tx));
     w.waits(0.1);
-    assert!(w.reads("Show all that it would bring"));
+    assert!(w.reads("Show all changes to apply"));
     w.click("bring");
     w.waits(0.2);
     assert!(w.rt.state.dialog.is_none());
     assert_eq!(w.files().len(), 2);
-    assert!(w.reads("Bring into my checkout"));
+    assert!(w.reads("Apply to my checkout"));
     w.click("bring");
     w.waits(0.2);
     assert!(w.shows("bring-not"));
@@ -1381,7 +1381,7 @@ fn work_that_is_on_its_way_when_the_session_ends_is_not_forgotten() {
     w.click("bring-yes");
     w.says.send(Word::Gone(None)).unwrap();
     w.waits(0.3);
-    assert!(w.reads("The session ended before it said what became of its work"));
+    assert!(w.reads("The session ended before it said whether the changes were applied"));
     // Without an engine nothing is offered. A question goes with it.
     assert!(!w.has("bring") && w.has("changes-view"));
     let mut w = Window::works_apart(&[long("/b", "b")]);
@@ -1408,8 +1408,8 @@ fn a_session_aside_hears_what_became_of_its_work() {
     }));
     w.click("saved-t");
     w.waits(0.2);
-    assert!(w.reads("1 file is changed in /home/you/parser now"));
-    assert!(w.reads("Bring into my checkout"));
+    assert!(w.reads("1 file changed in /home/you/parser"));
+    assert!(w.reads("Apply to my checkout"));
 }
 
 #[test]

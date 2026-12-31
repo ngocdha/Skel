@@ -69,8 +69,8 @@ pub fn under(app: &App, p: &Pal, id: &str) -> Option<El> {
         return None;
     }
     let id = id.to_owned();
-    let own = parts::quiet_button(p, "rewind-here", "Go back".into())
-        .label("Go back to before this message")
+    let own = parts::quiet_button(p, "rewind-here", "Rewind".into())
+        .label("Rewind to before this message")
         .on_press(move |app: &mut App, tx: &mut Tx| app.rewind_to(&id, tx));
     Some(own)
 }
@@ -81,21 +81,18 @@ pub fn rewind(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     };
     let k = &kit(p);
     let title = match own.again {
-        true => "Have this message answered once more?",
-        false => "Go back to before this message?",
+        true => "Answer this message again?",
+        false => "Rewind to before this message?",
     };
     let mut words = col().w_full().padding(16.0).gap(10.0).min_h(0.0).shrink();
     words = words.child(text(title).font(BODY_MED).color(p.text));
-    let what = "The conversation goes on from there in a new session, and this one stays as it is.";
+    let what = "The conversation continues from there in a new session, and this one stays as it \
+                is. If you rewind only the files, no new session is started.";
     words = words.child(quiet(p, what).key("rewind-what").wrap().w_full());
     words = match &own.points {
-        None => words.child(status_row(
-            p,
-            "rewind-loading",
-            "Reading the session's record",
-        )),
+        None => words.child(status_row(p, "rewind-loading", "Reading the session")),
         Some(all) if all.is_empty() => {
-            words.child(quiet(p, "The record of this session has no message yet."))
+            words.child(quiet(p, "This session has no saved message yet."))
         }
         Some(all) => {
             let now = u64::try_from(app.now_ms / 1000).unwrap_or_default();
@@ -104,7 +101,7 @@ pub fn rewind(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     };
     if own.point().is_some() {
         words = words.child(match &own.back {
-            None => status_row(p, "rewind-looks", "Looking what goes back"),
+            None => status_row(p, "rewind-looks", "Checking which files can be restored"),
             Some(back) => files(p, back, cx),
         });
     }
@@ -216,7 +213,7 @@ fn points(app: &App, p: &Pal, all: &[Point], chosen: usize, now: u64) -> El {
     let own = col()
         .key(POINTS)
         .role("listbox")
-        .label("Your messages, the last one first")
+        .label("Your messages, newest first")
         .w_full()
         .radius(6.0)
         .focusable(true)
@@ -242,13 +239,13 @@ fn files(p: &Pal, back: &Back, cx: &Cx<App>) -> El {
             all => format!(" and {} more", all - 3),
         };
         let words = format!(
-            "What commands and tools changed, which no record has: {}{more}",
+            "anything changed by these commands and tools: {}{more}",
             first.join(", ")
         );
         stays.insert(0, words);
     }
     if !stays.is_empty() {
-        own = own.child(small("This does not go back:", p.warning));
+        own = own.child(small("This cannot be undone:", p.warning));
         let more = stays.len().saturating_sub(SAID);
         stays.truncate(SAID);
         stays.extend((more > 0).then(|| format!("and {more} more")));
@@ -262,7 +259,7 @@ fn files(p: &Pal, back: &Back, cx: &Cx<App>) -> El {
         own = own.child(scroller("rewind-stays").build::<App>(p, port, lines));
     }
     let words = match back.files.len() {
-        0 => "No file goes back.".to_owned(),
+        0 => "No file will be restored.".to_owned(),
         _ => {
             let names = back.files.iter().take(6);
             let names: Vec<String> = names.map(|own| one_row(&own.to_string_lossy())).collect();
@@ -270,7 +267,7 @@ fn files(p: &Pal, back: &Back, cx: &Cx<App>) -> El {
                 0..=6 => String::new(),
                 all => format!(" and {} more", all - 6),
             };
-            format!("As they were before it: {}{more}", names.join(", "))
+            format!("These files will be restored: {}{more}", names.join(", "))
         }
     };
     own.child(
@@ -283,12 +280,12 @@ fn files(p: &Pal, back: &Back, cx: &Cx<App>) -> El {
 
 pub fn export(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let k = &kit(p);
-    let title = "Write the conversation to a file";
-    let what = "As Markdown: what you and the model said, with the commands and the files that were \
-                edited. Keys and names that are in it stay in it.";
+    let title = "Export the conversation";
+    let what = "The Markdown file contains your messages, the answers, the commands and the \
+                names of edited files. Keys and names in the conversation are not removed.";
     let field = style::field(&app.past.export, style::UI)
         .key(EXPORT)
-        .label("The file, from / or ~")
+        .label("File path")
         .single_line()
         .w_full()
         .px(8.0)
@@ -315,7 +312,7 @@ pub fn export(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .on_press(App::leave_export)
         .build(k)
         .key("export-cancel");
-    let yes = button("Write it", ButtonVariant::Contrast)
+    let yes = button("Export", ButtonVariant::Contrast)
         .disabled(app.past.writes)
         .on_press(App::export)
         .build(k)
@@ -347,12 +344,13 @@ pub fn usage(app: &App, p: &Pal) -> El {
         .build(&kit(p))
         .key("usage-days");
     let own = col().w_full().gap(12.0).child(row().child(days));
-    let what = "Read from the sessions that are saved on this computer. Side chats and sessions that \
-                were removed are not in it. A cost is there where the profile names a price.";
+    let what = "From the sessions saved on this machine, without side chats and deleted \
+                sessions. A cost is shown only for the model that a profile names, if the \
+                profile sets a price.";
     let own = own.child(quiet(p, what).wrap().w_full());
     match &app.past.spending {
         None | Some(Known::Asked) => {
-            own.child(status_row(p, "usage-loading", "Reading the sessions"))
+            own.child(status_row(p, "usage-loading", "Reading your sessions"))
         }
         Some(Known::Failed(why)) => {
             own.child(small(printable(why), p.danger).wrap_anywhere().w_full())
@@ -384,7 +382,7 @@ fn sum(rows: &[&Spent], of: fn(&Spent) -> u64) -> u64 {
 
 fn spent(p: &Pal, all: &Spending, narrow: bool) -> Vec<El> {
     if all.rows.is_empty() {
-        return vec![quiet(p, "No session was used in this time.").role("status")];
+        return vec![quiet(p, "No sessions were used in this period.").role("status")];
     }
     let mut out = vec![];
     let rows: Vec<&Spent> = all.rows.iter().collect();
@@ -419,7 +417,7 @@ fn spent(p: &Pal, all: &Spending, narrow: bool) -> Vec<El> {
     ));
     out.push(table(p, "usage-by-day", ("Day", narrow), &by_day, &[]));
     if all.cut {
-        let words = "Not every session could be read in time, so this is less than all.";
+        let words = "Some sessions couldn't be read in time, so the real numbers are higher.";
         out.push(small(words, p.warning).role("status").wrap().w_full());
     }
     out

@@ -113,12 +113,12 @@ async fn a_session_is_compared_with_the_commit_that_it_began_at() {
     // Without it nothing is made up for a session that is resumed.
     std::fs::write(&file, text).unwrap();
     let why = fault(&asks(&session, &home, false, compare()).await);
-    assert!(why.contains("did not begin at a commit"), "{why}");
+    assert!(why.contains("did not start at a commit"), "{why}");
     let why = fault(&asks(&session, &home, false, vec![Job::Bring("d".into())]).await);
-    assert_eq!(why, "The session did not begin at a commit");
+    assert_eq!(why, "The session did not start at a commit");
     std::fs::remove_file(&file).unwrap();
     let why = fault(&asks(&session, &home, false, compare()).await);
-    assert!(why.contains("record cannot be read"), "{why}");
+    assert!(why.contains("read the session's record"), "{why}");
     let why = fault(&asks(&session, &home, true, compare()).await);
     assert!(why.contains("on another machine"), "{why}");
 }

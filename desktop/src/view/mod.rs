@@ -161,7 +161,7 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
             Stage::Over { why } => why.as_deref(),
             _ => None,
         };
-        return home::failed(app, p, why.unwrap_or("The session did not start"));
+        return home::failed(app, p, why.unwrap_or("The engine gave no reason."));
     };
     let id = talk.feed.name().to_owned();
     let timeline = match talk.feed.is_empty() && !talk.running() {

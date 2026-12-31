@@ -87,8 +87,8 @@ pub fn runs(app: &App, p: &Pal) -> Option<El> {
 /// What was said and is not read yet, and what cannot be said.
 pub fn waiting(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
     if app.too_long {
-        let why = "This message is longer than 16 MB, which is more than Skel takes at once. Put it \
-                   in a file and name that.";
+        let why = "This message is too long: the limit is 16 MB. Put the text in a file and name \
+                   the file instead.";
         let why = text(why)
             .key("too-long")
             .role("status")
@@ -138,9 +138,9 @@ pub fn waiting(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
         let edit = small("Edit", &icons::EDIT, App::edit_held).help("Edit");
         let gone = small("Remove", &icons::XMARK_SMALL, App::drop_held).help("Remove");
         let send = small("Send", &icons::ARROW_UP, App::send_held);
-        let send = send.help("Send now, which cuts the answer off");
+        let send = send.help("Send now, which cuts off the answer");
         let grip = (talk.held.len() > 1).then(|| grip(p, at, own, &name));
-        let own = line(format!("held-{at}"), own, "waits for the answer");
+        let own = line(format!("held-{at}"), own, "queued");
         // While room is made nothing is read.
         let own = own.child(spacer()).children(grip).child(edit).child(gone);
         own.children(talk.reads().then_some(send))
@@ -155,7 +155,7 @@ fn grip(p: &Pal, at: usize, own: &str, name: &str) -> El {
     let glyph = &icons::CHEVRON_GRABBER_VERTICAL;
     let label = format!("Move: {name}. Up and down arrows");
     parts::small_icon(p, key, label, glyph, |_, _| {})
-        .help("Drag it, or press ↑ ↓")
+        .help("Drag to reorder, or press ↑ ↓")
         .cursor(Cursor::Grab)
         .on_drag(move |app: &mut App, drag: &mut Drag, tx: &mut Tx| app.drag_held(at, drag, tx))
         .on_key(move |app: &mut App, ev: &KeyEvent, tx: &mut Tx| {
@@ -293,7 +293,7 @@ pub fn place(app: &App, p: &Pal, talk: &Talk) -> El {
         let both = row()
             .key("branch-button")
             .role("button")
-            .label(format!("{whole}. Show the changes"))
+            .label(format!("{whole}. Show or hide the changes"))
             .help(whole.clone())
             .help_keys(ALL[CHANGES].caps())
             .gap(NEAR)
@@ -374,8 +374,11 @@ fn used(own: &Usage) -> String {
 pub fn left(talk: &Talk) -> String {
     let limit = talk.session.limit.unwrap_or_default();
     match limit.saturating_sub(talk.usage.context) {
-        0 => "nothing: older context is replaced with the next step".into(),
-        left => format!("{} before older context is replaced", words::tokens(left)),
+        0 => "none, older conversation is compacted at the next step".into(),
+        left => format!(
+            "{} before older conversation is compacted",
+            words::tokens(left)
+        ),
     }
 }
 
@@ -389,7 +392,7 @@ pub fn context_menu(app: &mut App, tx: &mut Tx) {
         menu = menu.group(format!("Left: {}", left(talk)));
     }
     if let Some(parts) = talk.parts {
-        menu = menu.separator().group("What is in it, by an estimate");
+        menu = menu.separator().group("What fills it (estimates)");
         for (name, tokens) in parts.named().into_iter().filter(|(_, own)| *own > 0) {
             menu = menu.group(format!("{name}: about {}", words::tokens(tokens)));
         }
@@ -411,12 +414,12 @@ pub fn context_menu(app: &mut App, tx: &mut Tx) {
     }
     let now = u64::try_from(app.now_ms / 1000).unwrap_or_default();
     for own in talk.limits.iter().flat_map(|own| &own.0) {
-        let left = own.left(now).map(|left| format!(", new in {left}"));
+        let left = own.left(now).map(|left| format!(", resets in {left}"));
         let (name, left) = (own.name(), left.unwrap_or_default());
         menu = menu.group(format!("Plan, {name}: {}% used{left}", own.used));
     }
     let idle = app.stage == Stage::Live && !talk.running();
-    let room = Item::new("compact", "Make room now").enabled(idle);
+    let room = Item::new("compact", "Compact now").enabled(idle);
     let menu = menu.item(room);
     popup::open(app, menu, "context", tx, |app: &mut App, id, tx| {
         if id.is_some() {
@@ -537,7 +540,7 @@ fn counts(p: &Pal, own: &Standing, whole: String) -> Option<El> {
 /// What runs in the background, which the overview has with its output and a button that stops it.
 fn running_button(p: &Pal, words: String) -> El {
     parts::quiet_button(p, "running-button", words)
-        .help("What runs in the background")
+        .help("Show background commands")
         .on_press(App::open_overview)
 }
 
@@ -554,7 +557,7 @@ fn model(app: &App, p: &Pal, said: String) -> El {
             .truncate();
     }
     parts::quiet_button(p, "effort-button", said)
-        .help("The model, and how hard it thinks")
+        .help("Model and reasoning effort")
         .expanded(app.popup.open_at("effort-button"))
         .menu_button("effort-button", effort_menu)
 }
@@ -564,7 +567,7 @@ pub fn effort_menu(app: &mut App, tx: &mut Tx) {
     let Some(talk) = &app.talk else { return };
     let mut menu = Menu::new("Model").above();
     if !talk.session.efforts.is_empty() {
-        menu = menu.group("Effort, from the next turn on");
+        menu = menu.group("Reasoning effort, from the next turn");
     }
     for (effort, what) in &talk.session.efforts {
         let chosen = talk.effort.as_ref() == Some(effort);
@@ -603,18 +606,18 @@ pub fn more(p: &Pal) -> El {
         let said = app.has_own_messages();
         let menu = Menu::new("Session")
             .item(Item::new("changes", "Changes"))
-            .item(Item::new("files", "Files of the folder"))
+            .item(Item::new("files", "Files"))
             .item(Item::new("overview", "Overview"))
             .item(Item::new("before", "Your previous message").enabled(said))
             .item(Item::new("after", "Your next message").enabled(said))
             .item(Item::new("follow", "Follow new output").checked(!app.stays))
-            .item(Item::new("compact", "Make room in the context").enabled(idle))
+            .item(Item::new("compact", "Compact now").enabled(idle))
             .separator()
             .item(Item::new("answer", "Copy the last answer").enabled(answered))
-            .item(Item::new("copy", "Copy the command that resumes it"))
+            .item(Item::new("copy", "Copy the resume command"))
             .item(Item::new("rename", "Rename").enabled(app.is_listed()))
-            .item(Item::new("keys", "Keys"))
-            .item(Item::new("leave", "Leave the session").enabled(live));
+            .item(Item::new("keys", "Keyboard shortcuts"))
+            .item(Item::new("leave", "Close session").enabled(live));
         popup::open(app, menu, "more-button", tx, |app: &mut App, id, tx| {
             match id {
                 Some("changes") => app.toggle_changes(tx),
@@ -740,7 +743,7 @@ mod tests {
         for (own, said) in [
             (
                 of("workspace-write", "on-request", false),
-                "edits this folder · asks for other approvals",
+                "edits this folder · asks for more access",
             ),
             (
                 of("workspace-write", "never", true),
@@ -756,7 +759,7 @@ mod tests {
             ),
             (
                 of("read-only", "on-request", false),
-                "reads only · asks for other approvals",
+                "reads only · asks for more access",
             ),
         ] {
             assert_eq!(own, said);

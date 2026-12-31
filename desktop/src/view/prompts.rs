@@ -29,9 +29,9 @@ use crate::rail::preview;
 
 pub fn keep(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let k = &kit(p);
-    let title = "Keep this message under a name";
-    let what = "Write / and the name in a later message to have it again. It is kept in a file for \
-                you alone.";
+    let title = "Save the message as a prompt";
+    let what = "Later, type / and the name to put it into the message box. It is saved in a file \
+                that only you can read.";
     let field = style::field(&app.prompt_name, style::UI)
         .key(PROMPT_NAME)
         .label("Name")
@@ -55,11 +55,7 @@ pub fn keep(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         why.font(style::UI).color(p.danger).wrap().w_full()
     });
     let there = app.prompts.get(&app.new_name()).is_some();
-    let words = if there {
-        "Replace the one there"
-    } else {
-        "Keep"
-    };
+    let words = if there { "Replace" } else { "Save" };
     let save = button(words, ButtonVariant::Contrast)
         .on_press(App::keep_prompt)
         .build(k)
@@ -95,8 +91,9 @@ pub fn keep(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
 
 /// The page of the settings that lists them.
 pub fn page(app: &App, p: &Pal) -> El {
-    let what = "Messages that you kept. Write / and the name to have one again. To keep one, write it \
-                and choose \u{201c}Keep the message in the box under a name\u{201d} in the list of commands.";
+    let what = "Type / and a prompt's name to put it into the message box. To save a new one, \
+                write a message, click the magnifying glass and choose \u{201c}Save the message \
+                as a prompt\u{201d}.";
     let why = app.no_prompt.as_ref().map(|why| {
         let why = text(why.clone()).key("prompt-refused").role("status");
         why.font(BODY).color(p.danger).wrap().w_full()
@@ -104,7 +101,7 @@ pub fn page(app: &App, p: &Pal) -> El {
     let all = app.prompts.all().iter();
     let all = all.map(|(name, words)| one(app, p, name, words));
     let none = app.prompts.all().is_empty();
-    let none = none.then(|| quiet(p, "There is none yet."));
+    let none = none.then(|| quiet(p, "No saved prompts yet."));
     let page = col().w_full().gap(8.0).child(quiet(p, what));
     page.children(why).children(none).children(all)
 }
@@ -112,7 +109,7 @@ pub fn page(app: &App, p: &Pal) -> El {
 fn one(app: &App, p: &Pal, name: &str, words: &str) -> El {
     let sure = app.drops_prompt.as_deref() == Some(name);
     let (said, how) = match sure {
-        true => ("Remove for good", ButtonVariant::Danger),
+        true => ("Remove permanently", ButtonVariant::Danger),
         false => ("Remove", ButtonVariant::Neutral),
     };
     let of = name.to_owned();

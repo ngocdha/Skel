@@ -248,7 +248,7 @@ impl Feed {
                 1 => "1 earlier message is".to_owned(),
                 more => format!("{more} earlier messages are"),
             };
-            self.note(&format!("{what} saved and not shown here"));
+            self.note(&format!("{what} saved but not shown here"));
         }
         for said in said {
             match said {
@@ -724,7 +724,7 @@ impl Feed {
         let read = |own: &Open| !own.thought && !own.drawn.trim().is_empty();
         if kept && step.previewed.iter().any(read) {
             step.previewed.clear();
-            self.note("Cut off · Skel will not remember this answer");
+            self.note("Cut off · Skel won't remember this answer");
             return;
         }
         self.forget_previews();
@@ -799,8 +799,8 @@ impl Feed {
         call.background = true;
         let (step, printed) = (call.step.clone(), call.printed());
         let said = match printed.trim().is_empty() {
-            true => "goes on in the background".into(),
-            false => format!("{}\ngoes on in the background", printed.trim_end()),
+            true => "keeps running in the background".into(),
+            false => format!("{}\nkeeps running in the background", printed.trim_end()),
         };
         self.result(&step, id, json!({"status": "completed"}), &said);
     }

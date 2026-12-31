@@ -54,10 +54,10 @@ const ID: &str = "skel-desktop";
 
 const USAGE: &str = "Usage: skel-desktop [--engine FILE] [FOLDER]
 
-Opens Skel in a window. FOLDER is where a new session begins.
+Open Skel in a window. FOLDER is the folder that a new session starts in.
 
-  --engine FILE   the skel command to run, instead of the one installed beside this
-  --demo TURNS    show a made-up session, without an engine
+  --engine FILE   run this skel, not the one next to skel-desktop or on the PATH
+  --demo TURNS    show a made-up session, without starting skel
   --version       print the version
   --help          print this";
 
@@ -88,7 +88,7 @@ fn asked(words: Vec<String>) -> Asked {
             }
             "--engine" => value().map(|own| args.engine = Some(own.into())),
             "--demo" | "--stream" => value().and_then(|own| {
-                let count = own.parse().map_err(|_| format!("{word} takes a number"))?;
+                let count = own.parse().map_err(|_| format!("{word} needs a number"))?;
                 let (shown, coming) = args.demo.get_or_insert((0, 0));
                 *(if word == "--demo" { shown } else { coming }) = count;
                 Ok(())
@@ -98,7 +98,9 @@ fn asked(words: Vec<String>) -> Asked {
                 args.folder = Some(own.into());
                 Ok(())
             }
-            own => Err(format!("one folder is enough, and {own} is another")),
+            own => Err(format!(
+                "only one folder can be given, and {own} is a second one"
+            )),
         };
         if let Err(why) = done {
             return Asked::Wrong(format!("{why}\n\n{USAGE}"));

@@ -340,7 +340,7 @@ impl Sheet {
         let reader = std::thread::Builder::new().name("skel-peek".into());
         match reader.spawn(work) {
             Ok(_) => self.reads = Some(reads),
-            Err(err) => self.fault = Some(format!("It cannot be read: {err}")),
+            Err(err) => self.fault = Some(format!("Couldn't read this file: {err}")),
         }
     }
 
@@ -595,14 +595,14 @@ impl App {
         if !tx.focus_within("changes-panel") {
             self.enter_beside(tx);
         }
-        tx.announce("Whole width".to_owned(), LiveRegion::Polite);
+        tx.announce("Full width".to_owned(), LiveRegion::Polite);
         tx.instant();
     }
 
     fn shrink(&mut self, tx: &mut Tx) {
         self.hold_line(tx);
         self.beside.whole = false;
-        tx.announce("Beside the session".to_owned(), LiveRegion::Polite);
+        tx.announce("Side by side".to_owned(), LiveRegion::Polite);
         // What lay under it can want an answer.
         if self.talk.as_ref().is_some_and(|own| own.front().is_some()) {
             self.give_back_keys(tx);
@@ -1087,7 +1087,7 @@ impl App {
     pub fn add_tab(&mut self, holds: Holds, tx: &mut Tx) -> u64 {
         let (number, gone) = self.beside.add(holds);
         if let Some(name) = gone {
-            let said = format!("Closed {name}. {TABS} tabs stay open");
+            let said = format!("Closed {name}. Only {TABS} tabs can be open");
             tx.announce(said, LiveRegion::Polite);
         }
         number

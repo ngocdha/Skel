@@ -215,7 +215,7 @@ fn general(app: &App, p: &Pal) -> El {
     let apart = pick(
         p,
         "set-apart",
-        &["In the folder", "In a worktree"],
+        &["This folder", "New worktree"],
         usize::from(app.prefs.apart),
         |app, at, tx| app.set_apart(at == 1, tx),
     );
@@ -236,7 +236,7 @@ fn general(app: &App, p: &Pal) -> El {
     let follow = pick(
         p,
         "set-follow-up",
-        &["Wait", "Send now"],
+        &["Queue", "Send now"],
         usize::from(app.prefs.cuts),
         |app, at, tx| app.set_cuts(at == 1, tx),
     );
@@ -252,8 +252,8 @@ fn general(app: &App, p: &Pal) -> El {
         },
     );
     let font = app.prefs.font.clone();
-    let font = font.unwrap_or_else(|| "The window's own".into());
-    let font = parts::choice_button(p, "set-font", "Font of code", font)
+    let font = font.unwrap_or_else(|| "Default".into());
+    let font = parts::choice_button(p, "set-font", "Code font", font)
         .expanded(app.popup.open_at("set-font"))
         .menu_button("set-font", App::pick_font);
     let keys = button("Show", ButtonVariant::Neutral)
@@ -276,36 +276,43 @@ fn general(app: &App, p: &Pal) -> El {
         .build(k)
         .key("set-prune");
     let all = [
-        choice(app, p, "Theme", "Light, dark, or as your system is.", look),
         choice(
             app,
             p,
-            "Look",
-            "Minimal has color only for what is done, waits or failed, and no light that moves while Skel works.",
+            "Theme",
+            "Light, dark, or the same as your system.",
+            look,
+        ),
+        choice(
+            app,
+            p,
+            "Style",
+            "Minimal uses colour only for what is done, waiting or failed, and has no moving \
+             light while Skel works.",
             minimal,
         ),
-        choice(app, p, "Size", "How large the whole window is drawn.", size),
+        choice(app, p, "Size", "Scales the whole window.", size),
         choice(
             app,
             p,
-            "Width of the text",
-            "The widest that a session is written. A narrow window has less.",
+            "Text width",
+            "The maximum width of a session's text.",
             width,
         ),
         choice(
             app,
             p,
-            "Font of code",
-            "One of those on this system whose letters are all of one width.",
+            "Code font",
+            "Any monospaced font installed on this system.",
             font,
         ),
         choice(
             app,
             p,
-            "Messages while Skel answers",
+            "Messages sent while Skel answers",
             &format!(
-                "They wait until the answer is whole, or are sent at once and may cut it off. {} \
-                 does the other one.",
+                "Queue them until the answer is finished, or send them now, which may cut it \
+                 off. {} does the opposite.",
                 shortcut!("enter")
             ),
             follow,
@@ -314,40 +321,40 @@ fn general(app: &App, p: &Pal) -> El {
             app,
             p,
             "Steps",
-            "Whether what Skel did stands open, or is folded into a row.",
+            "Show each step of a turn, or fold them into one row.",
             steps,
         ),
         choice(
             app,
             p,
             "Long lines of code",
-            "In an answer. A button on each block does the other one.",
+            "How answers show long lines. A button on each block switches it.",
             wrap,
         ),
         choice(
             app,
             p,
             "Check spelling",
-            "Marks words in the message box that your system's dictionary lacks.",
+            "Marks words in the message box that aren't in your system's dictionary.",
             spelling,
         ),
         choice(
             app,
             p,
-            "New sessions work",
-            "In a worktree each has a folder and a branch of its own, so that several can work on one \
-             project. It begins at the last commit.",
+            "New sessions use",
+            "A new worktree is a separate folder and branch, starting from the last commit, so \
+             that several sessions can work on one project.",
             apart,
         ),
         choice(
             app,
             p,
             "Old worktrees",
-            "They stay until you clean up. skel sessions prune lists what nothing needs any more, and \
-             deletes only with --apply.",
+            "Worktrees stay until you remove them. skel sessions prune lists those that nothing \
+             needs, and deletes them only with --apply.",
             prune,
         ),
-        choice(app, p, "Keys", "What each key does.", keys),
+        choice(app, p, "Keys", "Show the keyboard shortcuts.", keys),
     ];
     col().w_full().gap(8.0).children(all)
 }
@@ -372,8 +379,8 @@ fn about(app: &App, p: &Pal) -> El {
         .child(fact("Engine", skel_events::printable(&engine)))
         .child(quiet(
             p,
-            "What a session may do, its ceilings and its notifications are in the files of Skel's \
-             home, which is ~/.skel unless SKEL_HOME says otherwise.",
+            "Permissions, limits and notifications are set in the files of the Skel home, which \
+             is ~/.skel unless SKEL_HOME names another folder.",
         ))
 }
 

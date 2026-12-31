@@ -61,7 +61,7 @@ pub fn adopt(chosen: &BTreeMap<String, String>) {
 
 /// What the window's text fields and menus do with a key, so that nothing else can have it.
 const TAKEN: [(&str, &str); 14] = [
-    ("mod+enter", "sending the other way"),
+    ("mod+enter", "queueing or sending now"),
     ("mod+a", "selecting all"),
     ("mod+c", "copying"),
     ("mod+x", "cutting"),
@@ -85,20 +85,20 @@ pub fn refusal(at: usize, chord: &Chord) -> Option<String> {
     let mods = chord.mods_on(here);
     if !function && !mods.iter().any(|own| held.contains(own)) {
         let first = shortcut!("").trim_end_matches('+');
-        return Some(format!("Keys for this begin with {first} or alt"));
+        return Some(format!("Shortcuts need {first} or alt"));
     }
     let same = |other: &Chord| chord.same_keys(other, here);
     let taken = TAKEN
         .iter()
         .find(|(keys, _)| Chord::parse(keys).is_ok_and(|own| same(&own)));
     if let Some((_, what)) = taken {
-        return Some(format!("{} is for {what}", written(chord)));
+        return Some(format!("{} is already used for {what}", written(chord)));
     }
     let mut others = ALL.iter().enumerate().filter(|(other, _)| *other != at);
     // Those that it began with stay free too: the person can take theirs back at any time.
     let own =
         others.find(|(_, own)| own.keys.chords().iter().any(same) || own.now().iter().any(same));
-    own.map(|(_, own)| format!("{} is for {} already", written(chord), own.name))
+    own.map(|(_, own)| format!("{} is already used for {}", written(chord), own.name))
 }
 
 /// Whether these send a message the other way than Enter does.
@@ -222,42 +222,42 @@ pub const CLOSE_TAB: usize = 20;
 
 /// What the keys do, for whoever asks. The words are those of the terminal where it has the key too.
 const TOLD: [(&str, &str); 29] = [
-    ("enter", "send, or tell Skel now"),
+    ("enter", "send the message"),
     (
         shortcut!("enter"),
-        "send now, or wait: what enter does not do",
+        "while Skel answers: send now if enter queues, or the reverse",
     ),
     ("shift+enter", "new line"),
     ("/ @", "commands, files"),
-    (shortcut!("k"), "find a command or a session"),
-    (shortcut!("j"), "the next session that needs you"),
+    (shortcut!("k"), "find a command, a message or a session"),
+    (shortcut!("j"), "go to the next session that needs you"),
     ("esc", "stop, close, or say no"),
     ("↑ ↓", "earlier messages"),
-    ("1 to 4", "answer a question"),
+    ("1 to 4", "answer an approval"),
     ("tab", "go to the next part of the window"),
-    (shortcut!("l"), "write a message"),
-    (shortcut!("o"), "show every step, or fold them"),
+    (shortcut!("l"), "go to the message box"),
+    (shortcut!("o"), "show all steps, or fold them"),
     (shortcut!("shift+r"), "read-only on or off, between turns"),
     (
         shortcut!("d"),
-        "changes: ↑ ↓ line, [ ] file, v seen, enter comments",
+        "changes: ↑ ↓ line, [ ] file, v viewed, enter comment",
     ),
-    (shortcut!("shift+d"), "right side: whole width, and back"),
-    ("ctrl+tab", "right side: the next tab"),
-    ("ctrl+shift+tab", "right side: the tab before"),
+    (shortcut!("shift+d"), "right side: full width, and back"),
+    ("ctrl+tab", "right side: next tab"),
+    ("ctrl+shift+tab", "right side: previous tab"),
     (shortcut!("w"), "right side: close the tab"),
     (shortcut!("f"), "find in the session"),
     (
         concat!(shortcut!("["), " ", shortcut!("]")),
-        "go to your previous message, or the next one",
+        "go to your previous or next message",
     ),
     (
         shortcut!("/"),
-        "comment on the last answer, or on what is selected in one",
+        "comment on the last answer, or on what you selected in one",
     ),
     (shortcut!("b"), "sessions: ↑ ↓ line, ← → fold a project"),
-    ("f2 del", "in the list: rename a session, delete it"),
-    ("menu", "in the list: what can be done with a session"),
+    ("f2 del", "in the list: rename or delete a session"),
+    ("menu", "in the list: open the menu of a session"),
     (shortcut!("n"), "new session"),
     (
         concat!(shortcut!("="), " ", shortcut!("-")),

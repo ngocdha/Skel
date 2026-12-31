@@ -372,7 +372,10 @@ impl App {
         self.fresh(tx);
         // The form says it too, but not to whoever only hears it.
         if !folder.is_dir() {
-            tx.announce(format!("There is no folder {shown}"), LiveRegion::Assertive);
+            tx.announce(
+                format!("The folder {shown} doesn't exist"),
+                LiveRegion::Assertive,
+            );
         }
     }
 

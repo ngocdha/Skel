@@ -174,7 +174,7 @@ impl App {
             self.turns.at = None;
             jump::return_to_end(self, &session);
             tx.scroll_to_bottom_instant(view);
-            return tx.announce("The end of the session", LiveRegion::Polite);
+            return tx.announce("End of the session", LiveRegion::Polite);
         };
         let words = self.first_line(&row).unwrap_or_default();
         let said = format!("Message {} of {of}: {words}", at + 1);

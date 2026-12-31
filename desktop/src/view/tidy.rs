@@ -48,7 +48,7 @@ pub fn rename(app: &App, p: &Pal, id: &str, cx: &Cx<App>) -> Vec<El> {
     let first = app.listed(id).map(|own| one_row(own.asked.trim()));
     let first = first.filter(|own| !own.is_empty()).unwrap_or_default();
     let field = TextInput::new(&app.tidies.name)
-        .label("Name of the session")
+        .label("Session name")
         .placeholder(short(first, REPEATED))
         .width(None)
         .selection_style(p.field_selection)
@@ -71,7 +71,7 @@ pub fn rename(app: &App, p: &Pal, id: &str, cx: &Cx<App>) -> Vec<El> {
         .on_press(App::rename)
         .build(k)
         .key("rename-yes");
-    let title = "Rename the session";
+    let title = "Rename session";
     let card = dialog_card(p, DialogKind::Form)
         .key("rename")
         .label(title)
@@ -83,10 +83,7 @@ pub fn rename(app: &App, p: &Pal, id: &str, cx: &Cx<App>) -> Vec<El> {
                 .gap(10.0)
                 .child(text(title).role("heading").font(BODY_MED).color(p.text))
                 .child(field)
-                .child(quiet(
-                    p,
-                    "Without a name it is called by your first message.",
-                )),
+                .child(quiet(p, "Leave it empty to use your first message.")),
         )
         .child(
             row()
@@ -105,14 +102,12 @@ pub fn rename(app: &App, p: &Pal, id: &str, cx: &Cx<App>) -> Vec<El> {
 pub fn delete(app: &App, p: &Pal, saved: &Listed, cx: &Cx<App>) -> Vec<El> {
     let name = short(asked(saved), REPEATED);
     let mut what = format!(
-        "\u{201c}{name}\u{201d} goes for good, with all that was said in it and the output that Skel \
-         saved. Your messages can still come up with \u{2191} in this folder. Your files stay as they \
-         are."
+        "This permanently deletes \u{201c}{name}\u{201d}, with its conversation and the command \
+         output that Skel saved. Your messages can still come up with \u{2191} in this folder. \
+         Your files are not changed."
     );
     if app.project(&saved.folder) != words::name(&saved.folder) {
-        what.push_str(
-            " So does its worktree, until skel sessions prune finds that nothing needs it.",
-        );
+        what.push_str(" Its worktree stays until skel sessions prune --apply removes it.");
     }
     let what = text(what).font(BODY).color(p.muted).wrap_anywhere();
     let yes = button("Delete", ButtonVariant::Danger)
@@ -128,19 +123,20 @@ pub fn archived(app: &App, p: &Pal) -> El {
     let page = col().key("archived").w_full().gap(8.0);
     let (sessions, more) = match &app.tidies.archived {
         None | Some(Known::Asked) => {
-            return page.child(status_row(p, "archived-loading", "Looking for them"));
+            return page.child(status_row(
+                p,
+                "archived-loading",
+                "Loading archived sessions",
+            ));
         }
         Some(Known::Failed(why)) => {
-            return page.child(quiet(
-                p,
-                format!("They could not be listed. {}", one_row(why)),
-            ));
+            return page.child(quiet(p, format!("Couldn't list them. {}", one_row(why))));
         }
         Some(Known::Is((sessions, more))) => (sessions, *more),
     };
     if sessions.is_empty() {
-        let none = "None. The menu of a session in the list archives it: it is out of the way then, \
-                    and nothing of it is lost.";
+        let none = "No archived sessions. To archive one, right-click it in the list. It leaves \
+                    the list, and nothing is deleted.";
         return page.child(quiet(p, none).key("archived-none"));
     }
     let now = u64::try_from(app.now_ms / 1000).unwrap_or_default();
@@ -150,7 +146,7 @@ pub fn archived(app: &App, p: &Pal) -> El {
         .role("list")
         .w_full()
         .children(rows);
-    let older = more.then(|| quiet(p, "There are older ones than these."));
+    let older = more.then(|| quiet(p, "There are older ones that aren't shown."));
     page.child(rows).children(older)
 }
 
@@ -161,11 +157,11 @@ fn one(app: &App, p: &Pal, saved: &Listed, now: u64) -> El {
     let place = folder(app, Path::new(&saved.folder));
     let ago = words::ago(saved.used, now);
     let id = saved.id.clone();
-    let back = button("Bring back", ButtonVariant::Ghost)
+    let back = button("Unarchive", ButtonVariant::Ghost)
         .on_press(move |app: &mut App, tx: &mut Tx| app.tidy(&id, Tidy::Restore, tx))
         .build(k)
         .key("restore")
-        .label(format!("Bring back: {name}"));
+        .label(format!("Unarchive: {name}"));
     let own = saved.clone();
     let delete = button("Delete", ButtonVariant::Ghost)
         .on_press(move |app: &mut App, tx: &mut Tx| app.ask_delete(own.clone(), true, tx))

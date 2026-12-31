@@ -49,7 +49,10 @@ pub fn stands(own: &Running, stopping: bool, now: i64) -> String {
     match &own.ended {
         Some((how, at)) => format!("{how} after {}", clock_between(own.began, *at)),
         None if stopping => "stopping".into(),
-        None if own.behind => format!("left behind by its command, {} ago", since(own.began)),
+        None if own.behind => format!(
+            "running for {}, left by a command that has ended",
+            since(own.began)
+        ),
         None => format!("running for {}", since(own.began)),
     }
 }
@@ -62,15 +65,15 @@ fn clock_between(from: i64, to: i64) -> String {
 fn may(session: &Session, shown: impl Fn(&Path) -> String) -> Part {
     let mut part = Part::new("What Skel may do");
     if session.read_only {
-        let words = "Commands change no file, there is no network and nothing is asked";
+        let words = "No edits, no network and no approvals";
         part.say("Read-only", words);
         return part;
     }
     let bare = session.sandbox == "danger-full-access";
     let sandbox = match session.sandbox.as_str() {
-        "danger-full-access" => "none: a command can do what you can".to_owned(),
-        "external-sandbox" => "another program's, around all of Skel".into(),
-        "read-only" | "workspace-write" => "on, by your system, around every command".into(),
+        "danger-full-access" => "none: a command can do anything you can".to_owned(),
+        "external-sandbox" => "from another program, around all of Skel".into(),
+        "read-only" | "workspace-write" => "on for every command, enforced by your system".into(),
         own => one_row(own),
     };
     part.put("Sandbox", sandbox, bare);
@@ -95,8 +98,8 @@ fn may(session: &Session, shown: impl Fn(&Path) -> String) -> Part {
     part.put("Network", network.into(), loud);
     let rules = match session.rules {
         0 => String::new(),
-        1 => "one file in Skel's home allows or refuses commands".into(),
-        count => format!("{count} files in Skel's home allow or refuse commands"),
+        1 => "one file in the Skel home allows or refuses commands".into(),
+        count => format!("{count} files in the Skel home allow or refuse commands"),
     };
     part.say("Rules", rules);
     part
@@ -110,7 +113,7 @@ pub fn parts(app: &App, talk: &Talk) -> Vec<Part> {
 
     let mut follows = Part::new("Instructions");
     let files: Vec<String> = session.instructions.iter().map(|own| shown(own)).collect();
-    follows.say("Follows", files.join("\n"));
+    follows.say("Read", files.join("\n"));
     follows.say(
         "Not read",
         session.unread.as_deref().map(one_row).unwrap_or_default(),
@@ -146,7 +149,7 @@ pub fn parts(app: &App, talk: &Talk) -> Vec<Part> {
         let window = words::tokens(window);
         context.say(
             "Window",
-            format!("{window} tokens, which is a guess. The profile can say it"),
+            format!("{window} tokens, which is a guess. Set model_context_window in the profile"),
         );
     }
     for (name, tokens) in talk.parts.iter().flat_map(|own| own.named()) {
@@ -156,22 +159,25 @@ pub fn parts(app: &App, talk: &Talk) -> Vec<Part> {
     }
     all.push(context);
 
-    let mut used = Part::new("Tokens of the session");
+    let mut used = Part::new("Tokens used");
     let own = talk.usage;
     if own.input + own.output > 0 {
-        used.say("Sent", words::tokens(own.input));
+        used.say("Input", words::tokens(own.input));
         let cached = (own.cached > 0).then(|| words::tokens(own.cached));
-        used.say("Of it cached", cached.unwrap_or_default());
-        used.say("Written", words::tokens(own.output));
+        used.say("Cached", cached.unwrap_or_default());
+        used.say("Output", words::tokens(own.output));
         let thinking = (own.thinking > 0).then(|| words::tokens(own.thinking));
-        used.say("Of it thinking", thinking.unwrap_or_default());
+        used.say("Thinking", thinking.unwrap_or_default());
     }
     all.push(used);
 
     let mut saved = Part::new("Session");
     saved.say("Folder", shown(&session.cwd));
     let file = session.file.as_deref().filter(|_| !is_unsaved(talk));
-    let file = file.map_or("nothing yet: your first message begins it".into(), shown);
+    let file = file.map_or(
+        "nowhere yet: your first message creates the file".into(),
+        shown,
+    );
     saved.say("Saved in", file);
     saved.say("ID", one_row(&session.thread_id));
     saved.say("Skel", one_row(&session.version));
@@ -287,7 +293,7 @@ impl App {
     pub fn copy_diagnostics(&mut self, tx: &mut Tx) {
         let Some(talk) = &self.talk else { return };
         tx.copy(diagnostics(self, talk));
-        self.mention("Copied, without anything that was said", tx);
+        self.mention("Diagnostics copied, without your messages", tx);
     }
 
     /// Keeps the times going while something runs and they are looked at.

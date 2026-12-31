@@ -145,7 +145,7 @@ impl Worker {
                 why: work.restore(&done, &digest),
             },
         });
-        done.await.context("Skel failed at it")
+        done.await.context("Skel stopped while doing this")
     }
 
     /// The session's record, once there is one.
@@ -160,15 +160,15 @@ impl Worker {
             && let Some(file) = self.record()
         {
             let meta = codex_rollout::read_session_meta_line(file).await;
-            let meta = meta.context("the session's record cannot be read")?;
+            let meta = meta.context("could not read the session's record")?;
             self.base = Some(export::base(&meta)?.to_string());
         }
         let base = self.base.as_deref().or(now);
         Ok(review::Work {
-            home: self.home.clone().context("Skel has no home")?,
+            home: self.home.clone().context("could not find the Skel home")?,
             folder: self.folder.clone(),
             base: base
-                .context("the session did not begin at a commit")?
+                .context("the session did not start at a commit")?
                 .to_string(),
             stop: Arc::clone(&self.stop),
         })

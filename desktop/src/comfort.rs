@@ -47,8 +47,8 @@ impl App {
 
     pub fn pick_font(&mut self, tx: &mut Tx) {
         let now = self.prefs.font.clone();
-        let mut menu = Menu::new("Font of code").rows_before_scroll(10.0);
-        menu = menu.item(Item::new(OWN, "The window's own").radio(now.is_none()));
+        let mut menu = Menu::new("Code font").rows_before_scroll(10.0);
+        menu = menu.item(Item::new(OWN, "Default").radio(now.is_none()));
         for own in installed() {
             let chosen = now.as_deref() == Some(own);
             menu = menu.item(Item::new(own, own).radio(chosen));
@@ -114,7 +114,7 @@ impl App {
                 let name = keys::ALL[at].name.to_owned();
                 self.prefs.keys.insert(name, chord.to_string());
                 self.keep_keys();
-                let said = format!("{} is {}", keys::ALL[at].name, keys::ALL[at].written());
+                let said = format!("{} is now {}", keys::ALL[at].name, keys::ALL[at].written());
                 tx.announce(said, LiveRegion::Polite);
             }
         }

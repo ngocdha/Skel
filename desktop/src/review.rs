@@ -676,8 +676,8 @@ impl App {
             shown.scroll_to_file(nth, tx);
         }
         let (count, all) = review.sheet.progress();
-        let what = if seen { "seen" } else { "not seen" };
-        let said = format!("{name} {what}. {count} of {all} seen");
+        let what = if seen { "viewed" } else { "not viewed" };
+        let said = format!("{name} {what}. {count} of {all} viewed");
         tx.announce(said, LiveRegion::Polite);
         tx.instant();
         seen
@@ -879,7 +879,7 @@ impl App {
         };
         asked.about = about;
         asked.changed = true;
-        let said = "The work changed. The question is about what there is now.";
+        let said = "The changes are different now. Look at them again before you apply them.";
         tx.announce(said.to_owned(), LiveRegion::Assertive);
         self.watch_bring_back(tx);
     }
@@ -952,12 +952,12 @@ impl App {
             Brought::Done { into, files } => {
                 let into = words::folder(into, self.home_folder.as_deref());
                 let files = match files {
-                    1 => "1 file is".to_owned(),
-                    files => format!("{files} files are"),
+                    1 => "1 file".to_owned(),
+                    files => format!("{files} files"),
                 };
-                format!("{files} changed in {into} now. Nothing is committed there.")
+                format!("{files} changed in {into}. Nothing is committed there.")
             }
-            Brought::Refused { why } => format!("Nothing was brought there. {}", printable(why)),
+            Brought::Refused { why } => format!("Nothing was applied. {}", printable(why)),
         }
     }
 
@@ -999,7 +999,7 @@ impl App {
         let run = talk.run.clone();
         let up = Up::Undo { run, changes };
         if is_too_long(&up) {
-            let why = "Nothing was undone: the change is too large for that.";
+            let why = "Nothing was undone: the change is too large.";
             return talk.undid(Some(why.into()), now);
         }
         match &self.engine {
@@ -1026,7 +1026,7 @@ impl App {
         let clock = self.clock;
         if self.talk.as_mut().is_some_and(|own| own.commit_news(clock)) {
             tx.wake_at(clock + QUIET);
-            let said = "Files of the commit changed. Look at them again";
+            let said = "Files in this commit changed. Look at them again";
             tx.announce(said.to_owned(), LiveRegion::Polite);
         }
         if again {

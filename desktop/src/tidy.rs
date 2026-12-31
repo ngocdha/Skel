@@ -66,14 +66,14 @@ impl App {
     /// What can be done with the session `id`, at its row in the list or where the pointer is.
     pub fn session_menu(&mut self, id: &str, at: impl Into<PopupAnchor>, tx: &mut Tx) {
         let Some(saved) = self.listed(id).cloned() else {
-            return self.mention("Nothing was said there yet, so it is not saved", tx);
+            return self.mention("This session isn't in the list of saved ones", tx);
         };
         let has = self.has_it(&saved);
         let mut menu = Menu::new(short(asked(&saved), 60));
         menu = match has {
             Has::Nobody => menu,
-            Has::Here => menu.group("Leave it first to archive or delete it"),
-            Has::Other => menu.group("Open elsewhere: leave it there first"),
+            Has::Here => menu.group("Close it first to archive or delete it"),
+            Has::Other => menu.group("Open elsewhere: close it there first"),
         };
         let pin = if saved.pinned { "Unpin" } else { "Pin" };
         let free = has == Has::Nobody;
@@ -110,12 +110,12 @@ impl App {
 
     fn not_tidied(&mut self, what: &Tidy, why: &str, tx: &mut Tx) {
         let did = match what {
-            Tidy::Rename(_) => "It was not renamed",
-            Tidy::Pin(true) => "It was not pinned",
-            Tidy::Pin(false) => "It was not unpinned",
-            Tidy::Archive => "It was not archived",
-            Tidy::Restore => "It was not brought back",
-            Tidy::Delete => "It was not deleted",
+            Tidy::Rename(_) => "Couldn't rename it",
+            Tidy::Pin(true) => "Couldn't pin it",
+            Tidy::Pin(false) => "Couldn't unpin it",
+            Tidy::Archive => "Couldn't archive it",
+            Tidy::Restore => "Couldn't unarchive it",
+            Tidy::Delete => "Couldn't delete it",
         };
         let why = one_row(why);
         toast::fail(self, did, why.clone());
@@ -133,9 +133,9 @@ impl App {
             match &what {
                 Tidy::Rename(name) => self.renamed(id, name),
                 Tidy::Archive => {
-                    self.mention("Archived. It is under Archived in the settings", tx);
+                    self.mention("Archived. See Settings → Archived", tx);
                 }
-                Tidy::Restore => self.mention("It is in the list again", tx),
+                Tidy::Restore => self.mention("Unarchived", tx),
                 Tidy::Delete => {
                     // What was written there and not sent goes with it.
                     self.drafts.keep(id, "", false);
@@ -176,7 +176,7 @@ impl App {
     /// Asks for another name of the session `id`.
     pub fn ask_name(&mut self, id: &str, tx: &mut Tx) {
         let Some(saved) = self.listed(id) else {
-            return self.mention("Nothing was said there yet, so it is not saved", tx);
+            return self.mention("This session isn't in the list of saved ones", tx);
         };
         self.tidies.name = TextEdit::new(asked(saved));
         // What is written takes its place.

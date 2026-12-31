@@ -440,13 +440,13 @@ fn written(app: &App, p: &Pal) -> El {
         .border(1.0, p.border)
         .wrap_anywhere()
         .color(p.text)
-        .placeholder("what should be different here", p.faint)
+        .placeholder("What should be different here?", p.faint)
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)
         .on_edit(|app: &mut App| &mut app.notes.edit)
         .on_escape(App::drop_note)
         .on_submit(App::add_note);
-    let add = button("Add the comment", ButtonVariant::Contrast)
+    let add = button("Add comment", ButtonVariant::Contrast)
         .on_press(App::add_note)
         .build(k)
         .key("note-add");

@@ -85,7 +85,7 @@ fn view(p: &Pal, panel: &Panel) -> El {
     // Accents that are stacked on a letter would else be drawn over whatever is above it.
     let mut own = col().w_full().px(16.0).gap(4.0).clip_rounded(0.0);
     if let State::Out(why) = &panel.state {
-        let why = text(one_row(&format!("Taken out: {why}")))
+        let why = text(one_row(&format!("Switched off: {why}")))
             .key("out")
             .font(style::UI_SMALL)
             .color(p.danger)

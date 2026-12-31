@@ -171,7 +171,7 @@ fn a_turn_says_what_it_does() {
             "Writing a command",
         ),
         (Event::Preview(Piece::Over), "Working"),
-        (Event::Retrying(Retry::default()), "Trying again"),
+        (Event::Retrying(Retry::default()), "Retrying"),
         (Event::Preview(Piece::Sent), "Working"),
         (reads(20), "Reading"),
         (Event::Usage(Usage::default()), "Reading"),
@@ -184,7 +184,7 @@ fn a_turn_says_what_it_does() {
         assert_eq!(talk.doing(0), Some(doing), "{event:?}");
     }
     after(&mut talk, [Event::CompactStarted]);
-    assert_eq!(talk.doing(0), Some("Making room"));
+    assert_eq!(talk.doing(0), Some("Compacting"));
 }
 
 #[test]
@@ -208,7 +208,7 @@ fn a_wait_for_the_server_runs_out() {
     assert_eq!(talk.retry(20_002), left(8_000));
     assert_eq!(talk.doing(20_002), Some("Waiting"));
     assert_eq!(talk.retry(99_000), left(0));
-    assert_eq!(talk.doing(99_000), Some("Trying again"));
+    assert_eq!(talk.doing(99_000), Some("Retrying"));
     after(&mut talk, [Event::Preview(Piece::Sent)]);
     assert_eq!((talk.retry(2), talk.doing(2)), (None, Some("Working")));
     // A turn that ends takes it along.
@@ -468,6 +468,6 @@ fn a_full_context_says_which_part_filled_it() {
     };
     let said = full(Some(parts));
     assert!(said.contains("Start a new session"), "{said}");
-    assert!(said.contains("commands printed") && said.contains("90%"));
+    assert!(said.contains("Command output") && said.contains("90%"));
     assert!(!full(None).contains("estimate"));
 }

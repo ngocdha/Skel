@@ -178,10 +178,10 @@ fn no_pictures(session: &Session) -> Option<&'static str> {
     match (session.images, &session.pictures) {
         (Some(true), Some(_)) => None,
         (Some(true), None) => Some(
-            "Commands of this session cannot read the folder for pictures. Put the picture into the \
-             project and name it with @.",
+            "This session's commands can't read the folder for pasted pictures. Put the picture \
+             in the project and name it with @.",
         ),
-        _ => Some("This model takes no images, so the picture was not added."),
+        _ => Some("This model doesn't accept images, so the picture wasn't added."),
     }
 }
 
@@ -191,7 +191,9 @@ fn keep(folder: &Path, bytes: &[u8], ending: &str) -> io::Result<PathBuf> {
     all.recursive(true).mode(0o700).create(folder)?;
     let there = folder.symlink_metadata()?;
     if !there.is_dir() {
-        return Err(io::Error::other("its folder is not a folder"));
+        return Err(io::Error::other(
+            "something else is in the place of its folder",
+        ));
     }
     for nth in 1..=NAMES {
         let file = folder.join(format!("pasted-{nth}.{ending}"));
@@ -229,7 +231,7 @@ impl App {
             if known {
                 tx.read_clipboard_format(format, |app: &mut App, bytes, tx| match bytes {
                     Some(bytes) => app.paste_picture(&bytes, tx),
-                    None => app.refuse_paste("The picture could not be read.".into(), tx),
+                    None => app.refuse_paste("Couldn't read the picture.".into(), tx),
                 });
                 return true;
             }
@@ -275,7 +277,7 @@ impl App {
 
     fn keep_picture(&self, bytes: &[u8]) -> Result<PathBuf, String> {
         let talk = self.talk.as_ref().filter(|_| self.stage == Stage::Live);
-        let talk = talk.ok_or("A picture can be added once the session is open.")?;
+        let talk = talk.ok_or("You can paste pictures once the session is open.")?;
         if let Some(why) = no_pictures(&talk.session) {
             return Err(why.into());
         }
@@ -285,15 +287,13 @@ impl App {
         let (.., ending) = kind.ok_or("Only PNG and JPEG pictures can be pasted.")?;
         if bytes.len() > LARGEST {
             let (own, most) = (sized(bytes.len()), LARGEST >> 20);
-            return Err(format!(
-                "The picture has {own}. Those of up to {most} MB can be pasted."
-            ));
+            return Err(format!("The picture has {own}. The limit is {most} MB."));
         }
         if self.pasted.pictures() >= PICTURES {
-            return Err(format!("A message takes {PICTURES} pictures at most."));
+            return Err(format!("A message can have at most {PICTURES} pictures."));
         }
         let folder = talk.session.pictures.as_deref().unwrap_or(Path::new(""));
-        keep(folder, bytes, ending).map_err(|err| format!("The picture could not be kept: {err}"))
+        keep(folder, bytes, ending).map_err(|err| format!("Couldn't save the picture: {err}"))
     }
 
     /// Whether the person began a message, in words or by pasting.

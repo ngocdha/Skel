@@ -118,7 +118,7 @@ impl App {
     pub fn no_offers(&self) -> &'static str {
         match self.files.known() {
             true => "No file matches",
-            false => "Reading the files",
+            false => "Loading files",
         }
     }
 
@@ -249,10 +249,15 @@ impl App {
                 self.no_command = None;
                 return (own.does)(self, tx);
             }
-            Some(_) if !alone => format!("{shown} takes nothing after it, so it was not sent."),
-            Some(_) => format!("{shown} has nothing to do now."),
+            Some(_) if !alone => {
+                format!("{shown} doesn't take any text after it, so nothing was sent.")
+            }
+            Some(_) => format!("{shown} can't be used right now."),
             None => {
-                format!("There is no {shown}, so it was not sent. / alone lists what there is.")
+                format!(
+                    "There is no command {shown}, so nothing was sent. Type / to list the \
+                     commands."
+                )
             }
         };
         self.no_command = Some((command.into(), why));

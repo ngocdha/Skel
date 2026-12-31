@@ -74,7 +74,7 @@ fn running(app: &App, p: &Pal, talk: &Talk) -> El {
     let (awaited, behind) = (talk.feed.awaited(), talk.feed.background());
     let past: Vec<&Running> = talk.feed.past().collect();
     if awaited.is_empty() && behind.is_empty() && past.is_empty() {
-        return own.child(small("Nothing runs.".into(), p.muted).key("overview-idle"));
+        return own.child(small("Nothing is running.".into(), p.muted).key("overview-idle"));
     }
     own.children(awaited.iter().map(|own| command(app, p, talk, own, false)))
         .children(behind.iter().map(|own| command(app, p, talk, own, true)))
@@ -87,7 +87,7 @@ fn command(app: &App, p: &Pal, talk: &Talk, own: &Running, aside: bool) -> El {
     let what = short(own.what.clone(), COMMAND);
     let mut how = stands(own, stopping, app.now_ms);
     if !aside {
-        how.push_str(" · Skel waits for it");
+        how.push_str(" · Skel is waiting for it");
     }
     let failed = own
         .ended
@@ -151,7 +151,7 @@ fn changed(app: &App, p: &Pal, talk: &Talk) -> El {
     let own = section(p, "Changed files");
     let files = talk.changed_files();
     if files.is_empty() {
-        return own.child(small("None since the session began.".into(), p.muted));
+        return own.child(small("None that Skel knows of.".into(), p.muted));
     }
     let count = files.len();
     let cwd = &talk.session.cwd;
@@ -186,7 +186,7 @@ fn changed(app: &App, p: &Pal, talk: &Talk) -> El {
     });
     let words = match count {
         0..=FILES => "Show the changes".to_owned(),
-        _ => format!("Show the changes of all {count}"),
+        _ => format!("Show the changes in all {count} files"),
     };
     let all = button(words, ButtonVariant::Ghost)
         .on_press(|app: &mut App, tx: &mut Tx| app.choose_tab(None, tx))

@@ -122,7 +122,7 @@ impl App {
     pub fn go_to_news(&mut self, tx: &mut Tx) {
         if let Some(row) = self.new_from().map(str::to_owned) {
             self.go_to_row(row, tx);
-            tx.announce("New since you looked".to_owned(), LiveRegion::Polite);
+            tx.announce("New since you last looked".to_owned(), LiveRegion::Polite);
         }
     }
 

@@ -130,7 +130,7 @@ fn what_skel_may_do_is_said_in_plain_words() {
     own.rules = 2;
     let mut w = Window::opened(SIZE, own.clone());
     w.rt.state.home_folder = Some("/home/you".into());
-    assert!(of(&w, "Sandbox").starts_with("on, by your system"));
+    assert!(of(&w, "Sandbox").starts_with("on for every command"));
     let may = of(&w, "May change");
     assert_eq!(may, "this folder, ~/data, without asking");
     assert_eq!(of(&w, "Network"), "off");
@@ -138,7 +138,7 @@ fn what_skel_may_do_is_said_in_plain_words() {
     // While it is read-only nothing else holds.
     own.read_only = true;
     let w = Window::opened(SIZE, own.clone());
-    assert!(of(&w, "Read-only").contains("nothing is asked"));
+    assert!(of(&w, "Read-only").contains("no approvals"));
     assert_eq!(of(&w, "Network"), "");
     // What takes a guard away stands out.
     own.read_only = false;
@@ -167,7 +167,10 @@ fn estimates_say_that_they_are_ones() {
         ..Usage::default()
     }));
     assert_eq!(of(&w, "Used"), "25%, 25.0k of 100k tokens");
-    assert_eq!(of(&w, "Left"), "75.0k before older context is replaced");
+    assert_eq!(
+        of(&w, "Left"),
+        "75.0k before older conversation is compacted"
+    );
     assert_eq!(of(&w, "Instructions"), "about 3.0k");
     assert_eq!(of(&w, "MCP tools"), "", "there are none");
 }

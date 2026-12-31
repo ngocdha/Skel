@@ -82,11 +82,7 @@ fn line(p: &Pal, at: usize, count: usize, own: &Stop) -> El {
 pub fn button(app: &App, p: &Pal, message: &str) -> Option<El> {
     let on = app.talk.as_ref()?.bookmarks.has(message);
     let of = message.to_owned();
-    let label = if on {
-        "Remove the bookmark"
-    } else {
-        "Bookmark"
-    };
+    let label = if on { "Remove bookmark" } else { "Bookmark" };
     let own = parts::small_icon(
         p,
         format!("bookmark-{message}"),

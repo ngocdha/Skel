@@ -58,7 +58,7 @@ impl Program {
     pub fn command(&self) -> io::Result<Command> {
         let is = Mark::of(&self.path)?;
         if self.was != Some(is) {
-            let why = "it changed since this window began. Restart the window if you updated Skel";
+            let why = "it changed since this window opened. Restart the window if you updated Skel";
             return Err(io::Error::other(why));
         }
         let mut command = Command::new(&self.path);

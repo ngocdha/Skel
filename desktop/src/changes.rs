@@ -482,10 +482,10 @@ fn kind(change: &Change) -> Option<&'static str> {
     let is = lines.next()?.strip_prefix("new mode ")?;
     match (was, is) {
         (_, "120000") => Some("now a link"),
-        ("120000", "100755") => Some("no link now, can be run"),
-        ("120000", _) => Some("no link now"),
-        (_, "100755") => Some("can be run now"),
-        _ => Some("cannot be run now"),
+        ("120000", "100755") => Some("no longer a link, now executable"),
+        ("120000", _) => Some("no longer a link"),
+        (_, "100755") => Some("now executable"),
+        _ => Some("no longer executable"),
     }
 }
 
@@ -791,9 +791,9 @@ mod tests {
         };
         let lines = "--- a\n+++ b\n@@ -1 +1 @@\n-1\n+/etc/passwd\n";
         assert_eq!(modes("100644", "120000", lines), Some("now a link"));
-        assert_eq!(modes("120000", "100644", lines), Some("no link now"));
-        assert_eq!(modes("100644", "100755", ""), Some("can be run now"));
-        assert_eq!(modes("100755", "100644", ""), Some("cannot be run now"));
+        assert_eq!(modes("120000", "100644", lines), Some("no longer a link"));
+        assert_eq!(modes("100644", "100755", ""), Some("now executable"));
+        assert_eq!(modes("100755", "100644", ""), Some("no longer executable"));
         assert_eq!(kind(&change("/w/a", Edit::Changed(lines.into()))), None);
         // A line of the file cannot say it.
         let said = "@@ -1 +1 @@\n-old mode 100644\n+new mode 100755\n";

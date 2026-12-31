@@ -2,7 +2,7 @@
 Type=Application
 Name=Skel
 GenericName=Coding Agent
-Comment=Work on code with a model, in a window
+Comment=Work on your code with a local or hosted model
 Exec=skel-desktop
 Icon=skel-desktop
 Terminal=false
