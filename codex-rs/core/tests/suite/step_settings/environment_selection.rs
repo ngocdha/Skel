@@ -18,13 +18,16 @@ use core_test_support::test_codex::environment_config_for_selection;
 use pretty_assertions::assert_eq;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 use test_case::test_case;
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::sync::oneshot;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::suite::remote_env::accept_initialized_exec_server;
 use crate::suite::remote_env::serve_environment_with_agents_md;
+use crate::suite::remote_env::serve_instruction_file_requests;
 
 /// Holds one startup after environment selection and before the thread publishes SessionConfigured.
 #[derive(Default)]
@@ -195,7 +198,17 @@ async fn check_connection_events_for_active_selection(scheduler_idle: Arc<Notify
         .send(())
         .expect("exec-server should be connected when the test requests a disconnect");
     executor.await?;
-    let _resumed_socket = accept_initialized_exec_server(resume_listener).await;
+    let resumed_socket = accept_initialized_exec_server(resume_listener).await;
+    // The rest of the turn looks for project instructions again and waits minutes for an answer.
+    let (_keep_serving, stop) = oneshot::channel();
+    let _resumed = AbortOnDropHandle::new(tokio::spawn(serve_instruction_file_requests(
+        resumed_socket,
+        "",
+        /*skill*/ None,
+        /*file*/ None,
+        stop,
+        Duration::ZERO,
+    )));
     wait_for_connection(&control).await;
     wait_for_connection(&thread).await;
     assert_no_connection_events(&thread, "duplicate connection event").await?;

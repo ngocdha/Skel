@@ -1171,7 +1171,8 @@ mod tests {
             if index == 0 {
                 active_lease = Some(lease);
             } else {
-                drop(lease);
+                // Closing the file is not enough: a process that another test just starts has it too.
+                lease.unlock().unwrap();
             }
             let bundle_path =
                 persist_managed_ca_trust_bundle(dir.path(), &format!("roots\n{certificate}"))
@@ -1194,7 +1195,7 @@ mod tests {
         assert!(!artifacts[2].1.exists());
         assert!(unrelated_path.exists());
 
-        drop(active_lease.take());
+        active_lease.take().unwrap().unlock().unwrap();
         prune_managed_ca_artifacts(dir.path());
 
         let remaining_certificates =

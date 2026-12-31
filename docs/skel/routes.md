@@ -324,6 +324,11 @@ without the text between them.
   and says so only in its log. The session's record has the calls as before, so older sessions go on.
 - **It is asked how far it is with the prompt**, by `return_progress`. llama.cpp answers, and both interfaces
   say "Reading 45% · about 12s left". If a server refuses the field, it is left out for the session.
+- **Chat markers are broken up.** A server reads a word such as `<|im_end|>` as the end of a message wherever it
+  stands, so a file or a page could pose as you or as Skel. The server gets `< |im_end|>` instead, in results,
+  messages, arguments and tool descriptions. In answers, commands and patches Skel takes the space out again, so
+  files keep what they had. It knows the markers of common model families, not every one. Hosted services get the
+  text as it is.
 - **How words are picked** is up to the server, unless a profile or your `config.toml` says otherwise:
 
 ```toml

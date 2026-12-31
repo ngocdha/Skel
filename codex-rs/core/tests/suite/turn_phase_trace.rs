@@ -183,6 +183,7 @@ async fn steer_joins_existing_turn_without_extending_sampling(
             .await?,
         SteerSubmission::NotSubmitted { .. }
     ));
+    let mut forced = false;
     match finish {
         Finish::Reply => {
             let reply = mount_sse_once(
@@ -215,6 +216,7 @@ async fn steer_joins_existing_turn_without_extending_sampling(
             );
         }
         Finish::Interrupt => {
+            let interrupted_at = std::time::Instant::now();
             test.codex.submit(Op::Interrupt).await?;
             wait_for_event(&test.codex, |event| {
                 matches!(event, EventMsg::TurnAborted(_))
@@ -222,6 +224,10 @@ async fn steer_joins_existing_turn_without_extending_sampling(
             .await;
             let closed_at = std::time::Instant::now();
             let captured = observe_timing(timing_start, closed_at);
+            // A busy machine can take longer than the 100 ms that Core gives the turn to end by
+            // itself. Core then stops it by force and has no timing for it.
+            forced = captured.is_none()
+                && closed_at.duration_since(interrupted_at) >= Duration::from_millis(100);
             let reply = mount_sse_once(
                 &server,
                 sse(vec![
@@ -276,7 +282,9 @@ async fn steer_joins_existing_turn_without_extending_sampling(
     }
     let timing_end = std::time::Instant::now();
     let totals = observe_timing(timing_start, timing_end);
-    if critical_path_timing {
+    if forced {
+        assert_eq!(totals, None);
+    } else if critical_path_timing {
         let [_, review, tools, _, unknown] = totals.expect("captured direct-tool path");
         assert!(tools > Duration::ZERO);
         assert_eq!((review, unknown), (Duration::ZERO, Duration::ZERO));

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A subagent keeps its main session** when it reports just as that session ends and is resumed. Core forgot the
+  session for good. Skel itself runs no subagents. Core edit: `agent/control.rs`.
 - **Commands no longer see the variables that an extension asks for**, such as `DOCS_KEY`, whose name does not
   tell of a secret. `commands_may_see` lets one go.
 - **Commands can [use your GitHub login without seeing it](docs/skel/README.md#a-login-that-commands-use-unseen)**, with
@@ -33,6 +35,9 @@
 - **The patch tool reaches a model on `llama-server`.** The server drops tools that are no function, so the model
   was never told of it. It is now [sent as one](docs/skel/routes.md#what-a-server-of-your-own-is-sent), with two
   examples: Qwen3-4B then wrote 48 of 48 simple patches that apply, and 12 of 48 without them.
+- **A file can no longer pose as a message** to a model on a server of your own. Words such as `<|im_end|>`, which
+  `llama-server` reads as the end of a message even in a file or a tool's result, now go out
+  [broken up](docs/skel/routes.md#what-a-server-of-your-own-is-sent), and come back whole in patches and commands.
 - **"Reading 45% · about 12s left"** while a local model reads a long prompt, in both interfaces.
 - **More for servers of your own:** `[skel.sampling]` sets `top_p`, `top_k`, `min_p`, penalties and thinking. A
   session warns if the server has less context than the profile says, or too little for Skel, and keeps room for
