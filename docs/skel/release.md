@@ -44,9 +44,12 @@ do this themselves. Add `--offline` to any command once the crates are downloade
 | `aarch64-apple-darwin` | Built and tested on an M4 Mac, including live repairs. |
 | `x86_64-unknown-linux-gnu` | Built and tested by [CI](testing.md#linux-ci) on Ubuntu 24.04 with glibc, dynamically linked. |
 | `aarch64-unknown-linux-gnu` | The suite [passed once](phase-4.md#phase-4-qualification) in an Ubuntu 24.04 container. No CI and no live trial. |
-| Windows, musl | Not built or tested. |
+| `x86_64-unknown-linux-musl` | What a release has: static, built by the [release workflow](#publish-a-release) alone. |
+| Windows | Not built or tested. |
 
-Each command builds for the host only. Nothing here cross-compiles.
+Each command builds for the host, unless `CARGO_BUILD_TARGET` names another target. The release workflow
+uses that for its static Linux binary, with an OpenSSL that a
+[script](../../.github/scripts/install-musl-openssl.sh) of upstream's builds.
 
 ## Schemas
 
@@ -162,8 +165,8 @@ install -m 755 skel-*/skel ~/.local/bin/skel
 - **macOS** refuses a binary that a browser downloaded and no known developer signed. Allow this one
   with `xattr -d com.apple.quarantine ~/.local/bin/skel`. A download with `curl` or `gh` has no
   such mark.
-- **Linux** needs bubblewrap at run time, with unprivileged user namespaces allowed, and OpenSSL 3.
-  The binary is built on Ubuntu 24.04, so it may not start where glibc is older than 2.39.
+- **Linux** needs bubblewrap at run time, with unprivileged user namespaces allowed.
+  The binary is static and needs no library of the system.
 - `gh attestation verify skel-*.tar.gz --repo ngocdha/Skel` shows that the archive came from this
   repository's release workflow.
 

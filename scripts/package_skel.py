@@ -3,7 +3,7 @@
 The archive holds the `skel` binary exactly as Cargo linked it, the licenses,
 the notice, the README, a list of every third-party crate in the build
 with its license, and the texts of those licenses. Beside it goes a `.sha256`
-file. Only the host target is built. The binary is not stripped or signed.
+file. It is built for the host, or for CARGO_BUILD_TARGET. The binary is not stripped or signed.
 
 With `--desktop` the archive holds the desktop window as well. For Linux its
 folders are those of an installation, so it unpacks into `~/.local`. For macOS
@@ -16,6 +16,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import plistlib
 import re
 import struct
@@ -305,7 +306,8 @@ def main():
         parser.error(f"no such file: {args.binary}")
 
     cargo = ["--locked"] + (["--offline"] if args.offline else [])
-    target = next(
+    # Cargo builds for this one too, if it is set.
+    target = os.environ.get("CARGO_BUILD_TARGET") or next(
         line.removeprefix("host: ")
         for line in output(["rustc", "-vV"], cwd=WORKSPACE).splitlines()
         if line.startswith("host: ")
