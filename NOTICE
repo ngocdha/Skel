@@ -24,6 +24,9 @@ Copyright (c) 2026 T3 Tools Inc.
 The guard against repeated calls (codex-rs/core/src/session/repeat_guard.rs) is adapted from [Plank](https://github.com/aovestdipaperino/plank) at revision 5b9497790f, licensed under the MIT license.
 Copyright (c) 2026 Enzo Lombardi
 
+The names of request IDs that this guard leaves out, and that a listed site may not be at a private address (codex-rs/core/src/session/repeat_guard.rs, codex-rs/core/src/config/own_network.rs), follow [IronClaw](https://github.com/nearai/ironclaw) at revision b0b999d, licensed under the MIT license.
+Copyright (c) 2026 NEAR AI
+
 What Skel records for a call that a crash cut off (codex-rs/history/src/tool_journal.rs) follows the rules and the recovery tests of [Pi](https://github.com/earendil-works/pi), packages/durable at revision d5c6ac060b, licensed under the MIT license.
 Copyright (c) 2026 Earendil Inc.
 

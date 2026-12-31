@@ -80,7 +80,7 @@ fn allowed<'a>(
     all: &BTreeSet<Right>,
 ) -> Vec<(Harm, String)> {
     let unsandboxed = all.contains(&Right::Unsandboxed);
-    let (mut rows, mut variables, mut tools) = (vec![], vec![], vec![]);
+    let (mut rows, mut variables, mut tools, mut sites) = (vec![], vec![], vec![], vec![]);
     for right in own {
         rows.push(match right {
             Right::Unsandboxed => (
@@ -95,7 +95,8 @@ fn allowed<'a>(
                 "use the network, so it can send anything that it reads to any host".to_string(),
             ),
             Right::Run(words) => {
-                let place = match (unsandboxed, all.contains(&Right::Network)) {
+                let network = |own: &Right| matches!(own, Right::Network | Right::Site(_));
+                let place = match (unsandboxed, all.iter().any(network)) {
                     (true, _) => "",
                     (_, true) => {
                         " in the sandbox, where it can read and write what a command of the session can"
@@ -118,6 +119,10 @@ fn allowed<'a>(
                 variables.push(name.as_str());
                 continue;
             }
+            Right::Site(host) => {
+                sites.push(host.as_str());
+                continue;
+            }
             Right::Tool(name) => {
                 tools.push(name.as_str());
                 continue;
@@ -125,6 +130,15 @@ fn allowed<'a>(
         });
     }
     let some = |names: &[&str]| if names.len() == 1 { "" } else { "s" };
+    if !sites.is_empty() {
+        // Whatever else lets it out makes these no bounds.
+        let held = !unsandboxed && !all.contains(&Right::Network);
+        let only = if held { ", and no other host" } else { "" };
+        rows.push((
+            Harm::Some,
+            format!("use the network to reach {}{only}", sites.join(", ")),
+        ));
+    }
     if !variables.is_empty() {
         let (s, names) = (some(&variables), variables.join(", "));
         let text = format!("get the value{s} of the environment variable{s} {names}");

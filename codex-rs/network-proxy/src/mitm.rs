@@ -473,6 +473,12 @@ async fn forward_request(req: Request, request_ctx: &MitmRequestContext) -> Resu
         request_ctx.policy.app_state.as_ref(),
         &credential_destination,
     );
+    // A server that answers this one sends back what it got.
+    if method != "TRACE"
+        && let Some(login) = request_ctx.policy.app_state.login().await?
+    {
+        login.redeem(&credential_destination, &mut parts.headers);
+    }
     parts
         .headers
         .insert(HOST, HeaderValue::from_str(&authority)?);

@@ -33,6 +33,7 @@ import signal
 import socket
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 LOG = Path(os.environ.get("SKEL_FAKE_MCP_LOG", "")) / sys.argv[1]
@@ -58,6 +59,7 @@ TOOLS = {
     # It writes `path` first, so that a call that is cut off has done something.
     "wait": ("Waits.", {"path": TEXT, "seconds": {"type": "number"}}, {}),
     "reach": ("Connects to HOST:PORT or to a Unix socket.", {"address": TEXT}, {}),
+    "fetch": ("Gets a page as most programs do, by the proxy if there is one.", {"url": TEXT}, {}),
     "odd": (
         "Takes this or that.",
         {"this": {"anyOf": [TEXT, {"type": "integer"}]}, "that": {"$ref": "#/$defs/gone"}},
@@ -149,6 +151,8 @@ def call(name, args):
         append(args["path"], args["text"])
     elif name == "read":
         return Path(args["path"]).read_text()
+    elif name == "fetch":
+        return urllib.request.urlopen(args["url"], timeout=5).read().decode()
     elif name == "reach":
         return reach(args["address"])
     elif name == "wait":

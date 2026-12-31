@@ -38,9 +38,10 @@ with the next session, so that the model's tools stay as they are.
 | In `may` | What it allows |
 | --- | --- |
 | `run PROGRAM ARGUMENTS` | Start this program in the sandbox. It can read and write there what a command of the session can, and has no network. No shell reads the line, so there are no quotes |
-| `network` | The network, all of it, also what listens on this device. Nothing holds a program to one host, so there is no right for one |
+| `network` | The network, all of it, also what listens on this device |
+| `network HOST` | This host alone, or all below it as in `network *.example.com`. The server's only way out is a proxy of Skel's, so it has to go by `HTTPS_PROXY`, as most programs do. Name each host in a line of its own |
 | `unsandboxed` | No sandbox. **The server can then do whatever you can.** Docker, a browser and what needs Unix sockets want this |
-| `variable NAME` | The value of this environment variable, from the shell that started Skel or from `~/.skel/.env`. Without it a server gets the plain ones alone, such as `HOME` and `PATH`. The keys of your models are refused |
+| `variable NAME` | The value of this environment variable, from the shell that started Skel or from `~/.skel/.env`. Without it a server gets the plain ones alone, such as `HOME` and `PATH`. The keys of your models are refused. Commands [no longer see it](README.md#secrets) |
 | `tool NAME` | Offer the model this tool, by the name that the server gives it |
 
 **Only the tools you name exist for the model.** You need not know the names at first: approve the
@@ -108,7 +109,7 @@ outcome is unknown.
 ## What it does not protect against
 
 - **What a server does with what it gets.** With `network` and a token it can do what the token
-  allows. The question shows what is sent to it, not what it then does.
+  allows. `network HOST` holds it to the host, and not to what it does there. The question shows what is sent to it, not what it then does.
 - **What a program loads.** The approval covers the extension's files, the words you saw and the files
   that they name. It does not cover what these load, such as the modules of an interpreter, what is in
   a folder that you name, what a variable leads to, or what `npx`, `uvx` and the like fetch at each

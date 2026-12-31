@@ -168,22 +168,11 @@ fn write(home: &Path, own: &Server, search: &OsString) -> anyhow::Result<String>
     std::fs::write(folder.join("extension.toml"), about).context("write its extension.toml")?;
     Ok(match own.variables.as_slice() {
         [] => String::new(),
-        names => {
-            let seen: Vec<&str> = names
-                .iter()
-                .map(String::as_str)
-                .filter(|name| !crate::config::is_secret_name(name))
-                .collect();
-            let seen = match seen.is_empty() {
-                true => String::new(),
-                false => format!(" Commands see {} too, as its name tells of no secret.", seen.join(", ")),
-            };
-            format!(
-                " Set {} in {}: the value was not copied.{seen}",
-                names.join(", "),
-                home.join(".env").display()
-            )
-        }
+        names => format!(
+            " Set {} in {}: the value was not copied.",
+            names.join(", "),
+            home.join(".env").display()
+        ),
     })
 }
 
@@ -237,7 +226,7 @@ mod tests {
             "gone is left out: there is no program",
             "spaced is left out: its command has a space",
             "mcp/docs waits for you.",
-            "Commands see DOCS_KEY too",
+            "Set DOCS_KEY in ",
             "keyed is left out: its arguments seem to have a key",
         ] {
             assert!(said.contains(words), "{words}: {said}");

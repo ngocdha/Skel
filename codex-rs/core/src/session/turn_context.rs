@@ -807,10 +807,22 @@ impl TurnContext {
     }
 
     /// A turn captures the controller proxy, but execution eligibility belongs to the target.
-    pub(crate) fn network_for(&self, profile: &PermissionProfile) -> Option<&NetworkProxy> {
+    /// The proxy that a hook has to go through. A hook without one has no sandbox either, so it gets one
+    /// whatever the network of commands.
+    pub(crate) fn hook_network_for(&self, profile: &PermissionProfile) -> Option<&NetworkProxy> {
         self.network
             .as_ref()
             .filter(|_| Session::managed_network_proxy_active_for_permission_profile(profile))
+    }
+
+    pub(crate) fn network_for(&self, profile: &PermissionProfile) -> Option<&NetworkProxy> {
+        self.hook_network_for(profile)
+            // Commands without the network do not get it from the proxy, as while a session is read-only.
+            // Only an organization's requirements can say otherwise.
+            .filter(|_| {
+                profile.network_sandbox_policy().is_enabled()
+                    || self.config.managed_network_requirements_enabled()
+            })
     }
 
     pub(crate) fn network_sandbox_policy(&self) -> NetworkSandboxPolicy {

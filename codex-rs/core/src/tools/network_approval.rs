@@ -109,9 +109,32 @@ impl Drop for NetworkApprovalRegistration {
     }
 }
 
+/// The hosts that a command was kept from while it ran on. The model is told of them with the result.
+#[derive(Clone, Debug, Default)]
+struct KeptFrom(Arc<SyncMutex<Vec<String>>>);
+
+impl KeptFrom {
+    /// More of them say no more to a model.
+    const MOST: usize = 5;
+
+    /// Notes `host`, which the command chose.
+    fn note(&self, host: &str) {
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':');
+        let host: String = host.chars().filter(|c| plain(*c)).take(253).collect();
+        let mut hosts = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if hosts.len() < Self::MOST && !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct DeferredNetworkApproval {
     registration: Arc<NetworkApprovalRegistration>,
+    kept_from: Option<KeptFrom>,
     cancellation_token: CancellationToken,
     _execution_proxy: Option<NetworkApprovalProxy>,
 }
@@ -123,6 +146,18 @@ impl DeferredNetworkApproval {
 
     pub(crate) fn is_cancelled(&self) -> bool {
         self.cancellation_token.is_cancelled()
+    }
+
+    /// The hosts that the command was kept from since this was asked last.
+    pub(crate) fn take_kept_from(&self) -> Vec<String> {
+        let own = self.kept_from.as_ref().map(|own| {
+            let mut hosts = own
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *hosts)
+        });
+        own.unwrap_or_default()
     }
 
     pub(crate) async fn remote_decisions_drained(&self) {
@@ -152,6 +187,7 @@ impl DeferredNetworkApproval {
 #[derive(Debug)]
 pub(crate) struct ActiveNetworkApproval {
     registration: NetworkApprovalRegistration,
+    kept_from: Option<KeptFrom>,
     cancellation_token: CancellationToken,
     execution_proxy: NetworkApprovalProxy,
 }
@@ -168,11 +204,13 @@ impl ActiveNetworkApproval {
     pub(crate) fn into_deferred(self) -> DeferredNetworkApproval {
         let ActiveNetworkApproval {
             registration,
+            kept_from,
             cancellation_token,
             execution_proxy,
         } = self;
         DeferredNetworkApproval {
             registration: Arc::new(registration),
+            kept_from,
             cancellation_token,
             _execution_proxy: Some(execution_proxy),
         }
@@ -297,6 +335,8 @@ struct ActiveNetworkApprovalCall {
     permission_profile: PermissionProfile,
     environments: TurnEnvironmentSnapshot,
     cancellation_token: CancellationToken,
+    /// Where a blocked host is an error of that request alone, and not the end of the command.
+    kept_from: Option<KeptFrom>,
 }
 
 enum ActiveNetworkApprovalAttribution {
@@ -751,6 +791,10 @@ impl NetworkApprovalService {
         let Some(owner_call) = owner_call else {
             return;
         };
+        if let Some(kept_from) = &owner_call.kept_from {
+            kept_from.note(&blocked.host);
+            return;
+        }
 
         self.record_call_outcome_if_absent(&owner_call.registration_id, message);
     }
@@ -1249,6 +1293,7 @@ pub(crate) fn begin_network_approval(
     let executor_owns_proxy = proxy.local_runtime().is_none()
         && environment.is_some_and(|environment| environment.environment().is_remote());
     let cancellation_token = CancellationToken::new();
+    let kept_from = turn.config.own_network.is_set().then(KeptFrom::default);
     let registration = session
         .services
         .network_approval
@@ -1263,10 +1308,12 @@ pub(crate) fn begin_network_approval(
             permission_profile,
             environments: environments.clone(),
             cancellation_token: cancellation_token.clone(),
+            kept_from: kept_from.clone(),
         });
 
     Ok(Some(ActiveNetworkApproval {
         registration,
+        kept_from,
         cancellation_token,
         execution_proxy: NetworkApprovalProxy {
             proxy,

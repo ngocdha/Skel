@@ -71,7 +71,12 @@ pub async fn run(home: &AbsolutePathBuf, only: Option<ProfileV2Name>) -> anyhow:
         lines.push(ok("keys: none in a settings file"));
     }
     lines.extend(keys.into_iter().map(warning));
-    lines.extend(variables(std::env::vars_os(), &config::named_keys(home)));
+    let asked = crate::extensions::Extensions::of(home).variables();
+    lines.extend(variables(
+        std::env::vars_os(),
+        &config::named_keys(home),
+        &asked,
+    ));
 
     match std::io::stdout().write_all(shown(&lines, &Secrets::of(home)).as_bytes()) {
         // `skel doctor | head`
@@ -102,15 +107,20 @@ fn shown(lines: &[Line], secrets: &Secrets) -> String {
     text
 }
 
-/// The variables that commands do not get, for someone whose command misses one.
+/// The variables that commands do not get, for someone whose command misses one. An extension `asked`
+/// for some of them.
 fn variables(
     there: impl Iterator<Item = (OsString, OsString)>,
     keys: &BTreeSet<String>,
+    asked: &BTreeSet<String>,
 ) -> Option<Line> {
     let names = there.filter_map(|(name, _)| name.into_string().ok());
     // The keys of models are kept whatever the settings say.
-    let names = names.filter(|name| !config::CREDENTIALS.contains(&name.as_str()) && !keys.contains(name));
-    let mut names: Vec<String> = names.filter(|name| config::is_secret_name(name)).collect();
+    let names =
+        names.filter(|name| !config::CREDENTIALS.contains(&name.as_str()) && !keys.contains(name));
+    let mut names: Vec<String> = names
+        .filter(|name| config::is_secret_name(name) || asked.contains(name))
+        .collect();
     names.sort();
     (!names.is_empty()).then(|| {
         ok(format!(
@@ -249,7 +259,10 @@ impl System {
         Self {
             about: read("/etc/os-release"),
             has_bwrap: std::env::split_paths(&search).any(|own| own.join("bwrap").is_file()),
-            apparmor: is("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1"),
+            apparmor: is(
+                "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+                "1",
+            ),
             switched_off: is("/proc/sys/kernel/unprivileged_userns_clone", "0"),
             none_allowed: is("/proc/sys/user/max_user_namespaces", "0"),
         }

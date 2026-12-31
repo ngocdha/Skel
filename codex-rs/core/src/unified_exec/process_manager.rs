@@ -569,6 +569,7 @@ impl UnifiedExecProcessManager {
         let process_id = request.reservation.id;
         let (attempt, mut deferred_network_approval) =
             self.open_session_with_sandbox(&request, context).await?;
+        let kept_from = deferred_network_approval.clone();
         let UnifiedExecAttempt {
             mut command_approval,
             process,
@@ -1048,6 +1049,7 @@ impl UnifiedExecProcessManager {
                 .filter(|_| skel_tools_enabled(context))
                 .and_then(|code| process.exit_note(&prepared.hook_command, code)),
             twin,
+            kept_from: kept_from.map(|own| own.take_kept_from()).unwrap_or_default(),
         };
 
         Ok(response)
@@ -1265,6 +1267,7 @@ impl UnifiedExecProcessManager {
             Self::collect_output_until_deadline(&output, pause_state, deadline).await;
         let wall_time = Instant::now().saturating_duration_since(start);
 
+        let kept_from = network_approval.clone();
         let chunk_id = generate_chunk_id();
         if network_approval
             .as_ref()
@@ -1348,6 +1351,7 @@ impl UnifiedExecProcessManager {
                 .and_then(|code| process.exit_note(&hook_command, code)),
             // It was told when the command began.
             twin: None,
+            kept_from: kept_from.map(|own| own.take_kept_from()).unwrap_or_default(),
             hook_command: Some(hook_command),
             tool_cwd,
             skel_tools: skel_tools_enabled(context),

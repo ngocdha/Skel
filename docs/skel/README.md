@@ -336,12 +336,15 @@ into the saved session:
 
 - **Variables** named like one, such as `GH_TOKEN`, `AWS_SECRET_ACCESS_KEY` or `*_PASSWORD`. A shell that sets
   one in its startup files forgets it, unless `commands_may_see` names another one like it. A variable that holds an address, as `DATABASE_URL`, stays.
+- **Variables that an extension asks for** with `variable NAME`, whatever they are called and also before you
+  approve it. `HOME`, `PATH` and the like stay.
 - **Logins of other programs** in your home: `.ssh`, `.aws`, `.netrc`, `.kube`, `.azure`, `.pypirc`,
   `.git-credentials`, `.password-store`, `.docker/config.json`, `.gnupg/private-keys-v1.d`,
   `.local/share/keyrings`, and in `.config` those of `git`, `gh` and `gcloud`.
 - **The kernel's keyring**, on Linux.
 
-So `gh`, `aws` or `git push` over SSH in the sandbox find no login, also with network access. The model can ask
+So `gh`, `aws` or `git push` in the sandbox find no login, also with network access. For GitHub, commands can
+[use yours without seeing it](#a-login-that-commands-use-unseen). The model can ask
 to run such a command outside the sandbox, where the logins are there, and the variables are not. To let every
 command see one, name it in your own `config.toml` or a profile:
 
@@ -353,6 +356,46 @@ commands_may_see = ["GH_TOKEN", "~/.aws"]
 A login is let go as a whole. A session that works in one of these folders reads it. The key of a model is never let go. `skel doctor` tells which of
 your variables are kept. MCP servers in the sandbox are held to the same files. This is a list of what is known, and
 other secrets can be anywhere: a profile with the whole disk, and a command that you let out, read all that you can.
+
+### A login that commands use unseen
+
+```toml
+[sandbox_workspace_write]
+network_access = true
+
+[skel]
+commands_may_use = ["github"]
+```
+
+In your own settings, this lets `gh`, and Git over HTTPS, work in the sandbox. Skel takes your login from `gh` as a
+session begins. A command gets a token that is worth nothing, and a proxy in Skel puts the real one in its
+place, only on the way to `github.com`, `api.github.com` and `uploads.github.com`. Without the network, in read-only
+mode and outside the sandbox there is no such token.
+
+- **A command can then do on GitHub what you can**, as far as your token allows, and nobody asks you: push,
+  merge, delete. It cannot take the token along.
+- Git over SSH is not covered. Use an `https://` remote.
+- All traffic of commands goes through the proxy. A program that ignores `HTTPS_PROXY` reaches nothing, and one that
+  brings its own certificates refuses GitHub. On macOS that is likely so for `gh`, which was not tried there.
+- On Linux each command then has a loopback of its own: it reaches a server that it started itself, and none that
+  another command or you started. Other machines of your network stay in reach, by the proxy.
+- With `--read-only` or Shift+Tab, a command that still runs loses the login and the network too.
+
+### Sites
+
+```toml
+[skel]
+sites = ["github.com", "*.crates.io", "registry.npmjs.org", "pypi.org", "files.pythonhosted.org"]
+```
+
+Commands with network access then reach these hosts alone, also on every port of them. `*.example.com` is all below
+`example.com` and not that itself. Another site is an error of that request, the command goes on, and the model is told which one it was. A
+listed name that leads to a private address is refused; name `localhost` to let commands use services of this device.
+With `commands_may_use`, GitHub's three hosts are among them. `sites` never turns the network on. In a
+profile without a sandbox it has no effect, and Skel says so. Beside a list of `domains` under
+`features.network_proxy` it is refused. On macOS commands then open no local port either.
+
+The proxy looks at names, not at what is sent: a site that takes uploads takes your code too.
 
 **If memory runs out**, Linux ends a command before your other programs, and the model is told of it.
 
@@ -381,7 +424,7 @@ allow_unix_sockets = true
 **A sandboxed command with network access can then leave the sandbox**, so keep
 this to code you trust. It is all or nothing. A project's settings cannot turn it
 on, and a session saved without it does not resume with it. With the
-`network_proxy` feature on, that feature's own socket settings count instead.
+`network_proxy` feature, `sites` or `commands_may_use`, the proxy's own socket settings count instead.
 
 On macOS one socket stays open with network access, the system's own for looking
 up names. The [comparison](local-services.md) has the measurements and the other

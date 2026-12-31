@@ -1505,6 +1505,39 @@ async fn danger_full_access_turns_do_not_expose_managed_network_proxy() -> anyho
     Ok(())
 }
 
+/// Skel only: a proxy that runs gives the network to no command that has none, as in read-only mode.
+#[tokio::test]
+async fn commands_without_the_network_do_not_get_it_from_the_proxy() -> anyhow::Result<()> {
+    use codex_protocol::permissions::NetworkSandboxPolicy;
+
+    let (files, _) = PermissionProfile::workspace_write().to_runtime_permissions();
+    let with = |network| PermissionProfile::from_runtime_permissions(&files, network);
+    let own = with(NetworkSandboxPolicy::Enabled);
+    let spec = crate::config::NetworkProxySpec::from_config_and_constraints(
+        NetworkProxyConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        /*requirements*/ None,
+        &own,
+    )?;
+    let session = make_session_with_config({
+        let own = own.clone();
+        move |config| {
+            config
+                .permissions
+                .set_permission_profile(own)
+                .expect("test setup should allow permission profile");
+            config.permissions.network = Some(spec);
+        }
+    })
+    .await?;
+    let turn = session.new_default_turn().await;
+    assert!(turn.network_for(&own).is_some());
+    assert!(turn.network_for(&with(NetworkSandboxPolicy::Restricted)).is_none());
+    Ok(())
+}
+
 #[tokio::test]
 async fn danger_full_access_tool_attempts_do_not_enforce_managed_network() -> anyhow::Result<()> {
     #[derive(Default)]

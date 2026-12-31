@@ -1429,6 +1429,13 @@ impl NetworkProxyState {
         )
     }
 
+    /// The login that commands use through this proxy.
+    pub(crate) async fn login(&self) -> Result<Option<crate::Login>> {
+        self.reload_if_needed().await?;
+        let guard = self.state.read().await;
+        Ok(guard.config.login.clone().filter(|_| guard.config.enabled))
+    }
+
     pub(crate) async fn host_mitm_requirement(
         &self,
         host: &str,
@@ -1445,6 +1452,10 @@ impl NetworkProxyState {
             port,
             self.environment_id(),
         );
+        protocols.tls |= self
+            .login()
+            .await?
+            .is_some_and(|login| login.is_for(&normalized_host, port));
         protocols.tls |= self
             .file_credentials
             .as_ref()

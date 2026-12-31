@@ -148,7 +148,7 @@ impl EnvironmentCommandExecutor {
             &self.turn,
             Some(environment),
             self.turn
-                .network_for(environment.permission_profile())
+                .hook_network_for(environment.permission_profile())
                 .cloned(),
             &environment.selection.environment_id,
             environment.permission_profile(),

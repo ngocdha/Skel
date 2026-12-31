@@ -204,7 +204,7 @@ const LOGINS: [&str; 14] = [
 
 /// Variables that usually hold a secret, by what they are called. One with `KEY` alone in its name is
 /// often none, and `DATABASE_URL` is what tests run with.
-const SECRET_NAMES: [&str; 25] = [
+const SECRET_NAMES: [&str; 31] = [
     "TOKEN",
     "*_TOKEN",
     "*_PAT",
@@ -221,6 +221,10 @@ const SECRET_NAMES: [&str; 25] = [
     "*_APIKEY",
     "PRIVATE_KEY",
     "*_PRIVATE_KEY",
+    "ENCRYPTION_KEY",
+    "*_ENCRYPTION_KEY",
+    "SIGNING_KEY",
+    "*_SIGNING_KEY",
     "PASSWORD",
     "*PASSWORD",
     "*_PASSWD",
@@ -229,6 +233,8 @@ const SECRET_NAMES: [&str; 25] = [
     "*_PASSPHRASE",
     "CREDENTIALS",
     "*_CREDENTIALS",
+    "*_CREDENTIAL",
+    "*_BEARER",
     "MYSQL_PWD",
 ];
 
@@ -314,7 +320,8 @@ fn keep_secrets(config: &mut Config, user: Option<&Path>) -> anyhow::Result<Vec<
         "[skel] commands_may_see: name what in your home they may read, and not all of it"
     );
     let there = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
-    let exclude = hidden_names(there, &names);
+    let asked = crate::extensions::Extensions::of(&config.codex_home).variables();
+    let exclude = hidden_names(there, &asked, &names);
     let shell = &mut config.permissions.shell_environment_policy;
     // One that the user gives commands on purpose, by its value, is theirs.
     let given = |name: &str| shell.r#set.keys().any(|own| own.eq_ignore_ascii_case(name));
@@ -327,15 +334,22 @@ fn keep_secrets(config: &mut Config, user: Option<&Path>) -> anyhow::Result<Vec<
 }
 
 /// What commands do not get of the variables that are `there`, by name, and of others that a shell or
-/// another machine has, by [`SECRET_NAMES`]. The names come first: a shell that sets one again is
-/// told to forget it, and it can only be told a name.
-fn hidden_names(there: impl Iterator<Item = String>, may: &[String]) -> Vec<String> {
+/// another machine has, by [`SECRET_NAMES`]. Nor do they get those that an extension `asked` for. The
+/// names come first: a shell that sets one again is told to forget it, and it can only be told a name.
+fn hidden_names(
+    there: impl Iterator<Item = String>,
+    asked: &BTreeSet<String>,
+    may: &[String],
+) -> Vec<String> {
     let patterns = SECRET_NAMES.map(EnvironmentVariablePattern::new_case_insensitive);
     let may_see = |name: &str| may.iter().any(|own| own.eq_ignore_ascii_case(name));
     let mut names: Vec<String> = there
-        .filter(|name| is_secret_name(name) && !may_see(name))
+        .filter(|name| is_secret_name(name))
+        .chain(asked.iter().cloned())
+        .filter(|name| !may_see(name))
         .collect();
     names.sort();
+    names.dedup();
     // A pattern cannot leave one of its names out.
     let whole = patterns
         .iter()
@@ -2236,7 +2250,7 @@ pub fn settings(config: &Config) -> anyhow::Result<Settings> {
     })
 }
 
-fn own_settings(config: &Config) -> anyhow::Result<SkelToml> {
+pub(crate) fn own_settings(config: &Config) -> anyhow::Result<SkelToml> {
     skel_table(config.config_layer_stack.effective_user_config().as_ref())
 }
 
@@ -3131,7 +3145,8 @@ stream_max_retries = 4
         ];
         let hides = |may: &[&str], name: &str| {
             let may: Vec<String> = may.iter().map(ToString::to_string).collect();
-            let hidden = hidden_names(there.iter().map(ToString::to_string), &may);
+            let there = there.iter().map(ToString::to_string);
+            let hidden = hidden_names(there, &["DOCS_KEY".to_string()].into(), &may);
             let hidden = hidden.iter();
             let mut patterns = hidden.map(|own| EnvironmentVariablePattern::new_case_insensitive(own));
             patterns.any(|own| own.matches(name))
@@ -3156,7 +3171,12 @@ stream_max_retries = 4
             ("SECRET_KEY", true),
             ("DB_PASS", true),
             ("CREDENTIALS", true),
+            ("APP_SIGNING_KEY", true),
+            ("ENCRYPTION_KEY", true),
             ("BYPASS", false),
+            // An extension asks for it.
+            ("DOCS_KEY", true),
+            ("OTHER_KEY", false),
         ] {
             assert_eq!(hides(&[], name), hidden, "{name}");
         }
@@ -3164,8 +3184,9 @@ stream_max_retries = 4
         assert!(!hides(&["gh_token"], "GH_TOKEN"));
         assert!(hides(&["GH_TOKEN"], "AWS_SESSION_TOKEN"));
         assert!(hides(&["GH_TOKEN"], "PGPASSWORD"));
+        assert!(!hides(&["docs_key"], "DOCS_KEY"));
         // A shell that sets it again can be told to forget it by its name.
-        let hidden = hidden_names(["GH_TOKEN".to_string()].into_iter(), &[]);
+        let hidden = hidden_names(["GH_TOKEN".to_string()].into_iter(), &[].into(), &[]);
         assert_eq!(hidden[0], "GH_TOKEN");
     }
 
@@ -3200,6 +3221,9 @@ stream_max_retries = 4
         assert!(!has(&own, ".ssh") && has(&own, ".aws"), "{own:?}");
         let own = kept(".", "commands_may_see = ['~/.aws/', 'GH_TOKEN']").await?;
         assert!(has(&own, ".ssh") && !has(&own, ".aws"), "{own:?}");
+        let whole = format!("commands_may_see = ['{}']", user.join(".aws").display());
+        let own = kept(".", &whole).await?;
+        assert!(has(&own, ".ssh") && !has(&own, ".aws"), "{own:?}");
         let own = kept(".", "commands_may_see = ['~/.config']").await?;
         assert!(!has(&own, ".config/gcloud") && has(&own, ".kube"), "{own:?}");
         for wrong in [
@@ -3216,6 +3240,32 @@ stream_max_retries = 4
         ] {
             let said = kept(".", &format!("commands_may_see = [{wrong}]")).await;
             assert!(said.is_err(), "{wrong}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn commands_do_not_get_what_an_extension_asks_for() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let user = temp.path().canonicalize()?;
+        let home = AbsolutePathBuf::from_absolute_path(user.join(".skel"))?;
+        let docs = home.join("extensions/mcp/docs");
+        std::fs::create_dir_all(&docs)?;
+        std::fs::write(docs.join("extension.toml"), "may = ['variable DOCS_KEY']")?;
+        for (more, kept) in [("", true), ("commands_may_see = ['DOCS_KEY']", false)] {
+            let text = format!(
+                "model = 'm'\nmodel_provider = 'own'\n[model_providers.own]\nname = 'own'\n\
+                 base_url = 'http://127.0.0.1:1/v1'\n[skel]\n{more}"
+            );
+            std::fs::write(home.join("p.config.toml"), text)?;
+            let paths = Arg0DispatchPaths::default();
+            let cwd = Some(user.clone());
+            let config = Box::pin(load(home.clone(), "p".parse()?, paths, true, cwd)).await?;
+            let hides = |own: &[EnvironmentVariablePattern]| own.iter().any(|own| own.matches("DOCS_KEY"));
+            let all = &config.permissions.shell_environment_policy.exclude;
+            assert_eq!(hides(all), kept, "{more}");
+            // An extension that is added or removed later does not stop the session from resuming.
+            assert!(!hides(super::recorded_excludes(&config)));
         }
         Ok(())
     }
@@ -3902,16 +3952,25 @@ base_url = "http://127.0.0.1:9999/v1"
                 &format!("{}/link", folder.split_once('/').unwrap().0),
             )?;
         }
+        // One in the home itself counts under the name of each settings file and database, and no other.
+        for name in ["hard.config.toml", "own.sqlite", "hard"] {
+            std::fs::hard_link(dots.join("skillfile"), home.join(name))?;
+        }
         let mut found = super::linked(&homes);
         found.sort();
         let named = [
+            "hard.config.toml",
             "mine/prompt.md",
             "other.config.toml",
+            "own.sqlite",
             "rules",
             "rules/more.rules",
             "sessions",
         ];
         assert_eq!(found, named.map(|name| home.join(name).to_path_buf()));
+        for name in ["hard.config.toml", "own.sqlite", "hard"] {
+            std::fs::remove_file(home.join(name))?;
+        }
 
         // They are held at each launch. The record, by which a session is resumed, says nothing of them.
         let before = config.permissions.file_system_sandbox_policy();
@@ -4141,15 +4200,28 @@ base_url = "http://127.0.0.1:9999/v1"
         // The project is trusted, and still names nothing.
         std::fs::write(
             work.join(".codex/config.toml"),
-            "[skel]\nalert_command = ['touch', 'ran']\nearlier_messages = 99\nallow_unix_sockets = true\ntheme = 'dark'\nskills = true\n",
+            "[skel]\nalert_command = ['touch', 'ran']\nearlier_messages = 99\nallow_unix_sockets = true\ntheme = 'dark'\nskills = true\nmcp_unattended = ['a/b']\ncommands_may_see = ['GH_TOKEN']\ncommands_may_use = ['github']\nsites = ['a.example']\n",
         )?;
         for (own, expected) in [("", &silent), (own, &set)] {
             let config = load(own).await?;
             assert_eq!(&super::settings(&config)?, expected);
+            assert_eq!(super::allows_unix_sockets(&config)?, expected.unix_sockets);
+            assert!(super::mcp_unattended(&config)?.is_empty());
+            let own = super::own_settings(&config)?;
+            let theirs = (own.commands_may_see, own.commands_may_use, own.sites);
+            assert_eq!(theirs, (None, None, None));
             let warned = config.startup_warnings.iter().any(|w| w.contains("skel"));
             assert!(warned, "{:?}", config.startup_warnings);
         }
         std::fs::remove_file(work.join(".codex/config.toml"))?;
+
+        let named = load("[skel]\nmcp_unattended = ['a/b', 'a/c']\n").await?;
+        let named = super::mcp_unattended(&named)?;
+        assert_eq!(named, ["a/b", "a/c"].map(String::from).into());
+        for wrong in ["a", "/b", "a/", ""] {
+            let own = load(&format!("[skel]\nmcp_unattended = ['{wrong}']\n")).await?;
+            assert!(super::mcp_unattended(&own).is_err(), "{wrong}");
+        }
 
         for (own, why) in [
             ("[skel]\nalert_command = ['./x']\n", "absolute path"),

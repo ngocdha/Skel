@@ -226,14 +226,19 @@ fn a_check_is_one_line_and_the_last_one_counts_them() {
 #[test]
 fn it_names_the_variables_that_commands_do_not_get_and_no_value() {
     let of = |names: &[&str]| {
-        variables(names.iter().map(|name| (name.into(), "planted".into())), &["MY_API_KEY".to_string()].into())
+        let there = names.iter().map(|name| (name.into(), "planted".into()));
+        let own = |name: &str| [name.to_string()].into();
+        variables(there, &own("MY_API_KEY"), &own("DOCS_KEY"))
     };
     assert_eq!(of(&["PATH", "HOME", "MY_API_KEY", "OPENAI_API_KEY"]), None);
-    let Some(Line(Mark::Ok, text)) = of(&["PATH", "NPM_TOKEN", "GH_TOKEN"]) else {
+    let Some(Line(Mark::Ok, text)) = of(&["PATH", "NPM_TOKEN", "GH_TOKEN", "DOCS_KEY"]) else {
         panic!("a line");
     };
-    assert!(text.contains("GH_TOKEN, NPM_TOKEN,"), "{text}");
-    assert!(!text.contains("planted") && !text.contains("PATH"), "{text}");
+    assert!(text.contains("DOCS_KEY, GH_TOKEN, NPM_TOKEN,"), "{text}");
+    assert!(
+        !text.contains("planted") && !text.contains("PATH"),
+        "{text}"
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -266,5 +271,9 @@ fn a_broken_sandbox_is_repaired_by_a_command_for_this_very_system() {
         switched_off: true,
         ..on("ID=debian\n")
     };
-    assert!(held.repair().unwrap().contains("unprivileged_userns_clone=1"));
+    assert!(
+        held.repair()
+            .unwrap()
+            .contains("unprivileged_userns_clone=1")
+    );
 }

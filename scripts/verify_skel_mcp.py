@@ -18,7 +18,7 @@ import sys
 import tempfile
 import threading
 import time
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -724,6 +724,43 @@ def held(start):
     require(first["server"] == "fake" and first["tool"] == "write", first)
 
 
+def sites(start):
+    """A server that names its hosts reaches these through Skel's proxy, and nothing in any other way."""
+    may = ("network localhost", "network site.example")
+    one = Server(start, "one", tools=("fetch", "reach", "echo"), may=may)
+    shown = flat(one.approve())
+    require("use the network to reach localhost, site.example, and no other host" in shown, shown)
+    names(start, "one/fetch", "one/reach", "one/echo")
+    with ThreadingHTTPServer(("127.0.0.1", 0), Page) as web:
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        port = web.server_port
+        steps = [
+            tool("fetch", "listed", server="one", url=f"http://localhost:{port}/"),
+            tool("fetch", "address", server="one", url=f"http://127.0.0.1:{port}/"),
+            tool("fetch", "other", server="one", url="http://other.example/"),
+            tool("reach", "direct", server="one", address=f"127.0.0.1:{port}"),
+            tool("echo", "after", server="one", text="still here"),
+            "Done.",
+        ]
+        execute(start, steps, "exec")
+        web.shutdown()
+    got = results(start)
+    require("the page" in got["listed"], got)
+    require("403" in got["other"] and "403" in got["address"], got)
+    require("reached" not in got["direct"] and "still here" in got["after"], got)
+
+
+class Page(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "8")
+        self.end_headers()
+        self.wfile.write(b"the page")
+
+
 # What a try returns that went well.
 SIGNS = ("written", "OTHER_KEY=hidden", "reached")
 PLAIN = {
@@ -1059,6 +1096,7 @@ CASES = {
     "killed": killed,
     "revoked": revoked,
     "held": held,
+    "sites": sites,
     "unattended": unattended,
     "read-only": read_only,
     "elsewhere": elsewhere,

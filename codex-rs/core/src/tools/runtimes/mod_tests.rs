@@ -382,7 +382,7 @@ fn excluded_variables_stay_unset_after_startup_files() {
     let command = |shell: &str| vec![shell.to_string(), "-c".to_string(), script.to_string()];
 
     let mut changed = command("bash");
-    unset_excluded_env(&mut changed, ShellType::Bash, &policy);
+    unset_excluded_env(&mut changed, ShellType::Bash, &policy, &HashMap::new());
     assert!(
         changed[2].starts_with("unset FIXTURE_KEY $(awk ")
             && changed[2].ends_with(&format!("2>/dev/null) 2>/dev/null; {script}")),
@@ -390,10 +390,10 @@ fn excluded_variables_stay_unset_after_startup_files() {
         changed[2]
     );
     let mut other = command("pwsh");
-    unset_excluded_env(&mut other, ShellType::PowerShell, &policy);
+    unset_excluded_env(&mut other, ShellType::PowerShell, &policy, &HashMap::new());
     assert_eq!(other, command("pwsh"));
     let mut unchanged = command("bash");
-    unset_excluded_env(&mut unchanged, ShellType::Bash, &Default::default());
+    unset_excluded_env(&mut unchanged, ShellType::Bash, &Default::default(), &HashMap::new());
     assert_eq!(unchanged, command("bash"));
 
     // One that only a pattern names, in any case, and not what the policy sets or others.
@@ -401,7 +401,7 @@ fn excluded_variables_stay_unset_after_startup_files() {
     for shell in ["bash", "zsh", "sh"] {
         let shown = "echo ${MY_WILD_ONE:-hidden} ${my_wild:-hidden} ${KEPT_KEY:-gone} ${OTHER:-gone}";
         let mut own = vec![shell.to_string(), "-c".to_string(), shown.to_string()];
-        unset_excluded_env(&mut own, ShellType::Bash, &policy);
+        unset_excluded_env(&mut own, ShellType::Bash, &policy, &HashMap::new());
         let ran = Command::new(shell)
             .args(&own[1..])
             .envs([("MY_WILD_ONE", "x"), ("my_wild", "x"), ("KEPT_KEY", "k"), ("OTHER", "o")])
@@ -426,6 +426,20 @@ fn excluded_variables_stay_unset_after_startup_files() {
     };
     assert_eq!(run(&command("bash")), "leaked\n");
     assert_eq!(run(&changed), "hidden\n");
+
+    // The token that the proxy lent stands, over the real one in a startup file.
+    std::fs::write(&startup, "export GH_TOKEN=gho_real\n").expect("write startup file");
+    policy.exclude = vec![EnvironmentVariablePattern::new_case_insensitive("*_TOKEN")];
+    let lent = ["GH_TOKEN", "SKEL_LENT_GITHUB"].map(|name| (name.to_string(), "gho_onloanABC".to_string()));
+    let lent = HashMap::from(lent);
+    for (env, shown) in [(HashMap::new(), "hidden\n"), (lent, "gho_onloanABC\n")] {
+        let mut own = command("bash");
+        own[2] = "echo ${GH_TOKEN:-hidden}".to_string();
+        unset_excluded_env(&mut own, ShellType::Bash, &policy, &env);
+        assert!(!own[2].contains("gho_"), "{}", own[2]);
+        let ran = Command::new("bash").args(&own[1..]).env("BASH_ENV", &startup).envs(&env).output();
+        assert_eq!(String::from_utf8_lossy(&ran.expect("run bash").stdout), shown);
+    }
 }
 
 #[test]
