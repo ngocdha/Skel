@@ -183,6 +183,25 @@ pub fn into(top: &Path, puts: &[Put]) -> anyhow::Result<()> {
     )
 }
 
+/// Not all could be put back after a failure, and where the rest is.
+#[derive(Debug)]
+struct Lost(String);
+
+impl std::fmt::Display for Lost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Adds `nothing`, that nothing was done, to why [`all`] or [`into`] failed. That is so unless not all
+/// could be put back, which the failure then says itself.
+pub fn unless_lost(why: anyhow::Error, nothing: &'static str) -> anyhow::Error {
+    match why.is::<Lost>() {
+        true => why,
+        false => why.context(nothing),
+    }
+}
+
 fn swap(folder: Folder, top: &Path, puts: &[Put]) -> anyhow::Result<()> {
     let aside = format!(".skel-{}.tmp", uuid::Uuid::new_v4().simple());
     let name = CString::new(aside.as_str())?;
@@ -210,11 +229,11 @@ fn swap(folder: Folder, top: &Path, puts: &[Put]) -> anyhow::Result<()> {
             .map(|own| one_row(&own.to_string_lossy()))
             .collect();
         return done.with_context(|| {
-            format!(
+            Lost(format!(
                 "not everything could be restored. The previous content of {} is in {}",
                 lost.join(", "),
                 top.join(&aside).display()
-            )
+            ))
         });
     }
     done

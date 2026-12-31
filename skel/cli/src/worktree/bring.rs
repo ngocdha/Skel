@@ -439,7 +439,7 @@ pub fn bring(work: &Work, digest: &str) -> anyhow::Result<(PathBuf, usize)> {
     plan.memory.begin(new, &taken.room.join("objects"))?;
     if let Err(why) = swap::all(&into.top, &into.common, &puts) {
         let _ = plan.memory.undo();
-        return Err(why.context("Nothing was applied"));
+        return Err(swap::unless_lost(why, "Nothing was applied"));
     }
     // Should this fail, the next time finds out by looking at each file.
     let _ = plan.memory.finish();
