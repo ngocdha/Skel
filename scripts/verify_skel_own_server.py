@@ -2,7 +2,8 @@
 
 A stand-in for llama-server plays each part. It refuses a field that it does not know and an
 instruction after the first message, says how far it is with the prompt, leaves the model's thoughts in
-the answer, writes a tool call as text, and repeats itself without end. No model is contacted.
+the answer, writes a tool call as text, copies a word that chat templates keep for themselves, and
+repeats itself without end. No model is contacted.
 
     python3 scripts/verify_skel_own_server.py --binary codex-rs/target/debug/skel
 """
@@ -189,6 +190,20 @@ def check(binary, server, wire):
         "written call",
         made is False and "wrote a call of exec_command as text" in err + json.dumps(records),
         (made, err),
+    )
+
+    # A server would take the word for the end of a message, so it gets it with a space more. The model
+    # copies that, and the file has the word as it is. The second one has a space of its own.
+    copied = PATCH.replace("+first", "+< |im_end|> <  |im_end|>")
+    asked, records, err, made = session(binary, server, wire, [{"patch": copied}, "Not < |im_end|>."])
+    again = json.dumps(asked[1])
+    case(
+        "marker",
+        made == "<|im_end|> < |im_end|>\n"
+        and "+< |im_end|> <  |im_end|>" in again
+        and "<|im_end|>" not in again
+        and messages(records) == ["Not <|im_end|>."],
+        (made, messages(records), err),
     )
 
     _, records, err, _ = session(binary, server, wire, ["<think>\nHm.\n</think>\n\nYes."])

@@ -37,6 +37,7 @@ pub(crate) use chat::check_chat_call;
 pub(crate) use chat::is_chat_group_message;
 pub(crate) use chat::takes_function;
 mod http_transport;
+mod markers;
 mod own_server;
 mod response_delivery;
 #[path = "client_tool_metadata.rs"]
@@ -1247,7 +1248,8 @@ impl ModelClient {
                 .transpose()?
         } else if self_hosted {
             let tools = own_server::tools(&prompt.tools);
-            Some(create_tools_raw_json_for_responses_api(&tools)?.into())
+            let tools = create_tools_raw_json_for_responses_api(&tools)?;
+            Some(markers::break_tools(tools)?.into())
         } else {
             Some(create_tools_raw_json_for_responses_api(&prompt.tools)?.into())
         };
@@ -1332,6 +1334,9 @@ impl ModelClient {
                     *item = output;
                 }
             }
+        }
+        if self_hosted {
+            markers::break_items(&mut input);
         }
         let request = ResponsesApiRequest {
             model: model_info.slug.clone(),
@@ -3227,7 +3232,7 @@ impl OpenedModelResponse {
         let provider_stream = match self.client.provider.info() {
             own if own.is_self_hosted() => {
                 let patches = own.wire_api == WireApi::Responses;
-                own_server::answer(provider_stream, patches).boxed()
+                own_server::answer(markers::mend(provider_stream), patches).boxed()
             }
             own if own.is_hosted_custom() => {
                 own_server::answer(provider_stream, /*patches*/ false).boxed()

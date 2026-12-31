@@ -542,7 +542,10 @@ fn project(prompt: &Prompt, model: &str, device: bool) -> Result<(ChatRequest, C
     // The request asks for usage, unless the provider's settings say not to. Without a
     // report the 4-bytes-per-token estimate can trail a tokenizer by half, so compaction
     // starts after the window is full.
-    let request = ChatRequest::streaming(model.to_owned(), history(prompt, device)?, tools);
+    let mut request = ChatRequest::streaming(model.to_owned(), history(prompt, device)?, tools);
+    if device {
+        markers::break_chat(&mut request);
+    }
     Ok((request, catalog))
 }
 
