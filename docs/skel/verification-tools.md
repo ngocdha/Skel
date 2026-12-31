@@ -3,7 +3,7 @@
 26 December 2026 · Linux x86-64 · `main` at `60ae453c51`
 
 Four tools were tried on Skel's own code and judged as the
-[Stateright models](../skel-plan.md#stage-b-model-managed-context) were: by what each found in
+[Stateright models](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#stage-b-model-managed-context) were: by what each found in
 code that was thought done, and by faults planted one at a time. **None is added to the suite.**
 What a tool found or caught, a plain test now catches without it. No model or account was used,
 and nothing ran on macOS.

@@ -2,7 +2,7 @@
 
 `skel-desktop` shows a Skel session in a window, on Linux and macOS. It only draws. The work is done by
 `skel --window`, which it starts for each session and which ends with it. The
-[plan](../skel-plan.md#desktop-window) has the decision and the protocol's rules.
+[plan](decisions.md#desktop-window) has the decision and the protocol's rules.
 
 ## Install
 
@@ -421,7 +421,7 @@ it first was. To change Rune, commit to that branch and set the new revision und
 
 **No script runs in the window.** Each run of a panel is a process of its own, the small program
 `skel-panel`, with limits that the system holds: one second on a processor, two in all and 64 MB.
-Those of PsychoScript itself [do not hold a script](../skel-plan.md#panels). The window has nothing of
+Those of PsychoScript itself [do not hold a script](decisions.md#panels). The window has nothing of
 that engine in it, and costs without a panel what it cost before there were any.
 
 PsychoScript gives a script no way out of that process. For the day that it has a hole, the system

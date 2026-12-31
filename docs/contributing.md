@@ -3,7 +3,7 @@
 Use the [Skel issue tracker](https://github.com/ngocdha/Skel/issues) for bugs
 and feature requests. Follow the [security policy](../SECURITY.md) for sensitive reports.
 
-Check the [implementation plan](skel-plan.md) before changing
+Check the [plan](skel-plan.md) and the [design decisions](skel/decisions.md) before changing
 the agent. Preserve the [baseline](skel/baseline/README.md). From upstream Codex Skel
 takes only [selected security fixes](skel/upstream.md), so do not port its features.
 

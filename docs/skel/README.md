@@ -359,6 +359,9 @@ other secrets can be anywhere: a profile with the whole disk, and a command that
 
 ### A login that commands use unseen
 
+**Experimental.** It was tried with a made-up token that GitHub refused, never with a real login,
+and not at all on macOS.
+
 ```toml
 [sandbox_workspace_write]
 network_access = true
@@ -376,7 +379,7 @@ mode and outside the sandbox there is no such token.
   merge, delete. It cannot take the token along.
 - Git over SSH is not covered. Use an `https://` remote.
 - All traffic of commands goes through the proxy. A program that ignores `HTTPS_PROXY` reaches nothing, and one that
-  brings its own certificates refuses GitHub. On macOS that is likely so for `gh`, which was not tried there.
+  brings its own certificates refuses GitHub. On macOS that is likely so for `gh`.
 - On Linux each command then has a loopback of its own: it reaches a server that it started itself, and none that
   another command or you started. Other machines of your network stay in reach, by the proxy.
 - With `--read-only` or Shift+Tab, a command that still runs loses the login and the network too.
@@ -567,7 +570,7 @@ until you have looked at what it did.
 
 Each named profile selects a model and provider. Put the provider definition in
 the isolated home. The provider's `wire_api` defaults to `"responses"`. Unknown
-values fail at startup. The [four profile examples](../skel-plan.md#responses-and-chat-completions)
+values fail at startup. The [four profile examples](decisions.md#responses-and-chat-completions)
 show how to select the protocol independently of where the model runs.
 
 | Provider | Wire | Current behavior |

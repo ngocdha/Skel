@@ -7,12 +7,12 @@ model-managed context ahead of repository pruning.** Skel can already run a
 short prompt with a small set of direct tools. The open question is
 whether a model can decide what to forget during a real repair, spend less
 time or money, and still finish correctly after a restart. The
-[roadmap](../skel-plan.md#development-sequence) could reach Phase 9
+[roadmap](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#development-sequence) could reach Phase 9
 without ever answering it.
 
 Phase 5 changes the prompt and tools while preserving automatic compaction.
 Phases 6 and 7 delete applications and simplify the build.
-[Phase 8](../skel-plan.md#stage-b-model-managed-context) adds
+[Phase 8](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#stage-b-model-managed-context) adds
 a 1,024-token note while explicitly deferring model-triggered compaction and
 history pruning. A note can help recall. It can also duplicate the runtime
 summary and consume another 12.5% of an 8,192-token window. **What can the
@@ -112,7 +112,7 @@ Give both fixtures explicit writable roots, prove a permitted write works,
 then check the denied action's status, target bytes and index independently.
 Keep diagnostics for troubleshooting. Test default temporary access separately.
 Run this suite on native Linux on every PR. At this revision the upstream
-workflows are archived and the [plan](../skel-plan.md#phase-7-simplify-the-remaining-repository)
+workflows are archived and the [plan](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#phase-7-simplify-the-remaining-repository)
 waits until Phase 7 to require CI. The latest commit already changes Linux
 helper startup and sandbox policy. A fork that declines upstream merges also
 needs an owner for reviewing and porting upstream sandbox fixes now.
@@ -214,14 +214,14 @@ beats runtime-only compaction, drop both.
 editing and creation distinct operations. Skel spends two slots on a shell
 and its live process. The fallback prompt directs edits through a shell
 command. Counting names obscures the difference. Here is how I would narrow
-the [Phase 5 proposals](../skel-plan.md#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context).
+the [Phase 5 proposals](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context).
 
 | Proposal | Decision |
 | --- | --- |
 | Rename `write_stdin` to `wait_command` | Keep the existing name and replay format. Make an empty poll, a finished command and a stale session unmistakable. Remove `shell` and `login` from the minimal profile if fixed host defaults suffice. |
 | Change `read` to plain text and add images | Keep [numbered pages and the explicit cursor](../../skel/cli/src/read.rs#L454). Test oversized lines and later pages first. Defer images until a real task needs them and both projection and replay can carry them. |
 | Compare editor formats | Keep one verified editing path per model. Measure patch failures and shell workarounds. If they recur, test a unique exact replacement with a fresh source check through the same diff, permission and approval path. A successful `sed` exit proves little about the diff. |
-| Save all truncated output | Start with targeted output. If a missing middle forces reruns, adopt the [bounded capture proposal](../skel-plan.md#optional-experiments-after-profiling) and page via a session-scoped handle. Capture before the [1 MiB buffer](../../codex-rs/core/src/unified_exec/mod.rs#L76) drops data. Mark partial and expired results explicitly. |
+| Save all truncated output | Start with targeted output. If a missing middle forces reruns, adopt the [bounded capture proposal](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#optional-experiments-after-profiling) and page via a session-scoped handle. Capture before the [1 MiB buffer](../../codex-rs/core/src/unified_exec/mod.rs#L76) drops data. Mark partial and expired results explicitly. |
 | Stop identical commands | A silent success already reports exit 0. [Chunk IDs and elapsed time](../../codex-rs/core/src/tools/context.rs#L606) vary. Compare normalized arguments, exit state and output before formatting. Exempt live polls and intervening edits. Add a configurable turn deadline and step cap for alternating loops, with a clear resumable stop. Never reuse a previous result to suppress a new mutation. |
 
 **Make inspection an explicit user choice.** The
@@ -274,7 +274,7 @@ sensibly re-reads a file can still pass.
    [JSONL](../../skel/cli/src/terminal.rs#L297) currently omits reads,
    usage and compaction events. Expose content-free counters and stop reasons
    so comparisons don't require mining raw session logs.
-3. **Use the [planned workload](../skel-plan.md#workload-and-controls)
+3. **Use the [planned workload](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#workload-and-controls)
    for confirmation.** Keep the 12 development tasks and sealed holdout.
    One net task loss across both repeats moves a 24-task score by 4.17
    percentage points, already larger than the proposed three-point margin.

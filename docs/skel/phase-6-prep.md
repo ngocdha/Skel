@@ -181,7 +181,7 @@ script cannot imitate, and they pass there with the old `codex`. That would keep
 ## Stock exec events
 
 Recorded from [`exec_events.rs`](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/exec_events.rs)
-and its JSONL writer, for the [Phase 5 comparison](../skel-plan.md#measurements-and-release-rule).
+and its JSONL writer, for the [Phase 5 comparison](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#measurements-and-release-rule).
 Skel wraps each event as `{"version":1,"type":…,"data":…}`.
 
 | Meaning | `codex exec --json` | `skel exec --json` |

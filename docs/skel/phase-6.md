@@ -98,7 +98,7 @@ the V8 version is also gone.
 ## Known limits
 
 - **Core's Code Mode tests cannot run.** They need a host that is now deleted.
-  They stay because [Code Mode stays in Core](../skel-plan.md#keep-core-whole).
+  They stay because [Code Mode stays in Core](decisions.md#keep-core-whole).
   Since 18 December 2026 they are ignored, each naming the host.
 - **Some tests were ignored by mistake until 23 December 2026.** The change of
   18 December also ignored the tests that start `test_stdio_server` or
@@ -126,5 +126,5 @@ neither could run here.
 
 **All of it was removed on 24 December 2026**, and the lists were trimmed.
 `third_party` keeps the WezTerm license. The
-[plan](../skel-plan.md#phase-7-simplify-the-remaining-repository) lists
+[plan](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#phase-7-simplify-the-remaining-repository) lists
 what went and what stayed.
