@@ -185,8 +185,13 @@ async fn run_snapshot_command_with_options(
     options: SnapshotRunOptions,
 ) -> Result<SnapshotRun> {
     let SnapshotRunOptions {
-        shell_environment_set,
+        mut shell_environment_set,
     } = options;
+    // The login shells must not run the profile of whoever runs this test, which can be slow.
+    let shell_home = tempfile::tempdir()?;
+    shell_environment_set
+        .entry("HOME".to_string())
+        .or_insert_with(|| shell_home.path().to_string_lossy().into_owned());
     let builder = test_codex().with_config(move |config| {
         config
             .features
