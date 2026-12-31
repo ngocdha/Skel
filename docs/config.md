@@ -41,6 +41,7 @@ These go under `[skel]`, in `config.toml` or a profile. In a project's settings 
 | `commands_may_see` | | [Secrets](skel/sandbox.md#secrets) that commands may read: variables by name, files and folders by path |
 | `commands_may_use` | | `["github"]` lets commands [use your GitHub login](skel/sandbox.md#use-your-github-login) without seeing it. Experimental |
 | `sites` | all | The only [hosts](skel/sandbox.md#sites) that sandboxed commands with network access can reach. MCP servers aren't limited |
+| `allow_forced_rm` | `false` | Lets commands [use `rm -rf`](skel/sandbox.md#forced-deletes) in a throwaway container, without a sandbox and without asking |
 | `allow_unix_sockets` | `false` | Lets commands use [local services](skel/sandbox.md#local-services). They can then leave the sandbox |
 | `max_requests`, `max_tokens`, `max_spend` | none | [Limits](skel/exec.md#limits) on requests, tokens and money. `max_spend` needs a `[skel.price]` |
 | `images` | | Whether the [model accepts images](skel/routes.md#models-that-skel-knows). Without it, Skel goes by its list of models, and shows none to a model on your own server |

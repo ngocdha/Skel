@@ -32,7 +32,8 @@
         "approval_policy": "never",
         "check_for_update_on_startup": false,
         "skel": {
-          "images": "<images>"
+          "images": "<images>",
+          "allow_forced_rm": true
         },
         "model_providers": {
           "board": {
@@ -43,11 +44,6 @@
           }
         }
       }
-    },
-    {
-      "path": "$HOME/.skel/rules/default.rules",
-      "format": "text",
-      "content": "prefix_rule(pattern=[\"rm\", [\"-f\", \"-rf\", \"-fr\", \"-Rf\"]], decision=\"allow\")\n"
     }
   ],
   "run": "<install>/skel exec --profile board --background detached --json -- <task> > <logs>/skel-events.jsonl 2> <logs>/skel-stderr.txt",
@@ -62,7 +58,7 @@
   "board": {
     "command": "skel exec --profile board --background detached --json -- <task>",
     "wire_api": "Speaks Chat Completions through a provider in its profile, pointed at our proxy.",
-    "deviations": "Runs headless (skel exec) without Skel's own sandbox and without approvals, since the task's container is the sandbox. A rule allows rm -f and rm -rf as plain commands, which an unattended run otherwise refuses; inside loops and with redirections they stay refused. Servers that the agent starts in the background are left running (--background detached). The profile names the route model, its context window, whether it takes images and the run's effort. Prompt, tools and compaction as shipped."
+    "deviations": "Runs headless (skel exec) without Skel's own sandbox and without approvals, since the task's container is the sandbox. allow_forced_rm lets the agent run rm -rf, which an unattended run otherwise refuses. Servers that the agent starts in the background are left running (--background detached). The profile names the route model, its context window, whether it takes images and the run's effort. Prompt, tools and compaction as shipped."
   },
   "settings": {
     "context_window": {

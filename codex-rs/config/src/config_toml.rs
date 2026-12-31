@@ -801,6 +801,9 @@ pub struct SkelToml {
     /// Let sandboxed commands use Unix sockets. They can then reach programs outside the sandbox,
     /// and some of those start others for whoever asks. Defaults to false.
     pub allow_unix_sockets: Option<bool>,
+    /// Run `rm -f` and `rm -rf` in any form, which are refused otherwise where nobody is asked. Works
+    /// only with `danger-full-access` and `approval_policy = "never"`. Defaults to false.
+    pub allow_forced_rm: Option<bool>,
     /// The profile of a run that names none. Read from `config.toml` in Skel's home alone.
     pub default_profile: Option<String>,
     /// The most requests a run may send to the model. `--max-requests` takes its place.

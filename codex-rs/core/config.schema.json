@@ -5580,6 +5580,10 @@
           },
           "type": "array"
         },
+        "allow_forced_rm": {
+          "description": "Run `rm -f` and `rm -rf` in any form, which are refused otherwise where nobody is asked. Works only with `danger-full-access` and `approval_policy = \"never\"`. Defaults to false.",
+          "type": "boolean"
+        },
         "allow_unix_sockets": {
           "description": "Let sandboxed commands use Unix sockets. They can then reach programs outside the sandbox, and some of those start others for whoever asks. Defaults to false.",
           "type": "boolean"

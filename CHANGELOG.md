@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **[`allow_forced_rm`](docs/skel/sandbox.md#forced-deletes) under `[skel]`** lets commands use `rm -rf` in a throwaway
+  container. Off by default, and only with `danger-full-access` and `approval_policy = "never"`, where Skel refuses it
+  otherwise. Core edits: `exec_policy.rs`, `session/mod.rs` and `config/mod.rs`.
 - **Images over [Chat Completions](docs/skel/routes.md#chat-completions).** `read` shows a picture to a model that accepts
   them, in a message after the tool results. `images` under `[skel]` says whether yours does, for a server of your own or
   a model that Skel doesn't know, with either API. Core edits: `client/chat.rs`, `client/markers.rs`, `config/mod.rs`,

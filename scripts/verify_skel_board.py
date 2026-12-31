@@ -6,6 +6,7 @@ router of Hugging Face does, with the thinking under `reasoning` and the finish 
 
 - `repair`: the model looks at a picture, deletes a folder with `rm -rf`, starts a server and repairs a file. The server
   has to be there after the run, since a task is graded then.
+- `careful`: the same without `allow_forced_rm`. The delete is refused, and the rest goes on.
 - `full`: the context fills, so Skel has to summarize it and finish the task.
 
 With --image the commands run in a container of that image, from the archive of a release. It needs
@@ -43,7 +44,7 @@ TASK = "Remove the folder 'old', start the server\nand make counter.txt say 2."
 PATCH = "*** Begin Patch\n*** Update File: counter.txt\n@@\n-1\n+2\n*** End Patch\n"
 STEPS = (
     ("read", {"path": "shot.png"}),
-    ("exec_command", {"cmd": "rm -rf old && ls"}),
+    ("exec_command", {"cmd": 'for x in old; do rm -rf "$x" 2> /dev/null; done; ls'}),
     ("exec_command", {"cmd": "sleep 600 & echo $! > server.pid"}),
     ("apply_patch", {"patch": PATCH}),
 )
@@ -231,6 +232,8 @@ def check(place, manifest, server, case):
     require(done.returncode == 0, "the task's picture", done.stderr)
     for file in fill(manifest["files"], values):
         text = file["content"]
+        if case == "careful":
+            require(text["skel"].pop("allow_forced_rm"), "manifest", "allow_forced_rm")
         text = toml(text) if file["format"] == "toml" else text
         path = file["path"]
         script = f'mkdir -p "$(dirname "{path}")" && printf %s "$TEXT" > "{path}"'
@@ -251,7 +254,12 @@ def check(place, manifest, server, case):
     require(records[-1]["type"] == "turn.completed", "the last record", detail)
     require(alive.returncode == 0, "the server outlives the run", detail)
     left = place.sh("cat counter.txt; ls").stdout.split()
-    require(left[0] == "2" and "old" not in left, "the work", f"{left} {detail}")
+    careful = case == "careful"
+    require(
+        left[0] == "2" and ("old" in left) == careful, "the work", f"{left} {detail}"
+    )
+    refused = "rm -f style commands are not permitted" in str(server.requests[2])
+    require(refused == careful, "what the model is told", detail)
 
     for path, key, request in server.requests:
         require(path == "/v1/chat/completions", "the address", path)
@@ -306,7 +314,7 @@ def main():
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        for case in ("repair", "full"):
+        for case in ("repair", "careful", "full"):
             with tempfile.TemporaryDirectory(prefix="skel-board-") as tmp:
                 if args.image:
                     setup = manifest["install"]["setup"]

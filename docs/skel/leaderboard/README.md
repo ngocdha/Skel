@@ -14,10 +14,8 @@ How the entry runs Skel, and why:
 
 - **Without Skel's sandbox and without approvals.** The task's container is the sandbox, and there is nobody to
   ask.
-- **`rm -f` and `rm -rf` are allowed by a rule.** Without one, a run that can't ask refuses them. The rule covers
-  only plain commands, also joined with `&&` or `;`. In a loop, with a redirection or with a variable they are
-  still refused, and the model is told to find another way. A rule for all of `rm` doesn't work: Skel removes it
-  from the file when it starts.
+- **`rm -rf` is allowed** with [`allow_forced_rm`](../sandbox.md#forced-deletes). A run that can't ask otherwise
+  refuses it.
 - **Servers stay** after the run, with `--background detached`, because the board looks at the result
   afterwards.
 - **Prompt, tools and compaction are Skel's defaults.** Nothing is set for the board's tasks.
