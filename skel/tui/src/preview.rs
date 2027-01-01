@@ -3,6 +3,8 @@
 //! the live area until the engine tells of the same words, or of what became of them.
 
 use std::borrow::Cow;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -24,8 +26,8 @@ const SILENT: Duration = Duration::from_secs(15);
 pub(crate) struct Preview {
     thought: Thought,
     answer: Answer,
-    /// The blocks of the answer that no longer change, each as its Markdown.
-    settled: Vec<String>,
+    /// The blocks of the answer that no longer change.
+    settled: Vec<Settled>,
     /// The tool whose call is written now.
     call: Option<String>,
     /// How far the server is with what it was sent, until it begins to answer.
@@ -34,6 +36,46 @@ pub(crate) struct Preview {
     thinks: Option<(Instant, Option<Instant>)>,
     /// When something came last; `None` once nothing more will.
     heard: Option<Instant>,
+}
+
+/// A block that no longer changes. Its rows are kept while it is in the window, as it is drawn many
+/// times a second and a diagram takes milliseconds to lay out. They depend on the width alone: their
+/// colours are put in as they are written to a terminal, and a diagram's source is not shown yet.
+struct Settled {
+    markdown: String,
+    /// The width they were last drawn for, and the rows.
+    drawn: Mutex<Option<(usize, Vec<Line>)>>,
+}
+
+impl Settled {
+    fn new(markdown: String) -> Self {
+        Self {
+            markdown,
+            drawn: Mutex::new(None),
+        }
+    }
+
+    fn rows(&self, width: usize) -> Vec<Line> {
+        let mut drawn = self.drawn.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, rows)) = drawn.as_ref().filter(|(at, _)| *at == width) {
+            return rows.clone();
+        }
+        let rows = markdown::render(&self.markdown, width);
+        *drawn = Some((width, rows.clone()));
+        rows
+    }
+
+    /// It is above the window, where nothing draws it.
+    fn out_of_sight(&self) {
+        *self.drawn.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+#[cfg(feature = "headless")]
+impl Clone for Settled {
+    fn clone(&self) -> Self {
+        Self::new(self.markdown.clone())
+    }
 }
 
 impl Preview {
@@ -81,7 +123,7 @@ impl Preview {
 
     pub(crate) fn frame(&mut self) {
         self.thought.frame();
-        self.settled.extend(self.answer.frame());
+        self.settled.extend(self.answer.frame().map(Settled::new));
     }
 
     /// What the model does now, in a word or two.
@@ -137,10 +179,11 @@ impl Preview {
         while tall < room
             && let Some(block) = settled.next()
         {
-            let rows = markdown::render(block, width);
+            let rows = block.rows(width);
             tall += rows.len() + 1;
             parts.push(rows);
         }
+        settled.for_each(Settled::out_of_sight);
         if tall < room && self.thought.says() {
             let took = self.took();
             let text = self.thought.text();
