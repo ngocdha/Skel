@@ -51,6 +51,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::auth::AuthMode;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
+use codex_protocol::error::IncompleteKind;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ExecutedToolCall;
@@ -1132,6 +1133,81 @@ fn responses_request_preserves_result_metadata_above_previous_aggregate_budget()
     Ok(())
 }
 
+/// OpenRouter caches Claude's prompts only if each request asks for it, at its top. Every request of a
+/// route is built here, summaries included.
+#[test]
+fn only_claude_through_openrouter_is_asked_to_cache_a_prompt() -> anyhow::Result<()> {
+    for (route, url, model, asks) in [
+        (
+            ValidatedRoute::CustomResponses,
+            "https://openrouter.ai/api/v1",
+            "anthropic/claude",
+            true,
+        ),
+        (
+            ValidatedRoute::CustomResponses,
+            "https://openrouter.ai/api/v1",
+            "openai/gpt",
+            false,
+        ),
+        (
+            ValidatedRoute::CustomResponses,
+            "https://api.example.com/v1",
+            "anthropic/claude",
+            false,
+        ),
+        (
+            ValidatedRoute::Device,
+            "http://127.0.0.1:8080/v1",
+            "anthropic/claude",
+            false,
+        ),
+    ] {
+        let mut provider = create_oss_provider_with_base_url(url, WireApi::Responses);
+        provider
+            .capabilities
+            .get_or_insert_default()
+            .validated_route = Some(route);
+        let mut client = test_model_client(SessionSource::Cli);
+        Arc::get_mut(&mut client.state).unwrap().provider =
+            create_model_provider(provider, /*auth_manager*/ None);
+        let metadata = test_responses_metadata_for_client(
+            &client,
+            /*turn_id*/ None,
+            format!("{}:0", client.state.thread_id),
+            /*parent_thread_id*/ None,
+            TestCodexResponsesRequestKind::Turn,
+        );
+        let request = client.build_responses_request(
+            &Prompt::default(),
+            &ModelInfo {
+                slug: model.into(),
+                ..test_model_info()
+            },
+            /*effort*/ None,
+            codex_protocol::config_types::ReasoningSummary::None,
+            /*service_tier*/ None,
+            &metadata,
+            /*include_internal*/ false,
+        )?;
+        let expected = asks.then(|| json!({"type": "ephemeral"}));
+        let body = serde_json::to_value(&request)?;
+        assert_eq!(
+            body.get("cache_control"),
+            expected.as_ref(),
+            "{url} {model}"
+        );
+        // Chat takes the same options as they are.
+        let options = serde_json::to_value(client.server_options(model))?;
+        assert_eq!(
+            options.get("cache_control"),
+            expected.as_ref(),
+            "{url} {model}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn websocket_incremental_reuse_tracks_raw_result_metadata() -> anyhow::Result<()> {
     let provider = ModelProviderInfo {
@@ -1334,6 +1410,13 @@ async fn ask_once(
     route: Option<ValidatedRoute>,
     address: std::net::SocketAddr,
 ) -> Option<CodexErr> {
+    ask(route, address).await.err()
+}
+
+async fn ask(
+    route: Option<ValidatedRoute>,
+    address: std::net::SocketAddr,
+) -> codex_protocol::error::Result<super::ResponseStream> {
     let wire = match route {
         Some(ValidatedRoute::Device | ValidatedRoute::HostedChat) => WireApi::Chat,
         _ => WireApi::Responses,
@@ -1368,7 +1451,6 @@ async fn ask_once(
             &InferenceTraceContext::disabled(),
         )
         .await
-        .err()
 }
 
 const MODEL_ROUTES: [ValidatedRoute; 6] = [
@@ -1441,6 +1523,64 @@ async fn a_server_that_reads_for_minutes_is_waited_for() {
     }
 }
 
+/// One that the user runs may read for half an hour, over both APIs, whether it sends the head of its
+/// response before that or not. Then the turn ends: sent again, the prompt would be read from its start.
+/// Another company's has five minutes and is asked again, as before.
+///
+/// The clock stands once the server has the request. Nothing is left to be done then, so it goes on to the
+/// end of the wait at once.
+#[tokio::test]
+async fn a_silent_server_of_ones_own_has_half_an_hour_and_is_not_asked_again() {
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+
+    const HEAD: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
+    for (route, head) in MODEL_ROUTES
+        .into_iter()
+        .flat_map(|route| [(route, &b""[..]), (route, HEAD)])
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.read_exact(&mut [0; 4]).await.unwrap();
+            stream.write_all(head).await.unwrap();
+            tokio::time::pause();
+            std::future::pending::<()>().await;
+        });
+        let start = tokio::time::Instant::now();
+        let err = match ask(Some(route), address).await {
+            Ok(stream) => {
+                stream
+                    .filter_map(|event| async { event.err() })
+                    .boxed()
+                    .next()
+                    .await
+            }
+            Err(err) => Some(err),
+        };
+        let waited = start.elapsed().as_secs();
+        tokio::time::resume();
+        server.abort();
+        let err = err.expect("no answer");
+        let silent = matches!(
+            err.details(),
+            CodexErrorDetails::ResponseIncomplete(cut) if cut.kind == IncompleteKind::Silent
+        );
+        let own = matches!(route, ValidatedRoute::Device | ValidatedRoute::Network);
+        let least = if own { 1800 } else { 300 };
+        let sent = head.len();
+        assert!(
+            (least..least + 200).contains(&waited),
+            "{route:?} {sent}: waited {waited} s"
+        );
+        assert_eq!(silent, own, "{route:?} {sent}: {err}");
+        // Whether the same request is sent again.
+        let again = err.retry_delay(/*retry_count*/ 1).is_some();
+        assert_eq!(again, !own, "{route:?} {sent}: {err}");
+    }
+}
+
 #[test_case::test_case(Some(ValidatedRoute::Device); "device")]
 #[test_case::test_case(Some(ValidatedRoute::HostedResponses); "hosted")]
 #[test_case::test_case(None; "stock")]
@@ -1492,10 +1632,13 @@ async fn responses_http_bounds_header_wait_only_on_validated_routes(
             &InferenceTraceContext::disabled(),
         )
         .await;
-    if route.is_some() {
-        assert!(
-            matches!(result, Err(err) if matches!(err.details(), CodexErrorDetails::RequestTimeout))
-        );
+    if let Some(route) = route {
+        let own = route == ValidatedRoute::Device;
+        assert!(matches!(result, Err(err) if match err.details() {
+            CodexErrorDetails::RequestTimeout => !own,
+            CodexErrorDetails::ResponseIncomplete(cut) => own && cut.kind == IncompleteKind::Silent,
+            _ => false,
+        }));
     } else {
         let mut stream = result?;
         let mut completed = false;

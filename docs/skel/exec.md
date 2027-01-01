@@ -140,8 +140,9 @@ output = 0.00         # reasoning tokens count as output
 
 Copy the figures from your provider's price list. The limit follows Skel's own count at these prices, not the
 provider's bill. A wrong or outdated price makes the limit wrong, and a request that failed before the server
-reported its usage isn't counted. `--max-requests` needs no price, and it also stops a loop of failing
-requests.
+reported its usage isn't counted. Claude and OpenAI's newer models charge 1.25 times the input price for tokens
+that they write to their cache. Skel counts these at that price if the server reports them. `--max-requests`
+needs no price, and it also stops a loop of failing requests.
 
 ## Background servers
 

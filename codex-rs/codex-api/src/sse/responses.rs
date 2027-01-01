@@ -1,4 +1,5 @@
 use super::ReplyLoop;
+use super::Silence;
 use super::Wait;
 use super::finish_body;
 use super::is_chunked;
@@ -34,6 +35,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
+#[cfg(test)]
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -48,7 +50,7 @@ const TRUSTED_ACCESS_FOR_CYBER_VERIFICATION: &str = "trusted_access_for_cyber";
 
 pub fn spawn_response_stream(
     stream_response: StreamResponse,
-    idle_timeout: Duration,
+    silence: impl Into<Silence>,
     telemetry: Option<Arc<dyn SseTelemetry>>,
     turn_state: Option<Arc<OnceLock<String>>>,
     strict_output: bool,
@@ -74,6 +76,7 @@ pub fn spawn_response_stream(
     let safety_buffering_treatment =
         treatment_from_headers(&stream_response.headers).unwrap_or_default();
     let chunked = is_chunked(&stream_response.headers);
+    let silence = silence.into();
     if let Some(turn_state) = turn_state.as_ref()
         && let Some(header_value) = stream_response
             .headers
@@ -101,7 +104,7 @@ pub fn spawn_response_stream(
         process_sse_with_treatment(
             stream_response.bytes,
             tx_event,
-            idle_timeout,
+            silence,
             telemetry,
             safety_buffering_treatment,
             OutputCheck::new(strict_output),
@@ -649,7 +652,7 @@ pub async fn process_sse(
     process_sse_with_treatment(
         stream,
         tx_event,
-        idle_timeout,
+        idle_timeout.into(),
         telemetry,
         SafetyBufferingTreatment::default(),
         OutputCheck::default(),
@@ -661,7 +664,7 @@ pub async fn process_sse(
 async fn process_sse_with_treatment(
     mut body: ByteStream,
     tx_event: mpsc::Sender<Result<ResponseEvent, ApiError>>,
-    idle_timeout: Duration,
+    mut silence: Silence,
     telemetry: Option<Arc<dyn SseTelemetry>>,
     safety_buffering_treatment: SafetyBufferingTreatment,
     mut output_check: OutputCheck,
@@ -685,7 +688,7 @@ async fn process_sse_with_treatment(
         // Every pass of this loop follows an event or the start of the stream.
         let wait = || {
             let bytes_at = *bytes_at.lock().unwrap_or_else(PoisonError::into_inner);
-            Wait::new(idle_timeout, start, start.max(bytes_at))
+            Wait::new(silence, start, start.max(bytes_at))
         };
         let response = loop {
             let response = tokio::select! {
@@ -721,11 +724,12 @@ async fn process_sse_with_treatment(
                 return;
             }
             Err(_) => {
-                let error = match wait().quiet() {
+                let wait = wait();
+                let error = wait.unbegun().unwrap_or_else(|| match wait.quiet() {
                     // The server answers but does not start. Another request would wait as long.
                     Some(reason) => incomplete_error(/*response*/ None, &reason),
                     None => ApiError::Stream("idle timeout waiting for SSE".into()),
-                };
+                });
                 let _ = tx_event.send(Err(error)).await;
                 return;
             }
@@ -752,6 +756,9 @@ async fn process_sse_with_treatment(
             let _ = tx_event.send(Err(error)).await;
             return;
         }
+        if event.prompt_progress().is_some() {
+            silence.begun();
+        }
         let safety_buffering = event.safety_buffering(&safety_buffering_treatment);
         let metadata_events = event.metadata_events(safety_buffering);
 
@@ -775,6 +782,10 @@ async fn process_sse_with_treatment(
 
         match output_check.process(event) {
             Ok(Some(event)) => {
+                // Some servers announce a response before they read the prompt.
+                if !matches!(event, ResponseEvent::Created { .. }) {
+                    silence.begun();
+                }
                 let is_completed = matches!(event, ResponseEvent::Completed { .. });
                 if tx_event.send(Ok(event)).await.is_err() {
                     return;

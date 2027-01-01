@@ -65,7 +65,7 @@ pub async fn of(home: &AbsolutePathBuf, days: u32) -> anyhow::Result<Spending> {
         if let Some(Some((model, price))) = prices.get(&row.profile)
             && *model == row.model
         {
-            row.cost = Some(price.dollars(row.input, row.cached, row.output));
+            row.cost = Some(price.dollars(row.input, row.cached, row.written, row.output));
         }
     }
     spending.rows = rows.into_values().rev().collect();
@@ -160,6 +160,7 @@ async fn count(
         row.requests += 1;
         row.input += number(own.usage.input_tokens);
         row.cached += number(own.usage.cached_input_tokens);
+        row.written += number(own.usage.cache_write_input_tokens);
         row.output += number(own.usage.output_tokens);
         counted = Counted::Some;
     }

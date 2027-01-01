@@ -98,6 +98,9 @@ pub struct Spent {
     pub input: u64,
     /// The part of the input that the server had already.
     pub cached: u64,
+    /// The part that it wrote to its cache, which can cost more.
+    #[serde(default)]
+    pub written: u64,
     pub output: u64,
     /// In US dollars, where the profile names a price.
     pub cost: Option<f64>,

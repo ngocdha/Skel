@@ -785,11 +785,16 @@ impl ModelClient {
         self
     }
 
-    /// What a request to this provider asks of the server beside the answer: nothing, unless it is
-    /// the user's own.
-    fn server_options(&self) -> codex_api::ServerOptions {
-        if !self.state.provider.info().is_self_hosted() {
-            return codex_api::ServerOptions::default();
+    /// What a request to this provider asks of the server beside the answer. Another company's is
+    /// asked nothing, or to cache the prompts of a `model` where it does that only on request.
+    fn server_options(&self, model: &str) -> codex_api::ServerOptions {
+        let provider = self.state.provider.info();
+        if !provider.is_self_hosted() {
+            let cached = provider.caches_on_request(model);
+            return codex_api::ServerOptions {
+                cache_control: cached.then_some(codex_api::CacheControl::Ephemeral),
+                ..Default::default()
+            };
         }
         codex_api::ServerOptions {
             return_progress: !self.state.refused.progress(),
@@ -1365,7 +1370,7 @@ impl ModelClient {
             request_country: Default::default(),
             server: codex_api::ServerOptions {
                 temperature: None,
-                ..self.server_options()
+                ..self.server_options(&model_info.slug)
             },
         };
         Ok(request)
@@ -2302,7 +2307,8 @@ impl ResponsesHttpExecutor<'_> {
                 client_setup.api_auth,
             )
             .with_telemetry(Some(request_telemetry), Some(sse_telemetry))
-            .with_strict_output(self.client.state.provider.info().has_validated_route());
+            .with_strict_output(self.client.state.provider.info().has_validated_route())
+            .with_first_answer(self.client.state.provider.info().first_answer_timeout());
             options.tool_results = self.client.sampling_result_bodies(
                 responses_metadata,
                 result_body_destination.as_ref(),
@@ -2322,9 +2328,10 @@ impl ResponsesHttpExecutor<'_> {
             // separately on Skel routes, leaving retries and tracing to Core.
             let provider = self.client.state.provider.info();
             let stream_result = if provider.has_validated_route() {
-                tokio::time::timeout(provider.stream_idle_timeout(), opening)
+                let first_answer = provider.first_answer_timeout();
+                codex_api::Silence::new(provider.stream_idle_timeout(), first_answer)
+                    .opens(opening)
                     .await
-                    .unwrap_or(Err(ApiError::Transport(TransportError::Timeout)))
             } else {
                 opening.await
             };

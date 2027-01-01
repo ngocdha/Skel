@@ -728,7 +728,7 @@ impl ModelClientSession {
             true => project(&folded_prompt(prompt), &model.slug, own)?,
             false => project(prompt, &model.slug, own)?,
         };
-        request.server = client.server_options();
+        request.server = client.server_options(&model.slug);
         if info.capabilities.and_then(|caps| caps.stream_usage) == Some(false) {
             request = request.without_usage();
         }
@@ -811,7 +811,8 @@ impl ModelClientSession {
             setup.api_provider,
             setup.api_auth,
             request_telemetry,
-        );
+        )
+        .with_first_answer(info.first_answer_timeout());
         let http_completed = http.start_request();
         let stream = api
             .stream_request(

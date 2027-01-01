@@ -14,6 +14,7 @@ use crate::ResponseStream;
 use crate::api_bridge::names_spent_balance;
 use crate::error::parse_terminal_provider_error;
 use crate::sse::ReplyLoop;
+use crate::sse::Silence;
 use crate::sse::Wait;
 use crate::sse::finish_body;
 use crate::sse::is_chunked;
@@ -34,7 +35,6 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::collections::HashSet;
-use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -255,6 +255,14 @@ struct FunctionDelta {
     arguments: Option<String>,
 }
 
+/// Other names for the part of the prompt that came from the server's cache: DeepSeek's, Moonshot's,
+/// and the one that gateways pass on from Claude.
+const CACHED: [&str; 3] = [
+    "prompt_cache_hit_tokens",
+    "cached_tokens",
+    "cache_read_input_tokens",
+];
+
 /// Read a usage report as far as it goes. Servers count thinking and cached
 /// tokens in different places, so the counts may not add up. The larger total
 /// stands: compaction may then start earlier, never later. Without both the
@@ -264,15 +272,23 @@ fn usage(report: &Value) -> Option<TokenUsage> {
     let detail = |object: &str, key: &str| count(report.get(object)?, key);
     let input = count(report, "prompt_tokens")?;
     let output = count(report, "completion_tokens")?;
+    let cached = detail("prompt_tokens_details", "cached_tokens").or_else(|| {
+        let own = CACHED.iter().find_map(|key| count(report, key));
+        // A server with more of them than input counts them beside it, as Anthropic does. Then none
+        // counts: all of the input would pass for cached, at a price too low.
+        own.filter(|cached| *cached <= input)
+    });
+    let cached = cached.unwrap_or(0).min(input);
+    let written = detail("prompt_tokens_details", "cache_write_tokens")
+        .or_else(|| count(report, "cache_creation_input_tokens"));
     Some(TokenUsage {
         input_tokens: input,
         output_tokens: output,
         total_tokens: count(report, "total_tokens")
             .unwrap_or(0)
             .max(input.saturating_add(output)),
-        cached_input_tokens: detail("prompt_tokens_details", "cached_tokens")
-            .unwrap_or(0)
-            .min(input),
+        cached_input_tokens: cached,
+        cache_write_input_tokens: written.unwrap_or(0).min(input - cached),
         reasoning_output_tokens: detail("completion_tokens_details", "reasoning_tokens")
             .unwrap_or(0),
         ..Default::default()
@@ -360,6 +376,11 @@ impl Answer {
         }
     }
 
+    /// Whether anything of the answer has come. Some servers open it with an empty chunk.
+    fn has_begun(&self) -> bool {
+        self.finish.is_some() || self.thought || !self.text.is_empty() || !self.calls.is_empty()
+    }
+
     fn response_id(&self, group: &str) -> String {
         self.id.clone().unwrap_or_else(|| format!("chat_{group}"))
     }
@@ -377,10 +398,7 @@ impl Answer {
         if let Some(error) = error {
             // Never turn a late error into a retry or a compaction after output.
             // OpenRouter's error has a choice beside it, with nothing in it.
-            let before_output = self.finish.is_none()
-                && !self.thought
-                && self.text.is_empty()
-                && self.calls.is_empty()
+            let before_output = !self.has_begun()
                 && choices
                     .clone()
                     .all(|choice| choice.message.is_none() && choice.delta.is_empty());
@@ -622,14 +640,14 @@ async fn send(tx: &Events, event: ResponseEvent) -> Result<(), ApiError> {
 
 async fn read_answer(
     body: &mut ByteStream,
-    idle: Duration,
+    silence: Silence,
     tx: &Events,
     group: &str,
     answer: &mut Answer,
 ) -> Result<(), ApiError> {
     let mut frames = Frames::default();
     let mut remaining = MAX_STREAM;
-    let mut wait = Wait::new(idle, Instant::now(), Instant::now());
+    let mut wait = Wait::new(silence, Instant::now(), Instant::now());
     let mut started = false;
     loop {
         // A server that is done with its answer and sends no `[DONE]` would leave it out again.
@@ -639,10 +657,12 @@ async fn read_answer(
         };
         let bytes = tokio::time::timeout_at(wait.deadline(), body.next())
             .await
-            .map_err(|_| match wait.quiet() {
-                // It is there and does not go on. Another request would wait as long.
-                Some(reason) => incomplete(&reason),
-                None => incomplete_as(stopped, "idle timeout"),
+            .map_err(|_| {
+                wait.unbegun().unwrap_or_else(|| match wait.quiet() {
+                    // It is there and does not go on. Another request would wait as long.
+                    Some(reason) => incomplete(&reason),
+                    None => incomplete_as(stopped, "idle timeout"),
+                })
             })?
             .ok_or_else(|| incomplete_as(stopped, "EOF before [DONE]"))?
             .map_err(|_| incomplete_as(IncompleteKind::Broken, "stream disconnected"))?;
@@ -661,6 +681,9 @@ async fn read_answer(
             }
             let first_text = answer.text.is_empty();
             let step = answer.push(&data)?;
+            if answer.has_begun() || step.progress.is_some() {
+                wait.begun();
+            }
             if !started {
                 send(
                     tx,
@@ -720,7 +743,7 @@ async fn read_answer(
 
 pub(crate) fn spawn_stream(
     stream: StreamResponse,
-    idle: Duration,
+    silence: impl Into<Silence>,
     validate_batch: impl FnOnce(Vec<ChatCall>, &str) -> Result<Vec<ResponseItem>, ApiError>
     + Send
     + 'static,
@@ -729,13 +752,14 @@ pub(crate) fn spawn_stream(
         .preferred_request_id()
         .map(str::to_owned);
     let chunked = is_chunked(&stream.headers);
+    let silence = silence.into();
     let mut body = stream.bytes;
     let (tx, rx_event) = mpsc::channel(64);
     tokio::spawn(async move {
         let group = Uuid::new_v4().to_string();
         let run = async {
             let mut answer = Answer::default();
-            let read = read_answer(&mut body, idle, &tx, &group, &mut answer).await;
+            let read = read_answer(&mut body, silence, &tx, &group, &mut answer).await;
             let items = read
                 .and_then(|()| answer.take_calls())
                 .and_then(|calls| validate_batch(calls, &group))

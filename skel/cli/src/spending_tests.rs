@@ -18,7 +18,8 @@ async fn the_requests_of_each_day_and_model_are_counted_once() {
     let (id, file) = sessions::tests::save(&home, &work, 0, "p", "go", "Done.");
     let other = sessions::tests::save(&home, &work, 1, "p", "go", "Done.").0;
     let used = json!({"input_tokens": 1_000_000, "cached_input_tokens": 400_000,
-        "output_tokens": 100_000, "reasoning_output_tokens": 0, "total_tokens": 1_100_000});
+        "cache_write_input_tokens": 200_000, "output_tokens": 100_000,
+        "reasoning_output_tokens": 0, "total_tokens": 1_100_000});
     let mut text = std::fs::read_to_string(&file).unwrap();
     let now = Utc::now();
     let mut add = |at: DateTime<Utc>, thread: codex_core_api::ThreadId, model: &str| {
@@ -43,12 +44,12 @@ async fn the_requests_of_each_day_and_model_are_counted_once() {
     assert_eq!(rows.len(), 2);
     let mine = rows.iter().find(|row| row.model == "m").unwrap();
     assert_eq!(
-        (mine.requests, mine.input, mine.cached),
-        (2, 2_000_000, 800_000)
+        (mine.requests, mine.input, mine.cached, mine.written),
+        (2, 2_000_000, 800_000, 400_000)
     );
     assert_eq!(mine.profile, "p");
-    // 1.2 million fresh, 0.8 million cached and 0.2 million written.
-    assert!((mine.cost.unwrap() - 2.0).abs() < 1e-9, "{:?}", mine.cost);
+    // 0.8 million fresh, 0.8 million from the cache, 0.4 million written to it, and 0.2 million out.
+    assert!((mine.cost.unwrap() - 2.1).abs() < 1e-9, "{:?}", mine.cost);
     // The price in the profile is that of its own model.
     let picked = rows.iter().find(|row| row.model == "picked").unwrap();
     assert_eq!(picked.cost, None);

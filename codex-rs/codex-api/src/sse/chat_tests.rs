@@ -3,6 +3,7 @@ use bytes::Bytes;
 use futures::stream;
 use http::header::TRANSFER_ENCODING;
 use serde_json::json;
+use std::time::Duration;
 use tokio::sync::oneshot;
 
 fn response(body: &[u8], width: usize) -> StreamResponse {
@@ -1220,6 +1221,14 @@ fn timed(
     parts: Vec<(Duration, String)>,
     then: impl futures::Stream<Item = (Duration, String)> + Send + 'static,
 ) -> ResponseStream {
+    within(Duration::from_secs(1), parts, then)
+}
+
+fn within(
+    limits: impl Into<Silence>,
+    parts: Vec<(Duration, String)>,
+    then: impl futures::Stream<Item = (Duration, String)> + Send + 'static,
+) -> ResponseStream {
     let sent = stream::iter(parts)
         .chain(then)
         .then(|(wait, part)| async move {
@@ -1228,7 +1237,7 @@ fn timed(
         });
     let mut response = response(b"", 1);
     response.bytes = Box::pin(sent);
-    spawn_stream(response, Duration::from_secs(1), |calls, _| {
+    spawn_stream(response, limits, |calls, _| {
         assert!(calls.is_empty());
         Ok(vec![])
     })
@@ -1314,11 +1323,102 @@ async fn comments_alone_end_at_six_idle_limits() {
     assert_eq!(took, 6000 + 6000);
 }
 
+/// A server of the user's own may take 30 s until it answers, and then 1 s between two parts.
+fn own_server() -> Silence {
+    Silence::new(Duration::from_secs(1), Some(Duration::from_secs(30)))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_that_reads_in_silence_is_waited_for_and_not_asked_again() {
+    let opening = || (GAP, event(json!({"role":"assistant","content":""}), None));
+    let read = Duration::from_secs(20);
+    let mut parts = vec![opening()];
+    parts.push((read, event(json!({"content":"OK"}), Some("stop"))));
+    parts.push((GAP, DONE.to_owned()));
+    let (last, took) = end(within(own_server(), parts, stream::pending())).await;
+    assert!(
+        matches!(&last, Some(Ok(ResponseEvent::Completed { .. }))),
+        "{last:?}"
+    );
+    assert_eq!(took, 20_000 + 2 * 600);
+
+    // Neither an empty chunk nor a comment is a part of the answer.
+    for parts in [vec![], vec![opening()], comments(3)] {
+        let (last, took) = end(within(own_server(), parts, stream::pending())).await;
+        let Some(Err(ApiError::ResponseIncomplete(error))) = last else {
+            panic!("{last:?}");
+        };
+        assert_eq!((error.kind, took), (IncompleteKind::Silent, 30_000));
+        assert!(
+            error
+                .to_string()
+                .starts_with("The server did not begin to answer within 30s.")
+                && error.reason.contains("`stream_idle_timeout_ms = 1800000`"),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn once_the_server_answers_or_says_how_far_it_has_read_the_idle_limit_counts() {
+    let progress = json!({"total": 9, "cache": 0, "processed": 3, "time_ms": 9});
+    let choice = json!({"index": 0, "delta": {"role": "assistant", "content": null}});
+    let progress = json!({"choices": [choice], "prompt_progress": progress});
+    let call = json!({"tool_calls": [{"index": 0, "id": "c", "function": {"name": "read"}}]});
+    for sign in [
+        event(json!({"content": "O"}), None),
+        event(json!({"reasoning_content": "Hm"}), None),
+        event(call, None),
+        format!("data: {progress}\n\n"),
+    ] {
+        let parts = vec![(20 * GAP, sign.clone())];
+        let (last, took) = end(within(own_server(), parts, stream::pending())).await;
+        assert!(
+            matches!(&last, Some(Err(ApiError::ResponseIncomplete(error)))
+                if error.reason == "Chat Completions: idle timeout"
+                    && error.kind == IncompleteKind::Broken),
+            "{sign}: {last:?}"
+        );
+        assert_eq!(took, 12_000 + 1000, "{sign}");
+    }
+}
+
+/// A closed connection is no silence: it ends at once, and the request can be sent again.
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_closes_while_the_server_reads_ends_the_wait() {
+    for parts in [vec![], comments(3)] {
+        let after = parts.len() as u128 * 600;
+        let (last, took) = end(within(own_server(), parts, stream::empty())).await;
+        assert!(
+            matches!(&last, Some(Err(ApiError::ResponseIncomplete(error)))
+                if error.kind == IncompleteKind::Broken),
+            "{last:?}"
+        );
+        assert_eq!(took, after);
+    }
+}
+
+/// What ended later before must not end sooner now: comments without end for six idle limits, where
+/// those are more than the wait for the first part.
+#[tokio::test(start_paused = true)]
+async fn the_wait_for_an_answer_shortens_no_other() {
+    let limits = Silence::new(Duration::from_secs(1), Some(Duration::from_secs(1)));
+    let forever = stream::repeat((GAP, COMMENT.to_owned()));
+    let (last, took) = end(within(limits, vec![], forever)).await;
+    assert!(
+        matches!(&last, Some(Err(ApiError::ResponseIncomplete(error)))
+            if error.kind == IncompleteKind::Silent
+                && error.reason.contains("within 6s")),
+        "{last:?}"
+    );
+    assert_eq!(took, 6000);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_late_look_at_the_clock_does_not_turn_comments_into_silence() {
     let start = Instant::now();
     let idle = Duration::from_secs(1);
-    let mut wait = Wait::new(idle, start, start);
+    let mut wait = Wait::new(idle.into(), start, start);
     tokio::time::advance(Duration::from_millis(5900)).await;
     wait.bytes();
     assert_eq!(wait.deadline(), start + 6 * idle);
@@ -1326,7 +1426,7 @@ async fn a_late_look_at_the_clock_does_not_turn_comments_into_silence() {
     tokio::time::advance(Duration::from_secs(60)).await;
     assert!(wait.quiet().is_some());
 
-    let wait = Wait::new(idle, start, start);
+    let wait = Wait::new(idle.into(), start, start);
     assert_eq!(wait.deadline(), start + idle);
     assert!(wait.quiet().is_none());
 }
@@ -1554,6 +1654,73 @@ fn usage_that_does_not_add_up_is_settled_toward_the_larger_total() {
         answer.push(&inline.to_string()).unwrap();
         assert_eq!(answer.usage.as_ref().map(counts), expected, "{usage}");
         assert!(answer.take_calls().unwrap().is_empty());
+    }
+}
+
+/// Each host has its own name for what its cache had, and some count what they wrote to it.
+#[test]
+fn cached_tokens_are_read_where_each_host_puts_them() {
+    for (report, cached, written) in [
+        (
+            json!({"prompt_cache_hit_tokens":60,"prompt_cache_miss_tokens":40}),
+            60,
+            0,
+        ),
+        (json!({"cached_tokens":60}), 60, 0),
+        (
+            json!({"cache_read_input_tokens":60,"cache_creation_input_tokens":30}),
+            60,
+            30,
+        ),
+        (
+            json!({"prompt_tokens_details":{"cached_tokens":60,"cache_write_tokens":30}}),
+            60,
+            30,
+        ),
+        // The usual place comes first, also where it says that nothing was cached.
+        (
+            json!({"prompt_tokens_details":{"cached_tokens":50},"prompt_cache_hit_tokens":60,
+                "cached_tokens":70,"cache_read_input_tokens":80}),
+            50,
+            0,
+        ),
+        (
+            json!({"prompt_tokens_details":{"cached_tokens":0},"prompt_cache_hit_tokens":60}),
+            0,
+            0,
+        ),
+        // Without a count there, the others stand.
+        (
+            json!({"prompt_tokens_details":null,"prompt_cache_hit_tokens":60}),
+            60,
+            0,
+        ),
+        (
+            json!({"prompt_tokens_details":{"cached_tokens":null},"cached_tokens":60}),
+            60,
+            0,
+        ),
+        (
+            json!({"prompt_cache_hit_tokens":"60","cached_tokens":60}),
+            60,
+            0,
+        ),
+        // More than the whole prompt is no part of it, and the prompt keeps its full price.
+        (json!({"cache_read_input_tokens":101}), 0, 0),
+        (json!({"cached_tokens":-1}), 0, 0),
+        // What was read from the cache was not written to it.
+        (
+            json!({"prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":30}}),
+            80,
+            20,
+        ),
+    ] {
+        let mut whole = json!({"prompt_tokens":100,"completion_tokens":5,"total_tokens":105});
+        let own = report.as_object().unwrap().clone();
+        whole.as_object_mut().unwrap().extend(own);
+        let usage = usage(&whole).unwrap();
+        assert_eq!(counts(&usage), (100, 5, 105, cached, 0), "{report}");
+        assert_eq!(usage.cache_write_input_tokens, written, "{report}");
     }
 }
 

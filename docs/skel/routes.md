@@ -146,6 +146,16 @@ that doesn't know the field may refuse every request. Skel itself refuses `model
 Requests go through `HTTPS_PROXY` if it is set. Skel refuses redirects. Only DeepSeek has been tested with a
 real key. Nobody has tried another company's API, or any hosted service over Chat Completions.
 
+**Claude through OpenRouter.** OpenRouter [caches Claude's
+prompts](https://openrouter.ai/docs/guides/best-practices/prompt-caching) only if a request asks for it. So Skel
+sends `cache_control` to `openrouter.ai` if the model's ID starts with `anthropic/`, with either API. No other
+service or model gets this field. Reading from the cache costs a tenth of the input price, and writing to it a
+quarter more than input. A [spending limit](exec.md#limits) counts both. So far this has only been tested with a
+stand-in. To see whether it works, run
+[`scripts/check_openrouter_cache.py`](../../scripts/check_openrouter_cache.py) with your key in
+`HOSTED_RESPONSES_API_KEY`. It sends two small requests, which can cost at most $0.10 together. With `--dry-run`
+it sends nothing.
+
 Profiles from before 27 December 2026 may call the provider `hosted_responses` or `hosted_chat`, with the
 variable `HOSTED_RESPONSES_API_KEY` or `HOSTED_CHAT_API_KEY`. They still work. Don't rename the provider or
 the variable in them, because their saved sessions can only be resumed under the same names.
@@ -231,6 +241,7 @@ you stopped.
 | The server says how long to wait, with `Retry-After` or `retry-after-ms` | Waits that long, up to five minutes. If it asks for more, the turn ends and the error says when to try again |
 | A 429, a 5xx or an overload, without a time or with one that has passed | Waits about 1, 2, 4, 8, 16 and then 30 seconds. Four retries take about 15 seconds in all |
 | The connection fails, breaks or times out | Tries again after 0.2 seconds, then waits twice as long each time |
+| Your own server is [silent for too long](#silence) before it answers | Ends the turn |
 | The request is refused with 400, 401, 402, 403, 404 or 422 | Ends the turn |
 | Your quota, plan, spending limit or balance is used up | Ends the turn, whatever the status |
 
@@ -251,12 +262,18 @@ nothing has run and nothing is saved. What you saw of it goes, and the model wri
 lost part too. With Chat Completions, Skel does this at most three times for one answer, and it doesn't retry if
 the server reports an error after its first output.
 
-**If the server goes silent**, Skel waits five minutes for a response to start, and as long again between any
-two pieces of it. `stream_idle_timeout_ms` in the provider's table changes that time. A long answer is never
-cut off for being long. Keep-alive messages count as a sign of life: DeepSeek [sends
-them](https://api-docs.deepseek.com/quick_start/rate_limit) for up to ten minutes while a request waits in its
-queue. But if nothing else arrives for six times the limit, 30 minutes by default, the turn ends with
+<a id="silence"></a>**If the server goes silent**, Skel waits five minutes for a response to start, or 30 if the
+server is your own, and five between any two pieces of it. `stream_idle_timeout_ms` in the provider's table
+changes both times. A long answer is never cut off for being long. Keep-alive messages count as a sign of life:
+DeepSeek [sends them](https://api-docs.deepseek.com/quick_start/rate_limit) for up to ten minutes while a request
+waits in its queue. But if nothing else arrives for six times the limit, 30 minutes by default, the turn ends with
 `no event for 1800s, only keep-alive bytes`, and Skel doesn't retry.
+
+**Your own server** has more time to start because many say nothing while they read a long conversation. The
+interface shows how long nothing has come. After 30 minutes the turn ends, and Skel doesn't send the conversation
+again by itself: the server would start over. If yours needs longer, set `stream_idle_timeout_ms` to a higher
+number, such as `3600000` for an hour, and resume the session. If the connection closes, the wait ends at once. A
+server that [reports its progress](#what-your-own-server-is-sent) has five minutes from one report to the next.
 
 ## Run commands on another machine
 
@@ -310,7 +327,9 @@ every request, summaries included. Without the setting it sends none, and `/effo
 `tool_calls`, and sends `[DONE]`. Every tool call has its own ID, an index, a name, and arguments that form a
 JSON object. If they don't and Skel can't [mend them](#slips-in-arguments), the turn ends. Fields that Skel
 doesn't know are ignored. Token counts can come at any point, and the last report counts. If its numbers don't
-add up, Skel uses the larger total and compacts a little earlier.
+add up, Skel uses the larger total and compacts a little earlier. It finds the cached tokens under
+`prompt_tokens_details.cached_tokens`, or else `prompt_cache_hit_tokens`, `cached_tokens` or
+`cache_read_input_tokens`.
 
 **Thinking.** Skel shows and saves thoughts that arrive as `reasoning_content` or `reasoning`. It sends each
 one back with its answer, under the same name, also after you resume. DeepSeek [refuses requests with
@@ -497,7 +516,8 @@ review the diff.
 | What | Limit | Beyond it |
 | --- | --- | --- |
 | Connecting to the server | 15 seconds | [Retried](#when-a-server-is-busy) |
-| Silence | 5 minutes, or `stream_idle_timeout_ms` | [Retried, or the turn ends](#when-a-server-is-busy) |
+| Silence | 5 minutes, or `stream_idle_timeout_ms` | [Retried, or the turn ends](#silence) |
+| Silence of your own server before it answers | 30 minutes, or `stream_idle_timeout_ms` | [The turn ends](#silence) |
 | Text of one response | 64 MiB, and 65,535 other events | The turn ends |
 | Chat Completions: the stream of one response | 64 MiB including its JSON, about 240,000 tokens. One event: 1 MiB | The turn ends |
 | Chat Completions: tool calls in one response | 64 calls, 2 MiB of arguments in total | The turn ends |

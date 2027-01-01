@@ -82,6 +82,8 @@ pub const DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS: u64 = 15_000;
 /// Without it the system decides when to give up on an address that never answers, on Linux after
 /// about two minutes.
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// See [`ModelProviderInfo::first_answer_timeout`].
+const FIRST_ANSWER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Hard cap for user-configured `stream_max_retries`.
 const MAX_STREAM_MAX_RETRIES: u64 = 100;
 /// Hard cap for user-configured `request_max_retries`.
@@ -335,6 +337,17 @@ impl ModelProviderInfo {
             self.capabilities.and_then(|caps| caps.validated_route),
             Some(ValidatedRoute::HostedChat | ValidatedRoute::CustomResponses)
         )
+    }
+
+    /// Whether this host caches the prompts of `model` only if a request asks for it. OpenRouter does so
+    /// for Claude, and one field at the top of a request is enough on either wire. Other hosts are never
+    /// sent it, as many refuse a field that they do not know.
+    pub fn caches_on_request(&self, model: &str) -> bool {
+        let url = self.base_url.as_deref().and_then(|url| url.parse().ok());
+        let host = url.as_ref().and_then(http::Uri::host);
+        self.is_hosted_custom()
+            && model.starts_with("anthropic/")
+            && host.is_some_and(|host| host.eq_ignore_ascii_case("openrouter.ai"))
     }
 
     /// A ChatGPT or Claude plan, where Skel sends no request a second time.
@@ -641,6 +654,15 @@ other non-default provider fields are not supported"
         self.stream_idle_timeout_ms
             .map(Duration::from_millis)
             .unwrap_or(Duration::from_millis(DEFAULT_STREAM_IDLE_TIMEOUT_MS))
+    }
+
+    /// How long a server that the user runs may take until its answer begins, or `None` for another
+    /// company's. Many say nothing while they read the prompt, and a long one takes a slow machine many
+    /// minutes. From then on [`Self::stream_idle_timeout`] counts. A number that the person set is both.
+    pub fn first_answer_timeout(&self) -> Option<Duration> {
+        let own = self.stream_idle_timeout_ms.map(Duration::from_millis);
+        self.is_self_hosted()
+            .then(|| own.unwrap_or(FIRST_ANSWER_TIMEOUT))
     }
 
     /// How long connecting over HTTP may take, TLS included, on the routes that Skel validated. It
