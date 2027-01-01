@@ -17,6 +17,9 @@ use Hunk::*;
 use ParseError::*;
 
 const ENVIRONMENT_ID_MARKER: &str = "*** Environment ID:";
+/// The ID stands for a whole text, so beside another patch it would not be clear what it is for.
+const ENVIRONMENT_ALONE: &str =
+    "a patch with an Environment ID must be the only one in the text. Send the other one by itself";
 
 #[derive(Debug, Default, Clone)]
 pub struct StreamingPatchParser {
@@ -50,8 +53,11 @@ impl StreamingPatchParser {
         self.state.environment_id.as_deref()
     }
 
-    fn ensure_update_hunk_is_not_empty(&self, line: &str) -> Result<(), ParseError> {
-        if let Some(UpdateFile { path, chunks, .. }) = self.state.hunks.last() {
+    fn ensure_update_hunk_is_not_empty(&mut self, line: &str) -> Result<(), ParseError> {
+        if let Some(UpdateFile { path, chunks, .. }) = self.state.hunks.last_mut() {
+            if chunks.len() > 1 {
+                chunks.pop_if(|chunk| chunk.says_nothing());
+            }
             if chunks.is_empty()
                 && let StreamingParserMode::UpdateFile { hunk_line_number } = self.state.mode
             {
@@ -89,6 +95,9 @@ impl StreamingPatchParser {
                 return Err(InvalidPatchError(
                     "apply_patch environment_id cannot be specified more than once".to_string(),
                 ));
+            }
+            if !self.state.hunks.is_empty() {
+                return Err(InvalidPatchError(ENVIRONMENT_ALONE.to_string()));
             }
             let environment_id = environment_id.trim();
             if environment_id.is_empty() {
@@ -259,18 +268,20 @@ impl StreamingPatchParser {
                         return Ok(());
                     }
 
-                    if (update_line == EMPTY_CHANGE_CONTEXT_MARKER
-                        || update_line.starts_with(CHANGE_CONTEXT_MARKER))
-                        && chunks.last().is_some_and(|chunk| {
-                            chunk.old_lines.is_empty() && chunk.new_lines.is_empty()
-                        })
+                    if update_line == EMPTY_CHANGE_CONTEXT_MARKER
+                        || update_line.starts_with(CHANGE_CONTEXT_MARKER)
                     {
-                        return Err(InvalidHunkError {
-                            message: format!(
-                                "Unexpected line found in update hunk: '{line}'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)"
-                            ),
-                            line_number: self.line_number,
-                        });
+                        chunks.pop_if(|chunk| chunk.says_nothing());
+                        if chunks.last().is_some_and(|chunk| {
+                            chunk.old_lines.is_empty() && chunk.new_lines.is_empty()
+                        }) {
+                            return Err(InvalidHunkError {
+                                message: format!(
+                                    "Unexpected line found in update hunk: '{line}'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)"
+                                ),
+                                line_number: self.line_number,
+                            });
+                        }
                     }
 
                     if update_line == EMPTY_CHANGE_CONTEXT_MARKER {
@@ -368,12 +379,19 @@ impl StreamingPatchParser {
             }
             StreamingParserMode::EndedPatch => {
                 if trimmed.is_empty() {
-                    Ok(())
-                } else {
-                    Err(InvalidPatchError(
-                        "The last line of the patch must be '*** End Patch'".to_string(),
-                    ))
+                    return Ok(());
                 }
+                if trimmed != BEGIN_PATCH_MARKER {
+                    return Err(InvalidPatchError(format!(
+                        "Only another patch can follow '*** End Patch', got: '{trimmed}'"
+                    )));
+                }
+                if self.state.environment_id.is_some() {
+                    return Err(InvalidPatchError(ENVIRONMENT_ALONE.to_string()));
+                }
+                // All of its changes are made, or none, like those of one patch.
+                self.state.mode = StreamingParserMode::StartedPatch;
+                Ok(())
             }
         }
     }
@@ -786,6 +804,81 @@ mod tests {
         );
     }
 
+    fn parsed(body: &str) -> Result<Vec<Hunk>, ParseError> {
+        crate::parse_patch(body).map(|args| args.hunks)
+    }
+
+    /// Nothing else can be meant by them than one patch with the changes of both.
+    #[test]
+    fn two_patches_in_one_text_are_one() {
+        let (one, two) = (
+            "*** Update File: a.txt\n@@\n-one\n+two\n",
+            "*** Add File: b.txt\n+three\n*** Delete File: c.txt\n",
+        );
+        let (begin, end) = ("*** Begin Patch\n", "*** End Patch\n");
+        let whole = parsed(&format!("{begin}{one}{two}{end}")).unwrap();
+        assert_eq!(whole.len(), 3);
+        for between in ["", "\n", "\n  \n\n"] {
+            let text = format!("{begin}{one}{end}{between}{begin}{two}{end}");
+            assert_eq!(parsed(&text), Ok(whole.clone()), "{between:?}");
+            // As a shell would have taken it, and as it comes in pieces.
+            assert_eq!(parsed(&format!("<<'EOF'\n{text}EOF\n")), Ok(whole.clone()));
+            let mut parser = StreamingPatchParser::default();
+            for letter in text.chars() {
+                parser.push_delta(&letter.to_string()).unwrap();
+            }
+            assert_eq!(parser.finish(), Ok(whole.clone()));
+        }
+
+        for refused in [
+            // The first one may have been given up, or its end forgotten.
+            format!("{begin}{one}{begin}{two}{end}"),
+            // Words between them can be anything.
+            format!("{begin}{one}{end}and then\n{begin}{two}{end}"),
+            // The other one can be for the same place, or for the one here.
+            format!("{begin}*** Environment ID: there\n{one}{end}{begin}{two}{end}"),
+            format!("{begin}{one}{end}{begin}*** Environment ID: there\n{two}{end}"),
+            // One that is not whole is no patch.
+            format!("{begin}{one}{end}{begin}{two}"),
+        ] {
+            assert!(parsed(&refused).is_err(), "{refused}");
+        }
+    }
+
+    /// Without a header and without a line under it, it says nothing.
+    #[test]
+    fn an_empty_change_beside_another_one_is_left_out() {
+        let update = |body: &str| {
+            parsed(&format!(
+                "*** Begin Patch\n*** Update File: a.txt\n{body}*** Add File: b.txt\n+b\n*** End Patch"
+            ))
+        };
+        let change = "@@ fn a() {\n-one\n+two\n";
+        let other = "@@\n-three\n+four\n";
+        let whole = update(&format!("{change}{other}")).unwrap();
+        for body in [
+            format!("@@\n{change}{other}"),
+            format!("{change}@@\n{other}"),
+            format!("{change}{other}@@\n"),
+            format!("@@\n@@\n{change}@@ \n@@\n{other}@@\n@@\n"),
+        ] {
+            assert_eq!(update(&body), Ok(whole.clone()), "{body}");
+        }
+        for refused in [
+            // All of the change is missing.
+            "@@\n".to_string(),
+            "@@\n@@\n".to_string(),
+            "*** Move to: c.txt\n@@\n".to_string(),
+            // A header alone can be the place of the next change, or of one that is missing.
+            format!("@@ fn a() {{\n{other}"),
+            format!("{change}@@ fn b() {{\n"),
+            // Something was meant for the end of the file.
+            format!("{change}@@\n*** End of File\n"),
+        ] {
+            assert!(update(&refused).is_err(), "{refused}");
+        }
+    }
+
     #[test]
     fn test_streaming_patch_parser_rejects_content_after_end_patch() {
         let mut parser = StreamingPatchParser::default();
@@ -794,7 +887,7 @@ mod tests {
                 "*** Begin Patch\n*** Add File: file.txt\n+hello\n*** End Patch\nextra\n",
             ),
             Err(InvalidPatchError(
-                "The last line of the patch must be '*** End Patch'".to_string(),
+                "Only another patch can follow '*** End Patch', got: 'extra'".to_string(),
             ))
         );
 
@@ -891,7 +984,7 @@ mod tests {
 
         let mut parser = StreamingPatchParser::default();
         assert_eq!(
-            parser.push_delta("*** Begin Patch\n*** Update File: file.txt\n@@\n@@\n"),
+            parser.push_delta("*** Begin Patch\n*** Update File: file.txt\n@@ header\n@@\n"),
             Err(InvalidHunkError {
                 message: "Unexpected line found in update hunk: '@@'. Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)"
                     .to_string(),

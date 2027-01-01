@@ -1067,6 +1067,17 @@ PATCH"#,
         );
     }
 
+    /// The second one can be for the file as it is, or as the first one leaves it.
+    #[tokio::test]
+    async fn two_patches_of_one_text_cannot_change_the_same_file() {
+        let body = "*** Update File: a.txt\n@@\n-one\n+two\n*** End Patch\n\
+             *** Begin Patch\n*** Update File: a.txt\n@@\n-two\n+three";
+        assert_eq!(
+            told(&[("a.txt", "one\ntwo\n")], body).await,
+            "invalid patch: multiple operations target a.txt"
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn test_delete_symlink_still_verifies() {
