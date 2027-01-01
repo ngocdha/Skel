@@ -156,8 +156,8 @@ remembered for each profile.
 In a Git repository, a new session can work in a [worktree](sessions.md#work-in-a-worktree) of its own, on a
 branch named after your first words, such as `skel/fix-the-parser`. That way several sessions can work on one
 project. It starts from the last commit, so uncommitted changes aren't there. You can [apply the result to
-your checkout](#apply-to-my-checkout) with one click. The worktree stays until `skel sessions prune --apply`
-finds that nothing needs it. The settings choose whether new sessions start in a worktree.
+your checkout](#apply-to-my-checkout) with one click. The worktree stays until you remove it: **Find
+unused** under Settings → General lists those that no session needs, with their size, and asks before it removes them. The settings choose whether new sessions start in a worktree.
 
 ### Several sessions
 
@@ -180,8 +180,8 @@ project, folder and profile.
 - Right-click a session, or press the Menu key, to rename, pin, archive or delete it. While it is open you can
   only rename or pin it.
 - An archived session leaves the list. **Undo** brings it back right away, and **Settings → Archived** later.
-- Deleting asks first and is permanent. Your messages can still come up with ↑, and a worktree stays until
-  `skel sessions prune --apply` removes it.
+- Deleting asks first and is permanent. Your messages can still come up with ↑, and its worktree
+  stays.
 - Ctrl+K also searches what was said in your saved sessions: write three letters or more and choose the last
   row. It leaves out archived sessions, returns at most 50 and stops after ten seconds.
 - `/export` writes the conversation as Markdown to a new file that you name.

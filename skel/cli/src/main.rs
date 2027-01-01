@@ -919,6 +919,7 @@ async fn session(
             None => ensure!(resume.is_none(), "no saved session {thread_id}"),
         }
     }
+    let in_worktree = worktree.is_some();
     let cd = match worktree {
         Some(branch) => {
             // A mistyped profile must not leave a worktree behind.
@@ -935,6 +936,11 @@ async fn session(
             Some(folder?)
         }
         None => cd,
+    };
+    // Until the session is saved nothing else says that its worktree is needed.
+    let _works_there = match &cd {
+        Some(folder) if in_worktree => worktree::spare::hold(folder)?,
+        _ => None,
     };
     let exe = config::itself(&paths);
     let picked = match &resume {

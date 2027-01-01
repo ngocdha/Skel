@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **The window removes worktrees that nothing needs**, under Settings → General. It shows them with their size first, by
+  the same rules as `skel sessions prune`: one with uncommitted work, with a commit on no branch or with a session stays.
 - **You can set a model's context size in the window** when Skel has to guess it. Until now a note told you which setting
   to write into the profile.
 - **Undo after you archive a session** in the window brings it back.

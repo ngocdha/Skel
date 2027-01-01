@@ -12,6 +12,7 @@ use rune::PopupAnchor;
 use skel_events::attention::short;
 use skel_events::one_row;
 use skel_events::window::Tidy;
+use skel_events::window::Trees;
 
 use super::*;
 
@@ -26,6 +27,10 @@ pub struct Tidies {
     pub name: TextEdit,
     /// What says that one was archived, with the button that brings it back.
     pub undo: Option<u64>,
+    /// The worktrees that Skel made, once the person wants to remove those that nobody needs.
+    pub trees: Option<Known<Trees>>,
+    /// The engine is removing some.
+    pub clears: bool,
     /// The profiles whose context has a size now, or whose person does not want to be asked.
     sized: BTreeSet<String>,
 }
@@ -37,6 +42,8 @@ impl Default for Tidies {
             archived: None,
             name: TextEdit::new(""),
             undo: None,
+            trees: None,
+            clears: false,
             sized: BTreeSet::new(),
         }
     }
@@ -162,6 +169,10 @@ impl App {
         if let Some(own @ Known::Asked) = &mut self.tidies.archived {
             *own = Known::Failed(why.into());
         }
+        let waits = matches!(self.tidies.trees, Some(Known::Asked));
+        if waits || std::mem::take(&mut self.tidies.clears) {
+            self.tidies.trees = Some(Known::Failed(why.into()));
+        }
     }
 
     /// An open session goes by its new name at once.
@@ -200,6 +211,71 @@ impl App {
         self.dialog = Some(dialog);
         tx.focus_when_shown(field, false);
         tx.instant();
+    }
+
+    // ---- worktrees that nobody needs -------------------------------------------------------
+
+    /// Looks which of the worktrees can go. Nothing is removed by that.
+    pub fn look_trees(&mut self, tx: &mut Tx) {
+        self.tidies.trees = Some(match self.question(Up::Trees) {
+            Ok(()) => Known::Asked,
+            Err(why) => Known::Failed(why),
+        });
+        tx.scroll_into_view("trees");
+        tx.focus_when_shown("trees-cancel", tx.by_keys());
+        tx.instant();
+    }
+
+    /// What is being removed goes on, and is told at its end.
+    pub fn leave_trees(&mut self, tx: &mut Tx) {
+        if !self.tidies.clears {
+            self.tidies.trees = None;
+        }
+        tx.instant();
+    }
+
+    /// The person said yes to those that they were shown.
+    pub fn clear_trees(&mut self, tx: &mut Tx) {
+        tx.instant();
+        let Some(Known::Is(own)) = &self.tidies.trees else {
+            return;
+        };
+        let trees = own.spare.iter();
+        let trees: Vec<_> = trees
+            .map(|own| (own.folder.clone(), own.commit.clone()))
+            .collect();
+        if trees.is_empty() || self.tidies.clears {
+            return;
+        }
+        match self.question(Up::Clear { trees }) {
+            Ok(()) => self.tidies.clears = true,
+            Err(why) => self.tidies.trees = Some(Known::Failed(why)),
+        }
+    }
+
+    pub(super) fn hear_cleared(
+        &mut self,
+        gone: usize,
+        freed: u64,
+        stayed: &[(String, String)],
+        tx: &mut Tx,
+    ) {
+        self.tidies.clears = false;
+        self.tidies.trees = None;
+        let did = match gone {
+            1 => format!("Removed 1 worktree, {}", words::bytes(freed)),
+            _ => format!("Removed {gone} worktrees, {}", words::bytes(freed)),
+        };
+        let Some((folder, why)) = stayed.first() else {
+            return self.mention(&did, tx);
+        };
+        let name = words::name(Path::new(folder));
+        let why = match stayed.len() {
+            1 => format!("Couldn't remove {name}: {}", one_row(why)),
+            count => format!("Couldn't remove {count}, such as {name}: {}", one_row(why)),
+        };
+        toast::fail(self, did.clone(), why.clone());
+        tx.announce(format!("{did}. {why}"), LiveRegion::Assertive);
     }
 
     // ---- the size of the context -----------------------------------------------------------

@@ -996,6 +996,7 @@ impl App {
         self.key_for = None;
         self.leaves = None;
         self.after_leaving = None;
+        self.leave_trees(tx);
         self.writes = None;
         self.not_added = None;
         self.asks_key = None;
@@ -1125,6 +1126,23 @@ impl App {
                 Word::Says(Down::Models { profile, models }) => {
                     self.questions = self.questions.saturating_sub(1);
                     self.models.insert(profile, Known::Is(models));
+                }
+                Word::Says(Down::Trees(own)) => {
+                    self.questions = self.questions.saturating_sub(1);
+                    // A second one comes where the page was closed and opened meanwhile.
+                    if matches!(self.tidies.trees, Some(Known::Asked)) {
+                        self.tidies.trees = Some(Known::Is(own));
+                        // It is longer than what stood there, and its buttons are at its end.
+                        tx.scroll_into_view("trees-cancel");
+                    }
+                }
+                Word::Says(Down::Cleared {
+                    gone,
+                    freed,
+                    stayed,
+                }) => {
+                    self.questions = self.questions.saturating_sub(1);
+                    self.hear_cleared(gone, freed, &stayed, tx);
                 }
                 Word::Says(Down::Sized { profile, why }) => {
                     self.questions = self.questions.saturating_sub(1);
@@ -1958,6 +1976,8 @@ impl App {
                     | Down::Left { .. }
                     | Down::Tidied { .. }
                     | Down::Sized { .. }
+                    | Down::Trees(_)
+                    | Down::Cleared { .. }
                     | Down::Archived { .. }
                     | Down::Models { .. },
                 ) => {}

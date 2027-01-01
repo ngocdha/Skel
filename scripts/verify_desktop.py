@@ -1085,6 +1085,34 @@ def providers(p):
     p.sees("Hello from here.")
 
 
+def trees(p):
+    """A worktree that no session needs is shown, and goes after a yes. Another one stays."""
+    for own in (["add", "-A"], ["commit", "-qm", "first"]):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *own]
+        subprocess.run(git, cwd=p.cwd, env=p.env, check=True)
+    p.server.script = ["Done.", "Done."]
+    for more in (["--ephemeral", "--worktree", "spare"], ["--worktree", "used"]):
+        made = [p.options.binary, "exec", "--profile", "freehand", *more, "hi"]
+        subprocess.run(made, cwd=p.cwd, env=p.env, check=True, capture_output=True, timeout=60)
+    places = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=p.cwd, env=p.env,
+                            check=True, capture_output=True, text=True).stdout
+    places = [Path(own[9:]) for own in places.splitlines() if own.startswith("worktree ")][1:]
+    spare, used = (next(own for own in places if name in own.name) for name in ("spare", "used"))
+    p.open()
+    p.there("model-button")
+    p.settings("General")
+    p.reach("trees-find")
+    p.there("trees-yes")
+    p.picture("trees")
+    require(spare.exists(), "it went before anyone said yes")
+    p.reach("trees-yes")
+    p.sees("Removed 1 worktree")
+    require(not spare.exists() and used.exists(), "the wrong one went")
+    heads = subprocess.run(["git", "branch", "--list", "spare"], cwd=p.cwd, env=p.env,
+                           check=True, capture_output=True, text=True).stdout
+    require("spare" in heads, "its branch went too")
+
+
 def apart(p):
     """A session with another model, in a worktree of its own, beside one in the folder."""
     p.server.script = [run("echo x > here.txt", "call_1"), "Made it.", "Still here."]
@@ -2110,6 +2138,7 @@ CASES = {
     "menus": menus,
     "folders": folders,
     "providers": providers,
+    "trees": trees,
     "apart": apart,
     "undo": undo,
     "commits": commits,

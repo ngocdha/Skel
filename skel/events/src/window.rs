@@ -38,7 +38,7 @@ use crate::past::Spending;
 
 /// The number of this protocol. The two programs are installed together, so with another number
 /// they do not talk at all.
-pub const WINDOW: u32 = 12;
+pub const WINDOW: u32 = 13;
 
 /// The longest line the engine takes. A prompt can hold a pasted file.
 pub const MOST_UP: usize = 16 << 20;
@@ -97,6 +97,15 @@ pub enum Down {
         profile: String,
         /// What the person still has to do elsewhere, if anything.
         note: Option<String>,
+    },
+    /// The answer to [`Up::Trees`].
+    Trees(Trees),
+    /// The answer to [`Up::Clear`]: how many worktrees went and the bytes that this freed, and those
+    /// that stayed, each with the reason.
+    Cleared {
+        gone: usize,
+        freed: u64,
+        stayed: Vec<(String, String)>,
     },
     /// The answer to [`Up::Size`], and why it was not saved.
     Sized {
@@ -192,6 +201,12 @@ pub enum Up {
     /// How the account of a profile stands.
     Check {
         profile: String,
+    },
+    /// The worktrees that Skel made, and which of them nobody needs.
+    Trees,
+    /// The person wants these worktrees removed, each at the commit that they were shown.
+    Clear {
+        trees: Vec<(String, String)>,
     },
     /// Saves how many tokens the model of a profile can take. It is that profile's own `model`, or
     /// nothing is saved.
@@ -383,6 +398,28 @@ pub enum Brought {
     },
     /// Nothing there was changed.
     Refused { why: String },
+}
+
+/// The worktrees that Skel made.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trees {
+    /// Those that can go without a loss.
+    pub spare: Vec<Tree>,
+    /// Those that have to stay, each with the reason.
+    pub kept: Vec<(String, String)>,
+}
+
+/// A worktree that nobody needs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tree {
+    pub folder: String,
+    /// The repository that it is of.
+    pub of: String,
+    pub branch: Option<String>,
+    pub commit: String,
+    pub size: u64,
+    /// The files and folders in it that Git ignores, which go with it.
+    pub ignored: usize,
 }
 
 /// A model that a new profile is for.
@@ -747,7 +784,7 @@ mod tests {
         );
         assert_eq!(
             said(&Up::Hello(Hello::new("0.1"))),
-            r#"{"hello":{"window":12,"version":"0.1"}}"#
+            r#"{"hello":{"window":13,"version":"0.1"}}"#
         );
         let said = |down: &Down| serde_json::to_string(down).unwrap();
         let down = Down::Event(Event::Withdrawn { id: 7 });

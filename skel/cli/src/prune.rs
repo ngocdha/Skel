@@ -142,16 +142,29 @@ pub(crate) fn bytes(size: u64) -> String {
     }
 }
 
-/// The size of a file, or of all that is in a folder. No link is followed.
-fn size(path: &Path) -> u64 {
-    match path.symlink_metadata() {
-        Ok(own) if own.is_dir() => {
-            let entries = std::fs::read_dir(path).into_iter().flatten().flatten();
-            entries.map(|entry| size(&entry.path())).sum()
+/// The size of a file, or of all that is in a folder. No link is followed, and a file with several names
+/// counts once.
+pub(crate) fn size(path: &Path) -> u64 {
+    fn of(path: &Path, seen: &mut HashSet<(u64, u64)>) -> u64 {
+        match path.symlink_metadata() {
+            Ok(own) if own.is_dir() => {
+                let entries = std::fs::read_dir(path).into_iter().flatten().flatten();
+                entries.map(|entry| of(&entry.path(), seen)).sum()
+            }
+            Ok(own) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if own.nlink() > 1 && !seen.insert((own.dev(), own.ino())) {
+                        return 0;
+                    }
+                }
+                own.len()
+            }
+            Err(_) => 0,
         }
-        Ok(own) => own.len(),
-        Err(_) => 0,
     }
+    of(path, &mut HashSet::new())
 }
 
 async fn prune(home: &AbsolutePathBuf, folder: &Path, options: &Options) -> anyhow::Result<Report> {
@@ -206,9 +219,31 @@ async fn prune(home: &AbsolutePathBuf, folder: &Path, options: &Options) -> anyh
     beside.retain(|thread, _| !known.contains(thread) && !went.contains(thread) && !runs(thread));
     leftovers(&root, beside, &went, options.apply, &mut report);
 
+    let (used, unknown) = in_use(&root, &found, &saved, &went);
+    worktrees(
+        &root,
+        &folder,
+        &used,
+        unknown.as_deref(),
+        options,
+        &mut report,
+    );
+    Ok(report)
+}
+
+/// The folders that sessions use, and why Skel cannot tell all of them where that is so. Those that
+/// `went` need theirs no more.
+fn in_use(
+    root: &Path,
+    found: &sessions::Found,
+    saved: &[Saved],
+    went: &HashSet<ThreadId>,
+) -> (Vec<PathBuf>, Option<String>) {
+    let known: HashSet<ThreadId> = saved.iter().flat_map(|own| own.ids.clone()).collect();
+    let answers = |thread: &ThreadId| found.running.iter().any(|own| own.thread == *thread);
     let mut used: Vec<PathBuf> = found.running.iter().map(|own| own.cwd.clone()).collect();
     let mut unknown = None;
-    for own in &saved {
+    for own in saved {
         match &own.folder {
             _ if own.ids.iter().any(|id| went.contains(id)) => {}
             Some(folder) => used.push(folder.clone()),
@@ -226,8 +261,8 @@ async fn prune(home: &AbsolutePathBuf, folder: &Path, options: &Options) -> anyh
         ));
     }
     // A session in which nothing was said yet is in no file.
-    let mut open = outputs(&root);
-    open.retain(|thread| held(&root, thread));
+    let mut open = outputs(root);
+    open.retain(|thread| held(root, thread));
     open.extend(&found.silent);
     if let Some(thread) = open
         .iter()
@@ -237,15 +272,79 @@ async fn prune(home: &AbsolutePathBuf, folder: &Path, options: &Options) -> anyh
             "session {thread} is running, and has not saved its folder yet"
         ));
     }
-    worktrees(
-        &root,
-        &folder,
-        &used,
-        unknown.as_deref(),
-        options,
-        &mut report,
-    );
-    Ok(report)
+    (used, unknown)
+}
+
+/// The worktrees that Skel made, each with why it has to stay where it does, for someone who wants to
+/// remove some.
+pub async fn trees(
+    home: &AbsolutePathBuf,
+) -> anyhow::Result<Vec<(PathBuf, anyhow::Result<Spare>)>> {
+    let root = home.canonicalize().context("find the Skel home")?;
+    let (used, unknown) = now_in_use(home, &root).await?;
+    let all = spare::folders(&root)?.into_iter();
+    Ok(all
+        .map(|folder| {
+            let spare = one_tree(&root, &folder, &used, unknown.as_deref());
+            (folder, spare)
+        })
+        .collect())
+}
+
+/// Who runs comes first, and then what is saved: a session can be saved meanwhile.
+async fn now_in_use(
+    home: &AbsolutePathBuf,
+    root: &Path,
+) -> anyhow::Result<(Vec<PathBuf>, Option<String>)> {
+    let found = sessions::find(home, None, None, usize::MAX).await?;
+    let saved = saved(root).await?;
+    Ok(in_use(root, &found, &saved, &HashSet::new()))
+}
+
+/// Removes those of `wanted` that can still go and are at the commit that the person was shown. Each
+/// comes back with why it stayed, or with what it freed. One takes a while, so each is looked at right
+/// before it goes.
+pub async fn clear(
+    home: &AbsolutePathBuf,
+    wanted: &[(PathBuf, String)],
+) -> anyhow::Result<Vec<(PathBuf, anyhow::Result<u64>)>> {
+    let root = home.canonicalize().context("find the Skel home")?;
+    let mut done = vec![];
+    for (folder, commit) in wanted {
+        let freed = size(folder);
+        let (used, unknown) = now_in_use(home, &root).await?;
+        let gone = || {
+            let own = spare::folders(&root)?.contains(folder);
+            ensure!(own, "it is not there any more");
+            let spare = one_tree(&root, folder, &used, unknown.as_deref())?;
+            ensure!(spare.commit == *commit, "it has other commits now");
+            spare.remove()?;
+            Ok(freed)
+        };
+        done.push((folder.clone(), gone()));
+    }
+    #[cfg(unix)]
+    crate::worktree::brought::forget(&root);
+    Ok(done)
+}
+
+/// One of the worktrees that Skel made, or why it has to stay.
+fn one_tree(
+    root: &Path,
+    folder: &Path,
+    used: &[PathBuf],
+    unknown: Option<&str>,
+) -> anyhow::Result<Spare> {
+    let within = |own: &PathBuf| {
+        own.starts_with(folder) || own.canonicalize().is_ok_and(|own| own.starts_with(folder))
+    };
+    let here = std::env::current_dir().and_then(|here| here.canonicalize());
+    ensure!(!used.iter().any(within), "a session uses it");
+    ensure!(!here.as_ref().is_ok_and(within), "you are in it");
+    if let Some(unknown) = unknown {
+        anyhow::bail!("{unknown}");
+    }
+    spare::look(root, folder)
 }
 
 /// The store follows a link at these names, so nothing is moved or deleted where one of them is a link.
@@ -496,7 +595,14 @@ struct Saved {
 async fn saved(root: &Path) -> anyhow::Result<Vec<Saved>> {
     let mut files = vec![];
     for name in ["sessions", "archived_sessions"] {
-        records(&root.join(name), 0, &mut files)?;
+        let folder = root.join(name);
+        // Such as one on a disk that is not there now.
+        ensure!(
+            !folder.is_symlink() || folder.exists(),
+            "{} is a link to a folder that is not there",
+            folder.display()
+        );
+        records(&folder, 0, &mut files)?;
     }
     let mut saved = vec![];
     for file in files {
@@ -614,25 +720,11 @@ fn worktrees(
         report.failed.push(format!("unused worktrees: {err:#}"));
         vec![]
     });
-    let here = std::env::current_dir().and_then(|here| here.canonicalize());
     let mut branches = vec![];
     for folder in folders {
         let what = format!("worktree {}", folder.display());
-        let within = |own: &PathBuf| {
-            own.starts_with(&folder) || own.canonicalize().is_ok_and(|own| own.starts_with(&folder))
-        };
-        let why = if used.iter().any(within) {
-            Some("a session uses it")
-        } else if here.as_ref().is_ok_and(within) {
-            Some("you are in it")
-        } else {
-            unknown
-        };
-        let spare = match why {
-            Some(why) => Err(anyhow::anyhow!("{why}")),
-            None => spare::look(root, &folder),
-        };
-        match spare {
+        // Right before it goes: to remove the others took a while.
+        match one_tree(root, &folder, used, unknown) {
             Ok(spare) => {
                 let size = size(&folder);
                 branches.extend(take(what, size, spare, options.apply, report));

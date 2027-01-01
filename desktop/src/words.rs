@@ -183,6 +183,16 @@ pub fn tokens(count: u64) -> String {
     }
 }
 
+/// The size of files, as `1.2 GB`.
+pub fn bytes(size: u64) -> String {
+    let size = size as f64;
+    match size {
+        ..1e6 => format!("{:.0} KB", (size / 1e3).ceil()),
+        ..1e9 => format!("{:.0} MB", size / 1e6),
+        _ => format!("{:.1} GB", size / 1e9),
+    }
+}
+
 /// How many tokens the person wrote, as `32768`, `32k` or `1M`. A model's `k` is 1024, as its maker
 /// counts it.
 pub fn many(text: &str) -> Option<i64> {

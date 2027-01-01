@@ -217,6 +217,78 @@ fn pinned_sessions_stand_first_and_once() {
 }
 
 #[test]
+fn unused_worktrees_go_only_after_they_were_shown() {
+    let (mut w, asked, says) = window(&[]);
+    let opens = |w: &mut Window| {
+        w.rt.update(|app, tx| {
+            app.open_settings(Tab::General, tx);
+            app.look_trees(tx);
+        });
+        w.waits(0.3);
+    };
+    opens(&mut w);
+    assert!(w.has("trees-loading") && asked.try_iter().any(|up| up == Up::Trees));
+    let tree = |name: &str, size| skel_events::window::Tree {
+        folder: format!("/trees/{name}"),
+        of: "/src/project".into(),
+        branch: Some(name.into()),
+        commit: format!("c-{name}"),
+        size,
+        ignored: 1,
+    };
+    let found = Trees {
+        spare: vec![tree("one", 1_200_000_000), tree("two", 5_000_000)],
+        kept: vec![("/trees/mine".into(), "a session uses it".into())],
+    };
+    answers(&mut w, &says, Down::Trees(found.clone()));
+    for words in [
+        "Remove 2 unused worktrees, 1.2 GB?",
+        "project · one",
+        "One stays: a session uses it.",
+    ] {
+        assert!(w.reads(words), "{words}");
+    }
+    assert!(!asked.try_iter().any(|up| matches!(up, Up::Clear { .. })));
+    let mut issues = w.rt.a11y_audit();
+    issues.retain(|own| own.key.as_ref().is_some_and(|key| key.contains("tree")));
+    assert!(issues.is_empty(), "{issues:#?}");
+    w.waits(1.0);
+    w.click("trees-cancel");
+    assert!(!w.has("trees") && w.rt.state.tidies.trees.is_none());
+    // An answer that nobody waits for any more opens nothing.
+    opens(&mut w);
+    w.rt.update(|app, tx| app.close_settings(tx));
+    answers(&mut w, &says, Down::Trees(found.clone()));
+    assert!(!w.has("trees") && w.rt.state.tidies.trees.is_none());
+    opens(&mut w);
+    answers(&mut w, &says, Down::Trees(found));
+    w.waits(1.0);
+    w.click("trees-yes");
+    // Another yes, as by a second click, is none.
+    w.rt.update(|app, tx| app.clear_trees(tx));
+    w.waits(0.2);
+    let sent: Vec<Up> = asked.try_iter().collect();
+    let trees = ["one", "two"].map(|own| (format!("/trees/{own}"), format!("c-{own}")));
+    let clear = Up::Clear {
+        trees: trees.to_vec(),
+    };
+    assert_eq!(sent.iter().filter(|own| **own == clear).count(), 1);
+    assert!(w.has("trees-clearing"));
+    let stayed = vec![(
+        "/trees/two".into(),
+        "it has uncommitted changes or files".into(),
+    )];
+    let done = Down::Cleared {
+        gone: 1,
+        freed: 1_200_000_000,
+        stayed,
+    };
+    answers(&mut w, &says, done);
+    assert!(!w.has("trees") && w.reads("Removed 1 worktree, 1.2 GB"));
+    assert!(w.reads("Couldn't remove two: it has uncommitted changes or files"));
+}
+
+#[test]
 fn a_context_size_that_is_a_guess_can_be_set() {
     for (text, tokens) in [
         ("32768", Some(32_768)),

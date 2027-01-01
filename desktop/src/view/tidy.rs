@@ -31,11 +31,14 @@ use skel_events::attention::short;
 use skel_events::one_row;
 use skel_events::window::Listed;
 use skel_events::window::Tidy;
+use skel_events::window::Trees;
 
 use super::dialog::question;
 use super::folder;
+use super::home::label;
 use super::home::quiet;
 use super::parts;
+use super::providers::framed;
 use crate::app::App;
 use crate::app::Known;
 use crate::app::asked;
@@ -152,6 +155,115 @@ fn written(app: &App, p: &Pal, asks: Asks, cx: &Cx<App>) -> Vec<El> {
     sized_modal(own, p, DialogSize::Normal, Fit::Content, window, card)
 }
 
+/// The worktrees that nobody needs, before they are removed.
+pub fn trees(app: &App, p: &Pal) -> Option<El> {
+    let k = &kit(p);
+    let all = framed(p).key("trees").label("Unused worktrees").mb(12.0);
+    let close = |word: &'static str| {
+        button(word, ButtonVariant::Ghost)
+            .on_press(App::leave_trees)
+            .build(k)
+            .key("trees-cancel")
+    };
+    let own = match app.tidies.trees.as_ref()? {
+        _ if app.tidies.clears => {
+            return Some(all.child(status_row(p, "trees-clearing", "Removing the worktrees")));
+        }
+        Known::Asked => {
+            let words = "Looking for worktrees that nothing needs";
+            return Some(all.child(status_row(p, "trees-loading", words)));
+        }
+        Known::Failed(why) => {
+            let why = format!("Couldn't look at the worktrees. {}", one_row(why));
+            return Some(
+                all.child(quiet(p, why).wrap_anywhere())
+                    .child(row().child(close("Close"))),
+            );
+        }
+        Known::Is(own) => own,
+    };
+    let kept = kept(own).map(|words| quiet(p, words).key("trees-kept"));
+    let count = own.spare.len();
+    if count == 0 {
+        let none = label(p, "There are no unused worktrees");
+        return Some(
+            all.child(none)
+                .children(kept)
+                .child(row().child(close("Close"))),
+        );
+    }
+    let size = words::bytes(own.spare.iter().map(|own| own.size).sum());
+    let (title, word) = match count {
+        1 => (
+            format!("Remove 1 unused worktree, {size}?"),
+            "Remove it".to_owned(),
+        ),
+        _ => (
+            format!("Remove {count} unused worktrees, {size}?"),
+            format!("Remove all {count}"),
+        ),
+    };
+    let what = "No session needs them. Their branches stay, and the commit that each is at is on one. \
+                Everything that Git ignores goes with the folders, such as .env files and build \
+                results.";
+    let rows = own.spare.iter().map(|own| {
+        let of = words::name(Path::new(&own.of));
+        let on = own.branch.as_deref().map_or("no branch".into(), one_row);
+        row()
+            .key(format!("tree-{}", own.folder))
+            .role("listitem")
+            .w_full()
+            .gap(8.0)
+            .child(
+                text(format!("{of} · {on}"))
+                    .font(BODY)
+                    .color(p.text)
+                    .truncate()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .children(match own.ignored {
+                0 => None,
+                count => Some(text(format!("{count} ignored")).font(BODY).color(p.muted)),
+            })
+            .child(text(words::bytes(own.size)).font(BODY).color(p.muted))
+            .help(folder(app, Path::new(&own.folder)))
+    });
+    let rows = col()
+        .role("list")
+        .label("Worktrees")
+        .w_full()
+        .gap(4.0)
+        .children(rows);
+    let yes = button(word, ButtonVariant::Danger)
+        .on_press(App::clear_trees)
+        .build(k)
+        .key("trees-yes");
+    Some(
+        all.role("alertdialog")
+            .label(title.clone())
+            .described_by("trees-what")
+            .child(label(p, &title))
+            .child(rows)
+            .child(quiet(p, what).key("trees-what"))
+            .children(kept)
+            .child(row().gap(8.0).child(yes).child(close("Cancel"))),
+    )
+}
+
+/// How many worktrees stay, and why.
+fn kept(own: &Trees) -> Option<String> {
+    match &own.kept[..] {
+        [] => None,
+        [(_, why)] => Some(format!("One stays: {}.", one_row(why))),
+        all => Some(format!(
+            "{} stay, because a session uses them or something in them could be lost.",
+            all.len()
+        )),
+    }
+}
+
 /// Over the message box while the size of the context is a guess: a long session would fail if the guess
 /// is too high.
 pub fn guessed(app: &App, p: &Pal) -> Option<El> {
@@ -190,7 +302,7 @@ pub fn delete(app: &App, p: &Pal, saved: &Listed, cx: &Cx<App>) -> Vec<El> {
          Your files are not changed."
     );
     if app.project(&saved.folder) != words::name(&saved.folder) {
-        what.push_str(" Its worktree stays until skel sessions prune --apply removes it.");
+        what.push_str(" Its worktree stays.");
     }
     let what = text(what).font(BODY).color(p.muted).wrap_anywhere();
     let yes = button("Delete", ButtonVariant::Danger)

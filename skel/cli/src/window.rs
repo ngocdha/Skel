@@ -48,6 +48,8 @@ use skel_events::window::Open;
 use skel_events::window::Profile;
 use skel_events::window::Run;
 use skel_events::window::Standing;
+use skel_events::window::Tree;
+use skel_events::window::Trees;
 use skel_events::window::Up;
 use tokio::sync::mpsc;
 
@@ -64,6 +66,7 @@ use crate::key_file;
 use crate::models;
 use crate::panels;
 use crate::panels::Panels;
+use crate::prune;
 use crate::services;
 use crate::sessions;
 use crate::sessions::listed_as;
@@ -301,6 +304,8 @@ async fn desk(ups: &mut Ups, downs: &Downs) -> anyhow::Result<Option<Open>> {
                         Err(_) => vec![],
                     },
                 },
+                Up::Trees => Down::Trees(trees(&home).await?),
+                Up::Clear { trees } => clear(&home, trees).await?,
                 Up::Size {
                     profile,
                     model,
@@ -571,6 +576,53 @@ async fn save_key(home: &AbsolutePathBuf, profile: &str, key: &str) -> anyhow::R
     Ok(Standing::None {
         missing: None,
         saved: true,
+    })
+}
+
+/// The worktrees that Skel made. Their sizes take a while, so the rest waits for them elsewhere.
+async fn trees(home: &AbsolutePathBuf) -> anyhow::Result<Trees> {
+    let mut all = Trees::default();
+    for (folder, spare) in prune::trees(home).await? {
+        // A name that cannot be told whole could stand for another folder.
+        let name = folder.to_str().map(str::to_owned);
+        match (name, spare) {
+            (Some(folder), Ok(own)) => all.spare.push(Tree {
+                size: prune::size(&own.folder),
+                of: own.repository().display().to_string(),
+                branch: own.branch,
+                commit: own.commit,
+                ignored: own.ignored,
+                folder,
+            }),
+            (None, Ok(_)) => all.kept.push((
+                folder.display().to_string(),
+                "its name is not plain text".into(),
+            )),
+            (_, Err(why)) => all
+                .kept
+                .push((folder.display().to_string(), format!("{why:#}"))),
+        }
+    }
+    Ok(all)
+}
+
+/// Removes those worktrees that can still go.
+async fn clear(home: &AbsolutePathBuf, trees: &[(String, String)]) -> anyhow::Result<Down> {
+    let wanted = trees
+        .iter()
+        .map(|(own, commit)| (own.into(), commit.clone()));
+    let wanted: Vec<_> = wanted.collect();
+    let (mut gone, mut freed, mut stayed) = (0, 0, vec![]);
+    for (folder, done) in prune::clear(home, &wanted).await? {
+        match done {
+            Ok(size) => (gone, freed) = (gone + 1, freed + size),
+            Err(why) => stayed.push((folder.display().to_string(), format!("{why:#}"))),
+        }
+    }
+    Ok(Down::Cleared {
+        gone,
+        freed,
+        stayed,
     })
 }
 
@@ -872,6 +924,8 @@ fn wanted(up: Up, own: &Run) -> Wanted {
         | Up::Look { .. }
         | Up::Check { .. }
         | Up::Size { .. }
+        | Up::Trees
+        | Up::Clear { .. }
         | Up::Search
         | Up::Models { .. }
         | Up::Add(_)
