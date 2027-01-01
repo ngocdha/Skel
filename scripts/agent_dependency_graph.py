@@ -244,15 +244,13 @@ def main():
         print(
             f"Without {src} -> {dst}, {len(reachable(mac, [src], {(src, dst)}))} remain"
         )
-    gate = ("codex-sandboxing", "codex-statsig")
     test = ("codex-linux-sandbox", "codex-core")
     if "kit" not in scenarios:
         return
     kit = scenarios["kit"]
-    print("Kit, Linux without gate edge", len(reachable(linux, kit, {gate})))
     print(
-        "Kit, manifests without both Linux edges",
-        len(reachable(manifests, kit, {gate, test})),
+        "Kit, manifests without the Linux sandbox's test edge",
+        len(reachable(manifests, kit, {test})),
     )
 
 

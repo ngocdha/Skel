@@ -284,9 +284,7 @@ impl SandboxBackend for Linux<'_> {
         };
         exec.arg0 = Some(arg0.to_owned());
         #[cfg(target_os = "linux")]
-        pinned::prepare(exe, exec, || {
-            is_skel() || codex_statsig::Gate::new("codex_linux_pin_sandbox_helpers").is_enabled()
-        });
+        pinned::prepare(exe, exec, is_skel);
         // Skel only: a command can have put another program at the path by now, and that one would run
         // outside the sandbox.
         #[cfg(target_os = "linux")]

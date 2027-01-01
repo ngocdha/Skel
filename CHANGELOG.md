@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Code from stock Codex that Skel never ran is gone**, about 25,000 lines: Guardian's asynchronous scorer, which only
+  tests started, with the tests for it; the Statsig client, which nothing started, with its outside crate; the files for
+  Bazel and Wine; and the page on OpenAI's grants. Skel works as before, and every feature name and setting stays. Core
+  edits: `lib.rs` and `config/mod.rs`.
 - **[`allow_forced_rm`](docs/skel/sandbox.md#forced-deletes) under `[skel]`** lets commands use `rm -rf` in a throwaway
   container. Off by default, and only with `danger-full-access` and `approval_policy = "never"`, where Skel refuses it
   otherwise. Core edits: `exec_policy.rs`, `session/mod.rs` and `config/mod.rs`.

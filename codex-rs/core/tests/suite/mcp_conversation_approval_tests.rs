@@ -6,8 +6,6 @@ use codex_core::McpToolApprovalKey;
 use codex_core::McpToolApprovalStore;
 use codex_protocol::ThreadId;
 use codex_protocol::mcp_approval_meta::CONVERSATION_GRANT_KEY;
-use codex_protocol::openai_models::GuardianModelPolicy;
-use codex_protocol::openai_models::GuardianReviewMode;
 use core_test_support::AnswerPrompt;
 use core_test_support::hooks::trust_discovered_hooks;
 use core_test_support::wait_for_successful_turn;
@@ -305,6 +303,20 @@ async fn changed_policy_or_member_requires_fresh_approval(mode: Option<&str>) ->
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auto_review_human_fallback_remembers_session_approval_after_restart() -> Result<()> {
+    struct AsksTheUser;
+
+    impl codex_extension_api::ApprovalReviewContributor for AsksTheUser {
+        fn decide<'a>(
+            &'a self,
+            _input: &'a codex_extension_api::ApprovalDecisionInput<'_>,
+        ) -> codex_extension_api::ExtensionFuture<'a, Option<codex_extension_api::ApprovalDecision>>
+        {
+            Box::pin(std::future::ready(Some(
+                codex_extension_api::ApprovalDecision::AskUser,
+            )))
+        }
+    }
+
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
     let apps = AppsTestServer::mount(&server).await?;
@@ -318,16 +330,12 @@ async fn auto_review_human_fallback_remembers_session_approval_after_restart() -
     )
     .await;
     let builder = || {
+        let mut extensions = codex_extension_api::ExtensionRegistryBuilder::new();
+        extensions.approval_review_contributor(Arc::new(AsksTheUser));
         calendar_approval_builder(&apps.chatgpt_base_url)
+            .with_extensions(Arc::new(extensions.build()))
             .with_config(|config| {
                 config.approvals_reviewer = ApprovalsReviewer::AutoReview;
-                config.features.enable(Feature::GuardianV2).unwrap();
-            })
-            .with_model_info_override("gpt-5.5", |model| {
-                model.guardian = Some(GuardianModelPolicy {
-                    mcp: Some(GuardianReviewMode::Disabled),
-                    ..Default::default()
-                });
             })
     };
     let host = Arc::new(HostApprovals::default());

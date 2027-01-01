@@ -76,6 +76,5 @@ You can also use Codex with an API key, but this requires [additional setup](htt
 - [**Codex Documentation**](https://developers.openai.com/codex)
 - [**Contributing**](contributing.md)
 - [**Installing & building**](install.md)
-- [**Open source fund**](open-source-fund.md)
 
 This repository is licensed under the [Apache-2.0 License](../LICENSE).

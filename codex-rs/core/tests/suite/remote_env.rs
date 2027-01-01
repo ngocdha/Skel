@@ -3221,24 +3221,6 @@ async fn deferred_executor_guardian_uses_newly_ready_step_environment(
     let server = start_mock_server().await;
     let completed_response =
         |id: &str, item| sse(vec![ev_response_created(id), item, ev_completed(id)]);
-    if tool == "mcp_elicitation" {
-        // Probe flags are observational, so the async scorer still runs. Keep its
-        // responses separate from the parent and synchronous Guardian review.
-        wiremock::Mock::given(wiremock::matchers::method("POST"))
-            .and(wiremock::matchers::body_partial_json(json!({
-                "model": "gpt-5.6-luna",
-                "tool_choice": "none",
-            })))
-            .respond_with(core_test_support::responses::sse_response(
-                completed_response(
-                    "resp-guardian-score",
-                    ev_assistant_message("msg-guardian-score", "high"),
-                ),
-            ))
-            .with_priority(/*p*/ 1)
-            .mount(&server)
-            .await;
-    }
     let responses = mount_sse_sequence(
         &server,
         vec![
@@ -3301,10 +3283,6 @@ async fn deferred_executor_guardian_uses_newly_ready_step_environment(
             config.approvals_reviewer = ApprovalsReviewer::AutoReview;
             assert!(config.features.enable(Feature::DeferredExecutor).is_ok());
             if tool == "mcp_elicitation" {
-                config
-                    .features
-                    .enable(Feature::GuardianV2)
-                    .expect("enable Guardian v2");
                 config.mcp_servers.set(serde_json::from_value(json!({
                     "cua_repl": {
                         "command": if cfg!(windows) { "python" } else { "python3" },

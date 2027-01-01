@@ -86,7 +86,6 @@ codex-shell-command	1	1	shell-command/Cargo.toml
 codex-skills	1	1	skills/Cargo.toml
 codex-skills-extension	1	1	ext/skills/Cargo.toml
 codex-state	1	1	state/Cargo.toml
-codex-statsig	1	1	statsig/Cargo.toml
 codex-terminal-detection	1	1	terminal-detection/Cargo.toml
 codex-test-binary-support	0	0	test-binary-support/Cargo.toml
 codex-thread-context-ids	1	1	thread-context-ids/Cargo.toml
