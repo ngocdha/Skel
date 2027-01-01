@@ -789,6 +789,7 @@ impl UnifiedExecProcessManager {
         } else {
             (None, delivery)
         };
+        let mut message = PersonsMessage::to_turn_of(context);
         let mut collected_output = if let Some(completion) = completion.as_mut() {
             let output = Self::collect_one_shot_output(
                 &process,
@@ -802,10 +803,11 @@ impl UnifiedExecProcessManager {
         } else if let Some(output) = tokio::select! {
             biased;
             _ = context.cancellation_token.cancelled() => None,
-            output = Self::collect_output_until_deadline(
+            output = Self::collect_output_until(
                 process.output_handles(),
                 delivery,
                 deadline,
+                &mut message,
             ) => Some(output),
         } {
             output
@@ -1269,12 +1271,15 @@ impl UnifiedExecProcessManager {
         let start = Instant::now();
         let mut deadline = start + Duration::from_millis(yield_time_ms);
         let mut pause_state = pause_state;
+        let mut message = PersonsMessage::to_turn_of(context);
         if process.background_retained() {
+            let pause_state = pause_state.as_mut();
             deadline =
-                Self::wait_for_background_group(&process, pause_state.as_mut(), deadline).await;
+                Self::wait_for_background_group(&process, pause_state, deadline, &mut message)
+                    .await;
         }
         let mut collected_output =
-            Self::collect_output_until_deadline(&output, pause_state, deadline).await;
+            Self::collect_output_until(&output, pause_state, deadline, &mut message).await;
         let wall_time = Instant::now().saturating_duration_since(start);
 
         let kept_from = network_approval.clone();
@@ -1842,6 +1847,17 @@ impl UnifiedExecProcessManager {
         result
     }
 
+    pub(super) async fn collect_output_until_deadline<const MAX_BYTES: usize>(
+        output: &OutputHandles<MAX_BYTES>,
+        pause_state: Option<watch::Receiver<bool>>,
+        deadline: Instant,
+    ) -> HeadTailBuffer<MAX_BYTES> {
+        let mut no_message = PersonsMessage::default();
+        Self::collect_output_until(output, pause_state, deadline, &mut no_message).await
+    }
+
+    /// Collects output until the command has ended, or the deadline has passed, which `message` can bring
+    /// forward.
     #[tracing::instrument(
         name = "unified_exec.collect_output",
         level = "info",
@@ -1853,10 +1869,11 @@ impl UnifiedExecProcessManager {
             output_closed = tracing::field::Empty,
         )
     )]
-    pub(super) async fn collect_output_until_deadline<const MAX_BYTES: usize>(
+    async fn collect_output_until<const MAX_BYTES: usize>(
         output: &OutputHandles<MAX_BYTES>,
         mut pause_state: Option<watch::Receiver<bool>>,
         mut deadline: Instant,
+        message: &mut PersonsMessage,
     ) -> HeadTailBuffer<MAX_BYTES> {
         enum StopReason {
             OutputClosed,
@@ -1881,6 +1898,7 @@ impl UnifiedExecProcessManager {
                     *post_exit += paused_for;
                 }
             }
+            deadline = message.cut(deadline);
             // Subscribe before draining. If closure races the drain, wake and
             // drain again so the last chunk cannot land between an empty read and exit.
             let notified = output_notify.notified();
@@ -1917,6 +1935,7 @@ impl UnifiedExecProcessManager {
                     _ = notified => {}
                     _ = cancellation_token.cancelled() => {}
                     _ = tokio::time::sleep(remaining) => break StopReason::Deadline,
+                    () = message.came() => {}
                     _ = Self::wait_for_pause_change(pause_state.as_ref()) => {}
                 }
                 continue;
@@ -1986,11 +2005,12 @@ impl UnifiedExecProcessManager {
 
     /// A retained group's shell has exited, so collecting its output would
     /// return within 50 ms. Wait out the poll window instead, or until the
-    /// group ends. Return the deadline moved by any pause.
+    /// group ends. Return the deadline moved by any pause, and by `message`.
     async fn wait_for_background_group(
         process: &UnifiedExecProcess,
         mut pause_state: Option<&mut watch::Receiver<bool>>,
         mut deadline: Instant,
+        message: &mut PersonsMessage,
     ) -> Instant {
         // A lingering launcher says when nothing is left, so check at once.
         let mut launcher_settled = std::pin::pin!(process.launcher_settled());
@@ -1999,12 +2019,14 @@ impl UnifiedExecProcessManager {
             if let Some(receiver) = pause_state.as_deref_mut() {
                 deadline += Self::wait_while_paused(receiver).await;
             }
+            deadline = message.cut(deadline);
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() || !process.background_retained() {
                 return deadline;
             }
             tokio::select! {
                 _ = tokio::time::sleep(remaining.min(BACKGROUND_GROUP_EXIT_CHECK_INTERVAL)) => {}
+                () = message.came() => {}
                 _ = Self::wait_for_pause_change(pause_state.as_deref()) => {}
                 _ = &mut launcher_settled, if !launcher_settled_seen => {
                     launcher_settled_seen = true;
@@ -2348,6 +2370,43 @@ impl PruneTier {
             Self::Background
         } else {
             Self::Live
+        }
+    }
+}
+
+/// A message that the person writes to the running turn. The model reads it once the call is back, so it
+/// shortens what is left of the wait for a command to the shortest wait there is. A command that is about
+/// to end does so, and any other goes on by itself. Skel only.
+#[derive(Default)]
+struct PersonsMessage {
+    came: CancellationToken,
+    wait_until: Option<Instant>,
+}
+
+impl PersonsMessage {
+    fn to_turn_of(context: &UnifiedExecContext) -> Self {
+        let came = context.step_context.preempt.clone();
+        Self {
+            came: came
+                .filter(|_| skel_tools_enabled(context))
+                .unwrap_or_default(),
+            wait_until: None,
+        }
+    }
+
+    fn cut(&mut self, deadline: Instant) -> Instant {
+        if !self.came.is_cancelled() {
+            return deadline;
+        }
+        let shortest = || Instant::now() + Duration::from_millis(MIN_YIELD_TIME_MS);
+        deadline.min(*self.wait_until.get_or_insert_with(shortest))
+    }
+
+    /// Returns once, so that [`Self::cut`] is asked again.
+    async fn came(&self) {
+        match self.wait_until {
+            Some(_) => std::future::pending().await,
+            None => self.came.cancelled().await,
         }
     }
 }

@@ -82,6 +82,12 @@ wait for any running command or stop it, but sends input only to one with a `tty
 never lets a command leave the sandbox, the model isn't offered that option. The time shown for a command
 includes starting it, but not the wait for your approval.
 
+A command that still runs after 30 seconds goes on in the background, and the model can wait for it with
+`wait_command`: for 30 seconds again, or for up to five minutes if it asks. The wait ends as soon as the
+command does, and also when you stop Skel or write a message, which the model then reads at once. The model is
+told to start servers with `&`, so that nothing waits for them. If a command ended and left something like
+that running, `wait_command` waits for only 5 seconds, unless the model asks for more.
+
 **`read`** opens a file with the session's own file permissions, without starting a shell.
 `{"path":"src/main.rs","offset":21,"limit":10}` gives lines 21 to 30. Paths are absolute or relative to the
 working directory, and a path with `..` is refused, because behind a symbolic link it could lead to another

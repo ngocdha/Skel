@@ -219,7 +219,8 @@ def terminal(binary, root):
         expect(1, 1, "while a command runs")
         say("STEERED-35", {"text": "STEERED-35"})
         expect(1, 2, "steering joins the running turn")
-        require("ran-35" in last(), "steering", "the command's result was lost")
+        # The command goes on, and the model knows how to come back to it.
+        require("session ID" in last(), "steering", "the command was lost")
         say("SECOND-35", {"text": "SECOND-35"})
         expect(1, 3, "a second prompt stays in the process")
 

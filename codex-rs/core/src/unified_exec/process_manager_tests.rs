@@ -435,6 +435,67 @@ async fn output_collection_stays_bounded_across_repeated_drains() {
     assert_eq!(output.output_buffer.lock().await.transcript, expected);
 }
 
+/// A command that is about to end when the person writes would otherwise cost the model one more
+/// request. One that writes without a pause gives the wait no moment to look for the message.
+#[tokio::test(start_paused = true)]
+async fn a_message_leaves_a_command_the_shortest_wait_to_end() {
+    const WRITES: u64 = 2_000;
+    // When the command ends, and when the wait for it, each in milliseconds from the start.
+    for (ends, flood, expected) in [
+        (1_000, false, 1_000),
+        (WRITES + 200, false, WRITES + 200),
+        (60_000, false, WRITES + MIN_YIELD_TIME_MS),
+        (60_000, true, WRITES + MIN_YIELD_TIME_MS),
+    ] {
+        let output = OutputHandles {
+            output_buffer: Arc::new(tokio::sync::Mutex::new(OutputBuffers::<10>::default())),
+            output_notify: Arc::new(Notify::new()),
+            output_closed: CancellationToken::new(),
+            output_marks: Arc::default(),
+            cancellation_token: CancellationToken::new(),
+            collection_finished: CancellationToken::new(),
+            drain_policy: OutputDrainPolicy::BoundedAfterExit,
+        };
+        let command = output.clone();
+        let start = Instant::now();
+        let command = tokio::spawn(async move {
+            let end = start + Duration::from_millis(ends);
+            while flood && Instant::now() < end {
+                command
+                    .output_buffer
+                    .lock()
+                    .await
+                    .push_chunk(ExecOutputStream::Stdout, b"y");
+                command.output_notify.notify_waiters();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            tokio::time::sleep_until(end).await;
+            command.cancellation_token.cancel();
+            command.output_closed.cancel();
+        });
+        let mut message = PersonsMessage::default();
+        let came = message.came.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(WRITES)).await;
+            came.cancel();
+        });
+        let deadline = start + Duration::from_secs(30);
+        UnifiedExecProcessManager::collect_output_until(
+            &output,
+            /*pause_state*/ None,
+            deadline,
+            &mut message,
+        )
+        .await;
+        let took = start.elapsed().as_millis() as u64;
+        assert!(
+            (expected..=expected + 2).contains(&took),
+            "{ends} {flood}: {took}"
+        );
+        command.abort();
+    }
+}
+
 #[tokio::test]
 async fn output_collection_preserves_omissions_from_drained_buffer() {
     let mut buffered_output = OutputBuffers::<10>::default();

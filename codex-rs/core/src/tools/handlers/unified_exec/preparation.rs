@@ -375,7 +375,11 @@ impl<'a> ParsedExecCommand<'a> {
             turn_environment: turn_environment.clone(),
             resolved: resolved_command,
             hook_command: args.cmd,
-            yield_time_ms: args.yield_time_ms,
+            yield_time_ms: args.yield_time_ms.unwrap_or_else(|| {
+                super::default_exec_yield_time_ms(
+                    step.turn.config.features.enabled(Feature::SkelTools),
+                )
+            }),
             max_output_tokens: crate::unified_exec::output_token_limit(
                 &step.turn.config,
                 args.max_output_tokens,
