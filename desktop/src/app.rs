@@ -215,6 +215,8 @@ pub enum Dialog {
     Undo(String, String),
     /// Another name for a saved session.
     Rename(String),
+    /// The size of the context of this profile's model.
+    Size(String),
     /// Whether a saved session goes for good, and whether it is an archived one.
     Delete(Box<Listed>, bool),
     /// Where the session goes back to.
@@ -1124,6 +1126,10 @@ impl App {
                     self.questions = self.questions.saturating_sub(1);
                     self.models.insert(profile, Known::Is(models));
                 }
+                Word::Says(Down::Sized { profile, why }) => {
+                    self.questions = self.questions.saturating_sub(1);
+                    self.hear_sized(profile, why, tx);
+                }
                 Word::Says(Down::Tidied { id, why }) => {
                     self.questions = self.questions.saturating_sub(1);
                     self.hear_tidied(&id, why, tx);
@@ -1951,6 +1957,7 @@ impl App {
                     | Down::Refused { .. }
                     | Down::Left { .. }
                     | Down::Tidied { .. }
+                    | Down::Sized { .. }
                     | Down::Archived { .. }
                     | Down::Models { .. },
                 ) => {}

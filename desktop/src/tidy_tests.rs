@@ -217,6 +217,71 @@ fn pinned_sessions_stand_first_and_once() {
 }
 
 #[test]
+fn a_context_size_that_is_a_guess_can_be_set() {
+    for (text, tokens) in [
+        ("32768", Some(32_768)),
+        (" 32K ", Some(32_768)),
+        ("1m", Some(1_048_576)),
+        ("200,000", Some(200_000)),
+        ("", None),
+        ("k", None),
+        ("-5", None),
+        ("0", None),
+        ("99999999999999m", None),
+    ] {
+        assert_eq!(words::many(text), tokens, "{text}");
+    }
+    let (mut w, asked, says) = window(&[]);
+    assert!(!w.has("guessed"));
+    let guess = |w: &mut Window, model: &'static str| {
+        w.rt.update(move |app, tx| {
+            let own = app.talk.as_mut().unwrap();
+            (own.session.window, own.session.assumed) = (Some(272_000), true);
+            if let Known::Is(home) = &mut app.known {
+                let all = &mut home.profiles;
+                all.retain(|own| own.name != "p");
+                all.push(skel_events::window::Profile {
+                    name: "p".into(),
+                    model: Some(model.into()),
+                    ..Default::default()
+                });
+            }
+            tx.instant();
+        });
+        w.waits(0.2);
+    };
+    // With another model than the profile's there is nothing to set.
+    guess(&mut w, "other");
+    assert!(w.has("guessed") && !w.has("size-set"));
+    guess(&mut w, "m");
+    assert!(w.reads("assumes 272k tokens"));
+    w.click("size-set");
+    w.waits(0.3);
+    let found = w.rt.a11y_audit();
+    let own = |key: &Option<String>| key.as_ref().is_some_and(|key| key.starts_with("size"));
+    assert!(!found.iter().any(|one| own(&one.key)), "{found:#?}");
+    w.types("32k");
+    w.click("size-yes");
+    w.waits(0.3);
+    assert!(w.rt.state.dialog.is_none());
+    let sent: Vec<Up> = asked.try_iter().collect();
+    let size = Up::Size {
+        profile: "p".into(),
+        model: "m".into(),
+        tokens: 32_768,
+    };
+    assert!(sent.contains(&size), "{sent:?}");
+    let sized = |why: Option<&str>| Down::Sized {
+        profile: "p".into(),
+        why: why.map(Into::into),
+    };
+    answers(&mut w, &says, sized(Some("no")));
+    assert!(w.has("guessed") && w.reads("Couldn't save the context size"));
+    answers(&mut w, &says, sized(None));
+    assert!(!w.has("guessed"));
+}
+
+#[test]
 fn an_archived_session_is_brought_back_by_undo() {
     let (mut w, asked, says) = window(&[("a", false, false), ("b", false, false)]);
     for id in ["a", "b"] {

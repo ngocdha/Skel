@@ -156,6 +156,8 @@ impl Talk {
                 Said::Person(_) => None,
             });
         talk.notes.clone_from(&talk.session.notes);
+        // It is offered over the message box instead, where it can be set.
+        talk.notes.retain(|note| note != skel_events::GUESSED);
         // The page of a new session has room for them. In a resumed one they follow what was said.
         if !talk.feed.is_empty() {
             talk.tell_notes(now);

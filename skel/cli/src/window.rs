@@ -29,6 +29,9 @@ use anyhow::Context;
 use anyhow::ensure;
 use codex_config::ProfileV2Name;
 use codex_config::config_toml::ConfigToml;
+use codex_core::config::edit::ConfigEdit;
+use codex_core::config::edit::ConfigEditsBuilder;
+use codex_core::config::resolve_profile_v2_config_path;
 use codex_core_api::AbsolutePathBuf;
 use codex_core_api::Arg0DispatchPaths;
 use codex_core_api::ThreadId;
@@ -298,6 +301,16 @@ async fn desk(ups: &mut Ups, downs: &Downs) -> anyhow::Result<Option<Open>> {
                         Err(_) => vec![],
                     },
                 },
+                Up::Size {
+                    profile,
+                    model,
+                    tokens,
+                } => Down::Sized {
+                    profile: profile.clone(),
+                    why: (save_size(&home, profile, model, *tokens).await)
+                        .err()
+                        .map(|why| format!("{why:#}")),
+                },
                 Up::Search => Down::Found(init::search().await?),
                 Up::Add(wanted) => Down::Added(init::add(&home, wanted).await),
                 Up::SignIn { profile } => {
@@ -559,6 +572,33 @@ async fn save_key(home: &AbsolutePathBuf, profile: &str, key: &str) -> anyhow::R
         missing: None,
         saved: true,
     })
+}
+
+/// Writes the size of the context into the file of `profile`, and leaves the rest as it is.
+async fn save_size(
+    home: &AbsolutePathBuf,
+    profile: &str,
+    model: &str,
+    tokens: i64,
+) -> anyhow::Result<()> {
+    ensure!(
+        (1024..=100_000_000).contains(&tokens),
+        "Enter a number of tokens, such as 32768"
+    );
+    let name = named(profile)?;
+    let own = config::peek(home, &name).await?;
+    ensure!(
+        own.model.as_deref() == Some(model),
+        "The profile {profile} is for another model now"
+    );
+    let edit = ConfigEdit::SetPath {
+        segments: vec!["model_context_window".into()],
+        value: toml_edit::value(tokens),
+    };
+    ConfigEditsBuilder::for_config_path(&resolve_profile_v2_config_path(home, &name))
+        .with_edits([edit])
+        .apply()
+        .await
 }
 
 fn named(profile: &str) -> anyhow::Result<ProfileV2Name> {
@@ -831,6 +871,7 @@ fn wanted(up: Up, own: &Run) -> Wanted {
         Up::Hello(_)
         | Up::Look { .. }
         | Up::Check { .. }
+        | Up::Size { .. }
         | Up::Search
         | Up::Models { .. }
         | Up::Add(_)

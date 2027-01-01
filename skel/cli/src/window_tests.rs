@@ -402,6 +402,19 @@ async fn a_look_lists_profiles_and_what_is_wrong_with_them() -> anyhow::Result<(
     assert_eq!(std::fs::read_to_string(folder.path().join(".env"))?, "");
     assert!(forget_key(&home, "keyed", key).await.is_err());
     assert_eq!(standing(&home, "keyed", &none, gone.clone()).await, missing);
+    // The size of the context goes into the profile, beside what the person wrote there.
+    let file = folder.path().join("keyed.config.toml");
+    let before = std::fs::read_to_string(&file)?;
+    std::fs::write(&file, format!("# mine\n{before}"))?;
+    let size = |model: &'static str, tokens| save_size(&home, "keyed", model, tokens);
+    for (model, tokens) in [("other", 32_768), ("m", 0), ("m", i64::MAX)] {
+        assert!(size(model, tokens).await.is_err(), "{model} {tokens}");
+    }
+    size("m", 32_768).await?;
+    size("m", 65_536).await?;
+    let after = std::fs::read_to_string(&file)?;
+    assert!(after.starts_with("# mine\n") && after.contains("model_context_window = 65536"));
+    assert!(!after.contains("32768") && after.contains("SKEL_TEST_NO_SUCH_KEY"));
     // No login was ever made, and to ask makes none.
     let own = standing(&home, "plan", &none, gone).await;
     assert!(matches!(own, Standing::SignedOut { .. }), "{own:?}");

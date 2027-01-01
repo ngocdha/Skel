@@ -40,51 +40,104 @@ use crate::app::App;
 use crate::app::Known;
 use crate::app::asked;
 use crate::words;
+use rune_theme_opencode::icons;
 
 /// How much of a name a question repeats, in bytes.
 const REPEATED: usize = 120;
 
 pub fn rename(app: &App, p: &Pal, id: &str, cx: &Cx<App>) -> Vec<El> {
-    let k = &kit(p);
     let first = app.listed(id).map(|own| one_row(own.asked.trim()));
     let first = first.filter(|own| !own.is_empty()).unwrap_or_default();
+    let asks = Asks {
+        keys: ["rename", "rename-field", "rename-cancel", "rename-yes"],
+        title: "Rename session",
+        label: "Session name",
+        instead: short(first, REPEATED),
+        under: "Leave it empty to use your first message.",
+        yes: "Rename",
+        can: true,
+        does: App::rename,
+    };
+    written(app, p, asks, cx)
+}
+
+/// The size of the context that the server gives the model.
+pub fn size(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
+    let asks = Asks {
+        keys: ["size", "size-field", "size-cancel", "size-yes"],
+        title: "Set the context size",
+        label: "Tokens",
+        instead: "32768".into(),
+        under: "How many tokens your server gives this model. You can write 32k or 1M. It is saved \
+                in the profile and used by new sessions.",
+        yes: "Save",
+        can: words::many(&app.tidies.name.text).is_some(),
+        does: App::save_size,
+    };
+    written(app, p, asks, cx)
+}
+
+/// A dialog with one short thing to write.
+struct Asks {
+    /// Of the dialog, its field and its buttons.
+    keys: [&'static str; 4],
+    title: &'static str,
+    label: &'static str,
+    /// What stands in the field until something is written.
+    instead: String,
+    under: &'static str,
+    yes: &'static str,
+    /// Whether what was written can be taken.
+    can: bool,
+    does: fn(&mut App, &mut Tx),
+}
+
+fn written(app: &App, p: &Pal, asks: Asks, cx: &Cx<App>) -> Vec<El> {
+    let k = &kit(p);
+    let [own, field, no, yes] = asks.keys;
+    let does = asks.does;
     let field = TextInput::new(&app.tidies.name)
-        .label("Session name")
-        .placeholder(short(first, REPEATED))
+        .label(asks.label)
+        .placeholder(asks.instead)
         .width(None)
         .selection_style(p.field_selection)
         .on_edit(|app: &mut App| &mut app.tidies.name)
-        .on_key_preview(|app: &mut App, ev: &KeyEvent, tx: &mut Tx| {
+        .on_key_preview(move |app: &mut App, ev: &KeyEvent, tx: &mut Tx| {
             let enter = ev.key == Key::Enter && !app.tidies.name.is_composing();
             if enter && !tx.key_repeat() {
-                app.rename(tx);
+                does(app, tx);
             }
             enter
         })
         .build(k)
-        .key("rename-field")
+        .key(field)
         .w_full();
     let cancel = button("Cancel", ButtonVariant::Ghost)
         .on_press(App::leave_question)
         .build(k)
-        .key("rename-cancel");
-    let yes = button("Rename", ButtonVariant::Contrast)
-        .on_press(App::rename)
+        .key(no);
+    let yes = button(asks.yes, ButtonVariant::Contrast)
+        .disabled(!asks.can)
+        .on_press(does)
         .build(k)
-        .key("rename-yes");
-    let title = "Rename session";
+        .key(yes);
     let card = dialog_card(p, DialogKind::Form)
-        .key("rename")
-        .label(title)
+        .key(own)
+        .label(asks.title)
         .modal_tx(true, App::leave_question)
         .child(
             col()
                 .w_full()
                 .padding(16.0)
                 .gap(10.0)
-                .child(text(title).role("heading").font(BODY_MED).color(p.text))
+                .child(
+                    text(asks.title)
+                        .role("heading")
+                        .font(BODY_MED)
+                        .color(p.text),
+                )
                 .child(field)
-                .child(quiet(p, "Leave it empty to use your first message.")),
+                .child(quiet(p, asks.under)),
         )
         .child(
             row()
@@ -96,7 +149,36 @@ pub fn rename(app: &App, p: &Pal, id: &str, cx: &Cx<App>) -> Vec<El> {
                 .child(yes),
         );
     let window = dialog_window(cx, 1.0);
-    sized_modal("rename", p, DialogSize::Normal, Fit::Content, window, card)
+    sized_modal(own, p, DialogSize::Normal, Fit::Content, window, card)
+}
+
+/// Over the message box while the size of the context is a guess: a long session would fail if the guess
+/// is too high.
+pub fn guessed(app: &App, p: &Pal) -> Option<El> {
+    let (window, can) = app.guessed()?;
+    let window = words::tokens(window);
+    let said = format!("Skel doesn't know this model's context size and assumes {window} tokens.");
+    let said = text(said).font(style::UI).color(p.muted).wrap();
+    let set = can.then(|| {
+        button("Set size", ButtonVariant::Neutral)
+            .on_press(App::ask_size)
+            .build(&kit(p))
+            .key("size-set")
+    });
+    let close = parts::small_icon(
+        p,
+        "size-close".into(),
+        "Close this hint".into(),
+        &icons::XMARK_SMALL,
+        App::leave_size,
+    );
+    let own = row().key("guessed").role("status").w_full().px(4.0);
+    let own = own.gap(8.0).center_y();
+    Some(
+        own.child(said.grow(1.0).shrink().min_w(0.0))
+            .children(set)
+            .child(close),
+    )
 }
 
 /// Before a session is gone.

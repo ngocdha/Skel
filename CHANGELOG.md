@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **You can set a model's context size in the window** when Skel has to guess it. Until now a note told you which setting
+  to write into the profile.
 - **Undo after you archive a session** in the window brings it back.
 - **The window's settings are plain rows** with a thin line between them, in place of a grey box around each. The start
   page names the folder that Skel will work in.

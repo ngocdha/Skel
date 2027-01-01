@@ -1158,10 +1158,7 @@ async fn session(
             described.notes.extend(sandbox);
             described.notes.extend(notes);
             if model.assumed {
-                described.notes.push(
-                    "the size of this model's context window is a guess: set model_context_window in the profile to the server's value"
-                        .into(),
-                );
+                described.notes.push(skel_events::GUESSED.into());
             }
             described
                 .notes

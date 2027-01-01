@@ -38,7 +38,7 @@ use crate::past::Spending;
 
 /// The number of this protocol. The two programs are installed together, so with another number
 /// they do not talk at all.
-pub const WINDOW: u32 = 11;
+pub const WINDOW: u32 = 12;
 
 /// The longest line the engine takes. A prompt can hold a pasted file.
 pub const MOST_UP: usize = 16 << 20;
@@ -97,6 +97,11 @@ pub enum Down {
         profile: String,
         /// What the person still has to do elsewhere, if anything.
         note: Option<String>,
+    },
+    /// The answer to [`Up::Size`], and why it was not saved.
+    Sized {
+        profile: String,
+        why: Option<String>,
     },
     /// The answer to [`Up::Models`].
     Models {
@@ -187,6 +192,13 @@ pub enum Up {
     /// How the account of a profile stands.
     Check {
         profile: String,
+    },
+    /// Saves how many tokens the model of a profile can take. It is that profile's own `model`, or
+    /// nothing is saved.
+    Size {
+        profile: String,
+        model: String,
+        tokens: i64,
     },
     /// What a profile can run beside its own model.
     Models {
@@ -735,7 +747,7 @@ mod tests {
         );
         assert_eq!(
             said(&Up::Hello(Hello::new("0.1"))),
-            r#"{"hello":{"window":11,"version":"0.1"}}"#
+            r#"{"hello":{"window":12,"version":"0.1"}}"#
         );
         let said = |down: &Down| serde_json::to_string(down).unwrap();
         let down = Down::Event(Event::Withdrawn { id: 7 });

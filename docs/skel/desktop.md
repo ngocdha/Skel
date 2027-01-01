@@ -219,6 +219,9 @@ wrap: the settings decide, and a button on each block switches it.
 
 ### Context and usage
 
+If Skel has to guess the size of a model's context, it says so over the message box. **Set size** saves the right
+one in the profile, for new sessions.
+
 Click the context figure at the end of the row under the message box to see what fills the context and how
 much is left before older conversation is compacted. It also shows what the last turn and the session used,
 and how fast the last answer came. **Compact now** does it at once. Servers don't say how much each part

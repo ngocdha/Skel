@@ -23,6 +23,10 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use serde::Serialize;
 
+/// What a session says at its start if the size of its context is a guess. The window offers to set it
+/// instead.
+pub const GUESSED: &str = "the size of this model's context window is a guess: set model_context_window in the profile to the server's value";
+
 /// What the interface is told about the session as it opens.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Session {

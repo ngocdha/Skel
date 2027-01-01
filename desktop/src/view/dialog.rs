@@ -33,6 +33,7 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         Some(Dialog::Pasted(number)) => return super::pasted::dialog(app, p, *number, cx),
         Some(Dialog::KeepPrompt) => return super::prompts::keep(app, p, cx),
         Some(Dialog::Rename(id)) => return super::tidy::rename(app, p, id, cx),
+        Some(Dialog::Size(_)) => return super::tidy::size(app, p, cx),
         Some(Dialog::Delete(saved, _)) => return super::tidy::delete(app, p, saved, cx),
         Some(Dialog::Rewind) => return super::past::rewind(app, p, cx),
         Some(Dialog::Export) => return super::past::export(app, p, cx),
