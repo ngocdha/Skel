@@ -44,8 +44,9 @@ use skel_events::window::GitState;
 /// How long the interface waits for input while nothing moves.
 const IDLE: Duration = Duration::from_secs(1);
 
-/// The least time between two frames that show only more of a response that is coming. A fast model
-/// sends a hundred pieces a second and more, and nobody sees as many frames.
+/// The least time between two frames that show only more of a response that is coming, or of what a
+/// command prints. A fast model sends a hundred pieces a second and more, a build far more lines,
+/// and nobody sees as many frames.
 const APART: Duration = Duration::from_millis(33);
 
 /// When the screen is drawn next: at once, whatever happened, unless that can wait.
@@ -67,7 +68,7 @@ impl Beat {
     fn takes(&mut self, input: &Input) {
         self.urgent |= !matches!(
             input,
-            Input::Event(Event::Preview(_)) | Input::Up(_, Up::Drawn(_), _)
+            Input::Event(Event::Preview(_) | Event::Output { .. }) | Input::Up(_, Up::Drawn(_), _)
         );
     }
 

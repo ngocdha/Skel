@@ -8,8 +8,10 @@ use super::*;
 use crate::Alerts;
 use crate::Ask;
 use crate::End;
+use crate::Finish;
 use crate::Piece;
 use crate::Subject;
+use crate::Tool;
 use crate::Way;
 use crate::style::Depth;
 use crate::style::Paint;
@@ -200,7 +202,7 @@ fn a_slow_terminal_gets_the_next_frame_only_after_the_last() {
 }
 
 #[test]
-fn only_what_comes_of_a_response_waits_for_the_next_frame() {
+fn only_what_comes_of_a_response_or_a_command_waits_for_the_next_frame() {
     let start = Instant::now();
     let at = |millis| start + Duration::from_millis(millis);
     let left = |millis| Some(Duration::from_millis(millis));
@@ -210,6 +212,7 @@ fn only_what_comes_of_a_response_waits_for_the_next_frame() {
     assert_eq!(beat.waits(at(0)), None);
     beat.beats(at(0), true);
     beat.takes(&piece());
+    beat.takes(&Input::Event(prints("so")));
     beat.takes(&Input::Up(1, Up::Drawn(1), down.clone()));
     assert_eq!(beat.waits(at(3)), left(30));
     assert_eq!(beat.waits(at(33)), None);
@@ -218,6 +221,7 @@ fn only_what_comes_of_a_response_waits_for_the_next_frame() {
     for other in [
         Input::Up(1, Up::Key(key), down),
         Input::Event(Event::Note("done".into())),
+        Input::Event(ran("so")),
         Input::Git(None),
     ] {
         beat.beats(at(40), true);
@@ -253,6 +257,55 @@ fn a_fast_model_does_not_make_as_many_frames() {
     assert!((3..=most).contains(&frames), "{frames} of {most}: {last}");
     // The end of it comes too, though no other piece does.
     terminal.shows("word-299");
+}
+
+fn prints(text: &str) -> Event {
+    Event::Output {
+        id: "1".into(),
+        text: text.into(),
+    }
+}
+
+fn ran(output: &str) -> Event {
+    Event::Finished {
+        id: "1".into(),
+        finish: Finish::Ran {
+            code: 0,
+            output: output.into(),
+            millis: 40,
+        },
+    }
+}
+
+#[test]
+fn a_loud_command_does_not_make_as_many_frames() {
+    let hosted = Hosted::new(true);
+    let terminal = hosted.terminal();
+    terminal.shows("/ commands ·");
+    hosted.ui.send(Event::TurnStarted);
+    hosted.ui.send(Event::Started {
+        id: "1".into(),
+        tool: Tool::Run {
+            command: "make".into(),
+        },
+    });
+    terminal.shows("make");
+    let (begun, mut frames) = (Instant::now(), 0);
+    for n in 0..300 {
+        hosted.ui.send(prints(&format!("line-{n}\n")));
+        std::thread::sleep(Duration::from_millis(1));
+        for down in terminal.downs.try_iter() {
+            if let Down::Frame { number, .. } = down {
+                terminal.up(Up::Drawn(number));
+                frames += 1;
+            }
+        }
+    }
+    let most = begun.elapsed().as_millis() / APART.as_millis() + 4;
+    assert!((3..=most).contains(&frames), "{frames} of {most}");
+    // What it says last is seen though nothing comes after it, as where it asks for something.
+    hosted.ui.send(prints("Password:"));
+    terminal.shows("Password:");
 }
 
 #[test]
