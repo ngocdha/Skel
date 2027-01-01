@@ -410,11 +410,11 @@ Skel also handles some common mistakes of small models:
 - **`<think>` tags.** If an answer starts with thoughts between these tags, Skel shows them as thoughts. This
   also applies to hosted services.
 - <a id="slips-in-arguments"></a>**Slips in a call's arguments.** Skel mends arguments that are no JSON object
-  if they can mean only one thing: a line break or a tab stands in a string as it is, a backslash comes before a
-  letter, a digit or a dot where JSON allows none, or the whole object was sent as a string. You are asked about
-  the mended call, and that is what runs, is saved and goes back to the model. Anything in doubt stays as it
-  came. `C:\Work\temp` is a folder to the model but has a tab for JSON, so Skel doesn't guess. This also applies
-  to hosted services, but not to `openai` or the plans.
+  if they can mean only one thing: a line break or a tab stands in a string as it is, the backslash of an
+  expression such as `\d`, `\.` or `\1` isn't doubled, or the whole object was sent as a string. You are asked
+  about the mended call, and that is what runs, is saved and goes back to the model. Anything in doubt stays as
+  it came. `C:\Work\temp` is a folder to the model but has a tab for JSON, and `\x03` can be four characters or
+  Ctrl+C, so Skel doesn't guess. This also applies to hosted services, but not to `openai` or the plans.
 
 ### Sampling
 

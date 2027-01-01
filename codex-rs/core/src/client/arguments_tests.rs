@@ -31,7 +31,7 @@ fn a_slip_that_can_mean_only_one_thing_is_mended() {
             "{\n\t\"cmd\": \"a\nb\"\n}\n",
             "{\n\t\"cmd\": \"a\\nb\"\n}\n",
         ),
-        // A backslash that starts no escape.
+        // The backslash of an expression.
         (
             r#"{"cmd":"grep -E '\d+\.py' a"}"#,
             r#"{"cmd":"grep -E '\\d+\\.py' a"}"#,
@@ -39,10 +39,6 @@ fn a_slip_that_can_mean_only_one_thing_is_mended() {
         (
             r#"{"cmd":"sed 's/(a)/\1\1/'"}"#,
             r#"{"cmd":"sed 's/(a)/\\1\\1/'"}"#,
-        ),
-        (
-            r#"{"cmd":"dir C:\Work\Code"}"#,
-            r#"{"cmd":"dir C:\\Work\\Code"}"#,
         ),
         (
             "{\"cmd\":\"grep '\\w' a\nls\"}",
@@ -90,6 +86,18 @@ fn whatever_is_in_doubt_or_cut_off_stays_as_it_came() {
         r#"{"cmd":"dir \\server\Work"}"#,
         r#"{"cmd":"echo \u00e9\d"}"#,
         r#"{"cmd":"sed 's/\/usr\d//'"}"#,
+        // No escape to JSON, but one to C, Python or a shell: Ctrl-C, Escape twice, a null, Ctrl-C again,
+        // a line break, a picture and a space.
+        r#"{"session_id":1,"input":"\x03"}"#,
+        r#"{"session_id":1,"input":"\033"}"#,
+        r#"{"session_id":1,"input":"\e"}"#,
+        r#"{"cmd":"xargs -d '\0'"}"#,
+        r#"{"session_id":1,"input":"\cC"}"#,
+        r#"{"cmd":"printf 'a\12'"}"#,
+        r#"{"cmd":"echo '\U0001F600'"}"#,
+        r#"{"cmd":"echo '\N{SPACE}'"}"#,
+        // Nor is any other letter worth a guess.
+        r#"{"cmd":"dir C:\Work\Code"}"#,
         // With one line break as it is, the other can be two letters of a program.
         "{\"cmd\":\"cat > a.py <<E\nprint('a\\nb')\nE\"}",
         // The slip and the doubt are in two strings.
@@ -118,7 +126,7 @@ fn whatever_is_in_doubt_or_cut_off_stays_as_it_came() {
 #[test]
 fn a_mended_command_has_exactly_what_the_model_wrote() {
     let signs = [
-        'a', 'n', 't', '1', '.', '\\', '\n', '\t', '\'', '$', ';', ' ', '/',
+        'd', 'n', 'x', '1', '.', '\\', '\n', '\t', '\'', '$', ';', ' ', '/',
     ];
     let mut count = 0;
     for first in signs {
