@@ -498,6 +498,7 @@ fn what_the_sessions_used_is_told_by_model_and_day() {
         input: 40_000,
         cached: 30_000,
         output: 2_000,
+        written: 0,
         cost,
     };
     let rows = vec![

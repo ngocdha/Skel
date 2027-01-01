@@ -101,7 +101,7 @@ No message reaches the model before you answer. While read-only is on, the model
 that was opened with more access. It can wait for the command, read its output and stop it.
 
 Skel doesn't know of a process that [left its command's group](#background-servers), so it can't name that one.
-The [desktop window](desktop.md) doesn't ask at all: there, stop such commands in `/status`.
+The [desktop window](desktop.md) asks in the same way.
 
 A session that you switch keeps offering the same tools, because its server would otherwise read the whole
 conversation again. Skel refuses each call of a tool that read-only rules out, and tells the model once when

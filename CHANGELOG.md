@@ -7,8 +7,8 @@
   a resize. With 40 outputs of 1 MiB that took 440 ms, and now takes 11 ms. The end of such a command takes 0.5 ms of the
   interface's time, not 12 ms.
 
-- **Turning on read-only asks about commands that still run.** The terminal interface names those that can still change
-  files or use the network, and asks whether to stop them. Your next message waits for the answer.
+- **Turning on read-only asks about commands that still run.** Both interfaces name those that can still change files or
+  use the network, and ask whether to stop them. Your next message waits for the answer.
 - **In read-only mode the model can no longer type into a terminal that was opened with more access**, even with
   `write_stdin_approval = false`. It can still wait for it or stop it.
 - **A server of your own has 30 minutes to begin its answer**, not five, and is no longer sent the same conversation again

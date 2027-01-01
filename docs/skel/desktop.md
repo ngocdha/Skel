@@ -110,7 +110,7 @@ On a Mac, use Command where the table says Ctrl (⌘N, ⌘⇧R), except with Tab
 | Ctrl+/ | Comment on the last answer, or on what you selected in one |
 | Ctrl+F, Ctrl+G | Find in the session, next match |
 | Ctrl+O | Show all steps and thoughts, or fold them |
-| Ctrl+Shift+R | Turn [read-only](exec.md#read-only) on or off, between turns |
+| Ctrl+Shift+R | Turn [read-only](exec.md#read-only) on or off, between turns. If commands still run that can change files or use the network, you are asked whether to stop them |
 | Ctrl+L, Ctrl+Q | Go to the message box, quit |
 | Ctrl+=, Ctrl+-, Ctrl+0 | Larger, smaller, normal size |
 

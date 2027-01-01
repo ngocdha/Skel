@@ -2084,6 +2084,7 @@ impl App {
             }
             Took::Answers(requests) => {
                 let mut sent = true;
+                let stops = requests.iter().any(|own| matches!(own, Request::Stop(_)));
                 for request in requests {
                     sent = sent && self.send(request);
                 }
@@ -2097,10 +2098,10 @@ impl App {
                     tx.announce(why.to_owned(), LiveRegion::Assertive);
                     return false;
                 }
-                if let Some(talk) = &mut self.talk {
-                    talk.answered();
-                }
+                let now = self.now_ms;
+                let acts = self.talk.as_mut().map(|talk| talk.answered(stops, now));
                 self.asked(tx);
+                self.act(acts.unwrap_or_default(), tx);
                 return true;
             }
         }
@@ -2330,9 +2331,13 @@ impl App {
     /// Turns read-only on or off for the turns after this. The engine says no while a turn runs,
     /// which keeps the permissions it began with.
     pub fn read_only(&mut self, tx: &mut Tx) {
-        let Some(talk) = &self.talk else { return };
-        let on = !talk.session.read_only;
-        self.send(Request::ReadOnly(on));
+        let Some(talk) = &mut self.talk else { return };
+        let request = talk.read_only();
+        if !self.send(request)
+            && let Some(talk) = &mut self.talk
+        {
+            talk.read_only_unsent();
+        }
         tx.instant();
     }
 
