@@ -191,10 +191,9 @@ against it. On Linux it also runs Skel's release tests, and starts the binary in
 Ubuntu 18.04 and Alpine. A pass shows only that the program starts there, not that the sandbox or a model
 works.
 
-For the [desktop app](desktop.md#install) it builds the window, on Linux against the glibc of Ubuntu 22.04, packs
-it with that binary as `skel-desktop-TARGET`, starts both programs and runs the window's tests. On Linux they
-start in containers with Ubuntu 22.04, Debian 12 and Fedora 43. No window is opened. The workflow has not
-passed with this part yet, and no release has been published.
+For the [desktop app](desktop.md#install) it builds the window, on Linux against the glibc of Ubuntu 22.04,
+packs it with that binary as `skel-desktop-TARGET`, starts both programs and runs the window's tests. On Linux
+they start in containers with Ubuntu 22.04, Debian 12 and Fedora 43. No window is opened.
 
 ## Find tests that depend on timing
 

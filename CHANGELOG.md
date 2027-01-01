@@ -1,6 +1,6 @@
 # Skel changelog
 
-## Unreleased
+## [v0.1.0](https://github.com/ngocdha/Skel/tree/v0.1.0)
 
 - **A release has the [desktop app](docs/skel/desktop.md#install) as a download of its own**, for Linux x86-64 and macOS
   arm64, with all license texts. On Linux the window now keeps its `skel` in `~/.local/lib/skel-desktop`, and leaves the

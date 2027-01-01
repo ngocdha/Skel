@@ -67,7 +67,7 @@ install -m 755 skel-*/skel ~/.local/bin/skel
 
 This installs `skel` for the terminal. The [desktop app](desktop.md#install) is a download of its own.
 
-There is no release yet. When there is one, download the archive for your system and `SHA256SUMS` from the
+Download the archive for your system and `SHA256SUMS` from the
 [releases](https://github.com/ngocdha/Skel/releases) into an empty folder, then run:
 
 ```sh
@@ -141,12 +141,13 @@ is used under the Apache License if it allows that. Otherwise its text has to be
 [license_texts](../../scripts/license_texts), or the script packs nothing.
 
 - `COMMIT` ends in `-dirty` if tracked files have uncommitted changes.
-- The same commit and binary always give the same archive, byte for byte. The binary isn't signed.
+- The same commit and binary always give the same archive, byte for byte, except for a `.dmg`. The binary
+  isn't signed.
 - `--binary PATH` packs an existing build instead of making one. It has to be a build of the same commit, but
   the script checks only the version. CI uses this to pack the binary it has just tested.
-- `--desktop` packs the [desktop window](desktop.md#install) with Skel, on macOS as an app, as
-  `skel-desktop-VERSION-COMMIT-TARGET.tar.gz`. The window's own crates are in `THIRD-PARTY-DESKTOP.tsv` and
-  `THIRD-PARTY-LICENSES-DESKTOP.txt`.
+- `--desktop` packs the [desktop window](desktop.md#install) with Skel, as
+  `skel-desktop-VERSION-COMMIT-TARGET.tar.gz`, or for macOS as a `.dmg` with the app. The window's own crates
+  are in `THIRD-PARTY-DESKTOP.tsv` and `THIRD-PARTY-LICENSES-DESKTOP.txt`.
 
 ## Record the README's pictures
 
@@ -169,7 +170,7 @@ The [release workflow](../../.github/workflows/release.yml) starts when a tag `v
 binary for Linux x86-64 and macOS arm64, packs both and runs the fixtures against them. On Linux it also runs
 Skel's release tests and starts the binary in three bare containers, where it also follows the [leaderboard's
 manifest](leaderboard/README.md). Then it packs that `skel` with the desktop window for both systems, and
-tests the window. If everything passes, it publishes the four archives, their `SHA256SUMS`, the [build
+tests the window. If everything passes, it publishes the four downloads, their `SHA256SUMS`, the [build
 reports](#build-report) and a signed record that this workflow published them. A version with a hyphen, such
 as `0.2.0-alpha.1`, becomes a prerelease.
 
