@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use anyhow::Result;
 use codex_config::config_toml::ResponseProcessMode;
@@ -40,6 +41,9 @@ const RESPONSES: [ValidatedRoute; 3] = [
 const USED: i64 = 10;
 const WARNING: &str = "the model gave no answer, so it was asked once more";
 
+/// A body that the server takes longer to begin than anyone waits for it here.
+const NOTHING: &str = "nothing";
+
 /// Answers each request with the next body.
 struct Script(Mutex<VecDeque<String>>);
 
@@ -47,7 +51,10 @@ impl Respond for Script {
     fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
         let mut bodies = self.0.lock().expect("bodies");
         let body = bodies.pop_front().expect("no more requests");
-        ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
+        let reads = Duration::from_secs(if body == NOTHING { 600 } else { 0 });
+        ResponseTemplate::new(200)
+            .set_body_raw(body, "text/event-stream")
+            .set_delay(reads)
     }
 }
 
@@ -110,12 +117,17 @@ impl Turn {
 /// One turn on `route`, set up as Skel does it, against a server with these `bodies`.
 async fn turn(route: Option<ValidatedRoute>, bodies: Vec<String>) -> Result<Turn> {
     let server = MockServer::start().await;
+    let silent = bodies.iter().any(|body| body == NOTHING);
     Mock::given(method("POST"))
         .respond_with(Script(Mutex::new(bodies.into())))
         .mount(&server)
         .await;
     let base_url = Some(format!("{}/v1", server.uri()));
-    let chat = route.is_some_and(|route| CHAT.contains(&route));
+    let wire_api = match route.is_some_and(|route| CHAT.contains(&route)) {
+        true => WireApi::Chat,
+        false => WireApi::Responses,
+    };
+    let stream_idle_timeout_ms = silent.then_some(2_000);
     let test = test_codex()
         .with_model("fixture-model")
         .with_config(move |config: &mut Config| {
@@ -123,13 +135,10 @@ async fn turn(route: Option<ValidatedRoute>, bodies: Vec<String>) -> Result<Turn
             config.model_provider = ModelProviderInfo {
                 name: "Fixture".into(),
                 base_url,
-                wire_api: if chat {
-                    WireApi::Chat
-                } else {
-                    WireApi::Responses
-                },
+                wire_api,
                 request_max_retries: Some(0),
                 stream_max_retries: Some(4),
+                stream_idle_timeout_ms,
                 capabilities: Some(ModelProviderCapabilities {
                     validated_route: route,
                     ..Default::default()
@@ -343,6 +352,29 @@ async fn a_chat_answer_that_breaks_off_is_asked_for_again() -> Result<()> {
         assert_eq!(
             turn.error(),
             Some("Incomplete response returned, reason: Chat Completions: EOF before [DONE]")
+        );
+    }
+    Ok(())
+}
+
+/// A server of the user's own that says nothing for as long as it is waited for most likely still reads.
+/// Each request would have it begin again, so the turn ends with what to set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_of_ones_own_that_stays_silent_is_asked_once() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    for route in [ValidatedRoute::Device, ValidatedRoute::Network] {
+        let [_, _, words] = answers(route);
+        let turn = turn(Some(route), vec![NOTHING.into(), words]).await?;
+        assert_eq!(turn.requests.len(), 1, "{route:?}");
+        assert_eq!((turn.answer(), turn.retries()), (None, vec![]), "{route:?}");
+        assert_eq!(
+            turn.error(),
+            Some(
+                "The server did not begin to answer within 2s. If it needs longer to read the \
+                 conversation, set `stream_idle_timeout_ms = 1800000` in the provider's table of \
+                 your profile and resume the session."
+            ),
+            "{route:?}"
         );
     }
     Ok(())

@@ -2302,7 +2302,8 @@ impl ResponsesHttpExecutor<'_> {
                 client_setup.api_auth,
             )
             .with_telemetry(Some(request_telemetry), Some(sse_telemetry))
-            .with_strict_output(self.client.state.provider.info().has_validated_route());
+            .with_strict_output(self.client.state.provider.info().has_validated_route())
+            .with_first_answer(self.client.state.provider.info().first_answer_timeout());
             options.tool_results = self.client.sampling_result_bodies(
                 responses_metadata,
                 result_body_destination.as_ref(),
@@ -2322,9 +2323,10 @@ impl ResponsesHttpExecutor<'_> {
             // separately on Skel routes, leaving retries and tracing to Core.
             let provider = self.client.state.provider.info();
             let stream_result = if provider.has_validated_route() {
-                tokio::time::timeout(provider.stream_idle_timeout(), opening)
+                let first_answer = provider.first_answer_timeout();
+                codex_api::Silence::new(provider.stream_idle_timeout(), first_answer)
+                    .opens(opening)
                     .await
-                    .unwrap_or(Err(ApiError::Transport(TransportError::Timeout)))
             } else {
                 opening.await
             };

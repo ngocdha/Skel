@@ -139,5 +139,6 @@ pub use crate::search::SportsToolName;
 pub use crate::search::TimeOperation;
 pub use crate::search::WeatherOperation;
 pub use crate::search::search_mcp_resource_action;
+pub use crate::sse::Silence;
 pub use crate::telemetry::SseTelemetry;
 pub use crate::telemetry::WebsocketTelemetry;

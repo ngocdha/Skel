@@ -9,6 +9,7 @@ use crate::requests::Compression;
 use crate::requests::headers::build_session_headers;
 use crate::requests::headers::insert_header;
 use crate::requests::headers::subagent_header;
+use crate::sse::Silence;
 use crate::sse::spawn_response_stream;
 use crate::telemetry::SseTelemetry;
 use codex_client::EncodedJsonBody;
@@ -25,12 +26,14 @@ use http::StatusCode;
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::time::Duration;
 use tracing::instrument;
 
 pub struct ResponsesClient<T: HttpTransport> {
     session: EndpointSession<T>,
     sse_telemetry: Option<Arc<dyn SseTelemetry>>,
     strict_output: bool,
+    first_answer: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -50,6 +53,7 @@ impl<T: HttpTransport> ResponsesClient<T> {
             session: EndpointSession::new(transport, provider, auth),
             sse_telemetry: None,
             strict_output: false,
+            first_answer: None,
         }
     }
 
@@ -70,6 +74,15 @@ impl<T: HttpTransport> ResponsesClient<T> {
     pub fn with_strict_output(self, strict_output: bool) -> Self {
         Self {
             strict_output,
+            ..self
+        }
+    }
+
+    /// How long an answer may take to begin, where that is not the provider's idle limit. The caller
+    /// bounds the wait for the response's head.
+    pub fn with_first_answer(self, first_answer: Option<Duration>) -> Self {
+        Self {
+            first_answer,
             ..self
         }
     }
@@ -185,6 +198,8 @@ impl<T: HttpTransport> ResponsesClient<T> {
             Compression::None => RequestCompression::None,
             Compression::Zstd => RequestCompression::Zstd,
         };
+        let idle = self.session.provider().stream_idle_timeout;
+        let silence = Silence::new(idle, self.first_answer);
 
         let stream_response = self
             .session
@@ -205,7 +220,7 @@ impl<T: HttpTransport> ResponsesClient<T> {
 
         Ok(spawn_response_stream(
             stream_response,
-            self.session.provider().stream_idle_timeout,
+            silence,
             self.sse_telemetry.clone(),
             turn_state,
             self.strict_output,

@@ -51,6 +51,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::auth::AuthMode;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
+use codex_protocol::error::IncompleteKind;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ExecutedToolCall;
@@ -1334,6 +1335,13 @@ async fn ask_once(
     route: Option<ValidatedRoute>,
     address: std::net::SocketAddr,
 ) -> Option<CodexErr> {
+    ask(route, address).await.err()
+}
+
+async fn ask(
+    route: Option<ValidatedRoute>,
+    address: std::net::SocketAddr,
+) -> codex_protocol::error::Result<super::ResponseStream> {
     let wire = match route {
         Some(ValidatedRoute::Device | ValidatedRoute::HostedChat) => WireApi::Chat,
         _ => WireApi::Responses,
@@ -1368,7 +1376,6 @@ async fn ask_once(
             &InferenceTraceContext::disabled(),
         )
         .await
-        .err()
 }
 
 const MODEL_ROUTES: [ValidatedRoute; 6] = [
@@ -1441,6 +1448,64 @@ async fn a_server_that_reads_for_minutes_is_waited_for() {
     }
 }
 
+/// One that the user runs may read for half an hour, over both APIs, whether it sends the head of its
+/// response before that or not. Then the turn ends: sent again, the prompt would be read from its start.
+/// Another company's has five minutes and is asked again, as before.
+///
+/// The clock stands once the server has the request. Nothing is left to be done then, so it goes on to the
+/// end of the wait at once.
+#[tokio::test]
+async fn a_silent_server_of_ones_own_has_half_an_hour_and_is_not_asked_again() {
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+
+    const HEAD: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
+    for (route, head) in MODEL_ROUTES
+        .into_iter()
+        .flat_map(|route| [(route, &b""[..]), (route, HEAD)])
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.read_exact(&mut [0; 4]).await.unwrap();
+            stream.write_all(head).await.unwrap();
+            tokio::time::pause();
+            std::future::pending::<()>().await;
+        });
+        let start = tokio::time::Instant::now();
+        let err = match ask(Some(route), address).await {
+            Ok(stream) => {
+                stream
+                    .filter_map(|event| async { event.err() })
+                    .boxed()
+                    .next()
+                    .await
+            }
+            Err(err) => Some(err),
+        };
+        let waited = start.elapsed().as_secs();
+        tokio::time::resume();
+        server.abort();
+        let err = err.expect("no answer");
+        let silent = matches!(
+            err.details(),
+            CodexErrorDetails::ResponseIncomplete(cut) if cut.kind == IncompleteKind::Silent
+        );
+        let own = matches!(route, ValidatedRoute::Device | ValidatedRoute::Network);
+        let least = if own { 1800 } else { 300 };
+        let sent = head.len();
+        assert!(
+            (least..least + 200).contains(&waited),
+            "{route:?} {sent}: waited {waited} s"
+        );
+        assert_eq!(silent, own, "{route:?} {sent}: {err}");
+        // Whether the same request is sent again.
+        let again = err.retry_delay(/*retry_count*/ 1).is_some();
+        assert_eq!(again, !own, "{route:?} {sent}: {err}");
+    }
+}
+
 #[test_case::test_case(Some(ValidatedRoute::Device); "device")]
 #[test_case::test_case(Some(ValidatedRoute::HostedResponses); "hosted")]
 #[test_case::test_case(None; "stock")]
@@ -1492,10 +1557,13 @@ async fn responses_http_bounds_header_wait_only_on_validated_routes(
             &InferenceTraceContext::disabled(),
         )
         .await;
-    if route.is_some() {
-        assert!(
-            matches!(result, Err(err) if matches!(err.details(), CodexErrorDetails::RequestTimeout))
-        );
+    if let Some(route) = route {
+        let own = route == ValidatedRoute::Device;
+        assert!(matches!(result, Err(err) if match err.details() {
+            CodexErrorDetails::RequestTimeout => !own,
+            CodexErrorDetails::ResponseIncomplete(cut) => own && cut.kind == IncompleteKind::Silent,
+            _ => false,
+        }));
     } else {
         let mut stream = result?;
         let mut completed = false;

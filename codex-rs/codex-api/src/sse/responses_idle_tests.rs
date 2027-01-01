@@ -3,6 +3,7 @@
 use super::*;
 use bytes::Bytes;
 use codex_client::TransportError;
+use codex_protocol::error::IncompleteKind;
 use futures::stream;
 use http::HeaderMap;
 use http::StatusCode;
@@ -29,22 +30,30 @@ fn comments(count: usize) -> Vec<(Duration, String)> {
 
 /// A stream whose parts each come after a wait. It then stays open and sends nothing.
 fn open(parts: Vec<(Duration, String)>) -> ResponseStream {
+    open_within(IDLE, parts)
+}
+
+fn open_within(limits: impl Into<Silence>, parts: Vec<(Duration, String)>) -> ResponseStream {
     let sent = stream::unfold(parts.into_iter(), |mut parts| async move {
         let (wait, part) = parts.next()?;
         tokio::time::sleep(wait).await;
         Some((Ok::<_, TransportError>(Bytes::from(part)), parts))
     });
-    respond(Box::pin(sent.chain(stream::pending())))
+    respond_within(limits, Box::pin(sent.chain(stream::pending())))
 }
 
 fn respond(bytes: ByteStream) -> ResponseStream {
+    respond_within(IDLE, bytes)
+}
+
+fn respond_within(limits: impl Into<Silence>, bytes: ByteStream) -> ResponseStream {
     spawn_response_stream(
         StreamResponse {
             status: StatusCode::OK,
             headers: HeaderMap::new(),
             bytes,
         },
-        IDLE,
+        limits,
         /*telemetry*/ None,
         /*turn_state*/ None,
         /*strict_output*/ true,
@@ -156,4 +165,73 @@ async fn the_count_of_comments_starts_again_at_each_event() {
         "{last:?}"
     );
     assert_eq!(took, 6000 + 6000);
+}
+
+/// A server of the user's own may take 30 s until it answers, and then 1 s between two parts.
+fn own_server() -> Silence {
+    Silence::new(IDLE, Some(Duration::from_secs(30)))
+}
+
+/// Some servers announce the response, and read the prompt only then.
+fn announced() -> Vec<(Duration, String)> {
+    let event = json!({"type": "response.in_progress", "response": {"id": "resp_1"}});
+    vec![(GAP, created()), (GAP, format!("data: {event}\n\n"))]
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_that_reads_in_silence_is_waited_for_and_not_asked_again() {
+    let mut parts = announced();
+    parts.push((Duration::from_secs(20), completed()));
+    let (last, took) = end(open_within(own_server(), parts)).await;
+    assert!(
+        matches!(&last, Some(Ok(ResponseEvent::Completed { .. }))),
+        "{last:?}"
+    );
+    assert_eq!(took, 2 * 600 + 20_000);
+
+    for parts in [vec![], announced(), comments(3)] {
+        let (last, took) = end(open_within(own_server(), parts)).await;
+        let Some(Err(ApiError::ResponseIncomplete(error))) = last else {
+            panic!("{last:?}");
+        };
+        assert_eq!((error.kind, took), (IncompleteKind::Silent, 30_000));
+        assert!(
+            error
+                .to_string()
+                .starts_with("The server did not begin to answer within 30s.")
+                && error.reason.contains("`stream_idle_timeout_ms = 1800000`"),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn once_the_server_answers_or_says_how_far_it_has_read_the_idle_limit_counts() {
+    let item = json!({"type": "message", "id": "m", "role": "assistant", "content": []});
+    let progress = json!({"total": 9, "cache": 0, "processed": 3, "time_ms": 9});
+    for sign in [
+        json!({"type": "response.output_item.added", "item": item}),
+        json!({"type": "response.output_text.delta", "delta": "O"}),
+        json!({"type": "response.in_progress", "prompt_progress": progress}),
+    ] {
+        let mut parts = announced();
+        parts.push((18 * GAP, format!("data: {sign}\n\n")));
+        let (last, took) = end(open_within(own_server(), parts)).await;
+        assert!(
+            matches!(&last, Some(Err(ApiError::Stream(message))) if message == "idle timeout waiting for SSE"),
+            "{sign}: {last:?}"
+        );
+        assert_eq!(took, 12_000 + 1000, "{sign}");
+    }
+}
+
+/// A closed connection is no silence: it ends at once, and the request can be sent again.
+#[tokio::test(start_paused = true)]
+async fn a_connection_that_closes_while_the_server_reads_ends_the_wait() {
+    let (last, took) = end(respond_within(own_server(), Box::pin(stream::empty()))).await;
+    assert!(
+        matches!(&last, Some(Err(ApiError::Stream(message))) if message == "stream closed before response.completed"),
+        "{last:?}"
+    );
+    assert_eq!(took, 0);
 }

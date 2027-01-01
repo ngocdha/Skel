@@ -811,7 +811,8 @@ impl ModelClientSession {
             setup.api_provider,
             setup.api_auth,
             request_telemetry,
-        );
+        )
+        .with_first_answer(info.first_answer_timeout());
         let http_completed = http.start_request();
         let stream = api
             .stream_request(

@@ -589,6 +589,22 @@ asked for again, each within a bound.
 | An answer with no words and no call, or with only thought, on Responses too | It tells the model why and asks once more. The usage counts. Nothing of the answer is sent back, since a server can refuse a thought that led to nothing. | At the second in a row. Never on a ChatGPT or Claude plan. |
 | A 429, 503, 529 or overload in an unattended run, on Responses too | It asks again for about two minutes, up to eight times, never sooner than the server says. These retries are counted apart from the step's other ones, so that an answer which breaks off right after an outage still has those. Each request counts toward `--max-requests`. | At once if the balance or quota is used up, or if the server asks for more than five minutes. After two minutes of waiting only the usual four retries are left. A number that the person set replaces all this, and a signal ends any wait. |
 
+### A server that reads in silence
+
+**Decided on 1 January 2027.** Every route had five minutes until the first byte. A server of the user's own that
+says nothing while it reads was cut off then and sent the same prompt again, up to four times, each from the
+start. At 100 tokens a second five minutes are 30,000 tokens. A stand-in showed it on both APIs: silent before the
+response's head, after it, and after the events that only announce a response.
+
+| Question | Answer |
+| --- | --- |
+| How long, and for whom | 30 minutes from the request to the first sign of an answer, on Device and Network. Hosted services stay at five minutes, and so does the wait between two parts of an answer everywhere. |
+| What is a sign | Words, a thought, a call or a finish reason. Not the response's head, an empty chunk, `response.created`, `response.in_progress` or a keep-alive comment: servers send those before they read. |
+| A server that reports progress | It is as before: from its first report on it has five minutes until the next. |
+| What comes after | The turn ends, and the error names the setting. Another request would have the server start over, and only the person knows whether it is slow or stuck. |
+| A number of the person's own | It counts for both waits, and the prompt is not sent again after it either. Otherwise an hour would become five. |
+| A dead machine | It is not waited for. The system's keep-alive probes find it within a minute, and a closed connection ends at once. Both are retried as before. |
+
 ### Qualification matrix
 
 Run deterministic fixtures on hosted and device configurations of both APIs.

@@ -231,6 +231,7 @@ you stopped.
 | The server says how long to wait, with `Retry-After` or `retry-after-ms` | Waits that long, up to five minutes. If it asks for more, the turn ends and the error says when to try again |
 | A 429, a 5xx or an overload, without a time or with one that has passed | Waits about 1, 2, 4, 8, 16 and then 30 seconds. Four retries take about 15 seconds in all |
 | The connection fails, breaks or times out | Tries again after 0.2 seconds, then waits twice as long each time |
+| Your own server is [silent for too long](#silence) before it answers | Ends the turn |
 | The request is refused with 400, 401, 402, 403, 404 or 422 | Ends the turn |
 | Your quota, plan, spending limit or balance is used up | Ends the turn, whatever the status |
 
@@ -251,12 +252,18 @@ nothing has run and nothing is saved. What you saw of it goes, and the model wri
 lost part too. With Chat Completions, Skel does this at most three times for one answer, and it doesn't retry if
 the server reports an error after its first output.
 
-**If the server goes silent**, Skel waits five minutes for a response to start, and as long again between any
-two pieces of it. `stream_idle_timeout_ms` in the provider's table changes that time. A long answer is never
-cut off for being long. Keep-alive messages count as a sign of life: DeepSeek [sends
-them](https://api-docs.deepseek.com/quick_start/rate_limit) for up to ten minutes while a request waits in its
-queue. But if nothing else arrives for six times the limit, 30 minutes by default, the turn ends with
+<a id="silence"></a>**If the server goes silent**, Skel waits five minutes for a response to start, or 30 if the
+server is your own, and five between any two pieces of it. `stream_idle_timeout_ms` in the provider's table
+changes both times. A long answer is never cut off for being long. Keep-alive messages count as a sign of life:
+DeepSeek [sends them](https://api-docs.deepseek.com/quick_start/rate_limit) for up to ten minutes while a request
+waits in its queue. But if nothing else arrives for six times the limit, 30 minutes by default, the turn ends with
 `no event for 1800s, only keep-alive bytes`, and Skel doesn't retry.
+
+**Your own server** has more time to start because many say nothing while they read a long conversation. The
+interface shows how long nothing has come. After 30 minutes the turn ends, and Skel doesn't send the conversation
+again by itself: the server would start over. If yours needs longer, set `stream_idle_timeout_ms` to a higher
+number, such as `3600000` for an hour, and resume the session. If the connection closes, the wait ends at once. A
+server that [reports its progress](#what-your-own-server-is-sent) has five minutes from one report to the next.
 
 ## Run commands on another machine
 
@@ -497,7 +504,8 @@ review the diff.
 | What | Limit | Beyond it |
 | --- | --- | --- |
 | Connecting to the server | 15 seconds | [Retried](#when-a-server-is-busy) |
-| Silence | 5 minutes, or `stream_idle_timeout_ms` | [Retried, or the turn ends](#when-a-server-is-busy) |
+| Silence | 5 minutes, or `stream_idle_timeout_ms` | [Retried, or the turn ends](#silence) |
+| Silence of your own server before it answers | 30 minutes, or `stream_idle_timeout_ms` | [The turn ends](#silence) |
 | Text of one response | 64 MiB, and 65,535 other events | The turn ends |
 | Chat Completions: the stream of one response | 64 MiB including its JSON, about 240,000 tokens. One event: 1 MiB | The turn ends |
 | Chat Completions: tool calls in one response | 64 calls, 2 MiB of arguments in total | The turn ends |
