@@ -8,6 +8,7 @@ pub(crate) use skel_events::terms::writes;
 
 use crate::Session;
 use crate::cells::Forms;
+use crate::cells::keyed;
 use crate::style;
 use crate::text::Span;
 
@@ -18,12 +19,11 @@ pub(crate) fn forms(session: &Session) -> Forms {
     if session.read_only {
         let on = Span::raw("read-only");
         let dim = |text: &str| Span::styled(text.to_string(), style::dim());
+        let what = dim(" · no edits, network or approvals");
+        let off = keyed(" · shift+tab turns it off");
         return vec![
-            vec![
-                on.clone(),
-                dim(" · no edits, network or approvals · shift+tab turns it off"),
-            ],
-            vec![on.clone(), dim(" · shift+tab turns it off")],
+            [vec![on.clone(), what], off.clone()].concat(),
+            [vec![on.clone()], off].concat(),
             vec![on],
         ];
     }

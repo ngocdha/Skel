@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use skel_events::Kept;
+use skel_events::window::Compared;
 use skel_tui::Ask;
 use skel_tui::Cause;
 use skel_tui::Change;
@@ -115,6 +117,52 @@ pub trait Stage {
     fn allowed(&mut self) -> Option<bool>;
     /// The screen is worth a look now.
     fn moment(&mut self, _what: &'static str) {}
+}
+
+/// What `/diff` is told.
+pub fn compared() -> Event {
+    let change = |path: &str, edit| Change {
+        path: path.into(),
+        moved_to: None,
+        edit,
+    };
+    Event::Compared(Box::new(Compared {
+        changes: vec![
+            change("src/main.rs", Edit::Changed(DIFF.into())),
+            change(
+                "src/new.rs",
+                Edit::Added("pub const NEW: bool = true;\n".into()),
+            ),
+        ],
+        untold: vec!["docs/logo.png".into()],
+        ..Compared::default()
+    }))
+}
+
+/// What `/sessions` is told.
+pub fn sessions() -> Event {
+    let kept = |ago, asked: &str, blocked: Option<&str>| Kept {
+        id: asked.into(),
+        asked: asked.into(),
+        profile: "deepseek".into(),
+        ago,
+        runs: false,
+        codex: false,
+        blocked: blocked.map(Into::into),
+    };
+    Event::Sessions(vec![
+        kept(
+            1_500,
+            "Fix the parser, which drops the last line of a file",
+            None,
+        ),
+        kept(
+            9_000,
+            "Write the release notes",
+            Some("open elsewhere; close it there first"),
+        ),
+        kept(200_000, "Why is the first request so slow?", None),
+    ])
 }
 
 /// The efforts of a model in the catalog.

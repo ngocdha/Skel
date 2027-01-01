@@ -444,6 +444,8 @@ impl Talk {
                 }
             }
             Event::Skills(skills) => self.session.skills.clone_from(skills),
+            // Only a terminal asks for these.
+            Event::Compared(_) | Event::Sessions(_) => {}
             Event::Ask(ask) => {
                 let at = ask.place(self.cards.iter().map(|card| &card.ask));
                 if at == 0 {

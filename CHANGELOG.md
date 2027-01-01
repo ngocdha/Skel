@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **The terminal interface is easier to read.** What you type stands on the same band as what you sent, in place of the
+  line above it, so a line now always means that an approval waits. The row that Enter takes is on a band too. Hints show
+  their keys brighter than the rest, and a long folder name keeps its end.
+- **[`/sessions`](docs/skel/README.md#use-the-terminal-interface) continues another session of the folder** without leaving
+  Skel. Type to search by what was asked first.
+- **[`/diff`](docs/skel/README.md#use-the-terminal-interface) shows how the folder differs from the commit that the
+  session started at**, new files and the work of commands included.
+- **Commands are found by some of their letters and by what other tools call them**, such as `/resume` and `/think`.
+  Until now Skel only said which command to type instead.
 - **A release has the [desktop app](docs/skel/desktop.md#install) as a download of its own**, for Linux x86-64 and macOS
   arm64, with all license texts. On Linux the window now keeps its `skel` in `~/.local/lib/skel-desktop`, and leaves the
   one in `~/.local/bin` alone. If you installed the window before, delete `~/.local/bin/skel-panel`.

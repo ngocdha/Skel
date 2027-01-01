@@ -10,6 +10,7 @@
 
 use std::ops::Range;
 use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::Change;
@@ -515,6 +516,57 @@ pub(crate) fn patched(
     rows
 }
 
+/// What `/diff` prints: how much changed in all, then each file. `untold` names those whose lines
+/// cannot be shown.
+pub(crate) fn compared(
+    changes: &[Change],
+    untold: &[PathBuf],
+    cwd: &Path,
+    width: usize,
+    open: bool,
+) -> Vec<Line> {
+    let files = crate::cells::count(changes.len() + untold.len(), "file");
+    let (mut added, mut removed) = (0, 0);
+    for change in changes {
+        let (come, gone) = stats(&change.edit);
+        (added, removed) = (added + come, removed + gone);
+    }
+    let differ = match changes.len() + untold.len() {
+        1 => "differs",
+        _ => "differ",
+    };
+    let mut head = vec![Span::raw(format!(
+        "{files} {differ} from the commit this session started at"
+    ))];
+    head.extend(counted(added, removed));
+    let set_in = |spans: Vec<Span>| wrap(&spans.into(), width.max(4), &"  ".into(), &"  ".into());
+    let mut rows = vec![crate::cells::command("diff")];
+    rows.extend(set_in(head));
+    if !changes.is_empty() {
+        rows.push(Line::default());
+        rows.extend(patched(changes, cwd, width, None, open));
+    }
+    if !untold.is_empty() {
+        rows.push(Line::default());
+    }
+    for path in untold {
+        let name = Span::styled(near(path, cwd), style::code());
+        let why = Span::styled(
+            " · not shown: no text, too large, not readable, or a repository of its own",
+            style::dim(),
+        );
+        rows.extend(set_in(vec![name, why]));
+    }
+    rows
+}
+
+/// ` +2 −1`, without what is nothing.
+fn counted(added: usize, removed: usize) -> impl Iterator<Item = Span> {
+    let added = (added > 0).then(|| Span::styled(format!(" +{added}"), style::done()));
+    let removed = (removed > 0).then(|| Span::styled(format!(" −{removed}"), style::failed()));
+    added.into_iter().chain(removed)
+}
+
 /// Changes that the person allowed where they stand whole, right above: only that they were made.
 pub(crate) fn made(changes: &[Change], cwd: &Path, width: usize) -> Vec<Line> {
     let sign = Some((style::DONE, style::done()));
@@ -542,12 +594,7 @@ fn named(change: &Change, cwd: &Path, width: usize, sign: Option<(&str, Style)>)
         Span::styled(name, style::bold()),
         Span::styled(format!(" {path}"), style::code()),
     ];
-    if added > 0 {
-        head.push(Span::styled(format!(" +{added}"), style::done()));
-    }
-    if removed > 0 {
-        head.push(Span::styled(format!(" −{removed}"), style::failed()));
-    }
+    head.extend(counted(added, removed));
     fit(Line::from(head), width)
 }
 

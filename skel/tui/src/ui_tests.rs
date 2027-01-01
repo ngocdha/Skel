@@ -168,9 +168,26 @@ impl Terminal {
         }
     }
 
+    /// Waits for words of one row, in whatever colours.
     fn shows(&self, what: &str) {
-        self.until(|down| matches!(down, Down::Frame { text, .. } if text.contains(what)));
+        self.until(
+            |down| matches!(down, Down::Frame { text, .. } if unstyled(text).contains(what)),
+        );
     }
+}
+
+/// `text` without what gives it its colours.
+fn unstyled(text: &str) -> String {
+    let mut parts = text.split("\u{1b}[");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let end = part.find(|c: char| !c.is_ascii_digit() && c != ';');
+        match end.map(|end| part.split_at(end)) {
+            Some((_, rest)) if rest.starts_with('m') => out.push_str(&rest[1..]),
+            _ => out.push_str(part),
+        }
+    }
+    out
 }
 
 #[test]

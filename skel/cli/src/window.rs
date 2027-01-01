@@ -737,9 +737,13 @@ fn wanted(up: Up, own: &Run) -> Wanted {
             | Request::Extension { .. }
             | Request::Quit => Wanted::Request(request),
             // A window starts another engine for another session, and alerts the person itself.
-            Request::Alert(_) | Request::Resting(_) | Request::Anew | Request::Lost => {
-                Wanted::Nonsense
-            }
+            Request::Alert(_)
+            | Request::Resting(_)
+            | Request::Anew
+            | Request::Instead(_)
+            | Request::Compare
+            | Request::Sessions
+            | Request::Lost => Wanted::Nonsense,
         },
         Up::Hello(_)
         | Up::Look { .. }

@@ -162,7 +162,7 @@ fn lines(query: &str) -> Option<(&str, &str)> {
 /// How well `path` (`lower` in lower case) matches `query` (lower is better): its name begins with it, or
 /// holds it; the path does; its letters begin words of the name, then of the path; or they are in the path
 /// in order. `None` when they are not.
-fn score(path: &str, lower: &str, query: &str) -> Option<usize> {
+pub fn score(path: &str, lower: &str, query: &str) -> Option<usize> {
     if query.is_empty() {
         // Not a folder: with nothing typed, the shortest would be all there is.
         return (!path.ends_with('/')).then_some(0);
