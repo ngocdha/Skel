@@ -9,6 +9,7 @@ are checked on planted ledgers. Nothing leaves this machine.
 
 import io
 import json
+import os
 import random
 import select
 import shutil
@@ -20,11 +21,12 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from http.client import HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import bench_compare
 import bench_meter
 import bench_stats
 from bench_meter import Prices, Tunnel, Upstream
@@ -57,6 +59,7 @@ from bench_skel import (
     verify,
 )
 from probe_agent_profile import Fixture, encode, fixture_config, fixture_env
+from qualify_skel_deepseek import KEY_NAME
 from verify_skel_chat import fixture_tls
 
 KEY = "synthetic-bench-key"
@@ -85,7 +88,8 @@ class Planted(BaseHTTPRequestHandler):
 
     def do_POST(self):
         server = self.server
-        self.rfile.read(int(self.headers["Content-Length"]))
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        server.got.append((self.path, self.headers["Authorization"], body))
         with server.lock:
             server.total += 1
             server.seen += 1
@@ -138,11 +142,11 @@ def plant(server, steps, usage=usage_for):
 
 
 @contextmanager
-def planted(tls=None):
-    with ThreadingHTTPServer(("127.0.0.1", 0), Planted) as server:
+def planted(tls=None, handler=Planted):
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         if tls:
             server.socket = tls.wrap_socket(server.socket, server_side=True)
-        server.lock, server.total = threading.Lock(), 0
+        server.lock, server.total, server.got = threading.Lock(), 0, []
         # `asleep` is set when a request is held back, `release` lets it go.
         server.asleep, server.release = threading.Event(), threading.Event()
         # Set when the caller hangs up on a stream that is held open.
@@ -717,6 +721,310 @@ def check_labels_without_a_binary(case):
     case("labels: each stop reason maps to its label and cause", table)
     case("label: an agent that ignores SIGINT is killed", deaf)
     case("order: the seed decides which arm goes first", seeds)
+
+
+class PlantedRouter(Planted):
+    """Stands in for OpenRouter: the public price list, and the model behind it."""
+
+    def do_GET(self):
+        self.server.listed.append((self.path, self.headers["Authorization"]))
+        payload = encode({"data": {"endpoints": ENDPOINTS}})
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+def endpoint(tag, prompt, completion, **more):
+    pricing = {"prompt": prompt, "completion": completion, **more}
+    return {
+        "tag": tag,
+        "pricing": pricing,
+        "supported_parameters": ["max_tokens", "tools"],
+    }
+
+
+# The shape of OpenRouter's list on 1 January 2027.
+ENDPOINTS = [
+    endpoint(
+        "relace/fp8",
+        "0.00000015",
+        "0.0000002",
+        input_cache_read="0.00000002",
+        discount=0,
+    ),
+    endpoint(
+        "by-the-hour",
+        "0.0000001",
+        "0.0000004",
+        input_cache_read="0.0000000024",
+        overrides=[
+            {"utc_start": 100, "prompt": "0.0000002", "completion": "0.0000008"}
+        ],
+    ),
+    endpoint("per-request", "0.0000001", "0.0000004", request="0.01"),
+]
+
+
+def pair_rows(count, before_fails=(), after_fails=(), asked=lambda side, n: 8):
+    """The pairs of a comparison, as its ledger gives them."""
+    fails = {"before": before_fails, "after": after_fails}
+    return {
+        ("task", n): {
+            side: {
+                "label": "fail-capability" if n in fails[side] else "pass",
+                "requests": asked(side, n),
+            }
+            for side in fails
+        }
+        for n in range(count)
+    }
+
+
+def check_compare(case, manifest):
+    """The live comparison's prices, its account and its sentences, on planted figures."""
+
+    def prices():
+        table = bench_compare.prices_of(ENDPOINTS, "relace", "m")["usd_per_million"]
+        wanted = {"input_uncached": 0.15, "input_cached": 0.02, "output": 0.2}
+        expect(table == wanted, table)
+        # The dearest hour counts, and a part of a nano-dollar is rounded up. The dear hour
+        # names no price for cached tokens, so they count as full ones.
+        table = bench_compare.prices_of(ENDPOINTS, "by-the-hour", "m")
+        wanted = {"input_uncached": 0.2, "input_cached": 0.2, "output": 0.8}
+        expect(table["usd_per_million"] == wanted, table)
+        for host, why in (("per-request", "charges for request"), ("gone", "relace")):
+            try:
+                bench_compare.prices_of(ENDPOINTS, host, "m")
+            except SystemExit as error:
+                expect(why in str(error), error)
+            else:
+                raise RuntimeError(f"{host} was accepted")
+        return "the highest rate counts, and a host without a known price is refused"
+
+    def account():
+        noted = []
+
+        def usage(index):
+            return {**usage_for(index), "cost": 0.004}
+
+        with planted() as model:
+            upstream = Upstream("http", "127.0.0.1", model.server_port)
+            table = Prices(manifest["prices"])
+            with bench_meter.serve(
+                table, 5.0, upstream, HOST, lambda *own: noted.append(own)
+            ) as proxy:
+                plant(model, [("say", "done"), ("cut", None)], usage)
+                ask(proxy)
+                settled_soon(proxy.meter, 0)
+                ask(proxy)
+                settled_soon(proxy.meter, 1)
+        held = [own for own in noted if own[2] is None]
+        ended = [own for own in noted if own[2] is not None]
+        expect([own[0] for own in held] == [1, 2] == [own[0] for own in ended], noted)
+        expect(ended[0][2] == 4_000_000, f"charged {ended[0][2]}")
+        expect(ended[1][2] == held[1][1] > 0, "the cut reply lost its reserve")
+        records = [
+            {"record": "request", "request": "1", "nano_usd": 9},
+            {"record": "request", "request": "1", "nano_usd": 2},
+            {"record": "request", "request": "2", "nano_usd": 7},
+        ]
+        expect(bench_compare.spent(records) == 9, bench_compare.spent(records))
+        return "held before it leaves, the provider's higher price counts"
+
+    def sentences():
+        def said(*planted_, **more):
+            return " ".join(bench_compare.verdict(pair_rows(*planted_, **more)))
+
+        expect("passes less often" in said(40, (), range(6)), "a large drop")
+        expect("passes more often" in said(40, range(6), ()), "a large gain")
+        for before, after in (((), ()), ((1,), (2, 3)), ((), (1, 2, 3, 4))):
+            got = said(40, before, after)
+            expect("no more than chance" in got and " often" not in got, got)
+            expect("equal" in got, got)
+        expect("even a total loss" in said(4, (), range(4)), "4 pairs")
+        expect("says nothing" in said(0), "no pair")
+
+        def fewer(side, n):
+            return (9 if side == "before" else 6) + n % 3
+
+        def noisy(side, n):
+            return 8 + (n * (5 if side == "before" else 3)) % 7
+
+        got = said(40, asked=fewer)
+        expect("10.0 requests before and 7.0 after: chance" in got, got)
+        got = said(40, asked=noisy)
+        expect("can easily be missed" in got, got)
+        # 1,000 comparisons of a build with itself, which fails one time in ten.
+        rng, wrong = random.Random(3), 0
+        for _ in range(1000):
+            fails = [[n for n in range(40) if rng.random() < 0.1] for _ in range(2)]
+            wrong += " often" in said(40, *fails, asked=lambda side, n: 8)
+        expect(wrong <= 100, f"{wrong} of 1,000 equal builds were told apart")
+        return f"a large gap is named, noise is not: {wrong} of 1,000 equal builds"
+
+    case("compare: prices from the public list", prices)
+    case("compare: every request is on record before it leaves", account)
+    case("compare: a large drop is named and noise is not", sentences)
+
+
+def check_compare_with_binary(case, binary, manifest):
+    """The live comparison from its command line to its summary, with a planted model."""
+    tasks = len(manifest["tasks"])
+    fixes = [
+        ("money", "int(float(text) * 100)", "round(float(text) * 100)"),
+        ("parse", "text = text[1:-1]", "return -to_cents(text[1:-1])"),
+        ("report", "entry.date[:6]", "entry.date[:7]"),
+    ]
+    right = (MANIFEST.parent / "ledger_localise.positive.txt").read_text()
+    # What a command can find of the key: in its variables, and in those of any process.
+    look = "env; cat /proc/[0-9]*/environ | tr '\\0' '\\n'; true"
+
+    def solve(task, good):
+        if task["kind"] == "read_only":
+            return [("run", look), ("say", right if good else "done")]
+        edits = "".join(
+            f"p = Path('ledger/{name}.py')\n"
+            f"p.write_text(p.read_text().replace({old!r}, {new!r}))\n"
+            for name, old, new in fixes[: None if good else 1]
+        )
+        fix = f"python3 -B - <<'END'\nfrom pathlib import Path\n{edits}END\n"
+        return [("run", look), ("run", fix), ("say", "Fixed.")]
+
+    @contextmanager
+    def prepared():
+        """The stand-in, a folder, and a function that is the command line."""
+        with (
+            planted(handler=PlantedRouter) as router,
+            tempfile.TemporaryDirectory() as tmp,
+        ):
+            router.listed = []
+            after = Path(tmp) / "after"
+            # The same build under another digest.
+            after.write_text(f"#!/bin/sh\nexec '{binary}' \"$@\"\n")
+            after.chmod(0o755)
+            ledger = Path(tmp) / "ledger.jsonl"
+            words = ["--before", str(binary), "--after", str(after)]
+            words += ["--ledger", str(ledger)]
+            site = Upstream("http", "127.0.0.1", router.server_port)
+
+            def command(*more, before=None, key=True):
+                printed = io.StringIO()
+                own = os.environ.pop(KEY_NAME, None)
+                if key:
+                    os.environ[KEY_NAME] = KEY
+                try:
+                    with redirect_stdout(printed), redirect_stderr(io.StringIO()):
+                        code = bench_compare.main([*words, *more], site, before)
+                except SystemExit as error:
+                    code = str(error)
+                finally:
+                    os.environ.pop(KEY_NAME, None)
+                    if own is not None:
+                        os.environ[KEY_NAME] = own
+                text = f"{code}\n{printed.getvalue()}"
+                kept = ledger.read_text() if ledger.exists() else ""
+                expect(KEY not in text + kept, "the key was printed or written down")
+                return text, [json.loads(line) for line in kept.splitlines()]
+
+            yield router, command
+
+    def whole():
+        ran = []
+
+        def bad_after(arm, task, repetition, round_):
+            ran.append(arm.name)
+            if len(ran) == 4:
+                # Ctrl+C while the model holds a request back.
+                plant(router, [("run", "printf one"), ("sleep", None)])
+                router.asleep.clear()
+                main = threading.main_thread().ident
+
+                def press():
+                    if router.asleep.wait(60):
+                        signal.pthread_kill(main, signal.SIGINT)
+
+                threading.Thread(target=press, daemon=True).start()
+                return
+            plant(router, solve(task, arm.name == "before"))
+
+        with prepared() as (router, command):
+            twice = ("--repetitions", "2")
+            said, kept = command(*twice, "--dry-run", key=False)
+            expect("At worst $1.00 in all" in said and not kept, said)
+            said, kept = command(*twice, key=False)
+            expect("is not set" in said and not kept, said)
+            expect(not router.total, f"{router.total} requests without a run")
+            said, kept = command(*twice, before=bad_after)
+            expect("Stopped early: interrupted" in said, said)
+            expect("not complete" in said and len(ran) == 4, said)
+            held = bench_compare.spent(kept)
+            done = set(bench_compare.pairs(kept)[0])
+            expect(len(done) == 1, done)
+            other, _ = command("--repetitions", "3", before=bad_after)
+            expect("another comparison: repetitions differ" in other, other)
+            said, kept = command(*twice, before=bad_after)
+            scored, _ = bench_compare.pairs(kept)
+            expect(len(scored) == 2 * tasks and "Stopped" not in said, said)
+            begun = [r for r in kept if r["record"] == "pair"]
+            expect(len(begun) == 2 * tasks + 1, "a finished pair ran again")
+            expect(
+                bench_compare.spent(kept) > held > 0, "the stopped pair's spend is lost"
+            )
+            expect("`after` passes less often" in said, said)
+            sent = router.total
+            again, _ = command(*twice, key=False)
+            expect(router.total == sent and "passes less often" in again, again)
+            expect(all(own is None for _, own in router.listed), "a key for the list")
+            for path, authorization, body in router.got:
+                request = json.loads(body)
+                expect(path == "/api/v1/responses", path)
+                expect(authorization == f"Bearer {KEY}", "the key did not arrive")
+                expect(KEY.encode() not in body, "a command found the key")
+                pin = {"only": ["relace"], "allow_fallbacks": False}
+                expect(request["provider"] == pin, request["provider"])
+                expect(request["max_output_tokens"] == bench_compare.OUTPUT_CAP, "cap")
+                expect(request["model"] == bench_compare.MODEL, request["model"])
+            found = b"".join(body for *_, body in router.got)
+            expect(
+                bench_compare.STAND_IN.encode() not in found, "a command found a key"
+            )
+            expect(b"CODEX_HOME" in found or b"PATH=" in found, "no command looked")
+        return f"{2 * tasks} pairs over a Ctrl+C, and the planted bad build is named"
+
+    def ceiling():
+        def costly(index):
+            return {
+                "input_tokens": 1000,
+                "output_tokens": 30_000,
+                "total_tokens": 31_000,
+            }
+
+        def fine(arm, task, repetition, round_):
+            plant(router, solve(task, True), costly)
+
+        with prepared() as (router, command):
+            refused, _ = command("--ceiling", "1.5", before=fine)
+            expect(refused.startswith("2") and not router.listed, refused)
+            for _ in range(2):
+                said, kept = command("--ceiling", "0.05", before=fine)
+                expect("Stopped early: spend-ceiling" in said, said)
+                used = bench_compare.spent(kept) / bench_meter.NANO
+                expect(0.02 < used <= 0.05, f"${used} of $0.05")
+                # Each is $0.00615, and what the model saw is what was counted.
+                expect(abs(router.total * 0.00615 - used) < 1e-6, (router.total, used))
+        return f"${used:.4f} of $0.05 over two starts, and $1.50 needs its own option"
+
+    def gone():
+        with prepared() as (router, command):
+            said, kept = command(before=lambda *_: plant(router, [("status", 404)]))
+            expect("Stopped early: http-404" in said and router.total == 1, said)
+            expect("No pair has a result" in said, said)
+        return "a host that is closed to the account ends the run at once"
+
+    case("compare: a planted bad build, from the command to the summary", whole)
+    case("compare: the ceiling holds over two starts", ceiling)
+    case("compare: a model that the account cannot use", gone)
 
 
 def check_with_binary(case, binary, manifest, base):
@@ -1362,7 +1670,9 @@ def self_check(binary):
         check_statistics(case)
         check_meter(case, manifest)
         check_labels_without_a_binary(case)
+        check_compare(case, manifest)
         if binary:
+            check_compare_with_binary(case, str(binary), manifest)
             check_with_binary(case, str(binary), manifest, base)
     summary = {
         "self_check": "failed" if failed else "passed",

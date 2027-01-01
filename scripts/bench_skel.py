@@ -22,7 +22,7 @@ request leaves. Each attempt gets one label and one reason:
 
 Each attempt is one JSON line in the ledger, with numbers and codes only:
 never a prompt, a command, an answer or a file name. docs/skel/benchmark.md
-describes the manifest and the ledger. Live runs are not built yet.
+describes the manifest and the ledger. bench_compare.py makes live runs with it.
 """
 
 import argparse
@@ -50,7 +50,7 @@ from urllib.parse import urlsplit
 import bench_meter
 from bench_meter import NANO, Prices, Tunnel
 from probe_agent_profile import encode, fixture_env
-from qualify_skel_deepseek import ENDPOINT, KEY_NAME, profile
+from qualify_skel_deepseek import DEEPSEEK, ENDPOINT, KEY_NAME, Target, profile
 from verify_skel import snapshot
 
 HERE = Path(__file__).resolve().parent
@@ -252,12 +252,16 @@ class Arm:
     features: dict = field(default_factory=lambda: dict(FEATURES))
     # The agent's PATH. The self-check hides bubblewrap with it.
     path: str | None = None
+    # The model it asks, and where.
+    target: Target = DEEPSEEK
 
     def command(self, prompt):
         return [self.binary, "--profile", "trial", "--json", "exec", prompt]
 
     def settings(self, cwd, effort):
-        return profile(True, None, cwd, effort, False, **self.features)
+        return profile(
+            True, None, cwd, effort, False, **self.features, target=self.target
+        )
 
 
 @dataclass(frozen=True)
@@ -676,8 +680,8 @@ def validate(manifest, base):
 def status_fault(status):
     """What a provider's HTTP status says about an attempt."""
     reason = f"http-{status}"
-    if status in (401, 402, 403):
-        # No key or no money: every later attempt would fail the same way.
+    if status in (401, 402, 403, 404):
+        # No key, no money or no such model: every later attempt would fail the same way.
         return Fault("fail-environment", reason, True)
     if status in (408, 429) or status >= 500:
         return Fault("fail-environment", reason)
@@ -818,8 +822,8 @@ def signals(handler):
 
 
 @contextmanager
-def preflight_model():
-    with bench_meter.listen(PreflightModel, HOST) as server:
+def preflight_model(host=HOST):
+    with bench_meter.listen(PreflightModel, host) as server:
         server.lock, server.requests = threading.Lock(), 0
         yield server
 
@@ -1020,6 +1024,8 @@ def run(
     time_ceiling_s=None,
     reruns=1,
     before_attempt=None,
+    host=HOST,
+    journal=None,
 ):
     """Run every task for every arm and write the ledger. Return a summary.
 
@@ -1029,7 +1035,8 @@ def run(
     ceiling, at the time ceiling, on a failure that no rerun can cure and
     after ENVIRONMENT_STREAK environment failures in a row. What was not
     run is written down as skipped. On Ctrl-C or `kill` it still returns,
-    with `interrupted` set, so that the caller can stop too.
+    with `interrupted` set, so that the caller can stop too. `journal` is
+    told of every request as it leaves and ends, as bench_meter.Meter says.
     """
     rng = random.Random(seed)
     started = time.monotonic()
@@ -1048,8 +1055,10 @@ def run(
 
     with (
         open(ledger, "a", encoding="utf-8") as out,
-        bench_meter.serve(Prices(prices), ceiling_usd, upstream, HOST) as proxy,
-        preflight_model() as model,
+        bench_meter.serve(
+            Prices(prices), ceiling_usd, upstream, host, journal
+        ) as proxy,
+        preflight_model(host) as model,
         signals(interrupt),
     ):
 
