@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A release has the [desktop app](docs/skel/desktop.md#install) as a download of its own**, for Linux x86-64 and macOS
+  arm64, with all license texts. On Linux the window now keeps its `skel` in `~/.local/lib/skel-desktop`, and leaves the
+  one in `~/.local/bin` alone. If you installed the window before, delete `~/.local/bin/skel-panel`.
 - **More code that Skel never ran is gone**, about 41,000 lines, two thirds of it tests. That is 76 fewer packages to
   compile on Linux and a binary about 5 MB smaller. Skel works as before, and every feature name and setting stays. The
   OpenTelemetry exporter stays too.

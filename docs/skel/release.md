@@ -65,6 +65,8 @@ install -m 755 skel-*/skel ~/.local/bin/skel
 
 ## Install a release
 
+This installs `skel` for the terminal. The [desktop app](desktop.md#install) is a download of its own.
+
 There is no release yet. When there is one, download the archive for your system and `SHA256SUMS` from the
 [releases](https://github.com/ngocdha/Skel/releases) into an empty folder, then run:
 
@@ -142,8 +144,9 @@ is used under the Apache License if it allows that. Otherwise its text has to be
 - The same commit and binary always give the same archive, byte for byte. The binary isn't signed.
 - `--binary PATH` packs an existing build instead of making one. It has to be a build of the same commit, but
   the script checks only the version. CI uses this to pack the binary it has just tested.
-- `--desktop` packs the [desktop window](desktop.md#install) as well, on macOS as an app. That package has the
-  lists of crates but not their license texts, so don't pass it on as it is. A release doesn't include it.
+- `--desktop` packs the [desktop window](desktop.md#install) with Skel, on macOS as an app, as
+  `skel-desktop-VERSION-COMMIT-TARGET.tar.gz`. The window's own crates are in `THIRD-PARTY-DESKTOP.tsv` and
+  `THIRD-PARTY-LICENSES-DESKTOP.txt`.
 
 ## Record the README's pictures
 
@@ -164,10 +167,11 @@ made. Look at them before you commit. On Linux it needs `kwin_wayland` and `dbus
 
 The [release workflow](../../.github/workflows/release.yml) starts when a tag `v*` is pushed. It builds the
 binary for Linux x86-64 and macOS arm64, packs both and runs the fixtures against them. On Linux it also runs
-Skel's release tests and starts the binary in three bare containers, where it also follows the
-[leaderboard's manifest](leaderboard/README.md). If everything passes, it publishes the
-two archives, a `SHA256SUMS` for both, the [build reports](#build-report) and a signed record that this
-workflow published them. A version with a hyphen, such as `0.2.0-alpha.1`, becomes a prerelease.
+Skel's release tests and starts the binary in three bare containers, where it also follows the [leaderboard's
+manifest](leaderboard/README.md). Then it packs that `skel` with the desktop window for both systems, and
+tests the window. If everything passes, it publishes the four archives, their `SHA256SUMS`, the [build
+reports](#build-report) and a signed record that this workflow published them. A version with a hyphen, such
+as `0.2.0-alpha.1`, becomes a prerelease.
 
 1. Set the version under `[workspace.package]` in [Cargo.toml](../../codex-rs/Cargo.toml) and under
    `[package]` in [the window's](../../desktop/Cargo.toml). `skel --version` prints the first. Then update
@@ -185,9 +189,8 @@ workflow published them. A version with a hyphen, such as `0.2.0-alpha.1`, becom
    gh workflow run release.yml --repo ngocdha/Skel --ref my-branch
    ```
 
-3. Tag the commit on `main` with `v` and the version, and push the tag. If the tag and the version in
-   `codex-rs/Cargo.toml` differ, the workflow stops before it builds. It doesn't check the window's version,
-   or that the commit is on `main`.
+3. Tag the commit on `main` with `v` and the version, and push the tag. If the tag and the two versions
+   differ, the workflow stops before it builds. It doesn't check that the commit is on `main`.
 
 ## Build report
 

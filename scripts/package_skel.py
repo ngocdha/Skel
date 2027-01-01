@@ -6,7 +6,8 @@ with its license, and the texts of those licenses. Beside it goes a `.sha256`
 file. It is built for the host, or for CARGO_BUILD_TARGET. The binary is not stripped or signed.
 
 With `--desktop` the archive holds the desktop window as well. For Linux its
-folders are those of an installation, so it unpacks into `~/.local`. For macOS
+folders are those of an installation, so it unpacks into `~/.local`. The window
+has a `skel` of its own there, apart from one in `~/.local/bin`. For macOS
 it holds Skel.app with the programs in it. The app has an ad hoc signature,
 which macOS wants before an app may notify, and which names nobody.
 """
@@ -32,6 +33,8 @@ WORKSPACE = ROOT / "codex-rs"
 DOCUMENTS = ["LICENSE", "LICENSE-MIT", "NOTICE", "README.md"]
 THIRD_PARTY = "THIRD-PARTY.tsv"
 LICENSE_TEXTS = "THIRD-PARTY-LICENSES.txt"
+DESKTOP_THIRD_PARTY = "THIRD-PARTY-DESKTOP.tsv"
+DESKTOP_LICENSE_TEXTS = "THIRD-PARTY-LICENSES-DESKTOP.txt"
 # What a crate calls the file with its license, also where it holds the code of others.
 LICENSE_FILE = re.compile(r"(licen[cs]es?|copying|copyright|notice|unlicense|ofl)([-._ ].*)?", re.I)
 # The texts of crates that come without one, each from the crate's repository.
@@ -82,6 +85,11 @@ def build(cargo, name="skel", workspace=WORKSPACE):
     return Path(built[-1])
 
 
+def window_target(target, host):
+    """The window loads the system's graphics driver, so it cannot be static as Skel may be."""
+    return host if target.replace("-musl", "-gnu") == host else target
+
+
 def third_party(cargo, target, name="skel", workspace=WORKSPACE):
     """List the crates from outside this repository that the build uses."""
     lines = output(
@@ -120,7 +128,20 @@ def license_files(folder):
     return found
 
 
-def license_texts(cargo, target, name="skel", workspace=WORKSPACE):
+def repository_texts(package):
+    """The license files of the repository that Cargo fetched a crate from: those nearest above it."""
+    if not (package["source"] or "").startswith("git+"):
+        return []
+    for folder in list(Path(package["manifest_path"]).parents)[1:]:
+        found = [path for path in folder.iterdir() if LICENSE_FILE.fullmatch(path.name)]
+        found = sorted(path for path in found if path.is_file())
+        # Cargo leaves this file at the top of what it fetched.
+        if found or (folder / ".cargo-ok").exists():
+            return found
+    return []
+
+
+def license_texts(cargo, target, name="skel", workspace=WORKSPACE, table_name=THIRD_PARTY):
     """The license texts of the crates that `third_party` lists, each text once. Most licenses want
     theirs to go with a binary. A crate for which there is none stops the packing."""
     command = ["cargo", "metadata", *cargo, "--format-version", "1", "--filter-platform", target]
@@ -132,8 +153,10 @@ def license_texts(cargo, target, name="skel", workspace=WORKSPACE):
     found = {}
     for crate, version, _ in rows:
         package = crates[crate, version]
-        folder = Path(package["manifest_path"]).parent
-        texts = [path.read_text("utf-8", "replace").strip() for path in license_files(folder)]
+        paths = license_files(Path(package["manifest_path"]).parent)
+        # A crate may have only the license of a font in it, and its own above.
+        paths += [path for path in repository_texts(package) if path not in paths]
+        texts = [path.read_text("utf-8", "replace").strip() for path in paths]
         found[crate, version] = texts
         if texts and package["repository"]:
             of_repository.setdefault(package["repository"], texts)
@@ -142,6 +165,8 @@ def license_texts(cargo, target, name="skel", workspace=WORKSPACE):
         kept = MISSING_TEXTS.get(crate)
         if crate.startswith("protoc-bin-vendored"):
             kept = "protoc-bin-vendored.txt"
+        elif crate.startswith("oxc_"):
+            kept = "oxc.txt"
         texts = found[crate, version]
         if not texts and kept:
             texts = [(ROOT / "scripts/license_texts" / kept).read_text("utf-8").strip()]
@@ -156,7 +181,7 @@ def license_texts(cargo, target, name="skel", workspace=WORKSPACE):
     if missing:
         sys.exit(f"no license text for: {', '.join(missing)}")
     line = "=" * 80
-    parts = [f"The licenses of the crates in {name}. {THIRD_PARTY} names each crate's license."]
+    parts = [f"The licenses of the crates in {name}. {table_name} names each crate's license."]
     if apache:
         parts.append(
             "These come without a text of their own. They are used under the Apache License 2.0,\n"
@@ -167,44 +192,46 @@ def license_texts(cargo, target, name="skel", workspace=WORKSPACE):
 
 
 def notices(cargo, target):
-    """The license texts of what the window is built from: OpenCode's crates, Rune, PsychoScript and
-    the fonts."""
+    """What OpenCode and Rune say about the code of others in them."""
     command = ["cargo", "metadata", *cargo, "--format-version", "1", "--filter-platform", target]
     metadata = json.loads(output(command, cwd=DESKTOP))
     crates = {package["name"]: Path(package["manifest_path"]) for package in metadata["packages"]}
     # Each repository's own files are over its crates.
-    opencode = crates["session-view"].parents[2]
-    theme = crates["rune-theme-opencode"].parent
-    rune = theme.parents[1]
-    psychoscript = crates["psychoscript"].parents[3]
     files = {
-        "OPENCODE-LICENSE": opencode / "LICENSE",
-        "OPENCODE-NOTICES.md": opencode / "THIRD_PARTY_NOTICES.md",
-        "RUNE-LICENSE": rune / "LICENSE",
-        "RUNE-NOTICES.md": rune / "THIRD_PARTY_NOTICES.md",
-        "PSYCHOSCRIPT-LICENSE": psychoscript / "LICENSE",
-        "Inter-LICENSE.txt": theme / "assets/fonts/Inter-LICENSE.txt",
-        "IBMPlexMono-LICENSE.txt": theme / "assets/fonts/IBMPlexMono-LICENSE.txt",
+        "OPENCODE-NOTICES.md": crates["session-view"].parents[2] / "THIRD_PARTY_NOTICES.md",
+        "RUNE-NOTICES.md": crates["rune-theme-opencode"].parents[2] / "THIRD_PARTY_NOTICES.md",
     }
-    return {name: path.read_bytes() for name, path in files.items()}
+    return [(name, path.read_bytes()) for name, path in files.items()]
 
 
-def desktop_documents(cargo, target):
-    """The licenses, the notices and the lists of crates of both programs."""
+def desktop_documents(cargo, target, own):
+    """The licenses, the notices and the lists of crates of both programs, which may have been built
+    for different targets. `own` is the window's."""
+    texts = {
+        THIRD_PARTY: third_party(cargo, target),
+        LICENSE_TEXTS: license_texts(cargo, target),
+        DESKTOP_THIRD_PARTY: third_party(cargo, own, "skel-desktop", DESKTOP),
+        DESKTOP_LICENSE_TEXTS: license_texts(
+            cargo, own, "skel-desktop", DESKTOP, DESKTOP_THIRD_PARTY
+        ),
+    }
     files = [(name, (ROOT / name).read_bytes()) for name in DOCUMENTS]
-    files.append((THIRD_PARTY, third_party(cargo, target).encode()))
-    own = third_party(cargo, target, "skel-desktop", DESKTOP)
-    files.append(("THIRD-PARTY-DESKTOP.tsv", own.encode()))
-    return files + list(notices(cargo, target).items())
+    files += [(name, text.encode()) for name, text in texts.items()]
+    return files + notices(cargo, own)
 
 
-def desktop_files(cargo, target, binary, window):
+def desktop_files(documents, binary, window):
     """What goes where in an installation of the window and the engine it starts, on Linux."""
-    share, doc = "share", "share/doc/skel-desktop"
-    files = [("bin/skel", binary.read_bytes(), 0o755)]
-    files.append(("bin/skel-desktop", window.read_bytes(), 0o755))
-    # Cargo builds it beside the window, which looks for it there too.
-    files.append(("bin/skel-panel", window.with_name("skel-panel").read_bytes(), 0o755))
+    share, doc, lib = "share", "share/doc/skel-desktop", "lib/skel-desktop"
+    # The window follows the link and finds the others beside itself. That way it keeps the engine it
+    # was built with, whatever `skel` the person installs or updates for the terminal.
+    files = [
+        ("bin/skel-desktop", f"../{lib}/skel-desktop", None),
+        (f"{lib}/skel", binary.read_bytes(), 0o755),
+        (f"{lib}/skel-desktop", window.read_bytes(), 0o755),
+        # Cargo builds it beside the window.
+        (f"{lib}/skel-panel", window.with_name("skel-panel").read_bytes(), 0o755),
+    ]
     for place, name in (
         ("applications", "skel-desktop.desktop"),
         ("icons/hicolor/scalable/apps", "skel-desktop.svg"),
@@ -216,7 +243,7 @@ def desktop_files(cargo, target, binary, window):
         png = (DESKTOP / f"assets/skel-desktop-{size}.png").read_bytes()
         place = f"{share}/icons/hicolor/{size}x{size}/apps"
         files.append((f"{place}/skel-desktop.png", png, 0o644))
-    files += [(f"{doc}/{name}", data, 0o644) for name, data in desktop_documents(cargo, target)]
+    files += [(f"{doc}/{name}", data, 0o644) for name, data in documents]
     # A panel comes as its source. It is loaded once a person put it into their home and approved it.
     for path in sorted((DESKTOP / "panels").glob("*/*")):
         files.append((f"{doc}/{path.relative_to(DESKTOP)}", path.read_bytes(), 0o644))
@@ -231,7 +258,7 @@ def icon(png, small):
     return b"icns" + struct.pack(">I", len(entries) + 8) + entries
 
 
-def app_files(cargo, target, binary, window, version):
+def app_files(documents, binary, window, version):
     """Skel.app, with the window and beside it the engine it starts."""
     plist = {
         "CFBundleDevelopmentRegion": "en",
@@ -262,7 +289,6 @@ def app_files(cargo, target, binary, window, version):
         ("MacOS/skel-panel", window.with_name("skel-panel").read_bytes(), 0o755),
         ("Resources/skel-desktop.icns", icon(png, small), 0o644),
     ]
-    documents = desktop_documents(cargo, target)
     files += [(f"Resources/licenses/{name}", data, 0o644) for name, data in documents]
     # A panel comes as its source. It is loaded once a person put it into their home and approved it.
     for path in sorted((DESKTOP / "panels").glob("*/*")):
@@ -314,11 +340,12 @@ def main():
 
     cargo = ["--locked"] + (["--offline"] if args.offline else [])
     # Cargo builds for this one too, if it is set.
-    target = os.environ.get("CARGO_BUILD_TARGET") or next(
+    host = next(
         line.removeprefix("host: ")
         for line in output(["rustc", "-vV"], cwd=WORKSPACE).splitlines()
         if line.startswith("host: ")
     )
+    target = os.environ.get("CARGO_BUILD_TARGET") or host
     with (WORKSPACE / "Cargo.toml").open("rb") as handle:
         version = tomllib.load(handle)["workspace"]["package"]["version"]
     commit = output(["git", "rev-parse", "--short=10", "HEAD"]).strip()
@@ -332,15 +359,17 @@ def main():
         sys.exit(f"{binary} reports {reported!r}, expected 'skel {version}'")
 
     if args.desktop:
-        window = args.window or build(cargo, "skel-desktop", DESKTOP)
+        own = window_target(target, host)
+        window = args.window or build([*cargo, "--target", own], "skel-desktop", DESKTOP)
         reported = output([window, "--version"]).strip()
         if reported != f"skel-desktop {version}":
             sys.exit(f"{window} reports {reported!r}, expected 'skel-desktop {version}'")
-        name = f"skel-desktop-{version}-{commit}-{target}"
+        name = f"skel-desktop-{version}-{commit}-{own}"
+        documents = desktop_documents(cargo, target, own)
         if sys.platform == "darwin":
-            files = app_files(cargo, target, binary, window, version)
+            files = app_files(documents, binary, window, version)
         else:
-            files = desktop_files(cargo, target, binary, window)
+            files = desktop_files(documents, binary, window)
     else:
         name = f"skel-{version}-{commit}-{target}"
         files = [("skel", binary.read_bytes(), 0o755)]
@@ -353,7 +382,12 @@ def main():
     with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as archive:
         for path, data, mode in sorted(files):
             info = tarfile.TarInfo(f"{name}/{path}")
-            info.size, info.mode, info.mtime = len(data), mode, when
+            info.mtime = when
+            if mode is None:
+                info.type, info.linkname, info.mode = tarfile.SYMTYPE, data, 0o777
+                archive.addfile(info)
+                continue
+            info.size, info.mode = len(data), mode
             archive.addfile(info, io.BytesIO(data))
     args.out.mkdir(parents=True, exist_ok=True)
     packed = args.out / f"{name}.tar.gz"

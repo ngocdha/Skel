@@ -8,36 +8,43 @@ in. The [design decisions](decisions.md#desktop-window) explain why there are tw
 
 ## Install
 
+Download `skel-desktop-*.tar.gz` for your system and check it as for [Skel itself](release.md#install-a-release).
+There is no release yet. To build the archive into `dist/`, which needs Rust, a C compiler and about 9 GB of
+memory:
+
 ```sh
 just package --desktop          # or: python3 scripts/package_skel.py --desktop
 ```
 
-This needs Rust, a C compiler and about 9 GB of memory, and writes an archive to `dist/`. If that folder holds
-several archives, name the one you want in the commands below.
-
-The window works only with a `skel` from the same build. After an update, restart every window that is open:
-until then it can't start another session.
+The archive has its own `skel`, because the window works only with one from the same build. After an update,
+restart every open window: until then it can't start another session.
 
 ### On Linux
 
 ```sh
 mkdir -p ~/.local
-tar -xzf dist/skel-desktop-*.tar.gz --strip-components=1 -C ~/.local
+tar -xzf skel-desktop-*.tar.gz --strip-components=1 -C ~/.local
 ```
 
-The archive holds `skel`, `skel-desktop`, `skel-panel`, the desktop entry, the icon, the `usage`
-[panel](#panels) and the licenses. The desktop entry works only if `~/.local/bin` is on the `PATH` of your
-desktop session, which isn't always the one your terminal has.
+It needs glibc 2.35 or later, as in Ubuntu 22.04 and Debian 12, and [what Skel needs](release.md#prerequisites) for its
+sandbox. The desktop entry works only if `~/.local/bin` is on the `PATH` of your desktop session, which isn't always
+the one your terminal has.
+
+A `skel` that you installed for the terminal stays as it is. If you have none, link to the window's:
+
+```sh
+ln -s ../lib/skel-desktop/skel ~/.local/bin/skel
+```
 
 To remove the window, delete:
 
-- `skel-desktop` and `skel-panel` in `~/.local/bin`
+- `~/.local/bin/skel-desktop`, `~/.local/lib/skel-desktop` and the link to its `skel`
 - the files named `skel-desktop` in `~/.local/share/applications` and `~/.local/share/icons/hicolor`
 - `~/.local/share/doc/skel-desktop`
 - `skel-desktop.json` and `skel-desktop-prompts.json` in `~/.config`, and everything in `~/.local/state` whose
   name begins with `skel-desktop-`
 
-`~/.local/bin/skel` and your Skel home, with its profiles, keys and sessions, stay until you delete them too.
+Your Skel home, with its profiles, keys and sessions, stays until you delete it too.
 
 The window has been tested on Wayland with a Vulkan driver. X11 and drawing without a graphics card are built
 in, but nobody has tried them with Skel yet.
@@ -45,13 +52,17 @@ in, but nobody has tried them with Skel yet.
 ### On macOS
 
 ```sh
-tar -xzf dist/skel-desktop-*.tar.gz --strip-components=1 -C /Applications
+tar -xzf skel-desktop-*.tar.gz --strip-components=1 -C /Applications
 ```
 
-The archive holds `Skel.app` for Apple silicon and macOS 13 or later, with `skel`, `skel-panel` and the
-licenses inside. Its signature is ad hoc, so it names no developer. An app you built yourself opens without a
-warning. One that came through a browser or a message does not, because Apple hasn't checked it. To use the
-same `skel` in a terminal, link to it:
+`Skel.app` is for Apple silicon and macOS 13 or later. macOS blocks it if it came through a browser, because no
+known developer signed it. To allow it:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Skel.app
+```
+
+To use the same `skel` in a terminal, link to it:
 
 ```sh
 ln -s /Applications/Skel.app/Contents/MacOS/skel ~/.local/bin/skel

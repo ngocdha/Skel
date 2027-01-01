@@ -43,6 +43,13 @@ jobs:
             echo "::error::The tag is $GITHUB_REF_NAME, and codex-rs/Cargo.toml says $version"
             exit 1
           fi
+          window=$(python3 -c 'import tomllib
+          with open("desktop/Cargo.toml", "rb") as file:
+              print(tomllib.load(file)["package"]["version"])')
+          if [[ "$window" != "$version" ]]; then
+            echo "::error::desktop/Cargo.toml says $window, and codex-rs/Cargo.toml says $version"
+            exit 1
+          fi
 
   build:
     name: ${{ matrix.name }}
@@ -202,10 +209,119 @@ jobs:
           IMAGE: ${{ matrix.image }}
         run: python3 scripts/verify_skel_board.py --image "$IMAGE" --archive dist/skel-*-x86_64-unknown-linux-musl.tar.gz
 
+  # The window, packed with the very `skel` that was built and tested above.
+  desktop:
+    name: Desktop app, ${{ matrix.name }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86-64
+            engine: x86_64-unknown-linux-musl
+            target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - name: macOS arm64
+            engine: aarch64-apple-darwin
+            target: aarch64-apple-darwin
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      ENGINE: ${{ matrix.engine }}
+      TARGET: ${{ matrix.target }}
+      # Ubuntu 22.04 with a C compiler. The window runs on no glibc older than the one it is built with.
+      OLD_LINUX: buildpack-deps@sha256:222f1e60e65364f1cc494aedd1dee4ae0cf065d158d9f5e7aca0e72d1be82f2d
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The licenses of both programs are packed, so the crates of both are needed.
+      - name: Install the pinned Rust toolchain and download the locked crates
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+        run: |
+          for workspace in codex-rs desktop; do
+            (cd "$workspace" && rustup toolchain install && cargo fetch --locked)
+          done
+      - name: Build the window on an old Linux
+        if: ${{ runner.os == 'Linux' }}
+        working-directory: desktop
+        run: |
+          rust=$(rustc --print sysroot)
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -v "$rust:$rust:ro" -v "$HOME/.cargo:$HOME/.cargo" -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
+            -e "PATH=$rust/bin:/usr/bin:/bin" -e "CARGO_HOME=$HOME/.cargo" -e HOME=/tmp \
+            -e CARGO_INCREMENTAL -e CARGO_TERM_COLOR -w "$PWD" "$OLD_LINUX" \
+            cargo build --release --locked --offline --target "$TARGET"
+      - name: Build the window
+        if: ${{ runner.os == 'macOS' }}
+        working-directory: desktop
+        run: cargo build --release --locked --offline --target "$TARGET"
+      - name: Check that it needs only the system's own libraries
+        working-directory: desktop
+        run: |
+          for program in skel-desktop skel-panel; do
+            if [[ "$RUNNER_OS" == Linux ]]; then
+              libraries=$(readelf -d "target/$TARGET/release/$program" | grep NEEDED)
+              own='\[(libc|libm|libdl|libpthread|librt|libgcc_s|ld-linux-x86-64)\.so\.[0-9]+\]'
+            else
+              libraries=$(otool -L "target/$TARGET/release/$program" | tail -n +2)
+              own='^[[:space:]]+(/usr/lib|/System/Library)/'
+            fi
+            echo "$libraries"
+            if grep -vE "$own" <<<"$libraries"; then exit 1; fi
+          done
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: skel-${{ matrix.engine }}
+          path: engine
+      - name: Pack it with Skel and the licenses
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.engine }}
+        run: |
+          tar -xzf engine/skel-*.tar.gz -C engine --strip-components=1
+          python3 scripts/package_skel.py --offline --desktop --binary engine/skel \
+            --window "desktop/target/$TARGET/release/skel-desktop" --out "$RUNNER_TEMP/dist" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Unpack it on other Linux systems, and start both programs
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          # Ubuntu 22.04, Debian 12 and Fedora 43.
+          for image in \
+            ubuntu@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f \
+            debian@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6 \
+            fedora@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5
+          do
+            docker run --rm --network none -v "$RUNNER_TEMP/dist:/dist:ro" "$image" sh -euc '
+              mkdir ~/.local
+              tar -xzf /dist/skel-desktop-*.tar.gz -C ~/.local --strip-components=1
+              ~/.local/bin/skel-desktop --version
+              ~/.local/lib/skel-desktop/skel --version
+            '
+          done
+      - name: Unpack the app and start both programs
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          mkdir "$RUNNER_TEMP/apps"
+          tar -xzf "$RUNNER_TEMP"/dist/skel-desktop-*.tar.gz -C "$RUNNER_TEMP/apps" --strip-components=1
+          codesign --verify --deep --strict "$RUNNER_TEMP/apps/Skel.app"
+          "$RUNNER_TEMP/apps/Skel.app/Contents/MacOS/skel-desktop" --version
+          "$RUNNER_TEMP/apps/Skel.app/Contents/MacOS/skel" --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skel-desktop-${{ matrix.target }}
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+      # They draw into memory, and need neither a screen nor a graphics card.
+      - name: Run the window's tests
+        working-directory: desktop
+        run: cargo test --locked --offline
+
   # Everything a release holds, also in a rehearsal.
   collect:
     name: Checksums
-    needs: [build, try]
+    needs: [build, try, desktop]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -217,7 +333,7 @@ jobs:
       - name: Write one list of checksums
         working-directory: dist
         run: |
-          test "$(ls -- *.tar.gz | wc -l)" -eq 2
+          test "$(ls -- *.tar.gz | wc -l)" -eq 4
           test "$(ls -- build-report-*.json | wc -l)" -eq 2
           cat -- *.tar.gz.sha256 > SHA256SUMS
           rm -- *.tar.gz.sha256
@@ -254,7 +370,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           docs="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
-          notes="[Install it]($docs/docs/skel/release.md#install-a-release) · [What changed]($docs/CHANGELOG.md)"
+          notes="[Install Skel]($docs/docs/skel/release.md#install-a-release) · [Install the desktop app]($docs/docs/skel/desktop.md#install) · [What changed]($docs/CHANGELOG.md)"
           args=(--verify-tag --title "Skel ${GITHUB_REF_NAME#v}" --notes "$notes")
           # A version such as 0.2.0-alpha.1 is a preview.
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease); fi
