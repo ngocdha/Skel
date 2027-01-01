@@ -79,6 +79,8 @@ struct NetworkApprovalProxy {
     // Only an executor-owned remote proxy can drain its decisions. A shared listener
     // can also attribute untagged traffic to this execution, even after a config refresh.
     shared_ingress_for_remote: Option<Arc<AtomicBool>>,
+    /// The command runs on this machine, so what it asks reaches the proxy without a detour.
+    is_local: bool,
 }
 
 /// Owns the service entry from registration through command completion.
@@ -160,16 +162,26 @@ impl DeferredNetworkApproval {
         own.unwrap_or_default()
     }
 
-    pub(crate) async fn remote_decisions_drained(&self) {
-        if let Some(NetworkApprovalProxy {
-            proxy,
-            shared_ingress_for_remote: Some(shared_ingress),
-        }) = &self._execution_proxy
-        {
-            proxy.wait_for_remote_policy_deciders().await;
-            if !shared_ingress.load(Ordering::Acquire) {
-                return;
+    /// Waits until the command can be denied nothing more, which takes no time if it asked for
+    /// nothing. `left_nothing` is whether all of it has ended. Pending where this cannot be told.
+    pub(crate) async fn decisions_drained(&self, left_nothing: bool) {
+        match &self._execution_proxy {
+            Some(NetworkApprovalProxy {
+                proxy,
+                shared_ingress_for_remote: Some(shared_ingress),
+                ..
+            }) => {
+                proxy.wait_for_remote_policy_deciders().await;
+                if !shared_ingress.load(Ordering::Acquire) {
+                    return;
+                }
             }
+            Some(NetworkApprovalProxy {
+                proxy,
+                is_local: true,
+                ..
+            }) if left_nothing => return proxy.wait_for_open_connections().await,
+            _ => {}
         }
         std::future::pending().await
     }
@@ -1290,8 +1302,8 @@ pub(crate) fn begin_network_approval(
     else {
         return Ok(None);
     };
-    let executor_owns_proxy = proxy.local_runtime().is_none()
-        && environment.is_some_and(|environment| environment.environment().is_remote());
+    let is_remote = environment.map(|environment| environment.environment().is_remote());
+    let executor_owns_proxy = proxy.local_runtime().is_none() && is_remote == Some(true);
     let cancellation_token = CancellationToken::new();
     let kept_from = turn.config.own_network.is_set().then(KeptFrom::default);
     let registration = session
@@ -1319,6 +1331,7 @@ pub(crate) fn begin_network_approval(
             proxy,
             shared_ingress_for_remote: executor_owns_proxy
                 .then(|| Arc::clone(&session.services.network_approval.shared_ingress_registered)),
+            is_local: is_remote == Some(false),
         },
     }))
 }

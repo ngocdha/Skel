@@ -374,6 +374,17 @@ impl UnifiedExecProcess {
         self.has_exited() && !self.background_retained()
     }
 
+    /// Whether an exited command left nothing that could still reach the network: no process of its
+    /// own, and no launcher, which passes on what those asked for. Only local processes can tell.
+    pub(super) fn left_nothing(&self) -> bool {
+        match &self.process_handle {
+            ProcessHandle::Local(handle) => {
+                !handle.launcher_lingers() && !handle.process_group_alive()
+            }
+            ProcessHandle::ExecServer(_) => false,
+        }
+    }
+
     /// Return true the first time a retained background group is reported.
     pub(super) fn take_first_background_report(&self) -> bool {
         !self.background_reported.swap(true, Ordering::AcqRel)

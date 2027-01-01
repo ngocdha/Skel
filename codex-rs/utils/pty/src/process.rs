@@ -339,6 +339,24 @@ impl ProcessHandle {
         }
     }
 
+    /// True while the launched process can still run although its command has exited: it keeps what the
+    /// command left running, or said that nothing of it is left and is about to exit.
+    pub fn launcher_lingers(&self) -> bool {
+        #[cfg(unix)]
+        {
+            use crate::exit_report::LauncherState;
+            let state = self.launcher_state();
+            matches!(
+                state,
+                Some(LauncherState::Keeping | LauncherState::Released)
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
     /// True when the process runs on a terminal. Its output has no pipes to
     /// hand over, and closing the terminal's master end hangs it up.
     pub fn has_terminal(&self) -> bool {

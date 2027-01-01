@@ -557,8 +557,10 @@ async fn late_network_denial_grace_observes_cancellation_after_exit() -> anyhow:
             .execution_proxy()
             .remote_policy_decider(/*allow_local_binding*/ true)
             .expect("remote policy callback");
-        let finish =
-            finish_deferred_network_approval_after_process_exit(Some(approval.into_deferred()));
+        let finish = finish_deferred_network_approval_after_process_exit(
+            Some(approval.into_deferred()),
+            /*left_nothing*/ false,
+        );
         tokio::pin!(finish);
         assert!(futures::poll!(&mut finish).is_pending());
 
@@ -591,6 +593,102 @@ async fn late_network_denial_grace_observes_cancellation_after_exit() -> anyhow:
     }
 
     Ok(())
+}
+
+/// The proxy of this process can say when nothing is left to deny, so only what is open costs time.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_waits_for_the_proxy_only_if_it_may_still_be_denied_something()
+-> anyhow::Result<()> {
+    use crate::guardian::GuardianNetworkAccessTrigger;
+    use crate::tools::network_approval::NetworkApprovalSpec;
+    use crate::tools::network_approval::begin_network_approval;
+    use codex_network_proxy::ConfigState;
+    use codex_network_proxy::NetworkProxyState;
+
+    let (session, turn) = crate::session::tests::make_session_and_context().await;
+    let session = Arc::new(session);
+    let state = ConfigState::new(
+        NetworkProxyConfig::default(),
+        Default::default(),
+        codex_utils_path_uri::Platform::native(),
+    )
+    .map_err(|err| anyhow::anyhow!("{err}"))?;
+    let state =
+        NetworkProxyState::from_static_config(state, Default::default(), Default::default());
+    let proxy = NetworkProxy::builder()
+        .state(Arc::new(state))
+        .build()
+        .await?;
+    let environment = turn
+        .initial_environments
+        .resolve_env(/*target*/ None)
+        .expect("default environment");
+    let environment_id = &environment.selection.environment_id;
+    let begin = || {
+        let approval = begin_network_approval(
+            &session,
+            &turn,
+            &turn.initial_environments,
+            /*managed_network_active*/ true,
+            Some(NetworkApprovalSpec {
+                network: Some(proxy.clone()),
+                environment_id: environment_id.clone(),
+                tool_name: codex_tools::ToolName::plain("exec_command"),
+                command: "pwd".into(),
+                trigger: GuardianNetworkAccessTrigger {
+                    call_id: "exec".into(),
+                    tool_name: "exec_command".into(),
+                    command: vec!["pwd".into()],
+                    cwd: environment.cwd().clone(),
+                    sandbox_permissions: crate::sandboxing::SandboxPermissions::UseDefault,
+                    additional_permissions: None,
+                    justification: None,
+                    tty: None,
+                },
+                permission_profile: environment.permission_profile().clone(),
+                network_policy: None,
+            }),
+        );
+        approval.expect("local proxy").expect("network approval")
+    };
+
+    // It asked for nothing and has ended.
+    let approval = begin();
+    let finish = finish_deferred_network_approval_after_process_exit(
+        Some(approval.into_deferred()),
+        /*left_nothing*/ true,
+    );
+    tokio::pin!(finish);
+    assert_eq!(futures::poll!(finish), std::task::Poll::Ready(Ok(())));
+
+    // What it left running can ask for something at any time.
+    let started = Instant::now();
+    let approval = begin();
+    finish_deferred_network_approval_after_process_exit(
+        Some(approval.into_deferred()),
+        /*left_nothing*/ false,
+    )
+    .await
+    .map_err(anyhow::Error::msg)?;
+    assert!(started.elapsed() >= LATE_NETWORK_DENIAL_GRACE_PERIOD);
+
+    // The proxy still has something of it.
+    let approval = begin();
+    let env = approval
+        .execution_proxy()
+        .prepare_for_optional_environment(HashMap::new(), Some(environment_id))?
+        .env;
+    let address = env["HTTP_PROXY"].trim_start_matches("http://");
+    let connection = std::net::TcpStream::connect(address)?;
+    let finish = finish_deferred_network_approval_after_process_exit(
+        Some(approval.into_deferred()),
+        /*left_nothing*/ true,
+    );
+    tokio::pin!(finish);
+    assert!(futures::poll!(&mut finish).is_pending());
+    drop(connection);
+    finish.await.map_err(anyhow::Error::msg)
 }
 
 async fn remote_terminal(
@@ -1502,6 +1600,8 @@ async fn background_group_of_a_lingering_launcher_ends_on_its_release() -> anyho
     let launcher: libc::pid_t = std::fs::read_to_string(&pid_path)?.trim().parse()?;
     // SAFETY: signal 0 only checks that the process exists.
     let launcher_runs = unsafe { libc::kill(launcher, 0) } == 0;
+    // It can still pass on what the group asked the proxy for.
+    assert!(!process.left_nothing());
     // The group handle is forgotten, so end the launcher here.
     // SAFETY: the launcher is this test's child and has not been reaped.
     unsafe { libc::kill(launcher, libc::SIGKILL) };
@@ -1530,6 +1630,7 @@ async fn background_group_watcher_keeps_the_group_until_it_ends() -> anyhow::Res
     // the group handle and the group stays retained.
     tokio::time::sleep(Duration::from_millis(1200)).await;
     let kept = (!watcher.is_finished(), process.background_retained());
+    assert!(!process.left_nothing());
     // The watcher returns only after it drops the handle of the empty group.
     let forgotten = tokio::time::timeout(Duration::from_secs(5), watcher)
         .await
@@ -1539,5 +1640,6 @@ async fn background_group_watcher_keeps_the_group_until_it_ends() -> anyhow::Res
         (kept, forgotten, process.background_retained()),
         ((true, true), true, false)
     );
+    assert!(process.left_nothing());
     Ok(())
 }

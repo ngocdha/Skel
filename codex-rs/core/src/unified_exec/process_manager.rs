@@ -323,7 +323,11 @@ fn unregister_network_approval_for_entry(entry: &ProcessEntry) {
 async fn finish_network_approval_after_process_exit_for_entry(
     entry: &ProcessEntry,
 ) -> Result<(), String> {
-    finish_deferred_network_approval_after_process_exit(entry.network_approval.clone()).await
+    finish_deferred_network_approval_after_process_exit(
+        entry.network_approval.clone(),
+        entry.process.left_nothing(),
+    )
+    .await
 }
 
 fn finish_network_approval(deferred: Option<DeferredNetworkApproval>) -> Result<(), String> {
@@ -368,13 +372,14 @@ async fn wait_for_late_network_denial(network_cancelled: &CancellationToken) -> 
 
 async fn finish_deferred_network_approval_after_process_exit(
     deferred: Option<DeferredNetworkApproval>,
+    left_nothing: bool,
 ) -> Result<(), String> {
     if let Some(approval) = &deferred {
         let network_cancelled = approval.cancellation_token();
         // Finishing below unregisters the call before we report the outcome.
         tokio::select! {
             biased;
-            _ = approval.remote_decisions_drained() => {}
+            _ = approval.decisions_drained(left_nothing) => {}
             _ = wait_for_late_network_denial(&network_cancelled) => {}
         }
     }
@@ -752,9 +757,11 @@ impl UnifiedExecProcessManager {
             if resumable && context.cancellation_token.is_cancelled() && process.exit_reported() {
                 // Only replay remains. Release the shared proxy after the normal
                 // denial grace period, even if remote output is still open.
-                let _ =
-                    finish_deferred_network_approval_after_process_exit(deferred_network_approval)
-                        .await;
+                let _ = finish_deferred_network_approval_after_process_exit(
+                    deferred_network_approval,
+                    process.left_nothing(),
+                )
+                .await;
                 return Err(UnifiedExecError::Cancelled);
             }
             if let Some(publishing) = publishing {
@@ -886,6 +893,7 @@ impl UnifiedExecProcessManager {
                         }
                         if let Err(message) = finish_deferred_network_approval_after_process_exit(
                             deferred_network_approval.take(),
+                            process.left_nothing(),
                         )
                         .await
                         {
@@ -914,6 +922,7 @@ impl UnifiedExecProcessManager {
                     }
                     if let Err(message) = finish_deferred_network_approval_after_process_exit(
                         deferred_network_approval.take(),
+                        process.left_nothing(),
                     )
                     .await
                     {
@@ -961,6 +970,7 @@ impl UnifiedExecProcessManager {
             }
             let finish_result = finish_deferred_network_approval_after_process_exit(
                 deferred_network_approval.take(),
+                process.left_nothing(),
             )
             .await;
             if let Err(message) = finish_result {
@@ -1303,8 +1313,11 @@ impl UnifiedExecProcessManager {
                 network_approval,
             } => {
                 if first_report
-                    && let Err(message) =
-                        finish_deferred_network_approval_after_process_exit(network_approval).await
+                    && let Err(message) = finish_deferred_network_approval_after_process_exit(
+                        network_approval,
+                        process.left_nothing(),
+                    )
+                    .await
                 {
                     self.release_process(process_id, locked_process).await;
                     return Err(fail_process_with_message(process.as_ref(), message));
