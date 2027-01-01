@@ -3645,6 +3645,65 @@ fn allowing(
     })
 }
 
+/// Skel turns read-only on and off inside a session. What each request begins with stays as it was,
+/// and the calls are refused instead.
+#[tokio::test]
+async fn a_host_that_refuses_keeps_every_declaration_and_stops_the_calls() {
+    let [command, plan] = ["exec_command", "update_plan"].map(ToolName::plain);
+    let permissions = ToolName::namespaced("permissions", "request_permissions");
+    let all = [&command, &plan, &permissions];
+    let whole = ToolRestriction::Remove(allowing(&all, /*declared_approvals*/ None));
+    let refuses = |declared_approvals| ToolRestriction::Refuse {
+        declared: allowing(&all, declared_approvals),
+        callable: allowing(&[&command], /*declared_approvals*/ None),
+        refusal: "not now".into(),
+    };
+    let now = Arc::new(std::sync::Mutex::new(whole));
+    let (session, mut turn) = restricted_session(&now).await;
+    update_config(&mut turn, |config| {
+        config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
+    });
+    let mut turn = Arc::new(turn);
+    let run = called(&command, json!({"cmd": "true"}));
+    let others = [&plan, &permissions].map(|tool| called(tool, json!({})));
+
+    let (step, router) = requested(&session, &turn);
+    let before = router.model_visible_specs().to_vec();
+    assert_eq!(before.len(), all.len());
+    for call in others.iter().chain([&run]) {
+        router.check_call(&session, &step, call).expect("allowed");
+    }
+
+    // A call that the model made before is refused as well.
+    *now.lock().unwrap() = refuses(Some(AskForApproval::OnRequest));
+    let refused = |step: &Arc<StepContext>, router: &ToolRouter| {
+        for call in &others {
+            let told = router.check_call(&session, step, call).unwrap_err();
+            let expected = format!("{}: not now", call.tool_name.name);
+            assert_eq!(told.to_string(), expected);
+        }
+        router
+            .check_call(&session, step, &run)
+            .expect("it only reads");
+    };
+    refused(&step, &router);
+    drop((step, router));
+
+    // The turns after it ask for nothing, and say nothing of that in the tools.
+    update_config(
+        Arc::get_mut(&mut turn).expect("no step is left"),
+        |config| {
+            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::Never);
+        },
+    );
+    let (step, router) = requested(&session, &turn);
+    assert_eq!(router.model_visible_specs().to_vec(), before);
+    refused(&step, &router);
+    *now.lock().unwrap() = refuses(/*declared_approvals*/ None);
+    let (_, router) = requested(&session, &turn);
+    assert_ne!(router.model_visible_specs().to_vec(), before);
+}
+
 /// In a run that nobody attends the command tool does not say how to ask for more. A model that does
 /// so all the same made a request like any other, which is then denied as one.
 #[tokio::test]

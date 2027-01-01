@@ -1,8 +1,6 @@
 //! The complete set of tools Skel can offer. Core intersects it with the
 //! session's own policy for every request, on a new thread and on resume.
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 
 use codex_core_api::AskForApproval;
 use codex_core_api::Config;
@@ -13,18 +11,21 @@ use codex_extension_api::ToolPolicy;
 use codex_extension_api::ToolRestriction;
 
 use crate::mcp::Offered;
+use crate::read_only::REFUSAL;
+use crate::read_only::ReadOnly;
+use crate::read_only::Tools;
 
-/// The policy for a session, with the tools of its MCP servers. While `read_only` is set the model is
-/// offered nothing that changes a file or asks for more than the sandbox gives, and none of those
-/// tools: nobody knows what they do.
+/// The policy for a session, with the tools of its MCP servers. In `mode` the model can use nothing
+/// that changes a file or asks for more than the sandbox gives, and none of those tools: nobody knows
+/// what they do. They are not offered, or stay as they were and are refused, as [`Tools`] says.
 ///
 /// Where the session is not `attended`, no tool says how to ask for more: nobody could give it.
 pub(crate) fn policy(
-    read_only: Arc<AtomicBool>,
+    mode: ReadOnly,
     servers: Arc<Offered>,
     attended: bool,
 ) -> Arc<HostToolPolicy<Config>> {
-    let allowing = |poller: &str, checkpoint: bool, read_only: bool| {
+    let allowing = |poller: &str, checkpoint: bool, reads: bool| {
         let mut allowed_tools = vec![
             ToolName::plain("exec_command"),
             ToolName::plain(poller),
@@ -32,10 +33,10 @@ pub(crate) fn policy(
             // Only a session with skills has it.
             ToolName::plain(crate::skills::TOOL),
         ];
-        if !read_only {
+        if !reads {
             allowed_tools.push(ToolName::plain("apply_patch"));
         }
-        if !read_only && attended {
+        if !reads && attended {
             allowed_tools.push(ToolName::namespaced("permissions", "request_permissions"));
         }
         // The `skel_checkpoint` setting adds Core's `checkpoint`.
@@ -44,55 +45,72 @@ pub(crate) fn policy(
         }
         Arc::new(ToolPolicy {
             allowed_tools: Some(allowed_tools),
-            expose_additional_permissions: !read_only && attended,
+            expose_additional_permissions: !reads && attended,
             declared_approvals: (!attended).then_some(AskForApproval::Never),
             ..Default::default()
         })
     };
     // The `skel_tools` setting renames Core's `write_stdin` to `wait_command`.
-    let policies = [false, true].map(|read_only| {
+    let policies = [false, true].map(|reads| {
         [false, true].map(|checkpoint| {
             (
-                allowing("write_stdin", checkpoint, read_only),
-                allowing("wait_command", checkpoint, read_only),
+                allowing("write_stdin", checkpoint, reads),
+                allowing("wait_command", checkpoint, reads),
             )
         })
     });
+    let refusal: Arc<str> = REFUSAL.into();
     Arc::new(move |config: &Config, _, _| {
-        // Read at each request, so that the mode counts from the one after it is turned on.
-        let read_only = read_only.load(Ordering::Relaxed);
-        let policies = &policies[usize::from(read_only)];
         let mcp = servers.begin();
-        let (stock, skel) =
-            &policies[usize::from(config.features.enabled(Feature::SkelCheckpoint))];
-        let policy = if config.features.enabled(Feature::SkelTools) {
-            skel
-        } else {
-            stock
+        let policy = |reads: bool| {
+            let (stock, skel) = &policies[usize::from(reads)]
+                [usize::from(config.features.enabled(Feature::SkelCheckpoint))];
+            if config.features.enabled(Feature::SkelTools) {
+                skel
+            } else {
+                stock
+            }
         };
-        if read_only || mcp.is_empty() {
-            return Some(ToolRestriction::Remove(Arc::clone(policy)));
-        }
-        let mut policy = ToolPolicy::clone(policy);
-        policy.allowed_tools.get_or_insert_default().extend(mcp);
-        Some(ToolRestriction::Remove(Arc::new(policy)))
+        let whole = |approvals: Option<AskForApproval>| {
+            let mut whole = ToolPolicy::clone(policy(false));
+            whole.allowed_tools.get_or_insert_default().extend(mcp);
+            whole.declared_approvals = whole.declared_approvals.or(approvals);
+            Arc::new(whole)
+        };
+        // Read at each request, so that the mode counts from the one after it is turned on. And
+        // before each call, so that none of an earlier request runs in it.
+        Some(match mode.tools() {
+            Tools::Whole => ToolRestriction::Remove(whole(None)),
+            Tools::Short => ToolRestriction::Remove(Arc::clone(policy(true))),
+            // The turn asks for nothing meanwhile, so the tools are declared as the profile asks.
+            Tools::Refused => ToolRestriction::Refuse {
+                declared: whole(Some(mode.approvals())),
+                callable: Arc::clone(policy(true)),
+                refusal: Arc::clone(&refusal),
+            },
+        })
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Offered;
-    use super::policy;
+    use super::*;
     use codex_core::config::ConfigBuilder;
-    use codex_core_api::AskForApproval;
-    use codex_core_api::Feature;
     use codex_extension_api::ExtensionData;
-    use codex_extension_api::ToolName;
-    use codex_extension_api::ToolRestriction;
     use codex_protocol::protocol::SessionSource;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::Ordering;
+
+    /// Settings of a session that asks, and the home they are in.
+    async fn config() -> anyhow::Result<(tempfile::TempDir, Config)> {
+        let home = tempfile::tempdir()?;
+        let mut config = ConfigBuilder::default()
+            .codex_home(home.path().to_path_buf())
+            .without_project_context()
+            .build()
+            .await?;
+        let approvals = &mut config.permissions.approval_policy;
+        approvals.set(AskForApproval::OnRequest)?;
+        Ok((home, config))
+    }
 
     fn servers() -> Arc<Offered> {
         let offered = Offered::default();
@@ -100,23 +118,45 @@ mod tests {
         Arc::new(offered)
     }
 
+    fn asked(policy: &HostToolPolicy<Config>, config: &Config) -> ToolRestriction {
+        let restriction = policy(config, &SessionSource::Exec, &ExtensionData::new("test"));
+        restriction.expect("Skel always restricts tools")
+    }
+
+    /// What a request offers where nothing is refused.
+    fn offers(policy: &HostToolPolicy<Config>, config: &Config) -> Arc<ToolPolicy> {
+        match asked(policy, config) {
+            ToolRestriction::Remove(policy) => policy,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn changing() -> [ToolName; 3] {
+        [
+            ToolName::plain("apply_patch"),
+            ToolName::plain("mcp__docs__search"),
+            ToolName::namespaced("permissions", "request_permissions"),
+        ]
+    }
+
+    fn reading() -> [ToolName; 5] {
+        [
+            "exec_command",
+            "wait_command",
+            "read",
+            "read_skill",
+            "checkpoint",
+        ]
+        .map(ToolName::plain)
+    }
+
     #[tokio::test]
     async fn the_poller_follows_the_tool_setting() -> anyhow::Result<()> {
-        let home = tempfile::tempdir()?;
-        let mut config = ConfigBuilder::default()
-            .codex_home(home.path().to_path_buf())
-            .without_project_context()
-            .build()
-            .await?;
-        let read_only = Arc::new(AtomicBool::new(false));
-        let policy = policy(Arc::clone(&read_only), servers(), /*attended*/ true);
+        let (_home, mut config) = config().await?;
+        let policy = policy(ReadOnly::of(&config), servers(), /*attended*/ true);
         let allowed = |config: &_| {
-            let Some(ToolRestriction::Remove(policy)) =
-                policy(config, &SessionSource::Exec, &ExtensionData::new("test"))
-            else {
-                panic!("Skel always restricts tools");
-            };
-            policy.allowed_tools.clone().unwrap_or_default()
+            let own = offers(policy.as_ref(), config);
+            own.allowed_tools.clone().unwrap_or_default()
         };
         let skel = allowed(&config);
         assert!(skel.contains(&ToolName::plain("wait_command")));
@@ -146,69 +186,66 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_only_offers_nothing_that_writes_or_asks_for_more() -> anyhow::Result<()> {
-        let home = tempfile::tempdir()?;
-        let config = ConfigBuilder::default()
-            .codex_home(home.path().to_path_buf())
-            .without_project_context()
-            .build()
-            .await?;
-        let read_only = Arc::new(AtomicBool::new(false));
-        let policy = policy(Arc::clone(&read_only), servers(), /*attended*/ true);
-        let now = || {
-            let Some(ToolRestriction::Remove(policy)) =
-                policy(&config, &SessionSource::Exec, &ExtensionData::new("test"))
-            else {
-                panic!("Skel always restricts tools");
-            };
-            policy
-        };
-        let writes = [
-            ToolName::plain("apply_patch"),
-            ToolName::plain("mcp__docs__search"),
-            ToolName::namespaced("permissions", "request_permissions"),
-        ];
-        let before = now();
-        assert!(writes.iter().all(|tool| before.allows(tool)));
-        assert!(before.expose_additional_permissions);
-
-        // The same session, from the request after the mode was turned on.
-        read_only.store(true, Ordering::Relaxed);
-        let during = now();
-        assert!(writes.iter().all(|tool| !during.allows(tool)));
+    async fn a_session_that_begins_read_only_offers_nothing_that_writes_or_asks_for_more()
+    -> anyhow::Result<()> {
+        let (_home, config) = config().await?;
+        let mode = ReadOnly::of(&config);
+        let policy = policy(mode.clone(), servers(), /*attended*/ true);
+        mode.pretend(Tools::Short);
+        let during = offers(policy.as_ref(), &config);
+        assert!(changing().iter().all(|tool| !during.allows(tool)));
+        assert!(reading().iter().all(|tool| during.allows(tool)));
         assert!(!during.expose_additional_permissions);
-        for tool in [
-            "exec_command",
-            "wait_command",
-            "read",
-            "read_skill",
-            "checkpoint",
-        ] {
-            assert!(during.allows(&ToolName::plain(tool)), "{tool}");
-        }
 
-        read_only.store(false, Ordering::Relaxed);
-        assert!(writes.iter().all(|tool| now().allows(tool)));
+        // Once it is off the model needs them all.
+        mode.pretend(Tools::Whole);
+        let after = offers(policy.as_ref(), &config);
+        assert!(changing().iter().all(|tool| after.allows(tool)));
+        assert!(after.expose_additional_permissions);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn read_only_later_offers_the_same_and_refuses_what_writes_or_asks_for_more()
+    -> anyhow::Result<()> {
+        let (_home, config) = config().await?;
+        let mode = ReadOnly::of(&config);
+        let policy = policy(mode.clone(), servers(), /*attended*/ true);
+        let before = offers(policy.as_ref(), &config);
+        assert_eq!(before.declared_approvals, None);
+
+        mode.pretend(Tools::Refused);
+        let ToolRestriction::Refuse {
+            declared,
+            callable,
+            refusal,
+        } = asked(policy.as_ref(), &config)
+        else {
+            panic!("a list that was offered is taken away");
+        };
+        // By name and order, and as the profile asks, whatever the session itself has now.
+        assert_eq!(declared.allowed_tools, before.allowed_tools);
+        assert!(declared.expose_additional_permissions);
+        assert_eq!(declared.declared_approvals, Some(AskForApproval::OnRequest));
+        // By a list of what may run, so that a tool nobody thought of is refused.
+        assert!(changing().iter().all(|tool| !callable.allows(tool)));
+        assert!(!callable.allows(&ToolName::plain("new_tool")));
+        assert!(reading().iter().all(|tool| callable.allows(tool)));
+        assert!(refusal.contains("read-only mode is on"), "{refusal}");
+
+        mode.pretend(Tools::Whole);
+        let after = offers(policy.as_ref(), &config);
+        assert_eq!(after.allowed_tools, before.allowed_tools);
         Ok(())
     }
 
     #[tokio::test]
     async fn no_tool_says_how_to_ask_where_nobody_could_say_yes() -> anyhow::Result<()> {
-        let home = tempfile::tempdir()?;
-        let config = ConfigBuilder::default()
-            .codex_home(home.path().to_path_buf())
-            .without_project_context()
-            .build()
-            .await?;
-        let policy = policy(Arc::default(), servers(), /*attended*/ false);
-        let Some(ToolRestriction::Remove(alone)) =
-            policy(&config, &SessionSource::Exec, &ExtensionData::new("test"))
-        else {
-            panic!("Skel always restricts tools");
-        };
-        assert!(alone.allows(&ToolName::plain("apply_patch")));
-        assert!(alone.allows(&ToolName::plain("mcp__docs__search")));
-        assert!(!alone.allows(&ToolName::namespaced("permissions", "request_permissions")));
+        let (_home, config) = config().await?;
+        let policy = policy(ReadOnly::of(&config), servers(), /*attended*/ false);
+        let alone = offers(policy.as_ref(), &config);
+        let [patch, server, permissions] = changing();
+        assert!(alone.allows(&patch) && alone.allows(&server) && !alone.allows(&permissions));
         assert!(!alone.expose_additional_permissions);
         assert_eq!(alone.declared_approvals, Some(AskForApproval::Never));
         Ok(())

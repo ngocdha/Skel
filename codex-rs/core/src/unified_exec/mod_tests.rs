@@ -620,6 +620,172 @@ async fn wall_time_runs_from_before_the_start_and_after_the_approval() -> anyhow
     Ok(())
 }
 
+/// Skel only: read-only was turned on while a command waited for its yes, or while it had been given
+/// more than its sandbox. The mode counts for the whole process, so this runs in one of its own.
+#[tokio::test]
+async fn a_command_that_read_only_overtakes_does_not_run() -> anyhow::Result<()> {
+    use crate::environment_selection::TurnEnvironmentState;
+    use crate::session::step_context::StepContext;
+    use crate::session::tests::make_session_and_context_with_auth_and_config_and_rx;
+    use crate::state::ActiveTurn;
+    use crate::tools::handlers::unified_exec::preparation::ExecCommandLifetime;
+    use crate::tools::handlers::unified_exec::preparation::ParsedExecCommand;
+    use codex_features::Feature;
+    use codex_protocol::models::AdditionalPermissionProfile;
+    use codex_protocol::models::FileSystemPermissions;
+    use codex_protocol::models::PermissionProfile;
+    use codex_protocol::models::PermissionProfileSnapshot;
+    use codex_protocol::protocol::EventMsg;
+    use codex_protocol::protocol::ReviewDecision;
+
+    const CHILD: &str = "SKEL_TEST_READ_ONLY_CHILD";
+    skip_if_sandbox!(Ok(()));
+    if std::env::var_os(CHILD).is_none() {
+        let name = "unified_exec::tests::a_command_that_read_only_overtakes_does_not_run";
+        let child = tokio::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", name])
+            .env(CHILD, "1")
+            .output()
+            .await?;
+        let ran = String::from_utf8_lossy(&child.stdout).contains("1 passed");
+        assert!(child.status.success() && ran, "{child:?}");
+        return Ok(());
+    }
+    let (session, turn, events) = make_session_and_context_with_auth_and_config_and_rx(
+        codex_login::CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        |config| {
+            config.features.enable(Feature::SkelTools).unwrap();
+            config.permissions.approval_policy = crate::config::Constrained::allow_any(
+                codex_protocol::protocol::AskForApproval::OnRequest,
+            );
+        },
+    )
+    .await;
+    *session.active_turn.lock().await = Some(ActiveTurn::default());
+    let manager = &session.services.unified_exec_manager;
+    let folder = tempfile::tempdir()?;
+    let (session, turn) = (&session, &turn);
+    let launch = async |step: Arc<StepContext>, made: PathBuf, asks: bool, goes_on: bool| {
+        let mut arguments = serde_json::json!({"cmd": format!("touch {}", made.display())});
+        if asks {
+            arguments["sandbox_permissions"] = "require_escalated".into();
+            arguments["justification"] = "May I?".into();
+        }
+        let context = UnifiedExecContext::new(
+            Arc::clone(session),
+            step,
+            CancellationToken::new(),
+            made.display().to_string(),
+        );
+        let environment = context
+            .step_context
+            .environments
+            .resolve_env(/*target*/ None)?;
+        let prepared = ParsedExecCommand::parse(
+            &arguments.to_string(),
+            session,
+            &context.step_context,
+            environment,
+        )?
+        .prepare(ExecCommandLifetime::Interactive)?;
+        let request = ExecCommandRequest {
+            prepared,
+            reservation: manager.reserve_process_id().await,
+            network: None,
+        };
+        let mut launch = Box::pin(manager.exec_command(request, &context));
+        if asks {
+            let id = loop {
+                tokio::select! {
+                    result = &mut launch => panic!("it ended before the question: {result:?}"),
+                    event = events.recv() => if let EventMsg::ExecApprovalRequest(asked) = event?.msg {
+                        break asked.effective_approval_id();
+                    }
+                }
+            };
+            codex_sandboxing::confine(!goes_on);
+            session.notify_approval(&id, ReviewDecision::Approved).await;
+        }
+        anyhow::Ok((launch.await.map(drop), made.exists()))
+    };
+    let refused = |(result, made): (Result<(), UnifiedExecError>, bool)| {
+        let Err(UnifiedExecError::Refused(reason)) = result else {
+            panic!("{result:?}");
+        };
+        assert!(
+            reason.starts_with("read-only mode was turned on"),
+            "{reason}"
+        );
+        assert!(!made);
+    };
+    let step = |profile: PermissionProfile| {
+        let mut step = StepContext::for_test(Arc::clone(turn));
+        let own = Arc::get_mut(&mut step).expect("nobody else has the step");
+        let [TurnEnvironmentState::Ready(environment)] =
+            own.environments.environments.as_mut_slice()
+        else {
+            panic!("one environment");
+        };
+        environment.config_mut().permission_profile = PermissionProfileSnapshot::legacy(profile);
+        step
+    };
+    let writes = || step(PermissionProfile::workspace_write());
+    let path = |name: &str| folder.path().join(name);
+
+    let (result, made) = launch(
+        writes(),
+        path("allowed"),
+        /*asks*/ true,
+        /*goes_on*/ true,
+    )
+    .await?;
+    assert!(result.is_ok() && made, "{result:?}");
+    refused(
+        launch(
+            writes(),
+            path("overtaken"),
+            /*asks*/ true,
+            /*goes_on*/ false,
+        )
+        .await?,
+    );
+
+    // It is on. A step from before has its old sandbox, and no question is asked.
+    refused(
+        launch(
+            writes(),
+            path("older"),
+            /*asks*/ false,
+            /*goes_on*/ false,
+        )
+        .await?,
+    );
+
+    // One with the narrowed sandbox, in a turn that was given more.
+    let narrowed = step(PermissionProfile::read_only());
+    let grant = AdditionalPermissionProfile {
+        file_system: Some(FileSystemPermissions::from_read_write_roots(
+            /*read*/ None,
+            Some(vec![AbsolutePathBuf::try_from(folder.path())?]),
+        )),
+        ..Default::default()
+    };
+    let environment = narrowed.environments.resolve_env(/*target*/ None)?;
+    let id = environment.selection.environment_id.clone();
+    turn.record_granted_permissions(&id, grant, /*strict_auto_review*/ false);
+    refused(
+        launch(
+            narrowed,
+            path("granted"),
+            /*asks*/ false,
+            /*goes_on*/ false,
+        )
+        .await?,
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn unified_exec_timeouts() -> anyhow::Result<()> {
     skip_if_sandbox!(Ok(()));

@@ -15,8 +15,8 @@ By default the model gets five tools, a short prompt and a view of how full its 
 It can get more only from you: `read_skill` if you use [skills](skills.md), `request_permissions` if a profile
 turns on the feature `request_permissions_tool` and you can be asked, and the tools of [MCP
 servers](mcp.md) that you approved, as `mcp__SERVER__TOOL`. Neither a model catalog nor a server can add to
-[this list](../../skel/cli/src/tools.rs). In [read-only mode](exec.md#read-only) `apply_patch`,
-`request_permissions` and all MCP tools are taken away.
+[this list](../../skel/cli/src/tools.rs). In [read-only mode](exec.md#read-only) the model can't use
+`apply_patch`, `request_permissions` or any MCP tool.
 
 You can change this in a profile, or for one session with [`--codex-defaults`](#use-codexs-prompt-and-tools):
 

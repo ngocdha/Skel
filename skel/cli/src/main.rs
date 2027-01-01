@@ -1964,7 +1964,9 @@ async fn start(
         beside_others,
     }));
     let offered = Arc::clone(&servers.offered);
-    let policy = tools::policy(guards.mode.flag(), offered, guards.attended);
+    let notice = read_only::Notice::new(guards.mode.clone(), &config, Arc::clone(&offered));
+    extensions.prompt_contributor(Arc::new(notice));
+    let policy = tools::policy(guards.mode, offered, guards.attended);
     // Also without skills: a session that goes on may have had some.
     let skills = Arc::new(skills::ReadSkill::new(guards.skills, page, held));
     extensions.tool_contributor(Arc::clone(&skills) as _);

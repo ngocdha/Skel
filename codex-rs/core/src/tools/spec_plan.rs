@@ -1,5 +1,6 @@
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::exec_policy::prompt_is_rejected_by_policy;
+use crate::function_tool::FunctionCallError;
 use crate::image_preparation::unified_image_budget_enabled;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
@@ -130,6 +131,35 @@ impl CoreToolPlanContext<'_> {
     }
 }
 
+/// How the host restricts the tools at this moment.
+fn host_restriction(session: &Session, turn_context: &TurnContext) -> Option<ToolRestriction> {
+    let provider = session.services.extensions.host_tool_policy()?;
+    provider(
+        &turn_context.config,
+        &turn_context.session_source,
+        &session.services.session_extension_data,
+    )
+}
+
+/// Fails if the host refuses calls of `tool` now. Asked right before a call starts or reaches
+/// anything, as the step that the call comes from can be older than the refusal.
+pub(crate) fn check_host_allows(
+    session: &Session,
+    turn_context: &TurnContext,
+    tool: &ToolName,
+) -> Result<(), FunctionCallError> {
+    match host_restriction(session, turn_context) {
+        Some(ToolRestriction::Refuse {
+            callable, refusal, ..
+        }) if !callable.allows(tool) => Err(FunctionCallError::RespondToModel(format!(
+            "{}: {refusal}",
+            tool.name
+        ))),
+        // A tool that is removed has no handler in the step.
+        Some(ToolRestriction::Refuse { .. } | ToolRestriction::Remove(_)) | None => Ok(()),
+    }
+}
+
 #[instrument(level = "trace", skip_all)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_tool_router(
@@ -155,19 +185,13 @@ pub(crate) fn build_tool_router(
         .services
         .thread_extension_data
         .get::<crate::WaitForEnvironmentToolConfig>();
-    let restriction = session
-        .services
-        .extensions
-        .host_tool_policy()
-        .and_then(|provider| {
-            provider(
-                &turn_context.config,
-                &turn_context.session_source,
-                &session.services.session_extension_data,
-            )
-        });
-    let tool_policy = match restriction {
-        Some(ToolRestriction::Remove(policy)) => Arc::new(session.tool_policy.intersect(&policy)),
+    let tool_policy = match host_restriction(session, turn_context) {
+        Some(
+            ToolRestriction::Remove(policy)
+            | ToolRestriction::Refuse {
+                declared: policy, ..
+            },
+        ) => Arc::new(session.tool_policy.intersect(&policy)),
         None => Arc::clone(&session.tool_policy),
     };
     let mut registry = ToolRegistry::with_tool_policy(Arc::clone(&tool_policy));

@@ -22,6 +22,17 @@ pub type HostToolPolicy<C> =
 pub enum ToolRestriction {
     /// Hide and disable tools outside the policy.
     Remove(Arc<ToolPolicy>),
+    /// Go on declaring what `declared` allows, so that the start of each request stays as the
+    /// provider has it in its cache, and refuse every call of a tool outside `callable`.
+    ///
+    /// Core asks the host again right before a call starts. So the refusal also meets a call that
+    /// the model made before the host began to refuse.
+    Refuse {
+        declared: Arc<ToolPolicy>,
+        callable: Arc<ToolPolicy>,
+        /// What the model reads in the place of a result.
+        refusal: Arc<str>,
+    },
 }
 
 /// Supply through `ExtensionDataInit` before starting a thread. The host captures

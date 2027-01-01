@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
+from probe_agent_profile import reply
 from verify_skel import STAND_IN, approves, bound, linux_descendants
 from verify_skel import elsewhere as placed
 from verify_skel_chat import DONE, frame
@@ -93,6 +94,13 @@ class Server:
 def tool(name, call_id, server="fake", **arguments):
     """The model wants a tool of the server."""
     return call(f"mcp__{server}__{name}", arguments or {"none": True}, call_id)
+
+
+def together(*calls):
+    """An answer with all of these calls."""
+    answer = reply(True, 9, **calls[0]).split(b"\n\n")
+    items = [reply(True, 9, **own).split(b"\n\n")[1] for own in calls]
+    return 200, b"\n\n".join([answer[0], *items, *answer[2:]])
 
 
 def offered(start, request=0):
@@ -880,23 +888,55 @@ def unattended(start):
 
 
 def read_only(start):
-    """A session that only reads has no such tool. One that begins so does not start a server."""
+    """Nothing asks a server for anything in the mode, not even for a tool that was allowed before.
+    A session that was offered its tools goes on naming them, and one that begins so has none."""
     fake = Server(start)
     fake.approve()
-    session = start(["One.", "Two.", "Three."])
+    both = [run("touch made.txt", "c4"), tool("echo", "c5", text="five")]
+    session = start(
+        [
+            tool("echo", "c1", text="one"),
+            "One.",
+            tool("echo", "c2", text="two"),
+            tool("unheard", "c3"),
+            together(*both),
+            "Two.",
+            tool("echo", "c6", text="six"),
+            "Three.",
+        ]
+    )
     session.until(READY, "MCP server fake is ready")
-    for answer, mode in (("One.", None), ("Two.", "\x1b[Z"), ("Three.", "\x1b[Z")):
-        if mode:
-            session.key(mode)
-            session.pump(0.6)
+    session.say("go")
+    settle(session, "Use echo from the MCP server fake?")
+    # Any use of it, until the session ends.
+    session.key("4")
+    session.until("One.", OVER)
+    for answer in ("Two.", "Three."):
+        session.key("\x1b[Z")
+        session.pump(0.6)
+        session.forget()
         session.say("go")
         session.until(answer, OVER)
         require("left out" not in session.text, session.text[-900:])
-        session.forget()
+        if answer == "Two.":
+            require(len(fake.calls()) == 1, f"it was asked in the mode: {fake.calls()}")
     session.leave()
-    own, more = sorted(OWN), sorted([*OWN, "mcp__fake__echo"])
-    reads = [name for name in own if name != "apply_patch"]
-    require([offered(start, at) for at in range(3)] == [more, reads, more], "the wrong tools")
+    require(
+        fake.calls() == [("echo", {"text": "one"}), ("echo", {"text": "six"})], fake.calls()
+    )
+    requests, got = start.server.requests, results(start)
+    require(offered(start) == sorted([*OWN, "mcp__fake__echo"]), offered(start))
+    first = json.dumps(requests[0]["tools"])
+    require(all(json.dumps(own["tools"]) == first for own in requests), "the tools changed")
+    for call_id in ("c2", "c5"):
+        require("echo: not run, because read-only mode is on" in got[call_id], got[call_id])
+    require("unsupported call" in got["c3"], got["c3"])
+    # One refused call keeps the others of its step from running, as any wrong one does.
+    require("another call in this group is invalid" in got["c4"], got["c4"])
+    require(not (fake.work / "made.txt").exists(), "a part of the step ran")
+    said = json.dumps(requests[-1]["input"])
+    require(said.count("Read-only mode is on: ") == said.count("Read-only mode is off. ") == 1, said)
+    require("`apply_patch` and every tool whose name begins with `mcp__` are still" in said, said)
     starts = len(fake.events("start"))
     require(starts == 1, f"the mode started it {starts} times")
     session = start(["Done."], arguments=("--read-only",))
@@ -905,7 +945,9 @@ def read_only(start):
     )
     session.say("go")
     session.until("Done.", OVER)
+    reads = sorted(name for name in OWN if name != "apply_patch")
     require(offered(start) == reads, offered(start))
+    require("Read-only mode is o" not in json.dumps(start.server.requests), "it was told of a change")
     session.leave()
     require(len(fake.events("start")) == starts, "it was started")
 
