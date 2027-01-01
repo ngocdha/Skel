@@ -66,6 +66,8 @@ use crate::alert::AlertCommand;
 
 /// The provider of every session that Claude Code answers in.
 pub const CLAUDE: &str = "claude_code";
+/// The provider of every session that Antigravity answers in.
+pub const ANTIGRAVITY: &str = "antigravity";
 /// The provider of every session on a ChatGPT plan.
 pub const CHATGPT: &str = "chatgpt";
 
@@ -138,7 +140,7 @@ pub(crate) const CREDENTIALS: [&str; 10] = [
 /// in a sandbox reads none of it, since its output goes to the model in use and into the saved
 /// session. Commands do read `skel-output`, `shell_snapshots` and `tmp`, and may read the
 /// settings.
-const PRIVATE: [&str; 16] = [
+const PRIVATE: [&str; 17] = [
     ".env",
     "auth.json",
     "chatgpt-auth",
@@ -154,6 +156,8 @@ const PRIVATE: [&str; 16] = [
     "detached",
     "log",
     "memories",
+    // The homes of `agy`, with its copies of conversations.
+    ANTIGRAVITY,
     // What the person approved. No command needs it.
     crate::extensions::APPROVALS,
     // Copies of files. Git makes them outside the sandbox, and can be led to one that no command reads.
@@ -164,7 +168,8 @@ const PRIVATE: [&str; 16] = [
 const SETTINGS: [&str; 4] = ["AGENTS.md", "AGENTS.override.md", "config.toml", "rules"];
 /// Folders of the home that Skel alone fills, some with a file for each session. Nothing in them is a
 /// link that Skel follows, and `tmp` has links to Skel itself.
-const FILLED: [&str; 10] = [
+const FILLED: [&str; 11] = [
+    ANTIGRAVITY,
     "archived_sessions",
     crate::worktree::BROUGHT,
     "detached",
@@ -181,6 +186,14 @@ const FILLED: [&str; 10] = [
 const ITSELF: &str = "itself-macos";
 /// Claude Code's login, from the user's own home. The `claude` profile runs on it.
 const CLAUDE_LOGIN: [&str; 2] = [".claude/.credentials.json", ".claude.json"];
+/// Google's logins for `agy` and `gemini`, where they are in files. On most desktops the keyring has
+/// the one of `agy`.
+const GOOGLE_LOGIN: [&str; 4] = [
+    ".gemini/oauth_creds.json",
+    ".gemini/antigravity-cli/antigravity-oauth-token",
+    ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+    ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
+];
 
 /// Where other programs keep logins and keys, from the user's own home. A command that wants one runs
 /// outside the sandbox, which is asked about, unless `commands_may_see` names it. What nearly every
@@ -372,7 +385,8 @@ fn hidden_names(
 }
 
 /// The files and folders no sandboxed command reads, as they are now: [`PRIVATE`], copies of the
-/// key file and the databases in each spelling of the home, and Claude Code's login under `user`.
+/// key file and the databases in each spelling of the home, and the logins of Claude Code and Google's
+/// programs under `user`.
 pub(crate) fn private_paths(homes: &[PathBuf], user: Option<&Path>) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for home in homes {
@@ -386,7 +400,8 @@ pub(crate) fn private_paths(homes: &[PathBuf], user: Option<&Path>) -> Vec<PathB
         );
     }
     if let Some(user) = user {
-        paths.extend(CLAUDE_LOGIN.iter().map(|name| user.join(name)));
+        let programs = CLAUDE_LOGIN.iter().chain(&GOOGLE_LOGIN);
+        paths.extend(programs.map(|name| user.join(name)));
         let may = MAY_READ.read().unwrap_or_else(PoisonError::into_inner);
         paths.extend(logins(user, &may));
     }
@@ -827,6 +842,7 @@ enum Route {
     HostedChat,
     CustomResponses,
     ClaudeCode,
+    Antigravity,
     ChatGpt,
     Device(WireApi),
     /// A server on another machine of the user's own network.
@@ -884,6 +900,24 @@ impl Route {
                 "[model_providers.claude_code] has to be exactly as in docs/skel/claude.config.toml in Skel's source, and model has to be the full name of a Claude model, such as claude-sonnet-5-6"
             );
             return Ok(Self::ClaudeCode);
+        }
+        if id == ANTIGRAVITY {
+            // As above, the address leads nowhere.
+            let pinned = ModelProviderInfo {
+                name: "Antigravity".into(),
+                base_url: Some("antigravity://plan".into()),
+                wire_api: WireApi::Chat,
+                ..Default::default()
+            };
+            ensure!(
+                p == &pinned
+                    && base
+                        .model
+                        .as_deref()
+                        .is_some_and(codex_antigravity::is_model),
+                "[model_providers.antigravity] has to be exactly as in docs/skel/antigravity.config.toml in Skel's source, and model has to be one of Gemini's, such as gemini-4-neon"
+            );
+            return Ok(Self::Antigravity);
         }
         let url = p
             .base_url
@@ -1057,6 +1091,15 @@ impl Route {
                 codex_claude_code::protocol::MAX_RESULT_CHARS
             );
         }
+        if self == Self::Antigravity {
+            let most = codex_antigravity::MAX_RESULT_TOKENS;
+            ensure!(
+                cfg.tool_output_token_limit
+                    .is_none_or(|limit| limit <= most),
+                "Antigravity accepts tool results of up to {} bytes. Set tool_output_token_limit to {most} or less",
+                codex_antigravity::MAX_RESULT_BYTES
+            );
+        }
         if self == Self::ChatGpt {
             ensure!(
                 cfg.model_catalog_json.is_none()
@@ -1080,12 +1123,14 @@ impl Route {
         if matches!(
             self,
             Self::ClaudeCode
+                | Self::Antigravity
                 | Self::HostedChat
                 | Self::Device(WireApi::Chat)
                 | Self::Network(WireApi::Chat)
         ) {
             let who = match self {
                 Self::ClaudeCode => "Claude Code",
+                Self::Antigravity => "Antigravity",
                 _ => "Chat Completions",
             };
             ensure!(
@@ -1104,6 +1149,13 @@ impl Route {
                         codex_claude_code::protocol::EFFORTS.contains(&effort.to_string().as_str())
                     }),
                 "with a Claude plan, model_reasoning_effort can be low, medium or high"
+            );
+            ensure!(
+                self != Self::Antigravity
+                    || effort.is_none_or(|effort| {
+                        codex_antigravity::EFFORTS.contains(&effort.to_string().as_str())
+                    }),
+                "with an Antigravity plan, model_reasoning_effort can be low, medium or high"
             );
         }
         Ok(())
@@ -1243,6 +1295,7 @@ pub async fn load_with(
     let base = &chosen;
     let route = Route::select(id, base)?;
     let (claude, chatgpt) = (route == Route::ClaudeCode, route == Route::ChatGpt);
+    let antigravity = route == Route::Antigravity;
     let shared_key = match base.model_providers.get(id) {
         Some(provider) => check_key_owner(&home, id, provider, route)?,
         None => None,
@@ -1396,7 +1449,7 @@ pub async fn load_with(
     let policy = network_policy(stack.requirements_toml().application.as_ref())?;
     config.application_network_policy = if first_party {
         policy
-    } else if claude {
+    } else if claude || antigravity {
         ensure!(
             !stack
                 .requirements_toml()
@@ -1404,7 +1457,8 @@ pub async fn load_with(
                 .as_ref()
                 .and_then(|app| app.network.as_ref())
                 .is_some_and(|network| network.enabled),
-            "this machine's policy limits the hosts that Skel may contact, and Skel cannot enforce that with Claude Code"
+            "this machine's policy limits the hosts that Skel may contact, and Skel cannot enforce that with {}",
+            config.model_provider.name
         );
         policy.restrict_to_endpoints(Default::default())
     } else {
@@ -1485,8 +1539,9 @@ pub async fn load_with(
         config.outlasts_busy_server = provider.request_max_retries.is_none()
             && provider.stream_max_retries.is_none()
             && !claude
-            && !chatgpt;
-        if claude || chatgpt {
+            && !chatgpt
+            && !antigravity;
+        if claude || chatgpt || antigravity {
             provider.request_max_retries = Some(0);
         }
         provider.stream_max_retries = Some(
@@ -1499,12 +1554,12 @@ pub async fn load_with(
             provider.request_max_retries = Some(0);
         }
     }
-    if claude || chatgpt {
+    if claude || chatgpt || antigravity {
         // The generic unknown-model catalog has no native patch binding.
         // Keep this local and pin the supported tool projection for this route.
         ensure!(
             config.model_catalog.is_none(),
-            "with a ChatGPT or Claude plan, Skel does not allow model_catalog_json. Remove it from your settings"
+            "with a ChatGPT, Claude or Antigravity plan, Skel does not allow model_catalog_json. Remove it from your settings"
         );
         let slug = config.model.as_deref().context("model required")?;
         let mut model = model_info::model_info_from_slug(slug);
@@ -1525,6 +1580,10 @@ pub async fn load_with(
             let window = codex_claude_code::protocol::window(slug, published);
             model.context_window = Some(window);
             model.max_context_window = known.then_some(window);
+        } else if antigravity {
+            let window = codex_antigravity::window(slug);
+            model.context_window = Some(window);
+            model.max_context_window = Some(window);
         } else {
             model.context_window = listed.context_window;
             model.max_context_window = listed.max_context_window;
@@ -1539,6 +1598,12 @@ pub async fn load_with(
             model.truncation_policy =
                 model_info::output_policy_for_window(own.map_or(window, |own| own.min(most)));
         }
+        if antigravity {
+            // History allows a fifth more than this.
+            let most = codex_antigravity::MAX_RESULT_TOKENS * 4;
+            model.truncation_policy =
+                codex_protocol::openai_models::TruncationPolicyConfig::bytes(most as i64);
+        }
         config.model_catalog = Some(codex_protocol::openai_models::ModelsResponse {
             models: vec![model],
         });
@@ -1546,6 +1611,7 @@ pub async fn load_with(
     let validated = match route {
         Route::OpenAi => ValidatedRoute::HostedResponses,
         Route::ClaudeCode => ValidatedRoute::ClaudeCode,
+        Route::Antigravity => ValidatedRoute::Antigravity,
         Route::ChatGpt => ValidatedRoute::ChatGptSubscription,
         Route::HostedChat => ValidatedRoute::HostedChat,
         Route::CustomResponses => ValidatedRoute::CustomResponses,
@@ -1673,6 +1739,19 @@ pub async fn load_with(
             }
         }
     }
+    if antigravity {
+        // Its settings and, without a keyring, its login.
+        let own = dirs::home_dir().context("could not find your home folder")?;
+        let own = own.join(".gemini");
+        let resolved = resolve_missing(&own).unwrap_or_else(|_| own.clone());
+        let policy = config.permissions.file_system_sandbox_policy();
+        for path in [own, resolved] {
+            ensure!(
+                !policy.can_read_local_path_with_cwd(path.as_path(), config.cwd.as_path()),
+                "Antigravity requires a filesystem policy excluding its login in ~/.gemini: use the permissions in docs/skel/antigravity.config.toml in Skel's source, and start Skel in a project's folder, not in your home folder"
+            );
+        }
+    }
     protect_home(&mut config, &home, codex_sandboxing::read_only_folders())?;
     config.mcp_servers.set(Default::default())?;
     // Nor one that the settings on another machine name, where commands may run.
@@ -1768,8 +1847,8 @@ const FORCED_RM: &str = "[skel] allow_forced_rm works only with sandbox_mode = \
 /// Refuses pictures where nothing would show them.
 fn shows(images: Option<bool>, provider: &str) -> anyhow::Result<()> {
     ensure!(
-        images != Some(true) || provider != CLAUDE,
-        "[skel] images: Skel cannot show pictures with a Claude plan. Remove it from this profile"
+        images != Some(true) || ![CLAUDE, ANTIGRAVITY].contains(&provider),
+        "[skel] images: Skel cannot show pictures with a Claude or Antigravity plan. Remove it from this profile"
     );
     Ok(())
 }
@@ -3309,6 +3388,59 @@ stream_max_retries = 4
         Ok(())
     }
 
+    #[tokio::test]
+    async fn antigravity_gets_gemini_alone_and_short_results_and_no_login() -> anyhow::Result<()> {
+        let sample = include_str!("../../../docs/skel/antigravity.config.toml");
+        let open = sample.replace(
+            "default_permissions = \"project\"",
+            "sandbox_mode = \"read-only\"",
+        );
+        let load = async |text: &str| {
+            let temp = tempfile::tempdir()?;
+            let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+            let cwd = home.join("work").to_path_buf();
+            std::fs::create_dir(&cwd)?;
+            std::fs::write(home.join("g.config.toml"), text)?;
+            let paths = Arg0DispatchPaths::default();
+            Box::pin(load(home, "g".parse()?, paths, true, Some(cwd))).await
+        };
+        let config = load(sample).await?;
+        let provider = &config.model_provider;
+        let route = provider.capabilities.and_then(|caps| caps.validated_route);
+        assert_eq!(route, Some(ValidatedRoute::Antigravity));
+        assert_eq!(provider.request_max_retries, Some(0));
+        assert_eq!(provider.stream_max_retries, Some(0));
+        let model = &config.model_catalog.expect("a catalog").models[0];
+        // Before `agy` shortens the conversation by itself, and a result.
+        assert_eq!(model.context_window, Some(400_000));
+        assert!(
+            model.truncation_policy.limit * 6 / 5 <= codex_antigravity::MAX_RESULT_BYTES as i64
+        );
+        for (text, why) in [
+            (open, "excluding its login"),
+            (
+                sample.replace("gemini-4-neon", "claude-opus-5-5"),
+                "one of Gemini's",
+            ),
+            (
+                sample.replace("antigravity://plan", "http://127.0.0.1:1/v1"),
+                "exactly as in",
+            ),
+            (
+                format!("tool_output_token_limit = 2001\n{sample}"),
+                "2000 or less",
+            ),
+            (
+                format!("model_reasoning_effort = \"xhigh\"\n{sample}"),
+                "low, medium or high",
+            ),
+        ] {
+            let error = load(&text).await.expect_err(why).to_string();
+            assert!(error.contains(why), "{error}");
+        }
+        Ok(())
+    }
+
     /// The windows are the models' own, whatever the route, and commands see no key of any name.
     #[test]
     fn a_variable_that_looks_like_a_secret_is_hidden_unless_it_is_named() {
@@ -3623,7 +3755,10 @@ stream_max_retries = 4
         let claude = include_str!("../../../docs/skel/claude.config.toml");
         let refused = load(format!("{claude}\n[skel]\nimages = true\n")).await;
         let error = format!("{:#}", refused.unwrap_err());
-        assert!(error.contains("with a Claude plan"), "{error}");
+        assert!(
+            error.contains("with a Claude or Antigravity plan"),
+            "{error}"
+        );
         Ok(())
     }
 
@@ -4122,6 +4257,7 @@ base_url = "http://127.0.0.1:9999/v1"
         assert!(paths.contains(&home.join("state_9.sqlite-wal")));
         assert!(paths.contains(&user.join(".claude/.credentials.json")));
         assert!(paths.contains(&user.join(".claude.json")));
+        assert!(paths.contains(&user.join(".gemini/oauth_creds.json")));
         Ok(())
     }
 

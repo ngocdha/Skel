@@ -140,10 +140,9 @@ impl Model {
         let effort = effort
             .filter(|_| own.is_some() || !efforts.is_empty())
             .map(ToString::to_string);
-        // Claude Code is told one in any case.
+        // Claude Code and Antigravity are told one in any case.
         let effort = effort.or_else(|| {
-            (config.model_provider_id == crate::config::CLAUDE)
-                .then(|| codex_claude_code::protocol::EFFORT.to_owned())
+            takes_plan_efforts(config).then(|| codex_claude_code::protocol::EFFORT.to_owned())
         });
         Self {
             limit: tokens(info.auto_compact_token_limit()),
@@ -161,11 +160,15 @@ impl Model {
     }
 }
 
+fn takes_plan_efforts(config: &Config) -> bool {
+    [crate::config::CLAUDE, crate::config::ANTIGRAVITY].contains(&config.model_provider_id.as_str())
+}
+
 /// The efforts there are to choose from. Claude Code takes its own as an argument. A Chat server may
 /// refuse the field, so there the profile has to name one.
 fn efforts(info: &CatalogModel, config: &Config) -> Vec<(String, String)> {
-    if config.model_provider_id == crate::config::CLAUDE {
-        return claude_efforts();
+    if takes_plan_efforts(config) {
+        return plan_efforts();
     }
     if config.model_provider.wire_api != WireApi::Responses
         && config.model_reasoning_effort.is_none()
@@ -184,9 +187,9 @@ fn efforts(info: &CatalogModel, config: &Config) -> Vec<(String, String)> {
     offered(levels, config.model_reasoning_effort.as_ref())
 }
 
-/// What a Claude Code session may ask for. A change starts another process, which has no prompt
+/// What a session in Claude Code or Antigravity may ask for. A change starts another process, which has no prompt
 /// cache.
-pub fn claude_efforts() -> Vec<(String, String)> {
+pub fn plan_efforts() -> Vec<(String, String)> {
     let said = |effort: &str| match effort {
         "low" => "quick, with little thinking",
         "medium" => "Skel's default",
@@ -313,6 +316,7 @@ pub(crate) fn describe(config: &Config, profile: &str, recall: &Recall) -> Sessi
     // Its address names no server: Claude Code sends, with the login it keeps itself.
     let place = match config.model_provider_id.as_str() {
         crate::config::CLAUDE => "Anthropic · Claude Code's login".to_string(),
+        crate::config::ANTIGRAVITY => "Google · Antigravity's login".to_string(),
         _ => place,
     };
     // A server on the person's network is theirs, and is not on this device.
@@ -1206,7 +1210,7 @@ mod tests {
         // What the profile says can be chosen again, also where the catalog leaves it out.
         let own = names(of("deepseek-flash"), Some(ReasoningEffort::Medium));
         assert_eq!(own, ["medium", "none", "low", "high", "max"]);
-        let claude = claude_efforts().into_iter().map(|(effort, _)| effort);
+        let claude = plan_efforts().into_iter().map(|(effort, _)| effort);
         assert_eq!(claude.collect::<Vec<_>>(), ["low", "medium", "high"]);
         // An unknown model has levels only where the profile says that its server takes one.
         assert!(names(vec![], None).is_empty());

@@ -509,6 +509,7 @@ mod tests {
                     profile("keyed", Some("KEY")),
                     profile("other", Some("KEY")),
                     profile("mine", Some("MINE")),
+                    profile("google", None),
                 ],
                 ..Home::default()
             });
@@ -522,11 +523,14 @@ mod tests {
                 ("keyed", keyed(true)),
                 ("other", keyed(true)),
                 ("mine", keyed(false)),
+                ("google", Standing::Ready { labels: vec![] }),
             ] {
                 app.standings.insert(name.into(), Known::Is(own));
             }
         });
         w.waits(0.2);
+        // The login of a plan that needs no confirming is its own program's.
+        assert!(!w.has("leave-google") && w.has("leave-claude"));
         // A key of the person's own environment is not Skel's to remove.
         assert!(!w.has("leave-mine") && w.reads("API key set in your environment"));
         w.click("leave-keyed");

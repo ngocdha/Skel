@@ -6,7 +6,10 @@
   command twice, folded and whole, to learn whether the fold hides something, and did so again for up to 100 of them after
   a resize. With 40 outputs of 1 MiB that took 440 ms, and now takes 11 ms. The end of such a command takes 0.5 ms of the
   interface's time, not 12 ms.
-
+- **Your Google AI plan, through [Antigravity](docs/skel/antigravity.md).** With `agy` installed and signed in, the
+  profile `antigravity` uses Gemini's models with Skel's prompt, tools, sandbox and approvals. Nothing of your own or the
+  project's Antigravity settings is used, AI credits stay off, and the quota is shown. An experiment: Google's terms
+  don't say whether it is allowed. Core edits: `client/chat.rs`, `client/proposal.rs` and `model-provider-info`.
 - **Turning on read-only asks about commands that still run.** Both interfaces name those that can still change files or
   use the network, and ask whether to stop them. Your next message waits for the answer.
 - **In read-only mode the model can no longer type into a terminal that was opened with more access**, even with

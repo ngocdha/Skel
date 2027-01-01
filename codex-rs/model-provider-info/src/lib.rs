@@ -350,11 +350,15 @@ impl ModelProviderInfo {
             && host.is_some_and(|host| host.eq_ignore_ascii_case("openrouter.ai"))
     }
 
-    /// A ChatGPT or Claude plan, where Skel sends no request a second time.
+    /// A ChatGPT, Claude or Antigravity plan, where Skel sends no request a second time.
     pub fn uses_plan(&self) -> bool {
         matches!(
             self.capabilities.and_then(|caps| caps.validated_route),
-            Some(ValidatedRoute::ChatGptSubscription | ValidatedRoute::ClaudeCode)
+            Some(
+                ValidatedRoute::ChatGptSubscription
+                    | ValidatedRoute::ClaudeCode
+                    | ValidatedRoute::Antigravity
+            )
         )
     }
 

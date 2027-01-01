@@ -1,4 +1,6 @@
 mod alert;
+#[cfg(unix)]
+mod antigravity;
 mod awake;
 mod budget;
 mod chatgpt;
@@ -338,6 +340,14 @@ fn main() -> ExitCode {
     // SAFETY: it sets a number inside the allocator, before there is a second thread.
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 4);
+    }
+    // It only passes lines on, so it needs nothing of what comes next.
+    #[cfg(unix)]
+    if let [_, own, socket] = &std::env::args_os().collect::<Vec<_>>()[..]
+        && own == codex_antigravity::bridge::ARGUMENT
+    {
+        let done = codex_antigravity::bridge::run(std::path::Path::new(socket));
+        return ExitCode::from(u8::from(done.is_err()));
     }
     // Let the runtime and the arg0 alias guard drop before returning the status.
     let setup = || {
@@ -1823,6 +1833,17 @@ async fn start(
         let adapter = claude::Adapter::open(&mut route, config.cwd.as_path())?;
         extensions.model_request_contributor(Arc::new(adapter));
     }
+    #[cfg(unix)]
+    if config.model_provider_id == config::ANTIGRAVITY {
+        // The file that this process runs, as another program can name it, also after an update.
+        let own = match cfg!(target_os = "linux") {
+            true => Some(format!("/proc/{}/exe", std::process::id()).into()),
+            false => config.codex_self_exe.clone(),
+        };
+        let own = own.context("could not find the program of Skel itself")?;
+        let adapter = antigravity::Adapter::open(&mut route, own, &config.codex_home)?;
+        extensions.model_request_contributor(Arc::new(adapter));
+    }
     if let Some(watcher) = watcher {
         extensions.model_request_contributor(Arc::new(watcher));
     }
@@ -2012,7 +2033,7 @@ async fn start(
     let images = read::accepts_images(
         &info,
         config.model_images,
-        config.model_provider_id == config::CLAUDE,
+        [config::CLAUDE, config::ANTIGRAVITY].contains(&config.model_provider_id.as_str()),
         config.model_provider.is_self_hosted(),
     );
     let skel_tools = config.features.enabled(Feature::SkelTools);

@@ -209,6 +209,7 @@ async fn a_busy_server_without_advice_still_ends_a_stock_turn() {
 async fn a_route_without_retries_left_ends_the_turn() {
     for (route, limit, retries) in [
         (ValidatedRoute::ClaudeCode, 0, 0),
+        (ValidatedRoute::Antigravity, 0, 0),
         (ValidatedRoute::ChatGptSubscription, 0, 0),
         (ValidatedRoute::HostedChat, 4, 4),
     ] {

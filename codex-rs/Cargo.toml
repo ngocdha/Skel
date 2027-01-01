@@ -59,6 +59,7 @@ members = [
     "file-search",
     "file-watcher",
     "linux-sandbox",
+    "../skel/antigravity",
     "../skel/claude-code",
     "../skel/cli",
     "../skel/draw",
@@ -152,6 +153,7 @@ codex-app-server-protocol = { path = "app-server-protocol" }
 codex-app-server-protocol-noop-macros = { path = "app-server-protocol-noop-macros" }
 codex-apply-patch = { path = "apply-patch" }
 codex-arg0 = { path = "arg0" }
+codex-antigravity = { path = "../skel/antigravity" }
 codex-async-utils = { path = "async-utils" }
 codex-backend-client = { path = "backend-client" }
 codex-build-info = { path = "build-info" }

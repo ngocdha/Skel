@@ -12,7 +12,7 @@ pub type Check<'a> = &'a dyn Fn(&str, &Value) -> Result<(), String>;
 /// Covers what Core allows in a tool's schema: `type`, `enum`, `properties`,
 /// `required`, `additionalProperties`, `items` and `minItems`. `at` names the
 /// value, and is empty for the arguments as a whole.
-pub(crate) fn mismatch(schema: &Value, value: &Value, at: &str) -> Option<String> {
+pub fn mismatch(schema: &Value, value: &Value, at: &str) -> Option<String> {
     let name = if at.is_empty() {
         "the arguments".to_owned()
     } else {

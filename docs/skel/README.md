@@ -12,7 +12,7 @@ has its own pages:
 | [Setup](setup.md) | `skel init` and `skel doctor` |
 | [Sandbox and secrets](sandbox.md) | What commands can change, read and reach, what a project can set, and how that is tested |
 | [Model providers](routes.md) | Local servers, servers on your network, hosted services such as [DeepSeek](routes.md#use-deepseek), keys and retries |
-| [ChatGPT](chatgpt.md), [Claude Code](claude-code.md), [Unsloth Studio](studio.md) | Setting up each of these |
+| [ChatGPT](chatgpt.md), [Claude Code](claude-code.md), [Antigravity](antigravity.md), [Unsloth Studio](studio.md) | Setting up each of these |
 | [Sessions](sessions.md) | Notifications, worktrees, background sessions, SSH, exporting and deleting, and what happens after a crash |
 | [Scripts](exec.md) | `skel exec`, its JSON output, limits and exit codes, and the plain prompt |
 | [Context](context.md) | What happens when the context window fills up |

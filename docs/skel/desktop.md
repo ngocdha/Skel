@@ -366,6 +366,7 @@ needs. Below them it offers the services that you have no profile for:
 | --- | --- |
 | Claude | You sign in to Claude in your browser. It needs the [version of Claude Code that Skel works with](claude-code.md). If you have another version, the window shows the command that installs it |
 | ChatGPT | You sign in to ChatGPT in your browser |
+| Antigravity | Google's program [`agy`](antigravity.md), signed in. The window shows the commands that install it and sign you in |
 | DeepSeek | An API key |
 | OpenRouter | The ID of a model that can use tools, and an API key |
 | Other service | A name, an address, a model and its API: any service with Chat Completions or the Responses API, or a server of your own. A service on the internet needs `https://` and a key |

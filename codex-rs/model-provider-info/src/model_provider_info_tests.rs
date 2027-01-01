@@ -15,6 +15,7 @@ fn validated_routes_cannot_be_granted_by_provider_config() {
         ValidatedRoute::CustomResponses,
         ValidatedRoute::ChatGptSubscription,
         ValidatedRoute::ClaudeCode,
+        ValidatedRoute::Antigravity,
     ] {
         let caps = ModelProviderCapabilities {
             validated_route: Some(route),
@@ -55,6 +56,7 @@ fn only_a_loopback_server_is_on_the_device() {
             [false, false, true, false, true],
         ),
         (ValidatedRoute::ClaudeCode, [false; 5]),
+        (ValidatedRoute::Antigravity, [false; 5]),
     ] {
         let provider = on(route);
         let got = [
@@ -158,6 +160,7 @@ fn a_server_of_ones_own_may_read_for_half_an_hour() {
         (Some(ValidatedRoute::HostedResponses), false),
         (Some(ValidatedRoute::ChatGptSubscription), false),
         (Some(ValidatedRoute::ClaudeCode), false),
+        (Some(ValidatedRoute::Antigravity), false),
         (None, false),
     ] {
         let mut provider = ModelProviderInfo::default();
@@ -1316,5 +1319,20 @@ fn cyber_access_program_capability_uses_provider_identity_and_explicit_overrides
                 toml::from_str(&toml::to_string(&provider).unwrap()).unwrap();
             assert_eq!(round_trip, provider);
         }
+    }
+}
+
+#[test]
+fn a_plan_is_never_asked_a_second_time() {
+    for (route, plan) in [
+        (ValidatedRoute::ChatGptSubscription, true),
+        (ValidatedRoute::ClaudeCode, true),
+        (ValidatedRoute::Antigravity, true),
+        (ValidatedRoute::HostedChat, false),
+    ] {
+        let mut provider = ModelProviderInfo::default();
+        let own = provider.capabilities.get_or_insert_default();
+        own.validated_route = Some(route);
+        assert_eq!(provider.uses_plan(), plan, "{route:?}");
     }
 }

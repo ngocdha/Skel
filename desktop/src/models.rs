@@ -158,7 +158,7 @@ impl App {
                 } => Some("Add its API key"),
                 Standing::None { missing: None, .. } | Standing::Ready { .. } => None,
                 Standing::SignedOut { .. } => Some("Sign in"),
-                Standing::NotInstalled { .. } => Some("Install Claude Code"),
+                Standing::NotInstalled { .. } => Some("Set up its program"),
                 Standing::WrongAccount { .. } => Some("Sign in again"),
                 Standing::CreditsOn { .. } | Standing::Unknown { .. } => Some("See what is wrong"),
             },

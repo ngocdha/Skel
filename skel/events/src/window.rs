@@ -438,6 +438,7 @@ pub enum Add {
 pub enum Service {
     ClaudeCode,
     Chatgpt,
+    Antigravity,
     Deepseek,
     Openrouter,
     /// Any other, or a server of the person's own.

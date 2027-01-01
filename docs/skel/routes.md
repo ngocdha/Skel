@@ -16,6 +16,7 @@ along too. So the provider decides who gets to see your code and what a session 
 | [DeepSeek](#use-deepseek) | DeepSeek | **API charges** | The example profile |
 | [Another hosted service](#hosted-service) with a Responses or Chat Completions API | That company | **Usually API charges** | A profile that you write |
 | [ChatGPT plan](chatgpt.md) or [Claude plan](claude-code.md), both experimental | OpenAI or Anthropic | Part of your plan. On every run you confirm that nothing extra can be charged | Their own pages |
+| [Google AI plan](antigravity.md), experimental | Google | Part of your personal plan. Skel turns off the setting that spends AI credits | Its own page |
 | `openai`, built in and experimental | OpenAI | **API charges** | A login in `auth.json` in the Skel home |
 
 Local servers with the Responses API and DeepSeek have been tested the most. The built-in `openai` provider
@@ -33,7 +34,7 @@ Skel tells your own servers and hosted services apart by their address:
   the API key.
 
 Any other address is refused. You can choose the provider's name, except for `openai`, `chatgpt`,
-`claude_code`, `ollama` and `lmstudio`, which are reserved. For Ollama, use a name such as `local`. A
+`claude_code`, `antigravity`, `ollama` and `lmstudio`, which are reserved. For Ollama, use a name such as `local`. A
 [project's settings](sandbox.md#project-settings) can't change the provider, its address, the model or the
 context window.
 
