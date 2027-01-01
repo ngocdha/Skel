@@ -151,13 +151,15 @@ impl Model {
     }
 }
 
-/// The efforts there are to choose from. The Chat wire carries none, and Claude Code takes its
-/// own as an argument.
+/// The efforts there are to choose from. Claude Code takes its own as an argument. A Chat server may
+/// refuse the field, so there the profile has to name one.
 fn efforts(info: &CatalogModel, config: &Config) -> Vec<(String, String)> {
     if config.model_provider_id == crate::config::CLAUDE {
         return claude_efforts();
     }
-    if config.model_provider.wire_api != WireApi::Responses {
+    if config.model_provider.wire_api != WireApi::Responses
+        && config.model_reasoning_effort.is_none()
+    {
         return vec![];
     }
     let mut levels = info.supported_reasoning_levels.clone();

@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "id": "skel",
+  "display": "Skel",
+  "vendor": "ngocdha",
+  "homepage": "https://github.com/ngocdha/Skel",
+  "license": "Apache-2.0 AND LicenseRef-MITNC-1.0",
+  "logo": "logo.svg",
+  "version": "0.1.0",
+  "install": {
+    "release": {
+      "url": "https://github.com/ngocdha/Skel/releases/download/v<version>/skel-<version>-COMMIT-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "SHA256",
+      "unpack": "all"
+    },
+    "system_packages": ["curl", "coreutils", "tar", "bash", "git"],
+    "setup": ["mv <install>/skel-*/* <install>/"]
+  },
+  "version_command": "<install>/skel --version | tail -n 1",
+  "wire_api": "openai-chat",
+  "key_env": "HLB_SKEL_API_KEY",
+  "files": [
+    {
+      "path": "$HOME/.skel/board.config.toml",
+      "format": "toml",
+      "content": {
+        "model": "<model>",
+        "model_provider": "board",
+        "model_context_window": "<context_window>",
+        "model_reasoning_effort": "<effort>",
+        "sandbox_mode": "danger-full-access",
+        "approval_policy": "never",
+        "check_for_update_on_startup": false,
+        "model_providers": {
+          "board": {
+            "name": "Harness Leaderboard meter",
+            "base_url": "<base_url>",
+            "env_key": "<key_env>",
+            "wire_api": "chat"
+          }
+        }
+      }
+    },
+    {
+      "path": "$HOME/.skel/rules/default.rules",
+      "format": "text",
+      "content": "prefix_rule(pattern=[\"rm\", [\"-f\", \"-rf\", \"-fr\", \"-Rf\"]], decision=\"allow\")\n"
+    }
+  ],
+  "run": "<install>/skel exec --profile board --background detached --json -- <task> > <logs>/skel-events.jsonl 2> <logs>/skel-stderr.txt",
+  "after_run": [
+    "id=$(sed -n 's/.*\"thread_id\":\"\\([^\"]*\\)\".*/\\1/p' <logs>/skel-events.jsonl | head -n 1) && <install>/skel sessions export \"$id\" --atif > <logs>/trajectory.json"
+  ],
+  "trajectory": "atif",
+  "notes": [
+    "The Linux binary is static, so it runs on any task image's libc.",
+    "Skel writes ATIF 1.7 itself, also for a run that was cut off by the time limit."
+  ],
+  "board": {
+    "command": "skel exec --profile board --background detached --json -- <task>",
+    "wire_api": "Speaks Chat Completions through a provider in its profile, pointed at our proxy.",
+    "deviations": "Runs headless (skel exec) without Skel's own sandbox and without approvals, since the task's container is the sandbox. A rule allows rm -f and rm -rf as plain commands, which an unattended run otherwise refuses; inside loops and with redirections they stay refused. Servers that the agent starts in the background are left running (--background detached). The profile names the route model, its context window and the run's effort. Prompt, tools and compaction as shipped."
+  },
+  "settings": {
+    "context_window": {
+      "given": true,
+      "path": ["files", "$HOME/.skel/board.config.toml", "content", "model_context_window"],
+      "assumes": "the model's window, from which Skel works out when to compact",
+      "source": "https://github.com/ngocdha/Skel/blob/v0.1.0/docs/skel/context.md"
+    },
+    "output_limit": {
+      "given": false,
+      "sends": "no max_tokens",
+      "source": "https://github.com/ngocdha/Skel/blob/v0.1.0/docs/skel/routes.md#chat-completions"
+    },
+    "input_modalities": {
+      "given": false,
+      "assumes": "text only: Skel sends no images over Chat Completions",
+      "source": "https://github.com/ngocdha/Skel/blob/v0.1.0/docs/skel/routes.md#chat-completions"
+    },
+    "compaction": {
+      "trigger": "automatic, before the context window is full",
+      "method": "the model summarizes the conversation (as shipped)",
+      "source": "https://github.com/ngocdha/Skel/blob/v0.1.0/docs/skel/context.md#when-the-context-fills"
+    },
+    "effort": {
+      "path": ["files", "$HOME/.skel/board.config.toml", "content", "model_reasoning_effort"],
+      "sends": "reasoning_effort on every call",
+      "source": "https://github.com/ngocdha/Skel/blob/v0.1.0/docs/skel/routes.md#chat-completions"
+    },
+    "sampling": {
+      "sends": "no temperature or top_p",
+      "source": "https://github.com/ngocdha/Skel/blob/v0.1.0/docs/skel/routes.md#sampling"
+    },
+    "disabled": [
+      {
+        "feature": "Skel's own sandbox",
+        "path": ["files", "$HOME/.skel/board.config.toml", "content", "sandbox_mode"],
+        "value": "danger-full-access",
+        "why": "the task's container is the sandbox, and a container allows no second one inside it"
+      }
+    ],
+    "tools": {
+      "default": "exec_command, wait_command, read, apply_patch and checkpoint, as shipped. There is no web search",
+      "source": "https://github.com/ngocdha/Skel/blob/v0.1.0/docs/skel/tools.md"
+    },
+    "instructions": {
+      "files": "Skel's prompt, and AGENTS.md files in the task's folder",
+      "source": "https://github.com/ngocdha/Skel/blob/v0.1.0/docs/skel/tools.md#skels-prompt"
+    },
+    "permissions": {
+      "mode": "approval_policy never and no sandbox: nothing is asked. The project's own settings are not trusted",
+      "source": "https://github.com/ngocdha/Skel/blob/v0.1.0/docs/skel/sandbox.md"
+    },
+    "loop": {
+      "limits": "runs until the model ends its turn: no limit on requests, tokens or time. Eight wrong or repeated steps in a row end it",
+      "source": "https://github.com/ngocdha/Skel/blob/v0.1.0/docs/skel/exec.md#limits, docs/skel/sessions.md#when-a-model-repeats-itself"
+    }
+  }
+}

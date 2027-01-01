@@ -1,5 +1,6 @@
 //! Text and direct function calls only. No Responses session fields.
 use crate::ServerOptions;
+use codex_protocol::openai_models::ReasoningEffort;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -13,6 +14,9 @@ pub struct ChatRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     stream_options: Option<StreamOptions>,
     n: u8,
+    /// Only what the settings name. Many servers refuse a field that they do not know.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(flatten)]
     pub server: ServerOptions,
 }
@@ -34,6 +38,7 @@ impl ChatRequest {
                 include_usage: true,
             }),
             n: 1,
+            reasoning_effort: None,
             server: ServerOptions::default(),
         }
     }

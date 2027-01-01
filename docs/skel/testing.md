@@ -55,6 +55,7 @@ python3 scripts/verify_skel_tui.py --binary "$agent"
 | `verify_agent_routes.py` | That requests go only to the chosen provider, with the right credentials. It counts requests at the model and at a proxy, including unexpected ones |
 | `verify_skel_own_server.py`, `verify_skel_device_network.py` | What a local server is sent. The second also checks the connections, on macOS only |
 | `verify_skel_chat.py` | Chat Completions, on a local server and a hosted one over HTTPS |
+| `verify_skel_board.py` | The entry for the [Harness Leaderboard](leaderboard/README.md), run by its manifest |
 | `verify_skel_hosted_responses.py`, `verify_skel_custom_responses.py` | OpenAI's and other hosted Responses APIs |
 | `verify_skel_chatgpt.py` | The ChatGPT sign-in and requests |
 | `verify_skel_recovery.py` | Compaction, broken connections, crashes and resuming |

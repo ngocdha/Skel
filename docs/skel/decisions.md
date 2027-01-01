@@ -474,7 +474,9 @@ fixture and live probe verify the exact field for that route. The exception is
 compaction depend on it, and the estimate can trail a tokenizer by half. It was
 probed on llama.cpp only. When a server refuses it, as Mistral's has been reported
 to, the error says so and names `capabilities.stream_usage = false`. Nothing is
-asked again without it unless that is set. Never send two competing output limits. Reject an
+asked again without it unless that is set. A reasoning effort
+goes out as `reasoning_effort` only if the profile names one, since many servers
+refuse a field that they do not know. Never send two competing output limits. Reject an
 incompatible required option visibly. A server rejecting one field must not trigger a retry
 against a different endpoint or a retry with tools silently stripped.
 

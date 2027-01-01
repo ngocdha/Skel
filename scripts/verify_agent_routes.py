@@ -800,7 +800,7 @@ def check_routes(cli, server, proxy):
         for config, profile, override, error in [
             (hosted, "", "", "HOSTED_CHAT_API_KEY"),
             (hosted, "[features]\nincremental_tools = true", "", "incremental_tools"),
-            (hosted, 'model_reasoning_effort = "high"', "", "reasoning"),
+            (hosted, 'model_reasoning_summary = "auto"', "", "reasoning"),
             (
                 hosted.replace("https://chat.fixture.invalid/v1", endpoint),
                 "",
@@ -821,7 +821,7 @@ def check_routes(cli, server, proxy):
             ),
             (hosted, "", "model = 'different'", REDIRECTED),
             (hosted, "", "model_context_window = 1024", REDIRECTED),
-            (chat, 'model_reasoning_effort = "high"', "", "reasoning"),
+            (chat, 'model_reasoning_summary = "auto"', "", "reasoning"),
             (
                 hosted.replace("HOSTED_CHAT_API_KEY", "OPENAI_API_KEY"),
                 "",
@@ -847,7 +847,7 @@ def check_routes(cli, server, proxy):
                 "address of a hosted service",
             ),
             (named.replace("https://", "http://"), "", "", "is not an address"),
-            (named, 'model_reasoning_effort = "high"', "", "reasoning"),
+            (named, 'model_reasoning_summary = "auto"', "", "reasoning"),
             (
                 named,
                 "",

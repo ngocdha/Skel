@@ -137,9 +137,10 @@ fn efforts(
         let first = first.unwrap_or_else(|| codex_claude_code::protocol::EFFORT.into());
         return (tui::claude_efforts(), Some(first));
     }
-    // The Chat wire carries none.
+    // Over Chat Completions a server may refuse the field, so there the profile has to name one.
     let provider = config::own_provider(settings);
-    if provider.is_none_or(|own| own.wire_api != WireApi::Responses) {
+    let named = settings.model_reasoning_effort.is_some();
+    if provider.is_none_or(|own| own.wire_api != WireApi::Responses && !named) {
         return (vec![], None);
     }
     let (levels, first) = levels(model);
@@ -225,6 +226,14 @@ mod tests {
             all.iter()
                 .all(|own| own.efforts.is_empty() && own.effort.is_none())
         );
+        let named = format!(
+            "model_reasoning_effort = \"high\"\n{}",
+            own("https://openrouter.ai/api/v1", "chat")
+        );
+        write("named", &named)?;
+        let all = of(&home, &"named".parse()?).await?;
+        assert_eq!(all[0].effort.as_deref(), Some("high"));
+        assert!(has(&all[0], "low") && has(&all[0], "high"));
         let all = of(&home, &"claude".parse()?).await?;
         assert!(
             all.iter()

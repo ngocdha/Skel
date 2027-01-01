@@ -121,6 +121,8 @@ VERIFIERS = [
     # What small models and strict templates on the user's own server need.
     ("verify_skel_own_server.py",),
     ("verify_skel_chat.py",),
+    # The entry for the Harness Leaderboard, by its own manifest.
+    ("verify_skel_board.py",),
     ("verify_skel_hosted_responses.py",),
     ("verify_skel_custom_responses.py",),
     ("verify_skel_saved_output.py",),
