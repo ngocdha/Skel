@@ -3,7 +3,7 @@ name = "skel-tui"
 workspace = "../../codex-rs"
 version.workspace = true
 edition.workspace = true
-license = "MIT AND AGPL-3.0-or-later"
+license = "MIT"
 publish = false
 description = "Skel's terminal interface. Knows the engine only through its own events and requests."
 

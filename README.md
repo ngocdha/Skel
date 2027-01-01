@@ -144,10 +144,9 @@ report a vulnerability, see the [security policy](SECURITY.md).
 
 ## License
 
-Skel is free software under the [GNU Affero General Public License](LICENSE-AGPL), version 3 or any later
-version (AGPL-3.0-or-later). If you pass on a changed Skel, or let others use one over a network, you have to
-offer them its source under the same license. Code from OpenAI Codex remains under the [Apache License
-2.0](LICENSE), and a file containing both is subject to both licenses. See [NOTICE](NOTICE).
+Skel's own additions and modifications are licensed under the [MIT License](LICENSE-MIT). Code from OpenAI Codex
+remains under the [Apache License 2.0](LICENSE). A file containing both is subject to both licenses. If you pass
+Skel on, include both license texts and the [NOTICE](NOTICE).
 
 ## Origins
 

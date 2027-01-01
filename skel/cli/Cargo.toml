@@ -3,7 +3,7 @@ name = "skel"
 workspace = "../../codex-rs"
 version.workspace = true
 edition.workspace = true
-license = "Apache-2.0 AND AGPL-3.0-or-later"
+license = "Apache-2.0 AND MIT"
 
 [[bin]]
 name = "skel"

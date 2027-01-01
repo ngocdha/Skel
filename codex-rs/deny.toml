@@ -195,11 +195,6 @@ exceptions = [
     # The bundled Linux TCP stack and its storage library are both 0BSD.
     { allow = ["0BSD"], crate = "managed@0.8.0" },
     { allow = ["0BSD"], crate = "smoltcp@0.14.0" },
-    # Skel's own license, for the crates that have it. No other crate may.
-    { allow = ["AGPL-3.0-or-later"], crate = "skel" },
-    { allow = ["AGPL-3.0-or-later"], crate = "skel-desktop" },
-    { allow = ["AGPL-3.0-or-later"], crate = "skel-events" },
-    { allow = ["AGPL-3.0-or-later"], crate = "skel-tui" },
     # desktop: the fonts Inter and IBM Plex Mono. A program may contain and sell them, as long as
     # their license text comes with it, which scripts/package_skel.py packs. Only a changed font has
     # to stay under the OFL.
