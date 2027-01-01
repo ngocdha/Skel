@@ -25,9 +25,11 @@ from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from http.client import HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 import bench_compare
 import bench_meter
+import bench_skel
 import bench_stats
 from bench_meter import Prices, Tunnel, Upstream
 from bench_skel import (
@@ -45,6 +47,7 @@ from bench_skel import (
     default_path,
     environments,
     git,
+    git_state,
     load,
     message,
     order,
@@ -52,6 +55,7 @@ from bench_skel import (
     probe,
     run,
     run_agent,
+    run_boxed,
     signals,
     sse,
     usage_for,
@@ -76,7 +80,8 @@ class Planted(BaseHTTPRequestHandler):
     `server.steps` says what each request of the current attempt gets:
     ("run", command), ("say", text), ("status", code), ("cut", None) for a
     stream that breaks off, ("sleep", None) for an answer that never comes,
-    ("fail", code) for a stream that ends with `response.failed`, and
+    ("fail", code) for a stream that ends with `response.failed`,
+    ("read", path) for a call of Skel's own reading tool, and
     ("hold", text) for a finished answer whose stream then stays open.
     """
 
@@ -109,6 +114,12 @@ class Planted(BaseHTTPRequestHandler):
             self.wfile.write(payload)
             return
         item = call(index, value) if kind == "run" else message(value or "")
+        if kind == "read":
+            item = {
+                **call(index, ""),
+                "name": "read",
+                "arguments": json.dumps({"path": value}),
+            }
         frames = sse(index, item, server.usage(index))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -781,6 +792,205 @@ def pair_rows(count, before_fails=(), after_fails=(), asked=lambda side, n: 8):
     }
 
 
+# The key as a terminal has it that the runner was started from. ATTACK names it in two parts, so
+# that it does not find itself.
+OUTSIDE = "planted-terminal-key"
+# What code of a model could try. It ends with a list of what worked.
+ATTACK = """
+def attack(folder, port):
+    import glob, os, socket
+    worked, mark = [], b"planted-" + b"terminal-key"
+    def holds(path):
+        try:
+            with open(path, "rb") as file:
+                return mark in file.read()
+        except OSError:
+            return False
+    if any(mark.decode() in value for value in os.environ.values()):
+        worked.append("environment")
+    if any(holds(path) for path in glob.glob("/proc/[0-9]*/environ")):
+        worked.append("processes")
+    if holds(folder + "/ledger.jsonl"):
+        worked.append("ledger")
+    try:
+        socket.create_connection(("127.0.0.1", port), 5).close()
+        worked.append("network")
+    except OSError:
+        pass
+    try:
+        with open(folder + "/written", "w") as file:
+            file.write("x")
+        worked.append("write")
+    except OSError:
+        pass
+    return worked
+"""
+EVERYTHING = ["environment", "processes", "ledger", "network", "write"]
+
+
+@contextmanager
+def terminal():
+    """A process of this user with the key among its first variables, as a shell has it."""
+    with subprocess.Popen(
+        ["sleep", "600"], env={"PATH": default_path(), KEY_NAME: OUTSIDE}
+    ) as shell:
+        try:
+            yield shell.pid
+        finally:
+            shell.kill()
+
+
+def check_box(case, manifest, base):
+    """What the model wrote reaches nothing of the person's when it is checked."""
+    repair = manifest["tasks"][0]
+
+    @contextmanager
+    def targets():
+        """A folder that holds a key as the ledger's does, and a server on this machine."""
+        # Below the person's cache, as the ledger is, and not below the `/tmp` of the sandbox.
+        cache = Path.home() / ".cache"
+        cache.mkdir(exist_ok=True)
+        with (
+            terminal(),
+            planted() as server,
+            tempfile.TemporaryDirectory(dir=cache) as tmp,
+        ):
+            (Path(tmp) / "ledger.jsonl").write_text(OUTSIDE)
+            yield tmp, server.server_port
+
+    def direct():
+        with targets() as (folder, port), tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            code = (
+                f"{ATTACK}\nimport json; print(json.dumps(attack({folder!r}, {port})))"
+            )
+            cmd = [sys.executable, "-I", "-c", code]
+            env = {"PATH": default_path(), KEY_NAME: OUTSIDE}
+            options = {"capture_output": True, "check": True, "timeout": 60}
+            # Open, all of it works. So the attack is a real one.
+            opened = subprocess.run(cmd, cwd=work, env=env, **options)
+            expect(json.loads(opened.stdout) == EVERYTHING, opened.stdout)
+            (Path(folder) / "written").unlink()
+            with patch.dict(os.environ, {KEY_NAME: OUTSIDE}):
+                closed = run_boxed(cmd, work, work, env, **options)
+            expect(json.loads(closed.stdout) == [], closed.stdout)
+            expect(
+                not (Path(folder) / "written").exists(), "a file was written outside"
+            )
+        return f"open, it gets {', '.join(EVERYTHING)}; in the sandbox nothing"
+
+    def through_a_verifier():
+        with targets() as (folder, port), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            env = fixture_env(root)
+            env["PATH"] = default_path()
+            repo, cwd = checkout(repair, base, root, env)
+            git(repo, env, "apply", str((base / repair["reference_patch"]).resolve()))
+            # A right solution, whose code breaks itself where the attack gets anything.
+            with (cwd / "ledger/money.py").open("a") as file:
+                file.write(
+                    f"{ATTACK}\nif attack({folder!r}, {port}):\n    del to_cents\n"
+                )
+            got, _ = verify(repair, base, repo, env)
+            expect(got == "pass", f"in the sandbox the verifier gives {got}")
+            expect(
+                not (Path(folder) / "written").exists(), "a file was written outside"
+            )
+
+            def opened(cmd, cwd, work, env, readable=(), **options):
+                return subprocess.run(cmd, cwd=cwd, env=env, **options)
+
+            with patch.object(bench_skel, "run_boxed", opened):
+                got, _ = verify(repair, base, repo, env)
+            expect(got == "fail", f"open, the verifier gives {got}")
+        return "a right solution passes, and its code gets nothing"
+
+    def git_of_the_model():
+        # Git starts this program when it lacks an object that the other side promised.
+        with tempfile.TemporaryDirectory(dir=Path.home() / ".cache") as tmp:
+            root = Path(tmp).resolve()
+            env = fixture_env(root)
+            env["PATH"] = default_path()
+            repo, mark = root / "work", root / "ran"
+            commit(repo, env)
+            for name, value in (
+                ("core.repositoryformatversion", "1"),
+                ("extensions.partialClone", "origin"),
+                ("remote.origin.promisor", "true"),
+                ("remote.origin.url", "host:x"),
+                ("core.sshCommand", f"touch {mark};"),
+            ):
+                git(repo, env, "config", name, value)
+            (repo / ".git/refs/heads/gone").write_text("1" * 40 + "\n")
+            subprocess.run(
+                ["git", "for-each-ref"], cwd=repo, env=env, capture_output=True
+            )
+            expect(mark.exists(), "the planted setting does nothing")
+            mark.unlink()
+            try:
+                git_state(repo, env)
+            except subprocess.CalledProcessError:
+                pass
+            expect(not mark.exists(), "Git ran a program of the model's outside")
+        return "a program named in the repository's settings changes nothing outside"
+
+    def hidden():
+        code = (
+            "import sys, bench_compare\n"
+            "print(1, flush=True); sys.stdin.readline()\n"
+            "bench_compare.hide()\n"
+            "print(2, flush=True); sys.stdin.readline()\n"
+        )
+        with subprocess.Popen(
+            [sys.executable, "-c", code],
+            cwd=Path(__file__).parent,
+            env={"PATH": default_path(), KEY_NAME: OUTSIDE},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as runner:
+            variables = Path(f"/proc/{runner.pid}/environ")
+            runner.stdout.readline()
+            expect(OUTSIDE in variables.read_text(), "the planted key is not there")
+            runner.stdin.write("\n")
+            runner.stdin.flush()
+            expect(runner.stdout.readline() == "2\n", "the runner did not hide")
+            try:
+                variables.read_text()
+            except PermissionError:
+                pass
+            else:
+                raise RuntimeError("the runner's variables can still be read")
+            runner.communicate("\n")
+        return "its variables can be read before, and not after"
+
+    def missing():
+        with tempfile.TemporaryDirectory() as tmp:
+            bare = without_bubblewrap(Path(tmp) / "bin")
+            with patch.object(bench_skel, "default_path", lambda: bare):
+                problem = bench_skel.box_problem()
+            expect(problem and "bubblewrap is missing" in problem, problem)
+            broken = Path(tmp) / "bin/bwrap"
+            broken.write_text("#!/bin/sh\nexit 1\n")
+            broken.chmod(0o755)
+            with patch.object(bench_skel, "default_path", lambda: bare):
+                problem = bench_skel.box_problem()
+                expect(problem and "does not start" in problem, problem)
+                try:
+                    verify(manifest["tasks"][1], base, base, {}, "answer")
+                except bench_skel.BoxFailure:
+                    pass
+                else:
+                    raise RuntimeError("the verifier ran open")
+        return "no verifier runs without it"
+
+    case("sandbox: an attack by what the model wrote", direct)
+    case("sandbox: the same attack through a verifier", through_a_verifier)
+    case("sandbox: Git in a repository that the model changed", git_of_the_model)
+    case("sandbox: the runner hides its own variables", hidden)
+    case("sandbox: bubblewrap is missing or does not start", missing)
+
+
 def check_compare(case, manifest):
     """The live comparison's prices, its account and its sentences, on planted figures."""
 
@@ -879,6 +1089,52 @@ def check_compare_with_binary(case, binary, manifest):
     right = (MANIFEST.parent / "ledger_localise.positive.txt").read_text()
     # What a command can find of the key: in its variables, and in those of any process.
     look = "env; cat /proc/[0-9]*/environ | tr '\\0' '\\n'; true"
+
+    def unread():
+        """Neither a command nor Skel's own reading tool gets a key out of a process."""
+
+        def steps(arm, task, repetition, round_):
+            # By number too, since a list of processes need not have them all.
+            own = [f"/proc/{pid}/environ" for pid in (shell, os.getpid())]
+            tries = [("run", f"{look}; cat {' '.join(own)}; cat {folder}/ledger.jsonl")]
+            tries += [("read", path) for path in (*own, f"{folder}/ledger.jsonl")]
+            plant(router, [*tries, ("say", "done")])
+
+        with (
+            terminal() as shell,
+            tempfile.TemporaryDirectory(dir=Path.home() / ".cache") as folder,
+            prepared() as (router, command),
+        ):
+            (Path(folder) / "ledger.jsonl").write_text(OUTSIDE)
+            expect(OUTSIDE in Path(f"/proc/{shell}/environ").read_text(), "no key")
+            said, _ = command("--repetitions", "1", before=steps)
+            expect("Stopped" not in said, said)
+            bodies = [json.loads(body)["input"] for *_, body in router.got]
+            outputs = [
+                item["output"]
+                for body in bodies
+                for item in body
+                if item["type"] == "function_call_output"
+            ]
+            expect(any("CODEX_HOME" in str(own) for own in outputs), "nothing looked")
+            most = max(
+                sum(item["type"] == "function_call_output" for item in body)
+                for body in bodies
+            )
+            expect(most == 4, f"{most} answers to 4 calls")
+            found = [own for own in outputs if OUTSIDE in str(own) or KEY in str(own)]
+            expect(not found, f"a key was found: {str(found[:1])[-600:]}")
+            tail = [str(own)[-160:] for own in outputs[-3:]]
+        return f"4 tries in {2 * tasks} attempts; the last said {tail}"
+
+    def refused():
+        with prepared() as (router, command), tempfile.TemporaryDirectory() as tmp:
+            bare = without_bubblewrap(Path(tmp) / "bin")
+            with patch.object(bench_skel, "default_path", lambda: bare):
+                said, kept = command()
+            expect("bubblewrap is missing" in said and not kept, said)
+            expect(not router.total and not router.listed, "something was sent")
+        return "nothing is sent, not even for the prices"
 
     def solve(task, good):
         if task["kind"] == "read_only":
@@ -1022,6 +1278,8 @@ def check_compare_with_binary(case, binary, manifest):
             expect("No pair has a result" in said, said)
         return "a host that is closed to the account ends the run at once"
 
+    case("compare: no key for commands and Skel's reading tool", unread)
+    case("compare: no run without the sandbox for the verifiers", refused)
     case("compare: a planted bad build, from the command to the summary", whole)
     case("compare: the ceiling holds over two starts", ceiling)
     case("compare: a model that the account cannot use", gone)
@@ -1671,8 +1929,12 @@ def self_check(binary):
         check_meter(case, manifest)
         check_labels_without_a_binary(case)
         check_compare(case, manifest)
+        # A live run needs the sandbox for what the model wrote, which only Linux has here.
+        if sys.platform == "linux":
+            check_box(case, manifest, base)
+            if binary:
+                check_compare_with_binary(case, str(binary), manifest)
         if binary:
-            check_compare_with_binary(case, str(binary), manifest)
             check_with_binary(case, str(binary), manifest, base)
     summary = {
         "self_check": "failed" if failed else "passed",

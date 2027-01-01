@@ -9,7 +9,9 @@ request at its worst before it leaves, and nothing leaves that could pass the
 ceiling: $1.00 for the whole comparison, however often it is continued.
 
 The key is read from HOSTED_RESPONSES_API_KEY. Only the meter has it: an agent
-gets a stand-in, and the key is put in as a request leaves for OpenRouter.
+gets a stand-in, and the key is put in as a request leaves for OpenRouter. What
+the model wrote runs in a sandbox, also when it is checked, and nothing is sent
+where that sandbox does not start. So this needs Linux with bubblewrap.
 
 Ctrl+C stops it, and the same command goes on from there. When all pairs are in
 the ledger the command only prints the summary. --dry-run reads OpenRouter's
@@ -18,6 +20,7 @@ how to read the result.
 """
 
 import argparse
+import ctypes
 import fcntl
 import json
 import math
@@ -38,6 +41,7 @@ from bench_skel import (
     GRACE,
     MANIFEST,
     Arm,
+    box_problem,
     build_sha256,
     load,
     run,
@@ -97,6 +101,16 @@ class Pinned(Upstream):
 
     def header(self, name, value):
         return f"Bearer {self.key}" if name.lower() == "authorization" else value
+
+
+PR_GET_DUMPABLE, PR_SET_DUMPABLE = 3, 4
+
+
+def hide():
+    """Close this process's memory and first variables, which hold the key, to the user's others."""
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    if prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) or prctl(PR_GET_DUMPABLE, 0, 0, 0, 0):
+        sys.exit("this process cannot be hidden from others. Nothing was sent")
 
 
 def price_list(site, model):
@@ -503,6 +517,9 @@ def main(argv=None, site=OPENROUTER, before_attempt=None):
     )
     args = parser.parse_args(argv)
     os.umask(0o077)
+    if problem := box_problem():
+        sys.exit(f"{problem}. Nothing was sent")
+    hide()
     if not 0 < args.ceiling < float("inf") or args.repetitions < 1:
         parser.error("--ceiling and --repetitions must be over 0")
     if args.ceiling > CEILING and not args.over_a_dollar:
