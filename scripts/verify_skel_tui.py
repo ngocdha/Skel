@@ -2275,6 +2275,11 @@ def read_only(start):
     s.key("1")
     s.until("Wrote.", OVER)
     require((s.cwd / "one.txt").exists(), "the profile lets it write")
+    # The terminal's shell can take longer to start than the call waited for it.
+    end = time.monotonic() + 15
+    while not (s.cwd / "typed.txt").exists() and time.monotonic() < end:
+        s.pump(0.05)
+    require((s.cwd / "typed.txt").exists(), f"the terminal never opened its file: {s.text[-600:]!r}")
     s.key("\x1b[Z")
     s.until("Read-only is on", "read-only · no edits")
     s.forget()
