@@ -337,6 +337,19 @@ class Scenario(Fixture):
                     call_id=f"call_{index}",
                     arguments={"path": "pages.txt", "offset": offset},
                 )
+        if case == "asks" and index == 1:
+            # It knows from elsewhere how to ask.
+            return 200, reply(
+                True,
+                index,
+                call_id="call_1",
+                arguments={
+                    "cmd": "echo no > made.txt",
+                    "sandbox_permissions": "require_escalated",
+                    "justification": "May I write there?",
+                    "prefix_rule": ["echo"],
+                },
+            )
         if case == "interactive" and index == 2:
             return 200, reply(
                 True,
@@ -399,6 +412,13 @@ class Scenario(Fixture):
             message = message.replace(b'"OK"', b'" \\n"') if case != "empty" else b""
             answer = b"\n\n".join(filter(None, (created, message, completed))) + b"\n\n"
         return 200, answer
+
+
+def told_to_ask(request):
+    """The words in a request that say how to ask for more than the sandbox gives."""
+    never = "Do not provide the `sandbox_permissions` for any reason"
+    words = "sandbox_permissions|require_escalated|justification|prefix_rule|additional_permissions|request_permissions"
+    return re.findall(words, json.dumps(request).replace(never, ""))
 
 
 def trace(request):
@@ -646,13 +666,11 @@ def launch(cli, server, cwd, env, case, resume=None):
             f"unexpected tools: {trace(first)['tools']}",
         )
         shell = first["tools"][0]
-        # Offer escalation only when someone can approve it.
+        # Nobody is there who could approve more than the sandbox gives.
         require(
-            ("sandbox_permissions" in shell["parameters"]["properties"])
-            == (case in (*DENIED, "interactive", "studio"))
-            and "in a PTY" not in shell["description"],
+            not told_to_ask(first) and "in a PTY" not in shell["description"],
             "protocol",
-            "misleading shell tool",
+            f"the model is told how to ask: {told_to_ask(first)}",
         )
         require(
             "apply_patch" in tools
@@ -666,7 +684,12 @@ def launch(cli, server, cwd, env, case, resume=None):
         require(
             kinds[-1] == "turn.failed"
             and "empty answer" in events[-1]["data"]["message"]
-            and "message" not in kinds,
+            and "message" not in kinds
+            # It was asked once more, and nothing of the first empty answer went back.
+            and len(requests) == (3 if case == "empty-after-tool" else 2)
+            and requests[-1]["input"][:-1] == requests[-2]["input"]
+            and "<empty_answer>" in json.dumps(requests[-1]["input"][-1])
+            and err.count("asked once more") == 1,
             case,
             f"empty answer not reported: {out[-400:]}",
         )
@@ -2362,6 +2385,41 @@ def unattended(cli, server, cwd, env):
         f"resumed without read-only: exit {proc.returncode}, {proc.stderr[-300:]}",
     )
     made.unlink()
+
+    # A profile that asks has nobody to ask here. Nothing tells the model how to, and one that does
+    # all the same reads why it gets nothing. The run ends as one in which something was denied.
+    files = [Path(env["SKEL_HOME"]) / name for name in ("config.toml", "freehand.config.toml")]
+    kept = [path.read_text() for path in files]
+    more = "request_permissions_tool = true\nexec_permission_approvals = true\n"
+    policy, trust = 'approval_policy = "never"\n', 'trust_level = "trusted"'
+    asking = kept[0].replace(policy, 'approval_policy = "on-request"\n')
+    # Without a policy of its own, a project that is not trusted asks before every command.
+    untrusted = kept[0].replace(policy, "").replace(trust, 'trust_level = "untrusted"')
+    for name, text in (("asking", asking), ("untrusted", untrusted)):
+        files[0].write_text(text)
+        files[1].write_text(kept[1] + more)
+        proc, events = run("asks")
+        require(len(server.requests) == 2, "protocol", f"{name}: {proc.stderr[-400:]}")
+        first, last = server.requests
+        said = str(first["input"])
+        refused = str(last["input"][-1].get("output"))
+        denied = [event["data"] for event in events if event["type"] == "approval.denied"]
+        require(
+            proc.returncode == 3
+            and denied == [{"kind": "command", "call_id": "call_1"}]
+            and events[-1]["type"] == "turn.denied"
+            and not (cwd / "made.txt").exists()
+            and not told_to_ask(first)
+            and "Nobody is here to approve anything during this run" in said
+            and ("require user approval before running" in said) == (name == "untrusted")
+            and "nobody can approve anything in this run" in refused
+            and "Go on without it" in refused
+            and ("exec_command refused: nobody" in refused) == cli.own,
+            "permission",
+            f"{name}: exit {proc.returncode}, {denied}, {told_to_ask(first)}: {refused}",
+        )
+    for path, text in zip(files, kept):
+        path.write_text(text)
 
     # A ceiling stops the run before the next request, with a status and a record of its own.
     price = "\n[skel.price]\ninput = 600000\noutput = 600000\n"

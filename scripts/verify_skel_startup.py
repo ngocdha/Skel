@@ -10,6 +10,9 @@ that managed policy would make mandatory is refused before anything is contacted
 A fault in a database Skel does not use leaves the session and its index alone,
 and a healthy one that an older version left keeps every byte.
 
+A Git that does not answer holds neither the start of a session nor, for long, its first
+request. What it says before then is on the record, as if it had been quick.
+
 A run that names no profile takes the session's own, the home's
 `default_profile` or the only one there is, says which, and is refused where
 there is a choice. A hosted service is never taken for being the only one.
@@ -19,6 +22,7 @@ import argparse
 import fnmatch
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -404,6 +408,61 @@ def check_limits(binary, server, root):
     print(f"startup limits passed: {took:.1f} s, {memory >> 20} MiB", flush=True)
 
 
+# It says nothing until there is a file `answer`.
+STUCK_GIT = """#!/bin/sh
+echo "$@" >> '{root}/git.log'
+while [ ! -e '{root}/answer' ]; do sleep 0.05; done
+exec '{real}' "$@"
+"""
+
+
+def check_slow_git(binary, server, root):
+    env, home, cwd, _ = prepare(root, server, lambda _: "")
+    real = shutil.which("git")
+    who = ["-c", "user.name=t", "-c", "user.email=t@localhost"]
+    commit = ["commit", "-q", "--allow-empty", "-m", "one"]
+    subprocess.run([real, *who, *commit], cwd=cwd, env=env, check=True)
+    head = subprocess.check_output([real, "rev-parse", "HEAD"], cwd=cwd, env=env)
+    own = root / "bin"
+    own.mkdir()
+    (own / "git").write_text(STUCK_GIT.format(root=root, real=real))
+    (own / "git").chmod(0o755)
+    env["PATH"] = f"{own}:{env['PATH']}"
+    command = [binary, "--profile", "deepseek", "--json", "exec", "Say OK."]
+    for answers in (True, False):
+        case = f"a git that {'is slow to answer' if answers else 'never answers'}"
+        (root / "git.log").unlink(missing_ok=True)
+        (root / "answer").unlink(missing_ok=True)
+        before = set((home / "sessions").rglob("*.jsonl"))
+        proc = subprocess.Popen(
+            command, cwd=cwd, env=env, stdout=subprocess.PIPE, text=True
+        )
+        first = json.loads(proc.stdout.readline())
+        began = time.monotonic()
+        require(first["type"] == "thread.started", case, first)
+        while not (root / "git.log").exists():
+            require(time.monotonic() < began + SLOWEST, case, "nothing asked Git")
+            time.sleep(0.01)
+        if answers:
+            (root / "answer").touch()
+        rest = [json.loads(line) for line in proc.stdout]
+        took = time.monotonic() - began
+        require(proc.wait(timeout=60) == 0, case, rest[-1:])
+        (record,) = set((home / "sessions").rglob("*.jsonl")) - before
+        lines = [json.loads(line) for line in record.read_text().splitlines()]
+        headers = [at for at, line in enumerate(lines) if line["type"] == "session_meta"]
+        require(headers == [0], case, f"headers at {headers}")
+        known = lines[0]["payload"].get("git", {}).get("commit_hash")
+        wanted = head.decode().strip() if answers else None
+        # A start that waits for Git goes on without it, after five seconds.
+        require(known == wanted, case, f"the record has commit {known}")
+        # It is asked for the record alone. Nothing else is done with it on this route.
+        asked = (root / "git.log").read_text().splitlines()
+        require(len(asked) == 2, case, f"Git ran for {asked}")
+        require(took < SLOWEST, case, f"{took:.1f} s for a session of one answer")
+        print(f"startup {case} passed: {took:.1f} s after the start", flush=True)
+
+
 def check_unnamed(binary, server, root):
     """Which profile a run has that names none, and that it says so."""
     env, home, cwd, _ = prepare(root, server, lambda _: "")
@@ -559,6 +618,8 @@ if __name__ == "__main__":
             check_unnamed(binary, server, Path(temp).resolve())
         with tempfile.TemporaryDirectory() as temp:
             check_limits(binary, server, Path(temp).resolve())
+        with tempfile.TemporaryDirectory() as temp:
+            check_slow_git(binary, server, Path(temp).resolve())
         with tempfile.TemporaryDirectory() as temp:
             check_broken_databases(binary, server, Path(temp).resolve())
         for options in ([], ["--codex-defaults"]):

@@ -9,8 +9,41 @@ pub(crate) use reply_loop::ReplyLoop;
 pub(crate) use responses::ResponsesStreamEvent;
 pub use responses::spawn_response_stream;
 
+use codex_client::ByteStream;
+use futures::StreamExt;
+use http::HeaderMap;
+use http::header::TRANSFER_ENCODING;
 use std::time::Duration;
 use tokio::time::Instant;
+use tokio::time::timeout;
+
+const FINAL_CHUNK_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// Whether the body is in chunks, whose end has to be read before its socket is free again.
+pub(crate) fn is_chunked(headers: &HeaderMap) -> bool {
+    headers
+        .get(TRANSFER_ENCODING)
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"chunked"))
+}
+
+/// Read the end of a chunked body whose answer is whole. Call it once the event channel is closed,
+/// so that nobody waits for it.
+pub(crate) async fn finish_body(body: &mut ByteStream) {
+    // Let HTTP/1.1 consume a late terminator and return the socket to the pool.
+    // The parser may already have buffered bytes after completion. Only count
+    // additional body chunks here, stopping at the first chunk that takes us
+    // past the size of a [DONE] marker.
+    let _ = timeout(FINAL_CHUNK_TIMEOUT, async {
+        let mut remaining = b"data: [DONE]\r\n\r\n".len();
+        while let Some(Ok(chunk)) = body.next().await {
+            if chunk.is_empty() || chunk.len() > remaining {
+                break;
+            }
+            remaining -= chunk.len();
+        }
+    })
+    .await;
+}
 
 /// How many idle limits a stream may send bytes without one whole event. DeepSeek documents
 /// keep-alive comments for up to ten minutes before it starts to answer. The default limit of

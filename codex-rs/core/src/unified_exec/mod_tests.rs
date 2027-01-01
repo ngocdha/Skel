@@ -620,6 +620,365 @@ async fn wall_time_runs_from_before_the_start_and_after_the_approval() -> anyhow
     Ok(())
 }
 
+/// Skel only: read-only was turned on while a command waited for its yes, or while it had been given
+/// more than its sandbox. The mode counts for the whole process, so this runs in one of its own.
+#[tokio::test]
+async fn a_command_that_read_only_overtakes_does_not_run() -> anyhow::Result<()> {
+    use crate::environment_selection::TurnEnvironmentState;
+    use crate::session::step_context::StepContext;
+    use crate::session::tests::make_session_and_context_with_auth_and_config_and_rx;
+    use crate::state::ActiveTurn;
+    use crate::tools::handlers::unified_exec::preparation::ExecCommandLifetime;
+    use crate::tools::handlers::unified_exec::preparation::ParsedExecCommand;
+    use codex_features::Feature;
+    use codex_protocol::models::AdditionalPermissionProfile;
+    use codex_protocol::models::FileSystemPermissions;
+    use codex_protocol::models::PermissionProfile;
+    use codex_protocol::models::PermissionProfileSnapshot;
+    use codex_protocol::protocol::EventMsg;
+    use codex_protocol::protocol::ReviewDecision;
+
+    const CHILD: &str = "SKEL_TEST_READ_ONLY_CHILD";
+    skip_if_sandbox!(Ok(()));
+    if std::env::var_os(CHILD).is_none() {
+        let name = "unified_exec::tests::a_command_that_read_only_overtakes_does_not_run";
+        let child = tokio::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", name])
+            .env(CHILD, "1")
+            .output()
+            .await?;
+        let ran = String::from_utf8_lossy(&child.stdout).contains("1 passed");
+        assert!(child.status.success() && ran, "{child:?}");
+        return Ok(());
+    }
+    let (session, turn, events) = make_session_and_context_with_auth_and_config_and_rx(
+        codex_login::CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        |config| {
+            config.features.enable(Feature::SkelTools).unwrap();
+            config.permissions.approval_policy = crate::config::Constrained::allow_any(
+                codex_protocol::protocol::AskForApproval::OnRequest,
+            );
+        },
+    )
+    .await;
+    *session.active_turn.lock().await = Some(ActiveTurn::default());
+    let manager = &session.services.unified_exec_manager;
+    let folder = tempfile::tempdir()?;
+    let (session, turn) = (&session, &turn);
+    let launch = async |step: Arc<StepContext>, made: PathBuf, asks: bool, goes_on: bool| {
+        let mut arguments = serde_json::json!({"cmd": format!("touch {}", made.display())});
+        if asks {
+            arguments["sandbox_permissions"] = "require_escalated".into();
+            arguments["justification"] = "May I?".into();
+        }
+        let context = UnifiedExecContext::new(
+            Arc::clone(session),
+            step,
+            CancellationToken::new(),
+            made.display().to_string(),
+        );
+        let environment = context
+            .step_context
+            .environments
+            .resolve_env(/*target*/ None)?;
+        let prepared = ParsedExecCommand::parse(
+            &arguments.to_string(),
+            session,
+            &context.step_context,
+            environment,
+        )?
+        .prepare(ExecCommandLifetime::Interactive)?;
+        let request = ExecCommandRequest {
+            prepared,
+            reservation: manager.reserve_process_id().await,
+            network: None,
+        };
+        let mut launch = Box::pin(manager.exec_command(request, &context));
+        if asks {
+            let id = loop {
+                tokio::select! {
+                    result = &mut launch => panic!("it ended before the question: {result:?}"),
+                    event = events.recv() => if let EventMsg::ExecApprovalRequest(asked) = event?.msg {
+                        break asked.effective_approval_id();
+                    }
+                }
+            };
+            codex_sandboxing::confine(!goes_on);
+            session.notify_approval(&id, ReviewDecision::Approved).await;
+        }
+        anyhow::Ok((launch.await.map(drop), made.exists()))
+    };
+    let refused = |(result, made): (Result<(), UnifiedExecError>, bool)| {
+        let Err(UnifiedExecError::Refused(reason)) = result else {
+            panic!("{result:?}");
+        };
+        assert!(
+            reason.starts_with("read-only mode was turned on"),
+            "{reason}"
+        );
+        assert!(!made);
+    };
+    let step = |profile: PermissionProfile| {
+        let mut step = StepContext::for_test(Arc::clone(turn));
+        let own = Arc::get_mut(&mut step).expect("nobody else has the step");
+        let [TurnEnvironmentState::Ready(environment)] =
+            own.environments.environments.as_mut_slice()
+        else {
+            panic!("one environment");
+        };
+        environment.config_mut().permission_profile = PermissionProfileSnapshot::legacy(profile);
+        step
+    };
+    let writes = || step(PermissionProfile::workspace_write());
+    let path = |name: &str| folder.path().join(name);
+
+    let (result, made) = launch(
+        writes(),
+        path("allowed"),
+        /*asks*/ true,
+        /*goes_on*/ true,
+    )
+    .await?;
+    assert!(result.is_ok() && made, "{result:?}");
+    refused(
+        launch(
+            writes(),
+            path("overtaken"),
+            /*asks*/ true,
+            /*goes_on*/ false,
+        )
+        .await?,
+    );
+
+    // It is on. A step from before has its old sandbox, and no question is asked.
+    refused(
+        launch(
+            writes(),
+            path("older"),
+            /*asks*/ false,
+            /*goes_on*/ false,
+        )
+        .await?,
+    );
+
+    // One with the narrowed sandbox, in a turn that was given more.
+    let narrowed = step(PermissionProfile::read_only());
+    let grant = AdditionalPermissionProfile {
+        file_system: Some(FileSystemPermissions::from_read_write_roots(
+            /*read*/ None,
+            Some(vec![AbsolutePathBuf::try_from(folder.path())?]),
+        )),
+        ..Default::default()
+    };
+    let environment = narrowed.environments.resolve_env(/*target*/ None)?;
+    let id = environment.selection.environment_id.clone();
+    turn.record_granted_permissions(&id, grant, /*strict_auto_review*/ false);
+    refused(
+        launch(
+            narrowed,
+            path("granted"),
+            /*asks*/ false,
+            /*goes_on*/ false,
+        )
+        .await?,
+    );
+    Ok(())
+}
+
+/// A session whose commands run without a sandbox and without a question, with Skel's tools or Codex's.
+async fn session_with_tools_of(skel: bool) -> (Arc<Session>, Arc<TurnContext>) {
+    use codex_protocol::models::PermissionProfile;
+    use codex_protocol::protocol::AskForApproval;
+
+    let (session, turn, _events) =
+        crate::session::tests::make_session_and_context_with_auth_and_config_and_rx(
+            codex_login::CodexAuth::from_api_key("Test API Key"),
+            Vec::new(),
+            move |config| {
+                config
+                    .features
+                    .set_enabled(codex_features::Feature::SkelTools, skel)
+                    .expect("feature");
+                config
+                    .permissions
+                    .set_permission_profile(PermissionProfile::Disabled)
+                    .expect("permissions");
+                config.permissions.approval_policy =
+                    codex_config::Constrained::allow_any(AskForApproval::Never);
+            },
+        )
+        .await;
+    (session, turn)
+}
+
+/// Calls the command tool with these arguments. The person writes a message once `message` is over.
+async fn run_until_message(
+    session: &Arc<Session>,
+    turn: &Arc<TurnContext>,
+    arguments: &str,
+    message: impl Future<Output = ()> + Send + 'static,
+) -> (Duration, ExecCommandToolOutput) {
+    use crate::tools::handlers::unified_exec::preparation::ExecCommandLifetime;
+    use crate::tools::handlers::unified_exec::preparation::ParsedExecCommand;
+
+    let manager = &session.services.unified_exec_manager;
+    let (context, _said) = context_with_message(session, turn, message);
+    let environment = turn
+        .initial_environments
+        .resolve_env(/*target*/ None)
+        .expect("default environment");
+    let prepared = ParsedExecCommand::parse(arguments, session, &context.step_context, environment)
+        .expect("arguments")
+        .prepare(ExecCommandLifetime::Interactive)
+        .expect("command");
+    let request = ExecCommandRequest {
+        prepared,
+        reservation: manager.reserve_process_id().await,
+        network: None,
+    };
+    let started = Instant::now();
+    let output = manager.exec_command(request, &context).await;
+    (started.elapsed(), output.expect("result"))
+}
+
+/// The context of a call during which the person writes a message once `message` is over. It is never
+/// written if the task that comes with it is dropped before.
+fn context_with_message(
+    session: &Arc<Session>,
+    turn: &Arc<TurnContext>,
+    message: impl Future<Output = ()> + Send + 'static,
+) -> (UnifiedExecContext, tokio_util::task::AbortOnDropHandle<()>) {
+    let step = crate::session::step_context::StepContext::for_test(Arc::clone(turn));
+    let wrote = step.preempt.clone().expect("a message can preempt");
+    let said = tokio::spawn(async move {
+        message.await;
+        wrote.cancel();
+    });
+    let context = UnifiedExecContext::new(
+        Arc::clone(session),
+        step,
+        CancellationToken::new(),
+        "call".to_string(),
+    );
+    (context, tokio_util::task::AbortOnDropHandle::new(said))
+}
+
+/// The model reads a message with the next request, which comes only after the call. So neither half a
+/// minute for a command nor five for a server may be between them. The command goes on meanwhile.
+#[tokio::test]
+async fn a_message_ends_the_wait_for_a_command_and_not_the_command() -> anyhow::Result<()> {
+    skip_if_sandbox!(Ok(()));
+    const SOON: Duration = Duration::from_millis(400);
+    const LONG: Duration = Duration::from_secs(10);
+    let (session, turn) = session_with_tools_of(/*skel*/ true).await;
+    let manager = &session.services.unified_exec_manager;
+    let folder = tempfile::tempdir()?;
+    // It would be waited for to the end otherwise. One of them never stops to write.
+    for command in ["sleep 20", "yes"] {
+        let mark = folder.path().join(command);
+        let before = format!("echo before; touch '{}'; {command}", mark.display());
+        let arguments = serde_json::json!({"cmd": before, "login": false}).to_string();
+        let message = async move {
+            while !mark.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let (took, output) = run_until_message(&session, &turn, &arguments, message).await;
+        assert!(took < LONG, "{command}: {took:?}");
+        assert!(output.raw_output.text.starts_with("before\n"), "{command}");
+        assert_eq!(output.exit_code, None, "{command}");
+        let process_id = output.process_id.expect("the command goes on");
+
+        // The same while the model waits for it, and for what a command left running.
+        let terminal = manager.resolve_terminal(process_id).await?;
+        assert!(terminal.command_runs());
+        let (took, poll) = wait_until_message(&session, &turn, &terminal, SOON).await;
+        assert!(took >= SOON && took < LONG, "{command}: {took:?}");
+        assert_eq!(poll.process_id, Some(process_id), "{command}");
+        assert!(manager.terminate_process(process_id).await);
+    }
+    let arguments = r#"{"cmd":"sleep 20 & echo up","login":false}"#;
+    let message = tokio::time::sleep(LONG);
+    let (took, output) = run_until_message(&session, &turn, arguments, message).await;
+    assert!(took < LONG, "{took:?}");
+    assert_eq!(output.exit_code, Some(0));
+    let process_id = output.process_id.expect("something is left running");
+    let terminal = manager.resolve_terminal(process_id).await?;
+    assert!(!terminal.command_runs());
+    let (took, _) = wait_until_message(&session, &turn, &terminal, SOON).await;
+    assert!(took >= SOON && took < LONG, "{took:?}");
+    session.close_unified_exec_processes().await;
+
+    // Codex's own tools wait for as long as they were told.
+    let (session, turn) = session_with_tools_of(/*skel*/ false).await;
+    let arguments = r#"{"cmd":"sleep 20","login":false,"yield_time_ms":1000}"#;
+    let message = std::future::ready(());
+    let (took, _) = run_until_message(&session, &turn, arguments, message).await;
+    assert!(took >= Duration::from_secs(1), "{took:?}");
+    session.close_unified_exec_processes().await;
+    Ok(())
+}
+
+async fn wait_until_message(
+    session: &Arc<Session>,
+    turn: &Arc<TurnContext>,
+    terminal: &TerminalSession,
+    message: Duration,
+) -> (Duration, ExecCommandToolOutput) {
+    let (context, _said) = context_with_message(session, turn, tokio::time::sleep(message));
+    let request = WriteStdinRequest {
+        terminal,
+        input: "",
+        yield_time_ms: DEFAULT_MAX_BACKGROUND_TERMINAL_TIMEOUT_MS,
+        max_output_tokens: None,
+        truncation_policy: turn.model_info().truncation_policy.into(),
+        interaction_event: None,
+    };
+    let started = Instant::now();
+    let manager = &session.services.unified_exec_manager;
+    let output = manager.write_stdin(&context, request).await;
+    (started.elapsed(), output.expect("result"))
+}
+
+/// An error stands under the step it belongs to, and not after what came later.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_model_reads_output_and_errors_in_the_order_they_were_written() {
+    skip_if_sandbox!();
+    let (session, turn) = session_with_tools_of(/*skel*/ true).await;
+    let command = "for i in $(seq 300); do echo out$i; echo err$i >&2; done";
+    let arguments = serde_json::json!({"cmd": command, "login": false}).to_string();
+    let no_message = std::future::pending();
+    let (_, output) = run_until_message(&session, &turn, &arguments, no_message).await;
+    let expected = (1..=300)
+        .map(|i| format!("out{i}\nerr{i}\n"))
+        .collect::<String>();
+    assert_eq!(output.raw_output.text, expected);
+}
+
+/// A call that names no time waits for Skel's or for Codex's, and both end with the command.
+#[tokio::test]
+async fn skel_waits_longer_for_a_command_that_runs() -> anyhow::Result<()> {
+    use crate::tools::handlers::unified_exec::preparation::ExecCommandLifetime;
+    use crate::tools::handlers::unified_exec::preparation::ParsedExecCommand;
+
+    for (skel, expected) in [(true, 30_000), (false, 10_000)] {
+        let (session, turn) = session_with_tools_of(skel).await;
+        let step = crate::session::step_context::StepContext::for_test(Arc::clone(&turn));
+        let environment = turn.initial_environments.resolve_env(/*target*/ None)?;
+        for (arguments, expected) in [
+            (r#"{"cmd":"true"}"#, expected),
+            (r#"{"cmd":"true","yield_time_ms":500}"#, 500),
+        ] {
+            let prepared = ParsedExecCommand::parse(arguments, &session, &step, environment)?
+                .prepare(ExecCommandLifetime::Interactive)?;
+            assert_eq!(prepared.yield_time_ms, expected, "{skel} {arguments}");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn unified_exec_timeouts() -> anyhow::Result<()> {
     skip_if_sandbox!(Ok(()));

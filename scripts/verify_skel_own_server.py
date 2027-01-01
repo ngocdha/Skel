@@ -23,6 +23,14 @@ PATCH = "*** Begin Patch\n*** Add File: new.txt\n+first\n*** End Patch"
 SAMPLING = "[skel.sampling]\ntemperature = 0.5\ntop_k = 20\nmin_p = 0.05\nthinking = false\n"
 
 
+class Slip(str):
+    """The arguments of a patch call as the model wrote them, which is no JSON."""
+
+
+def arguments(said):
+    return said if isinstance(said, Slip) else json.dumps(said)
+
+
 class OwnServer(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -70,8 +78,8 @@ class OwnServer(BaseHTTPRequestHandler):
 
         progress = {"total": 100, "cache": 0, "processed": 50, "time_ms": 900}
         yield chunk({"role": "assistant", "content": None}, prompt_progress=progress)
-        if isinstance(said, dict):
-            call = {"name": "apply_patch", "arguments": json.dumps(said)}
+        if isinstance(said, dict | Slip):
+            call = {"name": "apply_patch", "arguments": arguments(said)}
             yield chunk({"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": call}]})
             yield chunk({}, "tool_calls")
         else:
@@ -89,10 +97,10 @@ class OwnServer(BaseHTTPRequestHandler):
         progress = {"total": 100, "cache": 0, "processed": 50, "time_ms": 900}
         yield event("response.created", response=response)
         yield event("response.in_progress", response=response, prompt_progress=progress)
-        if isinstance(said, dict):
+        if isinstance(said, dict | Slip):
             item = {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "apply_patch"}
             yield event("response.output_item.added", item={**item, "arguments": ""})
-            item |= {"arguments": json.dumps(said), "status": "completed"}
+            item |= {"arguments": arguments(said), "status": "completed"}
         else:
             item = {"type": "message", "id": f"msg_{number}", "role": "assistant", "content": []}
             yield event("response.output_item.added", item=item)
@@ -169,6 +177,18 @@ def check(binary, server, wire):
         sent,
     )
 
+    # A small model leaves the line breaks of the patch as they are. The call runs, and goes back whole.
+    slip = Slip(json.dumps({"patch": PATCH}).replace("\\n", "\n"))
+    asked, _, err, made = session(binary, server, wire, [slip, "Done."])
+    said = asked[1].get("messages") or asked[1]["input"]
+    [call] = [own for own in said if own.get("tool_calls") or own.get("type") == "function_call"]
+    call = call["tool_calls"][0]["function"] if "tool_calls" in call else call
+    case(
+        "slip",
+        made == "first\n" and json.loads(call["arguments"]) == {"patch": PATCH},
+        (made, call, err),
+    )
+
     # The call in the text is not run, and the model is told so by an instruction, which this server
     # takes only as a user's words.
     written = 'I will.\n<tool_call>\n{"name": "exec_command", "arguments": {"cmd": "touch new.txt"}}\n</tool_call>'
@@ -208,6 +228,21 @@ def check(binary, server, wire):
 
     _, records, err, _ = session(binary, server, wire, ["<think>\nHm.\n</think>\n\nYes."])
     case("thought", messages(records) == ["Yes."], (messages(records), err))
+
+    # One that only thinks is told so, in the one way that this server takes, and asked once more.
+    asked, records, err, _ = session(
+        binary, server, wire, ["<think>\nHm.\n</think>", "Yes."], strict=True
+    )
+    last = asked[-1].get("messages") or asked[-1]["input"]
+    case(
+        "empty answer",
+        messages(records) == ["Yes."]
+        and last[-1]["role"] == "user"
+        and "<empty_answer>" in json.dumps(last[-1])
+        and "Hm." not in json.dumps(last)
+        and err.count("asked once more") == 1,
+        (last[-1], messages(records), err),
+    )
 
     asked, records, err, _ = session(binary, server, wire, ["Wait, once more. " * 40_000])
     case(

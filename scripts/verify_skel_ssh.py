@@ -42,6 +42,8 @@ from verify_skel_tui import (
 )
 
 LOST = "Lost the connection to box"
+# Words from before the connection was lost can come after a test's `forget`.
+READY_AGAIN = re.compile(rf"(?s){LOST}.*{re.escape(READY)}")
 # What brings a terminal back from anything the other machine was drawing, an editor included.
 RECOVERY = (
     b"\x1b\\\x1b[?2026l\x1b[0m\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l"
@@ -242,7 +244,7 @@ def starting(far):
         count = len(far.calls())
         while len(far.calls()) == count:
             s.pump(0.01)
-    s.until(READY)
+    s.until(READY_AGAIN)
     require(len(sockets(far.session)) == 1, f"{sockets(far.session)}")
     s.say("hello")
     s.until("Here.", OVER)

@@ -13,6 +13,7 @@
 //!   compacts refuses it. Core can also refuse one for a reason of its own.
 //! - A message cuts short the answer being written, and the turn reads it at once. A call that
 //!   answer still makes does not run.
+//! - A call can return while its command goes on. After a message it does so soon.
 //! - A turn gives up its place before it says that it is complete. A message in between starts
 //!   the next turn, whose events can come before that end.
 //! - A stop cancels the turn, says so, and drops what the turn has not read. The command it was
@@ -266,7 +267,7 @@ fn build(turn: u8, said: Said, repeats: bool) -> EventMsg {
                     "Wall time: 1.0000 seconds\nProcess running with session ID {}\nOutput:\n",
                     process_id(on)
                 ),
-                Result::Denied => "exec_command failed: skel: denied".into(),
+                Result::Denied => "exec_command refused: skel: denied".into(),
                 Result::Aborted => "Wall time: 1.0 seconds\naborted by user".to_string(),
                 Result::NeverRan => "aborted before dispatch".into(),
             };

@@ -81,6 +81,7 @@ pub async fn run_socks5(
         .map_err(rama_core::error::OpaqueError::from)
         .map_err(anyhow::Error::from)
         .with_context(|| format!("bind SOCKS5 proxy: {addr}"))?;
+    let listener = state.arrivals.watch(listener.into_inner());
 
     run_socks5_with_listener(
         state,
@@ -103,6 +104,7 @@ pub async fn run_socks5_with_std_listener(
 ) -> Result<()> {
     let listener =
         TcpListener::try_from(listener).context("convert std listener to SOCKS5 proxy listener")?;
+    let listener = state.arrivals.watch(listener.into_inner());
     run_socks5_with_listener(
         state,
         listener,
@@ -114,9 +116,10 @@ pub async fn run_socks5_with_std_listener(
     .await
 }
 
-async fn run_socks5_with_listener(
+/// Takes a listener that is already watched, see [`crate::connection_lifecycle::Arrivals::watch`].
+pub(crate) async fn run_socks5_with_listener(
     state: Arc<NetworkProxyState>,
-    listener: TcpListener,
+    listener: Arc<tokio::net::TcpListener>,
     policy_decider: Option<Arc<dyn NetworkPolicyDecider>>,
     environment_id: Option<String>,
     enable_socks5_udp: bool,
@@ -140,8 +143,10 @@ async fn run_socks5_with_listener(
         }
     }
 
-    listener
-        .serve_graceful(
+    let arrivals = Arc::clone(&state.arrivals);
+    arrivals
+        .serve(
+            listener,
             guard,
             CancelOnShutdown::new(socks5_proxy_service(
                 state,

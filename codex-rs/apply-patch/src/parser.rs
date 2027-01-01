@@ -22,7 +22,9 @@
 //! eof_line: "*** End of File" LF
 //!
 //! The parser below is a little more lenient than the explicit spec and allows for
-//! leading/trailing whitespace around patch markers.
+//! leading/trailing whitespace around patch markers. It also takes several patches
+//! in one text for one patch, and leaves out a `@@` with no line under it where the
+//! file has another change.
 use crate::ApplyPatchArgs;
 use crate::streaming_parser::StreamingPatchParser;
 #[cfg(test)]
@@ -128,6 +130,11 @@ pub struct UpdateFileChunk {
 }
 
 impl UpdateFileChunk {
+    /// Whether this is a `@@` with neither a header nor a line under it.
+    pub(crate) fn says_nothing(&self) -> bool {
+        *self == Self::default()
+    }
+
     /// Adds a context line to both sides while recording its corresponding
     /// indices so it remains distinguishable from identical changed lines.
     pub(crate) fn push_context_line(&mut self, line: String) {

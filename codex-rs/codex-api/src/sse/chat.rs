@@ -15,11 +15,15 @@ use crate::api_bridge::names_spent_balance;
 use crate::error::parse_terminal_provider_error;
 use crate::sse::ReplyLoop;
 use crate::sse::Wait;
+use crate::sse::finish_body;
+use crate::sse::is_chunked;
 use crate::sse::responses_error::retry_delay_in;
+use codex_client::ByteStream;
 use codex_client::StreamResponse;
 use codex_http_client::CodexHeaderMap;
 use codex_http_client::RetryAfter;
 use codex_protocol::ResponseItemId;
+use codex_protocol::error::IncompleteKind;
 use codex_protocol::error::ResponseIncompleteError;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ReasoningItemReasoningSummary;
@@ -49,7 +53,12 @@ const MAX_CODE: usize = 64;
 type Events = mpsc::Sender<Result<ResponseEvent, ApiError>>;
 
 fn incomplete(reason: &str) -> ApiError {
+    incomplete_as(IncompleteKind::Final, reason)
+}
+
+fn incomplete_as(kind: IncompleteKind, reason: &str) -> ApiError {
     ApiError::ResponseIncomplete(Box::new(ResponseIncompleteError {
+        kind,
         reason: format!("Chat Completions: {reason}"),
         response_id: None,
         partial_output: vec![],
@@ -293,6 +302,8 @@ fn retain(slot: &mut Option<String>, fragment: Option<String>) -> Result<(), Api
 enum CutOff {
     Length,
     ContentFilter,
+    /// The model was done before it said or called anything.
+    Empty,
 }
 
 /// What one chunk gives the person to read.
@@ -328,6 +339,13 @@ impl Answer {
         let error = match self.cut_off {
             Some(CutOff::Length) => incomplete("length"),
             Some(CutOff::ContentFilter) => return ApiError::ContentFilter,
+            Some(CutOff::Empty) => {
+                let reason = match self.thought {
+                    true => "the answer was only thinking",
+                    false => "empty answer",
+                };
+                incomplete_as(IncompleteKind::Empty, reason)
+            }
             None => error,
         };
         match (error, &self.usage) {
@@ -478,13 +496,13 @@ impl Answer {
                 return Err(incomplete("finish reason stop with a tool call pending"));
             }
             "stop" if !self.text.trim().is_empty() => {}
-            "stop" if self.thought => return Err(incomplete("the answer was only thinking")),
-            "stop" => return Err(incomplete("empty answer")),
+            // Keep reading after this and the next ones, so the usage chunk that follows is
+            // not lost.
+            "stop" => self.cut_off = Some(CutOff::Empty),
             "tool_calls" if called => {}
             "tool_calls" => {
                 return Err(incomplete("finish reason tool_calls without a tool call"));
             }
-            // Keep reading so the usage chunk that follows is not lost.
             // Mistral says `model_length` when the model's own window is full.
             "length" | "model_length" => self.cut_off = Some(CutOff::Length),
             "content_filter" => self.cut_off = Some(CutOff::ContentFilter),
@@ -603,7 +621,7 @@ async fn send(tx: &Events, event: ResponseEvent) -> Result<(), ApiError> {
 }
 
 async fn read_answer(
-    mut stream: StreamResponse,
+    body: &mut ByteStream,
     idle: Duration,
     tx: &Events,
     group: &str,
@@ -614,11 +632,20 @@ async fn read_answer(
     let mut wait = Wait::new(idle, Instant::now(), Instant::now());
     let mut started = false;
     loop {
-        let bytes = tokio::time::timeout_at(wait.deadline(), stream.bytes.next())
+        // A server that is done with its answer and sends no `[DONE]` would leave it out again.
+        let stopped = match answer.finish {
+            Some(_) => IncompleteKind::Final,
+            None => IncompleteKind::Broken,
+        };
+        let bytes = tokio::time::timeout_at(wait.deadline(), body.next())
             .await
-            .map_err(|_| incomplete(wait.quiet().as_deref().unwrap_or("idle timeout")))?
-            .ok_or_else(|| incomplete("EOF before [DONE]"))?
-            .map_err(|_| incomplete("stream disconnected"))?;
+            .map_err(|_| match wait.quiet() {
+                // It is there and does not go on. Another request would wait as long.
+                Some(reason) => incomplete(&reason),
+                None => incomplete_as(stopped, "idle timeout"),
+            })?
+            .ok_or_else(|| incomplete_as(stopped, "EOF before [DONE]"))?
+            .map_err(|_| incomplete_as(IncompleteKind::Broken, "stream disconnected"))?;
         // The `[DONE]` frame ends the answer. Count bytes only through it and
         // ignore what follows, so the outcome cannot depend on how the
         // transport split the body.
@@ -701,12 +728,14 @@ pub(crate) fn spawn_stream(
     let upstream_request_id = CodexHeaderMap::from_http(&stream.headers)
         .preferred_request_id()
         .map(str::to_owned);
+    let chunked = is_chunked(&stream.headers);
+    let mut body = stream.bytes;
     let (tx, rx_event) = mpsc::channel(64);
     tokio::spawn(async move {
         let group = Uuid::new_v4().to_string();
         let run = async {
             let mut answer = Answer::default();
-            let read = read_answer(stream, idle, &tx, &group, &mut answer).await;
+            let read = read_answer(&mut body, idle, &tx, &group, &mut answer).await;
             let items = read
                 .and_then(|()| answer.take_calls())
                 .and_then(|calls| validate_batch(calls, &group))
@@ -736,11 +765,20 @@ pub(crate) fn spawn_stream(
             )
             .await
         };
-        tokio::select! {
-            _ = tx.closed() => {}
-            result = run => if let Err(error) = result {
-                let _ = tx.send(Err(error)).await;
+        let whole = tokio::select! {
+            _ = tx.closed() => false,
+            result = run => match result {
+                Ok(()) => true,
+                Err(error) => {
+                    let _ = tx.send(Err(error)).await;
+                    false
+                }
             }
+        };
+        drop(tx);
+        // All has been told, so what comes after `[DONE]` changes nothing.
+        if whole && chunked {
+            finish_body(&mut body).await;
         }
     });
     ResponseStream {

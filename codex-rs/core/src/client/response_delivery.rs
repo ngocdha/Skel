@@ -145,6 +145,7 @@ pub(super) fn join(last: &mut ResponseEvent, next: ResponseEvent) -> Option<Resp
 /// this is an incomplete response, which is not sent again, and not a broken stream, which is.
 pub(super) fn too_large() -> ApiError {
     ApiError::ResponseIncomplete(Box::new(ResponseIncompleteError {
+        kind: Default::default(),
         reason: format!(
             "the response is too large to hold until it completes (over {} MiB of streamed \
              text, or {MAX_HELD_EVENTS} events); nothing of it was used",

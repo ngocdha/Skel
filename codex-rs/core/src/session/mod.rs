@@ -260,6 +260,7 @@ mod config_refresh;
 pub(crate) mod context_parts;
 pub(crate) mod context_window;
 mod daemon_recovery;
+mod empty_answer;
 mod environment;
 mod environment_attach;
 mod executor_discovery;
@@ -6193,6 +6194,17 @@ impl Session {
         charge: crate::client_common::SamplingCharge,
     ) {
         if let Some(response_id) = &incomplete.response_id {
+            // The turn may go on after it, and Skel's record of the turn adds up these events.
+            if turn_context.provider.info().has_validated_route() {
+                let event = RawResponseCompletedEvent {
+                    response_id: response_id.clone(),
+                    guardian: None,
+                    token_usage: incomplete.token_usage.clone(),
+                    usage_metadata: None,
+                };
+                self.send_event(turn_context, EventMsg::RawResponseCompleted(event))
+                    .await;
+            }
             self.record_response_token_usage(
                 turn_context,
                 sampling_settings,

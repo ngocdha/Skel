@@ -15,10 +15,12 @@ use image::ImageDecoder;
 use image::ImageEncoder;
 use image::ImageFormat;
 use image::ImageReader;
+use image::Rgb;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::imageops::FilterType;
+use image::metadata::Orientation;
 
 const DATA_URL_PREFIX: &str = "data:";
 pub const PROMPT_IMAGE_PATCH_SIZE: u32 = 32;
@@ -33,6 +35,8 @@ pub const MAX_PROMPT_IMAGE_INPUT_BYTES: usize = 1024 * 1024 * 1024;
 /// At the pixel limit, 16-bit RGBA uses 81,920,000 bytes. Round up for PNG overhead.
 pub const MAX_SANITIZED_IMAGE_BYTES: usize = 79 * 1024 * 1024;
 const MAX_IMAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// Only a picture of more bytes than this can become a JPEG.
+const HEAVY_IMAGE_BYTES: usize = 1024 * 1024;
 
 pub mod error;
 mod sanitizer;
@@ -72,6 +76,9 @@ pub enum PromptImageMode {
 pub enum PromptImageDecoder {
     #[default]
     Legacy,
+    /// Like `Legacy`, but a photo of more than 1 MiB without transparency becomes a JPEG if that is at most
+    /// half as large. Every request of a session sends its pictures again.
+    Lighter,
     Sanitizer,
 }
 
@@ -94,6 +101,7 @@ impl PromptImageMode {
     });
 }
 
+#[derive(Clone)]
 struct ImageMetadata {
     icc_profile: Option<Vec<u8>>,
     exif: Option<Vec<u8>>,
@@ -207,9 +215,9 @@ fn prepare_for_prompt(
     path: &Path,
     file_bytes: &[u8],
     mode: PromptImageMode,
-    decoder: PromptImageDecoder,
+    decoder_mode: PromptImageDecoder,
 ) -> Result<PreparedImage, ImageProcessingError> {
-    if decoder == PromptImageDecoder::Sanitizer {
+    if decoder_mode == PromptImageDecoder::Sanitizer {
         return sanitizer::sanitize(path, file_bytes, mode).map(PreparedImage::Encoded);
     }
     let guessed_format = image::guess_format(file_bytes)
@@ -231,14 +239,36 @@ fn prepare_for_prompt(
             .filter(|profile| profile.get(16..20) == Some(b"RGB ")),
         exif: decoder.exif_metadata().ok().flatten(),
     };
+    // Some readers turn a JPEG as its EXIF data says, but no other picture.
+    let is_turned = metadata
+        .exif
+        .as_deref()
+        .and_then(Orientation::from_exif_chunk)
+        .is_some_and(|orientation| orientation != Orientation::NoTransforms);
+    let lighter = decoder_mode == PromptImageDecoder::Lighter
+        && (guessed_format == ImageFormat::Jpeg || !is_turned);
     let dynamic = DynamicImage::from_decoder(decoder)
         .map_err(|source| ImageProcessingError::decode_error(path, source))?;
 
     let (width, height) = dynamic.dimensions();
 
     let resized = resize_for_prompt(&dynamic, mode);
+    let output = resized.as_ref().unwrap_or(&dynamic);
+    let encoded = |(bytes, format): (Vec<u8>, ImageFormat)| {
+        PreparedImage::Encoded(EncodedImage {
+            bytes: Arc::new(bytes),
+            mime: format_to_mime(format),
+            source_width: width,
+            source_height: height,
+            width: output.width(),
+            height: output.height(),
+        })
+    };
     let target_format = if can_preserve_source_bytes(guessed_format) {
         if resized.is_none() {
+            if lighter && let Some(jpeg) = much_smaller_jpeg(output, file_bytes.len(), &metadata) {
+                return Ok(encoded(jpeg));
+            }
             return Ok(PreparedImage::Source {
                 bytes: Weak::new(),
                 format: guessed_format,
@@ -251,16 +281,40 @@ fn prepare_for_prompt(
     } else {
         ImageFormat::Png
     };
-    let output = resized.as_ref().unwrap_or(&dynamic);
-    let (bytes, output_format) = encode_image(output, target_format, metadata)?;
-    Ok(PreparedImage::Encoded(EncodedImage {
-        bytes: Arc::new(bytes),
-        mime: format_to_mime(output_format),
-        source_width: width,
-        source_height: height,
-        width: output.width(),
-        height: output.height(),
-    }))
+    let (bytes, output_format) = encode_image(output, target_format, metadata.clone())?;
+    if lighter && let Some(jpeg) = much_smaller_jpeg(output, bytes.len(), &metadata) {
+        return Ok(encoded(jpeg));
+    }
+    Ok(encoded((bytes, output_format)))
+}
+
+/// `image` as a JPEG, if it has more than [`HEAVY_IMAGE_BYTES`] otherwise and at most half of them then.
+/// Only for photos and the like: text, drawings and most screenshots stay exact.
+fn much_smaller_jpeg(
+    image: &DynamicImage,
+    size: usize,
+    metadata: &ImageMetadata,
+) -> Option<(Vec<u8>, ImageFormat)> {
+    const QUALITY: u8 = 90;
+    let is_opaque =
+        || !image.color().has_alpha() || image.pixels().all(|(_, _, pixel)| pixel.0[3] == u8::MAX);
+    if size <= HEAVY_IMAGE_BYTES || !is_opaque() {
+        return None;
+    }
+    let image = image.to_rgb8();
+    // What is written or drawn lies on an even ground, where a place has the colour of the one beside it.
+    // In a photo next to none has.
+    let flat_in_row = |row: image::buffer::Pixels<'_, Rgb<u8>>| {
+        let pairs = row.clone().zip(row.skip(1));
+        pairs.filter(|(left, right)| left == right).count()
+    };
+    let flat: usize = image.rows().map(flat_in_row).sum();
+    if flat * 2 >= image.pixels().len() {
+        return None;
+    }
+    // If it cannot be written, for its metadata or anything else, the picture stays as it is.
+    let bytes = encode_jpeg(&image.into(), QUALITY, metadata.clone()).ok()?;
+    (bytes.len() <= size / 2).then_some((bytes, ImageFormat::Jpeg))
 }
 
 fn cache_image(
@@ -350,7 +404,9 @@ fn decode_data_url(
         }
     })?;
     let (max_bytes, max_base64_bytes) = match decoder {
-        PromptImageDecoder::Legacy => (MAX_PROMPT_IMAGE_INPUT_BYTES, MAX_PROMPT_IMAGE_INPUT_BYTES),
+        PromptImageDecoder::Legacy | PromptImageDecoder::Lighter => {
+            (MAX_PROMPT_IMAGE_INPUT_BYTES, MAX_PROMPT_IMAGE_INPUT_BYTES)
+        }
         PromptImageDecoder::Sanitizer => (
             MAX_SANITIZED_IMAGE_BYTES,
             MAX_SANITIZED_IMAGE_BYTES.div_ceil(3) * 4,
@@ -464,6 +520,10 @@ fn encode_image(
         _ => ImageFormat::Png,
     };
 
+    if target_format == ImageFormat::Jpeg {
+        let bytes = encode_jpeg(image, /*quality*/ 85, metadata)?;
+        return Ok((bytes, target_format));
+    }
     let mut buffer = Vec::new();
     let ImageMetadata { icc_profile, exif } = metadata;
 
@@ -479,16 +539,6 @@ fn encode_image(
                     image.height(),
                     ColorType::Rgba8.into(),
                 )
-                .map_err(|source| ImageProcessingError::Encode {
-                    format: target_format,
-                    source,
-                })?;
-        }
-        ImageFormat::Jpeg => {
-            let mut encoder = JpegEncoder::new_with_quality(&mut buffer, 85);
-            apply_image_metadata(&mut encoder, icc_profile, exif, target_format)?;
-            encoder
-                .encode_image(image)
                 .map_err(|source| ImageProcessingError::Encode {
                     format: target_format,
                     source,
@@ -514,6 +564,21 @@ fn encode_image(
     }
 
     Ok((buffer, target_format))
+}
+
+fn encode_jpeg(
+    image: &DynamicImage,
+    quality: u8,
+    ImageMetadata { icc_profile, exif }: ImageMetadata,
+) -> Result<Vec<u8>, ImageProcessingError> {
+    let format = ImageFormat::Jpeg;
+    let mut buffer = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut buffer, quality);
+    apply_image_metadata(&mut encoder, icc_profile, exif, format)?;
+    encoder
+        .encode_image(image)
+        .map_err(|source| ImageProcessingError::Encode { format, source })?;
+    Ok(buffer)
 }
 
 fn apply_image_metadata(

@@ -1378,12 +1378,14 @@ def check_journal(cli, server, root, env, cwd):
     network = case in RESULT_CASES
     torn = case == "crash-compaction"
     if network:
-        # Chat treats an opened stream failure as terminal. Responses can
-        # repeat the uncommitted step within the same opening/stream budget.
+        # The uncommitted step is repeated within the same opening/stream budget. But
+        # this answer on Chat has its finish reason and lacks only `[DONE]`, which
+        # the server would leave out again.
         if server.chat and case == "disconnect-results":
             retries = 0
         elif server.remote and case != "retry-results":
-            retries = 4
+            # This provider's settings name no number, so the 503 counts apart.
+            retries = 4 + (case == "mixed-results")
         else:
             retries = 1
         count, effects, posts = 4, b"12", 2 + retries
@@ -2921,7 +2923,9 @@ def check(cli, server, case, root):
             "edited": ("counter.py",),
             "stale": ("failed",),
             "symlink": ("failed", "symlink", "symbolic link"),
-        }.get(case, ("reject", "denied"))
+            # Nobody was there.
+            "batch-deny": ("nobody can approve anything in this run",),
+        }.get(case, ("skel: denied",))
         require(
             len(results) == 1
             and results[0][0] == ("command" if case == "deny-command" else "patch")

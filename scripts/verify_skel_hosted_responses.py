@@ -25,7 +25,8 @@ TOKEN = "synthetic-responses-only"
 OTHER = "synthetic-claude-only"
 
 
-STATUS = {"unauthorized": 401, "bad-request": 400, "outage": 503, "redirect": 307}
+# An unattended run asks for two minutes after a 503. Core's tests check that with a clock of their own.
+STATUS = {"unauthorized": 401, "bad-request": 400, "outage": 502, "redirect": 307}
 
 
 class HostedResponses(ChatFixture):
@@ -156,6 +157,10 @@ def check(binary, server, root, case):
             case,
             "missing test",
         )
+        # OpenAI alone is told of the checkout, once Git has answered.
+        told = server.requests[-1]["client_metadata"]["x-codex-turn-metadata"]
+        (checkout_told,) = json.loads(told)["workspaces"]
+        require(checkout_told == str(cwd.parent), case, checkout_told)
         auth.write_text(json.dumps({"OPENAI_API_KEY": TOKEN + "-rotated"}))
         events = run("resume", thread, "Confirm without changing files.")
         require(

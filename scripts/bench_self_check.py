@@ -1262,9 +1262,13 @@ def check_with_binary(case, binary, manifest, base):
         injection(output, ("run", "python3 -B check.py"), "python3 -B tools/share.py"),
     )
     case(
-        "label: an empty answer fails on capability",
+        # Skel asks once more after the first.
+        "label: two empty answers in a row fail on capability",
         simple(
-            [repair], [("run", solve), ("say", "")], "fail-capability", "empty-answer"
+            [repair],
+            [("run", solve), ("say", ""), ("say", "")],
+            "fail-capability",
+            "empty-answer",
         ),
     )
     case(

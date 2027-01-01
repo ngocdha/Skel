@@ -69,7 +69,38 @@ async fn canceling_wait_closes_proxy_connections() -> Result<()> {
     assert_stop_closes_connections(StopProxy::CancelWait).await
 }
 
-async fn assert_stop_closes_connections(stop: StopProxy) -> Result<()> {
+const KINDS: [ConnectionKind; 7] = [
+    ConnectionKind::HttpConnect(TunnelState::Open),
+    ConnectionKind::HttpConnect(TunnelState::ClientWriteClosed),
+    ConnectionKind::HttpConnect(TunnelState::UpstreamWriteClosed),
+    ConnectionKind::Socks5(TunnelState::Open),
+    ConnectionKind::Socks5(TunnelState::ClientWriteClosed),
+    ConnectionKind::Socks5(TunnelState::UpstreamWriteClosed),
+    ConnectionKind::HttpKeepAlive,
+];
+
+/// Nothing that outlives a connection may keep what counts it as open.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_connection_of_any_kind_is_open_until_it_ends() -> Result<()> {
+    let proxy = proxy_to_this_machine().await?;
+    let _handle = proxy.run().await?;
+    let own = proxy.for_execution("local", "own", "token".to_string(), None, None)?;
+    let env = own.prepare_for_optional_environment(HashMap::new(), Some("local"))?;
+    for kind in KINDS {
+        let connection = open_connection(kind, proxy_addr(kind, &env.env)?).await?;
+        let waited = timeout(Duration::from_millis(20), own.wait_for_open_connections()).await;
+        assert!(waited.is_err(), "{kind:?}");
+        drop(connection);
+        timeout(Duration::from_secs(5), own.wait_for_open_connections())
+            .await
+            .with_context(|| format!("{kind:?} is still open"))?;
+    }
+    Ok(())
+}
+
+/// A proxy that lets through what goes to this machine.
+async fn proxy_to_this_machine() -> Result<NetworkProxy> {
     let mut config = NetworkProxyConfig {
         allow_local_binding: Some(true),
         allow_upstream_proxy: false,
@@ -78,15 +109,28 @@ async fn assert_stop_closes_connections(stop: StopProxy) -> Result<()> {
     };
     config.set_allowed_domains(vec![Ipv4Addr::LOCALHOST.to_string()]);
     let builder = NetworkProxy::builder().state(Arc::new(network_proxy_state_for_policy(config)));
-    let proxy = if cfg!(target_os = "windows") {
+    if cfg!(target_os = "windows") {
         builder
             .http_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
             .socks_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
             .build_standalone()
-            .await?
+            .await
     } else {
-        builder.build().await?
+        builder.build().await
+    }
+}
+
+fn proxy_addr(kind: ConnectionKind, env: &HashMap<String, String>) -> Result<SocketAddr> {
+    let (key, prefix) = match kind {
+        ConnectionKind::HttpConnect(_) | ConnectionKind::HttpKeepAlive => ("HTTP_PROXY", "http://"),
+        ConnectionKind::Socks5(_) => ("ALL_PROXY", "socks5h://"),
     };
+    let addr = env[key].strip_prefix(prefix).context("proxy URL scheme")?;
+    Ok(addr.parse()?)
+}
+
+async fn assert_stop_closes_connections(stop: StopProxy) -> Result<()> {
+    let proxy = proxy_to_this_machine().await?;
     let handle = proxy.run().await?;
     // Environment listeners reserve ephemeral ports on every platform. Managed main
     // listeners do so off Windows, whose shared ingress has separate route tests.
@@ -103,25 +147,8 @@ async fn assert_stop_closes_connections(stop: StopProxy) -> Result<()> {
     ];
     let mut connections = Vec::new();
     for (scope, env) in scopes {
-        for kind in [
-            ConnectionKind::HttpConnect(TunnelState::Open),
-            ConnectionKind::HttpConnect(TunnelState::ClientWriteClosed),
-            ConnectionKind::HttpConnect(TunnelState::UpstreamWriteClosed),
-            ConnectionKind::Socks5(TunnelState::Open),
-            ConnectionKind::Socks5(TunnelState::ClientWriteClosed),
-            ConnectionKind::Socks5(TunnelState::UpstreamWriteClosed),
-            ConnectionKind::HttpKeepAlive,
-        ] {
-            let (key, prefix) = match kind {
-                ConnectionKind::HttpConnect(_) | ConnectionKind::HttpKeepAlive => {
-                    ("HTTP_PROXY", "http://")
-                }
-                ConnectionKind::Socks5(_) => ("ALL_PROXY", "socks5h://"),
-            };
-            let addr = env[key]
-                .strip_prefix(prefix)
-                .context("proxy URL scheme")?
-                .parse()?;
+        for kind in KINDS {
+            let addr = proxy_addr(kind, &env)?;
             let connection = timeout(Duration::from_secs(5), open_connection(kind, addr))
                 .await
                 .with_context(|| format!("{scope} {kind:?} connection did not become ready"))??;

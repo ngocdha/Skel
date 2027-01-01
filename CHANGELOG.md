@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- **Skel is faster and wastes fewer requests.**
+  - **Chat Completions keeps its connection** from one request to the next. Until now each request made a new one.
+  - **A slow or stuck Git no longer holds the start.** The session's record waits for it for two seconds at most, and
+    then lacks the commit, branch and remote. Git also no longer runs on each turn, except with OpenAI and ChatGPT. A
+    Responses server on this machine is no longer told the project's path, commit and remotes.
+  - **Less waiting with [`sites`](docs/skel/sandbox.md#sites).** A command's result no longer waits 100 ms for a refusal
+    that cannot come.
+  - **Skel waits 30 seconds for a command**, not 10, before the model gets it back running, and `wait_command` waits 30,
+    not 5. A message that you write ends the wait, and the command goes on in the background.
+  - **A failed patch stops the calls after it** in the same response, so no check runs on files that were not changed. The
+    model is told of every part that does not fit, not only of the first. Two patches in one text work, and so does an
+    empty `@@` beside other changes.
+  - **Turning read-only on or off keeps the prompt cache.** The tools stay listed, and Skel refuses every call that could
+    change something.
+  - **Skel says less about approvals**, by over two thirds. In an unattended run the model is told that nobody can approve
+    anything.
+  - **Photos over 1 MiB are sent as JPEG** if that at least halves them. Screenshots and text stay exact.
+  - **The terminal interface draws less**: what a command prints at most every 33 ms, a finished diagram once, and nothing
+    while an approval waits for you.
+- **Fewer slips end a turn**, each within a [bound](docs/skel/decisions.md#a-second-chance-for-an-answer).
+  - **Skel gives up connecting to a model's server after 15 seconds** and tries again. Until now the system decided, on
+    Linux after about two minutes.
+  - **A Chat answer that breaks off is asked for again**, up to three times. You may pay for the lost part too. If a server
+    goes silent each time, the turn can take 20 minutes to end, where it took five.
+  - **An empty answer is asked about once more.** Not with a ChatGPT or Claude plan.
+  - **Slips in a call's arguments are [mended](docs/skel/routes.md#slips-in-arguments)** where they can mean only one
+    thing, such as a line break that is not escaped.
+  - **`skel exec` keeps asking a busy server for about two minutes**, not 15 seconds, unless you set a number of retries.
+- **On Linux a command's output and errors keep their order.**
+- The token counters in the last JSON record include empty and broken Chat answers that reported their usage.
+- CI on Linux runs the fixtures two at a time and tests the changed crates in two jobs.
+- Core edits for all of these: `client.rs`, `client/`, `responses_retry.rs`, `session/`, `tools/`, `unified_exec/`,
+  `mcp_tool_call.rs`, `image_preparation.rs`, `thread_manager.rs`, `context/` and `config/mod.rs`. Edits beside Core:
+  `codex-api`, `apply-patch`, `network-proxy`, `rollout`, `thread-store`, `prompts`, `protocol`, `login`,
+  `model-provider`, `model-provider-info`, `sandboxing`, `utils/image`, `utils/pty` and `extension-api`.
 - **The terminal interface is easier to read.** What you type stands on the same band as what you sent, in place of the
   line above it, so a line now always means that an approval waits. The row that Enter takes is on a band too. Hints show
   their keys brighter than the rest, and a long folder name keeps its end.

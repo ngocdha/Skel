@@ -122,11 +122,24 @@ enum RetryPolicy {
     FallBackToHttp,
 }
 
+/// Whether another request can do better than an incomplete response.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IncompleteKind {
+    /// It would end the same way, or nobody can tell.
+    #[default]
+    Final,
+    /// It can: the stream broke or fell silent before the model was done.
+    Broken,
+    /// It can once the model is told: it was done without a word or a call, at most with a thought.
+    Empty,
+}
+
 /// A terminal response that stopped before the model finished, with any reported usage.
 /// Content-filter retries and explicit interruptions have separate handling.
 #[derive(derive_more::Debug, Error, PartialEq, Eq)]
 #[error("Incomplete response returned, reason: {reason}")]
 pub struct ResponseIncompleteError {
+    pub kind: IncompleteKind,
     /// Provider output items explicitly marked incomplete, retained for failed inference traces.
     #[debug(skip)]
     pub partial_output: Vec<serde_json::Value>,
@@ -540,6 +553,9 @@ impl CodexErr {
                 ) =>
             {
                 RetryPolicy::Never
+            }
+            CodexErrorDetails::ResponseIncomplete(cut) if cut.kind == IncompleteKind::Broken => {
+                RetryPolicy::Backoff
             }
             CodexErrorDetails::TurnAborted
             | CodexErrorDetails::SessionBudgetExceeded

@@ -4,6 +4,7 @@
 //!
 //! Some servers also leave a model's thoughts in its answer, between `<think>` tags. Those are
 //! taken out here for every server that has no other way to tell them.
+use super::arguments;
 use super::chat;
 use codex_api::ApiError;
 use codex_api::ResponseEvent;
@@ -269,6 +270,9 @@ where
             }
             Ok(ResponseEvent::OutputTextDelta(text)) => thoughts.text(text, &mut out),
             Ok(ResponseEvent::OutputItemDone(mut item)) => {
+                if let ResponseItem::FunctionCall { arguments, .. } = &mut item {
+                    arguments::mend(arguments);
+                }
                 if patches {
                     patch_call(&mut item, /*whole*/ true);
                 }

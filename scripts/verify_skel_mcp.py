@@ -7,6 +7,7 @@ network is contacted.
 """
 
 import dataclasses
+import itertools
 import json
 import os
 import re
@@ -22,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
+from probe_agent_profile import reply
 from verify_skel import STAND_IN, approves, bound, linux_descendants
 from verify_skel import elsewhere as placed
 from verify_skel_chat import DONE, frame
@@ -93,6 +95,13 @@ class Server:
 def tool(name, call_id, server="fake", **arguments):
     """The model wants a tool of the server."""
     return call(f"mcp__{server}__{name}", arguments or {"none": True}, call_id)
+
+
+def together(*calls):
+    """An answer with all of these calls."""
+    answer = reply(True, 9, **calls[0]).split(b"\n\n")
+    items = [reply(True, 9, **own).split(b"\n\n")[1] for own in calls]
+    return 200, b"\n\n".join([answer[0], *items, *answer[2:]])
 
 
 def offered(start, request=0):
@@ -810,6 +819,34 @@ if sys.platform == "darwin":
     PLAIN |= {"CPATH", "LIBRARY_PATH", "MANPATH", "SDKROOT"}
 
 
+def private(start):
+    """A call has the name of the tool and its arguments, which a person is shown, and nothing else:
+    not where the session works, at which commit, nor whose repository that is."""
+    servers = [Server(start, "new"), Server(start, "older", words=("old",))]
+    for server in servers:
+        server.approve()
+    names(start, "new/echo", "older/echo")
+    work, env = start.root / "work", servers[-1].env
+    who = ["-c", "user.name=t", "-c", "user.email=t@localhost"]
+    remote = ["remote", "add", "origin", "https://example.invalid/me/unheard-of.git"]
+    for own in (["init", "-q"], [*who, "commit", "-qm", "one", "--allow-empty"], remote):
+        subprocess.run(["git", *own], cwd=work, env=env, check=True)
+    head = ["git", "rev-parse", "HEAD"]
+    head = subprocess.check_output(head, cwd=work, env=env, text=True).strip()
+    calls = [tool("echo", server.name, server=server.name, text="said") for server in servers]
+    # What Git says of the folder is known by the time of the calls.
+    execute(start, [run("sleep 0.5"), *calls, "Done."], "exec")
+    for server in servers:
+        sent = [own["message"] for own in server.events("message")]
+        [asked] = [own["params"] for own in sent if own.get("method") == "tools/call"]
+        # The protocol's own words, which say what the client is.
+        more = {key for key in asked.pop("_meta", {}) if "modelcontextprotocol" not in key}
+        require(more <= {"progressToken"}, f"{server.name} is also sent {more}")
+        require(asked == {"name": "echo", "arguments": {"text": "said"}}, asked)
+        for word in (str(work), head, "unheard-of"):
+            require(word not in json.dumps(sent), f"{server.name} was told {word}")
+
+
 def unattended(start):
     """Where nobody is asked, only what the person's own settings name is offered and called."""
     fake = Server(start, tools=("echo", "write"))
@@ -852,23 +889,55 @@ def unattended(start):
 
 
 def read_only(start):
-    """A session that only reads has no such tool. One that begins so does not start a server."""
+    """Nothing asks a server for anything in the mode, not even for a tool that was allowed before.
+    A session that was offered its tools goes on naming them, and one that begins so has none."""
     fake = Server(start)
     fake.approve()
-    session = start(["One.", "Two.", "Three."])
+    both = [run("touch made.txt", "c4"), tool("echo", "c5", text="five")]
+    session = start(
+        [
+            tool("echo", "c1", text="one"),
+            "One.",
+            tool("echo", "c2", text="two"),
+            tool("unheard", "c3"),
+            together(*both),
+            "Two.",
+            tool("echo", "c6", text="six"),
+            "Three.",
+        ]
+    )
     session.until(READY, "MCP server fake is ready")
-    for answer, mode in (("One.", None), ("Two.", "\x1b[Z"), ("Three.", "\x1b[Z")):
-        if mode:
-            session.key(mode)
-            session.pump(0.6)
+    session.say("go")
+    settle(session, "Use echo from the MCP server fake?")
+    # Any use of it, until the session ends.
+    session.key("4")
+    session.until("One.", OVER)
+    for answer in ("Two.", "Three."):
+        session.key("\x1b[Z")
+        session.pump(0.6)
+        session.forget()
         session.say("go")
         session.until(answer, OVER)
         require("left out" not in session.text, session.text[-900:])
-        session.forget()
+        if answer == "Two.":
+            require(len(fake.calls()) == 1, f"it was asked in the mode: {fake.calls()}")
     session.leave()
-    own, more = sorted(OWN), sorted([*OWN, "mcp__fake__echo"])
-    reads = [name for name in own if name != "apply_patch"]
-    require([offered(start, at) for at in range(3)] == [more, reads, more], "the wrong tools")
+    require(
+        fake.calls() == [("echo", {"text": "one"}), ("echo", {"text": "six"})], fake.calls()
+    )
+    requests, got = start.server.requests, results(start)
+    require(offered(start) == sorted([*OWN, "mcp__fake__echo"]), offered(start))
+    first = json.dumps(requests[0]["tools"])
+    require(all(json.dumps(own["tools"]) == first for own in requests), "the tools changed")
+    for call_id in ("c2", "c5"):
+        require("echo: not run, because read-only mode is on" in got[call_id], got[call_id])
+    require("unsupported call" in got["c3"], got["c3"])
+    # One refused call keeps the others of its step from running, as any wrong one does.
+    require("another call in this group is invalid" in got["c4"], got["c4"])
+    require(not (fake.work / "made.txt").exists(), "a part of the step ran")
+    said = json.dumps(requests[-1]["input"])
+    require(said.count("Read-only mode is on: ") == said.count("Read-only mode is off. ") == 1, said)
+    require("`apply_patch` and every tool whose name begins with `mcp__` are still" in said, said)
     starts = len(fake.events("start"))
     require(starts == 1, f"the mode started it {starts} times")
     session = start(["Done."], arguments=("--read-only",))
@@ -877,7 +946,9 @@ def read_only(start):
     )
     session.say("go")
     session.until("Done.", OVER)
+    reads = sorted(name for name in OWN if name != "apply_patch")
     require(offered(start) == reads, offered(start))
+    require("Read-only mode is o" not in json.dumps(start.server.requests), "it was told of a change")
     session.leave()
     require(len(fake.events("start")) == starts, "it was started")
 
@@ -962,7 +1033,7 @@ def nothing(start):
 
 
 class ChatModel(Model):
-    """The same over Chat Completions: a step is a call, or words."""
+    """The same, and over Chat Completions too. There a step is a call, or words."""
 
     def do_POST(self):
         if self.path == "/v1/chat/completions":
@@ -970,6 +1041,8 @@ class ChatModel(Model):
         super().do_POST()
 
     def respond(self, request, index):
+        if "messages" not in request:
+            return super().respond(request, index)
         script = self.server.script
         step = script[min(index, len(script)) - 1]
         usage = {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
@@ -1018,6 +1091,83 @@ def chat(start):
     require(len(results["c4"]) < 60_000 and "line 1\\n" in results["c4"], len(results["c4"]))
     require("fails is done" in results["c5"], results["c5"])
     require([own for own, _ in fake.calls()] == ["echo", "image", "big", "fails"], fake.calls())
+
+
+def read(request):
+    """What a request says to the model: all but its messages, and each of those. Nothing reads the
+    IDs, and those of the session are for the server's cache and its logs."""
+    messages = request.pop("messages", None) or request.pop("input")
+    for own in ("prompt_cache_key", "client_metadata"):
+        request.pop(own, None)
+    said = [{key: value for key, value in own.items() if key != "id"} for own in messages]
+    return json.dumps(request), [json.dumps(own, ensure_ascii=False) for own in said]
+
+
+def alike(start):
+    """What comes before the task is the same in every session of a folder, and each request goes on
+    from the one before it, also after read-only was switched. So a server reads only what is new.
+    On both wires, with and without somebody there. What read-only refuses is done on neither."""
+    fake = Server(start)
+    fake.approve()
+    patch = {"patch": "*** Begin Patch\n*** Add File: made.txt\n+x\n*** End Patch"}
+    config = start.root / "home/config.toml"
+    theirs = start.server.server_port
+
+    def begins(how, task):
+        """What the first request says before the task."""
+        requests = [read(own) for own in start.server.requests]
+        for (rest, said), (after, more) in itertools.pairwise(requests):
+            require(rest == after, f"{how}: {rest} became {after}")
+            require(more[: len(said)] == said, f"{how}: {said} became {more}")
+        rest, said = requests[0]
+        [at] = [at for at, own in enumerate(said) if task in own]
+        require(at > 1, f"{how}: {said}")
+        return rest, said[:at]
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), ChatModel) as server:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        config.write_text(config.read_text().replace(f":{theirs}/", f":{server.server_port}/"))
+        start.server = server
+        for wire in ("responses", "chat"):
+            config.write_text(config.read_text().replace('"responses"', f'"{wire}"'))
+            there, alone = [], []
+            for task in ("the first task", "another one"):
+                session = start(
+                    [
+                        run("echo one", "c1"),
+                        "Done.",
+                        call("apply_patch", patch, "c2"),
+                        tool("echo", "c3", text="two"),
+                        "Looked.",
+                        "Went on.",
+                    ]
+                )
+                session.until(READY, "MCP server fake is ready")
+                for mode, words, answer in (
+                    (None, task, "Done."),
+                    ("on", "look", "Looked."),
+                    ("off", "go on", "Went on."),
+                ):
+                    if mode:
+                        session.key("\x1b[Z")
+                        session.until(f"Read-only is {mode}")
+                    session.forget()
+                    session.say(words)
+                    session.until(answer, OVER)
+                session.leave()
+                require(len(server.requests) == 6, f"{wire}: {len(server.requests)} requests")
+                said = json.dumps(server.requests[-1])
+                require(said.count(": not run, because read-only mode is on.") == 2, f"{wire}: {said}")
+                there.append(begins(wire, task))
+                execute(start, [run("echo one", "c1"), "Done."], "exec", prompt=task)
+                require(len(server.requests) == 2, f"{wire}: {len(server.requests)} requests")
+                alone.append(begins(f"{wire}, exec", task))
+            require("mcp__fake__echo" in there[0][0], there[0][0])
+            for how, own in (("", there), (", exec", alone)):
+                require(own[0] == own[1], f"{wire}{how}: two sessions begin otherwise: {own}")
+        server.shutdown()
+    require(not fake.calls() and not (fake.work / "made.txt").exists(), "a refused call was made")
 
 
 def window(start):
@@ -1136,6 +1286,7 @@ CASES = {
     "asked": asked,
     "window": window,
     "chat": chat,
+    "alike": alike,
     "changes": changes,
     "refused": refused,
     "outside": outside,
@@ -1147,6 +1298,7 @@ CASES = {
     "revoked": revoked,
     "held": held,
     "sites": sites,
+    "private": private,
     "unattended": unattended,
     "read-only": read_only,
     "elsewhere": elsewhere,

@@ -53,13 +53,10 @@ pub(crate) struct PendingThreadMetadataPatch {
 }
 
 impl ThreadMetadataSync {
-    pub(crate) async fn for_create(
-        params: &CreateThreadParams,
-        inherited_preview: Option<&str>,
-    ) -> (Self, Option<GitInfo>) {
+    /// What Git says of the folder is not in the update yet, see `LiveThread::add_git_info`.
+    pub(crate) fn for_create(params: &CreateThreadParams, inherited_preview: Option<&str>) -> Self {
         let created_at = Utc::now();
         let cwd = params.metadata.cwd.clone().unwrap_or_default();
-        let git_info = codex_rollout::collect_session_git_info(&cwd).await;
         let guardian_review = codex_state::is_guardian_review_source(&params.source);
         let update = ThreadMetadataPatch {
             name: (guardian_review && params.history_mode == ThreadHistoryMode::Paginated)
@@ -79,11 +76,10 @@ impl ThreadMetadataSync {
             agent_path: Some(params.source.get_agent_path().map(Into::into)),
             cwd: Some(cwd.clone()),
             cli_version: Some(env!("CARGO_PKG_VERSION").to_string()),
-            git_info: git_info.clone().map(git_info_patch_from_observation),
             memory_mode: Some(params.metadata.memory_mode),
             ..Default::default()
         };
-        let sync = Self {
+        Self {
             thread_id: params.thread_id,
             cwd_seen: !cwd.as_os_str().is_empty(),
             preview_seen: guardian_review
@@ -95,8 +91,7 @@ impl ThreadMetadataSync {
             last_touch_persisted_at: None,
             defer_create_update_until_history_exists: true,
             defer_resume_update_until_append: false,
-        };
-        (sync, git_info)
+        }
     }
 
     pub(crate) fn for_resume(
@@ -457,7 +452,7 @@ fn update_has_metadata_facts(update: &ThreadMetadataPatch) -> bool {
         || update.memory_mode.is_some()
 }
 
-fn git_info_patch_from_observation(git_info: GitInfo) -> GitInfoPatch {
+pub(crate) fn git_info_patch_from_observation(git_info: GitInfo) -> GitInfoPatch {
     GitInfoPatch {
         sha: git_info.commit_hash.map(|sha| Some(sha.0)),
         branch: git_info.branch.map(Some),
@@ -498,8 +493,8 @@ mod tests {
     use crate::CreateThreadParams;
     use crate::ThreadPersistenceMetadata;
 
-    #[tokio::test]
-    async fn create_metadata_records_originator_without_project() {
+    #[test]
+    fn create_metadata_records_originator_without_project() {
         let thread_id = ThreadId::new();
         let params = CreateThreadParams {
             attached_thread: false,
@@ -530,7 +525,7 @@ mod tests {
                 memory_mode: ThreadMemoryMode::Enabled,
             },
         };
-        let (sync, _) = ThreadMetadataSync::for_create(&params, /*inherited_preview*/ None).await;
+        let sync = ThreadMetadataSync::for_create(&params, /*inherited_preview*/ None);
 
         let update = sync.take_pending_update().expect("pending metadata update");
         assert_eq!(

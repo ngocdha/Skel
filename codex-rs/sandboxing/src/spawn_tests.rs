@@ -35,6 +35,7 @@ fn plan_with<'a>(
         windows_sandbox: None,
         tty: true,
         stdin_open: true,
+        one_output: false,
         inherited_fds: ChildFds::Inherited(&[]),
         linger: Some(Linger {
             leader_exe: Some(Path::new(LEADER_EXE)),

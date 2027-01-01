@@ -198,9 +198,9 @@ that come after an answer's text has started aren't shown.
 
 **Processes.** One Claude Code process serves the whole conversation, including messages that you send while a
 command runs. Skel starts another after you stop an answer, rewind, compact or resume, after a failed turn,
-and when the effort, the tools or the instructions change, for example when you turn on read-only. The new
-process gets the saved conversation as text and has no prompt cache, so its first answer probably takes longer
-and uses more of your plan. Skel tells Claude Code not to save the conversation itself.
+and when the effort or the tools change, for example when you turn off read-only in a session that started with
+it. The new process gets the saved conversation as text and has no prompt cache, so its first answer probably
+takes longer and uses more of your plan. Skel tells Claude Code not to save the conversation itself.
 
 **Limits.** Each check before a start may take 10 seconds. During an answer, Claude Code may be silent for two
 minutes, and otherwise for 30 seconds. One answer may have up to 64 calls and 1 MiB of text.

@@ -9,6 +9,7 @@ use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadMemoryMode;
 use codex_rollout::RolloutItem;
 use codex_rollout::RolloutPersistenceTelemetry;
+use codex_rollout::SessionGitInfo;
 use codex_rollout::measure_and_filter_rollout_items;
 use codex_rollout::persisted_rollout_item;
 use codex_rollout::persisted_rollout_items;
@@ -33,6 +34,7 @@ use crate::ThreadStoreResult;
 use crate::ThreadStoreResumePreparation;
 use crate::UpdateThreadMetadataParams;
 use crate::thread_metadata_sync::ThreadMetadataSync;
+use crate::thread_metadata_sync::git_info_patch_from_observation;
 
 /// Handle for an active thread's persistence lifecycle.
 ///
@@ -45,6 +47,8 @@ pub struct LiveThread {
     history_mode: ThreadHistoryMode,
     thread_store: Arc<dyn ThreadStore>,
     metadata_sync: Arc<Mutex<ThreadMetadataSync>>,
+    /// Only a new thread asks Git.
+    git_info: Option<SessionGitInfo>,
     persistence_telemetry: RolloutPersistenceTelemetry,
     saving: Arc<std::sync::Mutex<Saving>>,
 }
@@ -237,9 +241,10 @@ impl LiveThread {
         } else {
             None
         };
-        // The first rollout write may happen after the user switches branches.
-        let (metadata_sync, git_info) =
-            ThreadMetadataSync::for_create(&params, inherited_preview.as_deref()).await;
+        // The first rollout write may happen after the user switches branches, so Git is asked now.
+        // Only that write waits for the answer.
+        let git_info = SessionGitInfo::ask(&params.metadata.cwd.clone().unwrap_or_default());
+        let metadata_sync = ThreadMetadataSync::for_create(&params, inherited_preview.as_deref());
         match preparation {
             Some(preparation) => {
                 thread_store
@@ -248,7 +253,7 @@ impl LiveThread {
             }
             None => {
                 thread_store
-                    .create_thread_with_git_info(params, git_info)
+                    .create_thread_with_git_info(params, git_info.clone())
                     .await?
             }
         }
@@ -257,6 +262,7 @@ impl LiveThread {
             history_mode,
             thread_store,
             metadata_sync: Arc::new(Mutex::new(metadata_sync)),
+            git_info: Some(git_info),
             persistence_telemetry: RolloutPersistenceTelemetry::new(thread_id),
             saving: Arc::default(),
         })
@@ -342,6 +348,7 @@ impl LiveThread {
                 history_mode,
                 thread_store,
                 metadata_sync: Arc::new(Mutex::new(metadata_sync)),
+                git_info: None,
                 persistence_telemetry: RolloutPersistenceTelemetry::new(thread_id),
                 saving: Arc::default(),
             },
@@ -440,7 +447,8 @@ impl LiveThread {
             .lock()
             .await
             .observe_appended_items(items);
-        if let Some(update) = update {
+        if let Some(mut update) = update {
+            self.add_git_info(&mut update.patch).await;
             self.thread_store
                 .record_thread_metadata(UpdateThreadMetadataParams {
                     thread_id: self.thread_id,
@@ -599,14 +607,25 @@ impl LiveThread {
             .await
     }
 
+    /// Adds what the first line of the record says of Git to the update that tells of the creation.
+    async fn add_git_info(&self, patch: &mut ThreadMetadataPatch) {
+        if let Some(git_info) = &self.git_info
+            && patch.created_at.is_some()
+        {
+            let git_info = git_info.answer().await;
+            patch.git_info = git_info.map(git_info_patch_from_observation);
+        }
+    }
+
     async fn apply_pending_metadata_update(
         &self,
         update: Option<crate::thread_metadata_sync::PendingThreadMetadataPatch>,
         context: PersistContext,
     ) -> ThreadStoreResult<()> {
-        let Some(update) = update else {
+        let Some(mut update) = update else {
             return Ok(());
         };
+        self.add_git_info(&mut update.patch).await;
         let params = UpdateThreadMetadataParams {
             thread_id: self.thread_id,
             patch: update.patch.clone(),
@@ -624,3 +643,8 @@ impl LiveThread {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[cfg(unix)]
+#[path = "live_thread_git_tests.rs"]
+mod git_tests;

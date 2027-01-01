@@ -48,13 +48,13 @@ mod test_support;
 mod timestamp_metadata_tests;
 
 use codex_protocol::ThreadId;
-use codex_protocol::protocol::GitInfo;
 use codex_protocol::protocol::SessionMeta;
 use codex_protocol::protocol::SessionRoute;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_rollout::RolloutGitInfo;
 use codex_rollout::RolloutItem;
 use codex_rollout::RolloutRecorder;
+use codex_rollout::SessionGitInfo;
 use codex_rollout::StateDbHandle;
 use codex_rollout::WriterLockCoordinator;
 use codex_state::SqliteConfig;
@@ -619,12 +619,12 @@ impl ThreadStore for LocalThreadStore {
     fn create_thread_with_git_info(
         &self,
         params: CreateThreadParams,
-        git_info: Option<GitInfo>,
+        git_info: SessionGitInfo,
     ) -> ThreadStoreFuture<'_, ()> {
         Box::pin(live_writer::create_thread(
             self,
             params,
-            RolloutGitInfo::Captured(git_info),
+            RolloutGitInfo::Asked(git_info),
         ))
     }
 

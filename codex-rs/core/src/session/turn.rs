@@ -8,6 +8,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use super::empty_answer::EmptyAnswers;
+use super::empty_answer::is_empty_answer;
 use super::inject::JournalError;
 use super::repeat_guard;
 use super::repeat_guard::TurnGuard;
@@ -598,6 +600,7 @@ pub(crate) async fn run_turn(
 
     let mut next_step_context = Some(first_step_context);
     let mut guardian_budget_compacted = false;
+    let mut empty_answers = EmptyAnswers::default();
     let mut unfinished_plan_id = None;
     loop {
         // Note that pending_input would be something like a message the user
@@ -813,6 +816,12 @@ pub(crate) async fn run_turn(
                 // Process async hooks only after sampling and its tools have finished.
                 drain_async_hook_results(&sess, &turn_context, /*before_user_prompt*/ false).await;
                 if next.should_retry(model_needs_follow_up) {
+                    continue;
+                }
+                if model_needs_follow_up || completion_hooks.last_assistant_message.is_some() {
+                    empty_answers.over();
+                } else if !next.is_finished() && empty_answers.ask_again(&sess, &turn_context).await
+                {
                     continue;
                 }
                 if !model_needs_follow_up
@@ -1190,6 +1199,10 @@ pub(crate) async fn run_turn(
                 break;
             }
             Err(e) => {
+                if is_empty_answer(&e) && empty_answers.ask_again(&sess, &turn_context).await {
+                    can_drain_pending_input = true;
+                    continue;
+                }
                 let e = match work.on_error(e)? {
                     ControlFlow::Break(next) => {
                         if next.is_finished() {
@@ -3355,6 +3368,8 @@ async fn run_journaled_group(
     let mut calls_left = items.iter().filter(|item| is_deferred_call(item)).count();
     let mut items = items.into_iter().peekable();
     let mut running = VecDeque::new();
+    // The model wrote what follows a patch before it could know whether that fits.
+    let mut patch_failed = false;
     loop {
         while running.len() < MAX_SIDE_BY_SIDE
             && let Some((_, deferred)) = items.peek()
@@ -3378,9 +3393,16 @@ async fn run_journaled_group(
                 .ok_or_else(|| fatal("missing tool journal entry"))?;
             let is_checkpoint = call.tool_name.is_default_namespace()
                 && call.tool_name.name == crate::checkpoint::CHECKPOINT_TOOL_NAME;
-            let refusal = refusals.as_mut().and_then(Iterator::next);
+            let is_patch = refusals.is_none()
+                && call.tool_name.is_default_namespace()
+                && call.tool_name.name == "apply_patch";
+            let refusal = match patch_failed {
+                true => Some(AFTER_FAILED_PATCH.to_owned()),
+                false => refusals.as_mut().and_then(Iterator::next),
+            };
             // What was held back for another reason than the call itself is no sign of a loop.
-            let asked = match nothing_ran || (is_checkpoint && refusal.is_none()) {
+            let held_back = nothing_ran || patch_failed;
+            let asked = match held_back || (is_checkpoint && refusal.is_none()) {
                 true => Ok(None),
                 false => guard.asked(&call, entry.digest()),
             };
@@ -3393,18 +3415,20 @@ async fn run_journaled_group(
             let future =
                 crate::stream_events_utils::dispatch_journaled_call(&ctx, &item, call, refusal)
                     .await;
-            running.push_back((entry, is_checkpoint, not_run, watch, future));
+            running.push_back((entry, is_checkpoint, is_patch, not_run, watch, future));
             if alone {
                 break;
             }
         }
-        let Some((entry, is_checkpoint, not_run, watch, future)) = running.pop_front() else {
+        let Some((entry, is_checkpoint, is_patch, not_run, watch, future)) = running.pop_front()
+        else {
             break;
         };
         let mut envelope = future
             .await
             .map_err(|err| fatal(&format!("tool outcome uncertain: {err}")))?;
         calls_left -= 1;
+        patch_failed |= is_patch && says_failed(&envelope.item);
         if let Some(warning) = guard.answered(watch, &envelope.item) {
             envelope.item = crate::checkpoint::with_trailing_line(envelope.item, &warning);
         }
@@ -3460,6 +3484,22 @@ async fn run_journaled_group(
 /// What the model is told of a call that was held back because it could not be saved first.
 const NOT_SAVED: &str = "not run, because the session could not be saved first. \
      Nothing was changed. Send the call again if it is still needed.";
+
+/// What the model is told of each call that comes after a failed patch in the same answer. A check
+/// would otherwise run on the files as they were, and its result would mislead.
+const AFTER_FAILED_PATCH: &str = "not run, because the apply_patch call before it did not succeed. \
+     Once the patch is in, send this call again if it is still needed.";
+
+/// Whether a result says that its call failed or was refused. One that was stopped says neither, and
+/// neither does a command for its exit code.
+fn says_failed(item: &ResponseItem) -> bool {
+    matches!(
+        item,
+        ResponseItem::FunctionCallOutput { output, .. }
+            | ResponseItem::CustomToolCallOutput { output, .. }
+            if output.success == Some(false)
+    )
+}
 
 /// The most calls of one step that run at the same time.
 const MAX_SIDE_BY_SIDE: usize = 8;
@@ -3540,6 +3580,7 @@ fn admit_group(
 fn malformed_call_ids() -> CodexErr {
     CodexErr::new(CodexErrorDetails::ResponseIncomplete(Box::new(
         codex_protocol::error::ResponseIncompleteError {
+            kind: Default::default(),
             reason: "the model step has a tool call with a missing or duplicate call ID; \
                      no tool call ran"
                 .to_owned(),

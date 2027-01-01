@@ -13,6 +13,7 @@ use crate::tools::registry::PostToolUsePayload;
 use crate::tools::registry::PreToolUsePayload;
 use crate::tools::registry::ToolExecutor;
 use crate::tools::sandboxing::ToolError;
+use crate::unified_exec::SKEL_YIELD_TIME_MS;
 use crate::unified_exec::UnifiedExecContext;
 use crate::unified_exec::UnifiedExecError;
 use crate::unified_exec::WriteStdinInteractionEvent;
@@ -38,8 +39,8 @@ const INTERRUPT: &str = "\u{3}";
 struct WriteStdinArgs {
     #[serde(default)]
     chars: String,
-    #[serde(default = "super::default_write_stdin_yield_time_ms")]
-    yield_time_ms: u64,
+    #[serde(default)]
+    yield_time_ms: Option<u64>,
     #[serde(default)]
     max_output_tokens: Option<usize>,
 }
@@ -72,9 +73,7 @@ impl WaitCommandArgs {
         };
         Ok(WriteStdinArgs {
             chars,
-            yield_time_ms: self
-                .wait
-                .unwrap_or_else(super::default_write_stdin_yield_time_ms),
+            yield_time_ms: self.wait,
             max_output_tokens: None,
         })
     }
@@ -93,6 +92,15 @@ impl WriteStdinHandler {
             WAIT_COMMAND_TOOL_NAME
         } else {
             WRITE_STDIN_TOOL_NAME
+        }
+    }
+
+    /// How long a call waits that names no time. What a finished command left running may never end,
+    /// so that is looked at for the shortest time that the manager allows.
+    fn default_yield_time_ms(&self, chars: &str, command_runs: bool) -> u64 {
+        match self.skel_tools && chars.is_empty() && command_runs {
+            true => SKEL_YIELD_TIME_MS,
+            false => super::default_write_stdin_yield_time_ms(),
         }
     }
 
@@ -169,6 +177,9 @@ impl WriteStdinHandler {
             )));
         };
         let args = self.parse_args(&payload)?;
+        let yield_time_ms = args
+            .yield_time_ms
+            .unwrap_or_else(|| self.default_yield_time_ms(&args.chars, terminal.command_runs()));
         let started = std::time::Instant::now();
         // As for exec_command: save cut output only for a local environment,
         // and name it only when the sandbox lets the model read it.
@@ -200,7 +211,7 @@ impl WriteStdinHandler {
                 WriteStdinRequest {
                     terminal: &terminal,
                     input: &args.chars,
-                    yield_time_ms: args.yield_time_ms,
+                    yield_time_ms,
                     max_output_tokens: crate::unified_exec::output_token_limit(
                         &context.step_context.turn.config,
                         args.max_output_tokens,

@@ -184,6 +184,15 @@ async fn only_a_whole_patch_becomes_the_call_that_core_runs() {
     // A server that was not told of it as a function is not read in another way.
     let got = items(answer(events(patch), /*patches*/ false).collect().await);
     assert_eq!(got, [function(""), function(patch)]);
+    // Line breaks that stand in the patch as they are can mean nothing else.
+    let slip = patch.replace("\\n", "\n");
+    for (patches, expected) in [
+        (true, custom("*** Begin Patch\n*** End Patch")),
+        (false, function(patch)),
+    ] {
+        let got = items(answer(events(&slip), patches).collect().await);
+        assert_eq!(got[1], expected);
+    }
 }
 
 #[test]

@@ -322,6 +322,152 @@ async fn detail_modes_apply_expected_budgets() {
     }
 }
 
+/// A picture of `width` by `height` with the colour that `pixel` gives each place and a random number.
+fn picture(
+    (width, height): (u32, u32),
+    pixel: impl Fn(u32, u32, u32) -> Rgba<u8>,
+) -> ImageBuffer<Rgba<u8>, Vec<u8>> {
+    let mut random = 1u32;
+    ImageBuffer::from_fn(width, height, |x, y| {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        pixel(x, y, random)
+    })
+}
+
+/// Soft colours with a little noise, as a camera gives them. PNG can do little with the noise.
+fn photo(x: u32, y: u32, random: u32) -> Rgba<u8> {
+    let soft = |from: u32, bits: u32| (from % 200 + (random >> bits) % 8) as u8;
+    Rgba([soft(x / 9, 0), soft(y / 7, 8), soft((x + y) / 11, 16), 255])
+}
+
+#[test]
+fn a_heavy_picture_becomes_a_jpeg_where_that_loses_nothing_but_bytes() {
+    let prepared = |source: Vec<u8>, decoder| {
+        let (path, mode) = (Path::new("in-memory-image"), PromptImageMode::HIGH_DETAIL);
+        load_for_prompt_bytes_with_decoder(path, source, mode, decoder).expect("prepare image")
+    };
+    let see_through = |x, y, random| match (x, y) {
+        (7, 7) => Rgba([1, 2, 3, 254]),
+        _ => photo(x, y, random),
+    };
+    // Sharp edges everywhere, for which JPEG needs as much.
+    let grain = |x, y, random: u32| match (x + y + u32::from(random % 4 == 0)) % 2 {
+        0 => Rgba([0, 0, 0, 255]),
+        _ => Rgba([255, 255, 255, 255]),
+    };
+    // More than half of it is an even ground, as on a page of text. JPEG would be much smaller here.
+    let page = |x, y, random| match y < 700 {
+        true => Rgba([250, 250, 250, 255]),
+        false => photo(x, y, random),
+    };
+    for (what, image, jpeg) in [
+        ("a photo", picture((1100, 800), photo), true),
+        // It has to be made smaller anyway.
+        ("a wide photo", picture((2100, 400), photo), true),
+        ("a small photo", picture((400, 300), photo), false),
+        (
+            "one place to see through",
+            picture((1100, 800), see_through),
+            false,
+        ),
+        ("grain", picture((1500, 1000), grain), false),
+        ("a page", picture((1500, 1300), page), false),
+    ] {
+        let source = image_bytes(&image, ImageFormat::Png);
+        let before = prepared(source.clone(), PromptImageDecoder::Legacy);
+        let after = prepared(source.clone(), PromptImageDecoder::Lighter);
+        let sizes = (source.len(), before.bytes.len(), after.bytes.len());
+        assert_eq!(
+            before.bytes.len() > HEAVY_IMAGE_BYTES,
+            what != "a small photo",
+            "{what} {sizes:?}"
+        );
+        assert_eq!(
+            (after.width, after.height),
+            (before.width, before.height),
+            "{what}"
+        );
+        assert_eq!(
+            (after.source_width, after.source_height),
+            (before.source_width, before.source_height),
+            "{what}"
+        );
+        if !jpeg {
+            assert_eq!(after.mime, before.mime, "{what} {sizes:?}");
+            assert!(after.bytes == before.bytes, "{what} {sizes:?}");
+            continue;
+        }
+        assert_eq!(after.mime, "image/jpeg", "{what} {sizes:?}");
+        assert!(
+            after.bytes.len() * 2 <= before.bytes.len(),
+            "{what} {sizes:?}"
+        );
+        // No place has another colour that one could see.
+        let colours = |image: &EncodedImage| {
+            let image = image::load_from_memory(&image.bytes).expect("decode image");
+            image.to_rgb8().into_raw()
+        };
+        let (shown, was) = (colours(&after), colours(&before));
+        let off = shown
+            .iter()
+            .zip(&was)
+            .map(|(a, b)| u64::from(a.abs_diff(*b)));
+        let mean = off.sum::<u64>() as f64 / shown.len() as f64;
+        assert!(mean < 3.0, "{what}: {mean}");
+        // It comes through here again in some cases, and must not get worse each time.
+        let again = prepared(after.bytes.to_vec(), PromptImageDecoder::Lighter);
+        assert!(again.bytes == after.bytes, "{what} {sizes:?}");
+    }
+}
+
+/// A JPEG says itself how it is to be turned. Who shows a PNG may not look for that.
+#[test]
+fn a_heavy_picture_is_not_shown_another_way_as_a_jpeg() {
+    let image = picture((1100, 800), photo);
+    let png = image_bytes_with_metadata(&image, ImageFormat::Png, TEST_RGB_ICC_PROFILE);
+    // At the best quality a JPEG keeps what cannot be seen, and is as heavy.
+    let image = picture((1500, 1000), photo);
+    let mut jpeg = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, 100);
+    encoder
+        .set_icc_profile(TEST_RGB_ICC_PROFILE.to_vec())
+        .expect("set ICC profile");
+    encoder
+        .set_exif_metadata(ROTATE_90_EXIF.to_vec())
+        .expect("set EXIF metadata");
+    encoder
+        .encode_image(&DynamicImage::ImageRgba8(image))
+        .expect("encode JPEG");
+    for (source, format, changes) in [
+        (png, ImageFormat::Png, false),
+        (jpeg, ImageFormat::Jpeg, true),
+    ] {
+        assert!(source.len() > HEAVY_IMAGE_BYTES, "{}", source.len());
+        let prepared = load_for_prompt_bytes_with_decoder(
+            Path::new("in-memory-image"),
+            source.clone(),
+            PromptImageMode::HIGH_DETAIL,
+            PromptImageDecoder::Lighter,
+        )
+        .expect("prepare image");
+        assert_eq!(prepared.mime, format_to_mime(format));
+        assert_eq!(*prepared.bytes != source, changes, "{format:?}");
+        let mut decoder = ImageReader::with_format(Cursor::new(&prepared.bytes[..]), format)
+            .into_decoder()
+            .expect("image decoder");
+        assert_eq!(
+            decoder.icc_profile().expect("read ICC profile").as_deref(),
+            Some(TEST_RGB_ICC_PROFILE)
+        );
+        assert_eq!(
+            decoder.orientation().expect("read orientation"),
+            Orientation::Rotate90
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn fails_cleanly_for_invalid_images() {
     let err = load_for_prompt_bytes(

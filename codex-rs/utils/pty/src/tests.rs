@@ -11,6 +11,8 @@ use crate::combine_output_receivers;
 use crate::spawn_from_driver;
 use crate::spawn_pipe_process;
 use crate::spawn_pipe_process_no_stdin;
+#[cfg(target_os = "linux")]
+use crate::spawn_pipe_process_one_output;
 use crate::spawn_pty_process;
 
 #[cfg(windows)]
@@ -2029,6 +2031,32 @@ async fn pipe_detach_hands_over_output_and_leaves_the_group_running() -> anyhow:
         (handed_over, owned, group_alive, survived, drained),
         (2, false, true, true, true)
     );
+    Ok(())
+}
+
+/// The kernel keeps the order only within one pipe. The command gets it whether the helper starts it or
+/// not, and the end of the output shows that no copy of the pipe's other end stays open here.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn one_output_gives_what_was_written_to_both_in_order() -> anyhow::Result<()> {
+    let env_map: HashMap<String, String> = std::env::vars().collect();
+    let script =
+        "i=0; while [ $i -lt 300 ]; do echo out$i; echo err$i >&2; i=$((i+1)); done; exit 3";
+    let expected = (0..300)
+        .map(|i| format!("out{i}\nerr{i}\n"))
+        .collect::<String>();
+    for name in ["sh", "--codex-test-fail-helper-bootstrap"] {
+        let (program, mut args) = shell_command(script);
+        args.push(name.to_string());
+        let cwd = Path::new(".");
+        let spawned =
+            spawn_pipe_process_one_output(&program, &args, cwd, &env_map, &None, &[]).await?;
+        let output = collect_split_output(spawned.stdout_rx);
+        let output = tokio::time::timeout(std::time::Duration::from_secs(20), output).await?;
+        assert_eq!(String::from_utf8(output)?, expected, "{name}");
+        assert_eq!(collect_split_output(spawned.stderr_rx).await, b"", "{name}");
+        assert_eq!(spawned.exit_rx.await?, 3, "{name}");
+    }
     Ok(())
 }
 

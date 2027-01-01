@@ -8,8 +8,10 @@ use super::*;
 use crate::Alerts;
 use crate::Ask;
 use crate::End;
+use crate::Finish;
 use crate::Piece;
 use crate::Subject;
+use crate::Tool;
 use crate::Way;
 use crate::style::Depth;
 use crate::style::Paint;
@@ -92,8 +94,18 @@ impl Hosted {
         self.asked.recv_timeout(SOON).unwrap()
     }
 
-    /// The next message about what the person did, if one was sent. Before the first terminal
-    /// takes its place, the session can say that it rests.
+    /// The next one that is not about whether the session rests. It can say so, and take it back, before
+    /// the first terminal takes its place.
+    fn heard(&self) -> Request {
+        loop {
+            match self.next() {
+                Request::Resting(_) => {}
+                other => return other,
+            }
+        }
+    }
+
+    /// The next message about what the person did, if one was sent, as [`Self::heard`] has it.
     fn sent(&self) -> Option<Request> {
         let theirs = |request: &Request| !matches!(request, Request::Resting(_));
         self.asked.try_iter().find(theirs)
@@ -217,7 +229,7 @@ fn a_slow_terminal_gets_the_next_frame_only_after_the_last() {
 }
 
 #[test]
-fn only_what_comes_of_a_response_waits_for_the_next_frame() {
+fn only_what_comes_of_a_response_or_a_command_waits_for_the_next_frame() {
     let start = Instant::now();
     let at = |millis| start + Duration::from_millis(millis);
     let left = |millis| Some(Duration::from_millis(millis));
@@ -227,6 +239,7 @@ fn only_what_comes_of_a_response_waits_for_the_next_frame() {
     assert_eq!(beat.waits(at(0)), None);
     beat.beats(at(0), true);
     beat.takes(&piece());
+    beat.takes(&Input::Event(prints("so")));
     beat.takes(&Input::Up(1, Up::Drawn(1), down.clone()));
     assert_eq!(beat.waits(at(3)), left(30));
     assert_eq!(beat.waits(at(33)), None);
@@ -235,6 +248,7 @@ fn only_what_comes_of_a_response_waits_for_the_next_frame() {
     for other in [
         Input::Up(1, Up::Key(key), down),
         Input::Event(Event::Note("done".into())),
+        Input::Event(ran("so")),
         Input::Git(None),
     ] {
         beat.beats(at(40), true);
@@ -272,6 +286,55 @@ fn a_fast_model_does_not_make_as_many_frames() {
     terminal.shows("word-299");
 }
 
+fn prints(text: &str) -> Event {
+    Event::Output {
+        id: "1".into(),
+        text: text.into(),
+    }
+}
+
+fn ran(output: &str) -> Event {
+    Event::Finished {
+        id: "1".into(),
+        finish: Finish::Ran {
+            code: 0,
+            output: output.into(),
+            millis: 40,
+        },
+    }
+}
+
+#[test]
+fn a_loud_command_does_not_make_as_many_frames() {
+    let hosted = Hosted::new(true);
+    let terminal = hosted.terminal();
+    terminal.shows("/ commands ·");
+    hosted.ui.send(Event::TurnStarted);
+    hosted.ui.send(Event::Started {
+        id: "1".into(),
+        tool: Tool::Run {
+            command: "make".into(),
+        },
+    });
+    terminal.shows("make");
+    let (begun, mut frames) = (Instant::now(), 0);
+    for n in 0..300 {
+        hosted.ui.send(prints(&format!("line-{n}\n")));
+        std::thread::sleep(Duration::from_millis(1));
+        for down in terminal.downs.try_iter() {
+            if let Down::Frame { number, .. } = down {
+                terminal.up(Up::Drawn(number));
+                frames += 1;
+            }
+        }
+    }
+    let most = begun.elapsed().as_millis() / APART.as_millis() + 4;
+    assert!((3..=most).contains(&frames), "{frames} of {most}");
+    // What it says last is seen though nothing comes after it, as where it asks for something.
+    hosted.ui.send(prints("Password:"));
+    terminal.shows("Password:");
+}
+
 #[test]
 fn a_card_takes_a_key_only_once_it_is_on_the_screen() {
     let hosted = Hosted::new(true);
@@ -294,7 +357,10 @@ fn a_card_takes_a_key_only_once_it_is_on_the_screen() {
     terminal.shows("enter choose");
     assert_eq!(hosted.sent(), None);
     terminal.key('1');
-    assert!(matches!(hosted.next(), Request::Answer { allow: true, .. }));
+    assert!(matches!(
+        hosted.heard(),
+        Request::Answer { allow: true, .. }
+    ));
 }
 
 #[test]
@@ -314,11 +380,11 @@ fn a_terminal_that_lost_its_place_is_not_heard() {
     old.enter("from the old one");
     hasty.enter("from the hasty one");
     new.enter("from the new one");
-    assert_eq!(hosted.next(), Request::Say("from the new one".into()));
+    assert_eq!(hosted.heard(), Request::Say("from the new one".into()));
     // Its end is not the end of the one that has the place.
     old.up(Up::Gone);
     new.enter("and again");
-    assert_eq!(hosted.next(), Request::Say("and again".into()));
+    assert_eq!(hosted.heard(), Request::Say("and again".into()));
 }
 
 #[test]
@@ -340,7 +406,7 @@ fn a_terminal_that_lost_its_place_answers_no_card() {
         lasting: false,
         why: None,
     };
-    assert_eq!(hosted.next(), answer);
+    assert_eq!(hosted.heard(), answer);
 }
 
 #[test]
@@ -419,8 +485,8 @@ fn what_was_said_last_is_heard_before_the_end() {
     terminal.shows("/ commands ·");
     terminal.enter("wait");
     terminal.enter("/quit");
-    assert_eq!(hosted.next(), Request::Say("wait".into()));
-    assert_eq!(hosted.next(), Request::Quit);
+    assert_eq!(hosted.heard(), Request::Say("wait".into()));
+    assert_eq!(hosted.heard(), Request::Quit);
     terminal.until(|down| matches!(down, Down::Leave { farewell: Some(_) }));
     hosted.ui.finish().over(3, Some("why".into()));
     let (code, error) = (3, Some("why".into()));
@@ -510,7 +576,7 @@ fn two_visitors_prompts_are_kept_apart() {
     }
     first.here();
     second.here();
-    assert_eq!(hosted.next(), Request::Say("mine".into()));
+    assert_eq!(hosted.heard(), Request::Say("mine".into()));
 }
 
 #[test]
@@ -536,7 +602,7 @@ fn what_comes_back_while_the_editor_is_open_is_kept() {
     let terminal = hosted.terminal();
     terminal.shows("/ commands ·");
     terminal.enter("first");
-    assert_eq!(hosted.next(), Request::Say("first".into()));
+    assert_eq!(hosted.heard(), Request::Say("first".into()));
     hosted.ui.send(Event::TurnStarted);
     "kept".chars().for_each(|c| terminal.key(c));
     let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
@@ -620,7 +686,7 @@ fn what_two_editors_wrote_is_kept() {
     third
         .until(|down| matches!(down, Down::Frame { text, .. } if text.contains("from the second")));
     third.enter("");
-    let Request::Say(said) = hosted.next() else {
+    let Request::Say(said) = hosted.heard() else {
         panic!("nothing was said");
     };
     assert!(
@@ -635,7 +701,7 @@ fn a_visitor_sees_what_happened_before_their_prompt() {
     let first = hosted.terminal();
     first.shows("/ commands ·");
     first.enter("go");
-    assert_eq!(hosted.next(), Request::Say("go".into()));
+    assert_eq!(hosted.heard(), Request::Say("go".into()));
     hosted.ui.send(Event::TurnStarted);
     first.up(Up::Gone);
     hosted.ui.entrance.release(first.number);
@@ -724,7 +790,7 @@ fn a_card_that_looks_like_the_last_one_takes_keys_too() {
         lasting: false,
         why: None,
     };
-    assert_eq!(hosted.next(), answer);
+    assert_eq!(hosted.heard(), answer);
 }
 
 #[test]
@@ -745,7 +811,10 @@ fn a_card_waits_to_be_seen_again_after_the_shell_had_the_terminal() {
     terminal.shows("enter choose");
     assert_eq!(hosted.sent(), None);
     terminal.key('1');
-    assert!(matches!(hosted.next(), Request::Answer { allow: true, .. }));
+    assert!(matches!(
+        hosted.heard(),
+        Request::Answer { allow: true, .. }
+    ));
 }
 
 #[test]

@@ -110,6 +110,10 @@ impl Offered {
         own.tools.iter().map(ToolName::plain).collect()
     }
 
+    pub(crate) fn any(&self) -> bool {
+        !self.lock().tools.is_empty()
+    }
+
     /// Adds `tool`. Says whether no other one has its name.
     pub(crate) fn add(&self, server: &str, tool: &str) -> bool {
         self.lock().tools.insert(plain_tool_name(server, tool))

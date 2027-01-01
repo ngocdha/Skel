@@ -3,6 +3,7 @@
 use super::*;
 use crate::function_tool::FunctionCallError;
 use crate::tools::context::ToolPayload;
+use crate::tools::handlers::shell_spec::ESCALATION_PARAMETERS;
 use crate::tools::handlers::unified_exec::check_declared_arguments;
 use crate::tools::router::ToolCall;
 use codex_api::CHAT_PATH;
@@ -103,6 +104,24 @@ fn accepts(schema: &JsonSchema, value: &Value) -> bool {
     }
 }
 
+/// The part of `arguments` that the offered schema judges. Where nobody can approve anything, a
+/// command is not offered the parameters that ask for it. A model that knows them from elsewhere
+/// then gets the tool's own answer, and its step does not fail for them.
+fn judged(name: &str, schema: &JsonSchema, mut arguments: Value) -> Value {
+    let offered = |own: &String| {
+        schema
+            .properties
+            .as_ref()
+            .is_some_and(|all| all.contains_key(own))
+    };
+    if name == "exec_command"
+        && let Some(fields) = arguments.as_object_mut()
+    {
+        fields.retain(|own, _| offered(own) || !ESCALATION_PARAMETERS.contains(&own.as_str()));
+    }
+    arguments
+}
+
 /// Whether a function with this name and these arguments can be offered.
 fn takes(name: &str, schema: &JsonSchema) -> bool {
     supported(schema)
@@ -187,7 +206,7 @@ fn check_offered(catalog: &Catalog, calls: &[ChatCall]) -> std::result::Result<(
         };
         catalog
             .get(name)
-            .is_some_and(|schema| accepts(schema, &value))
+            .is_some_and(|schema| accepts(schema, &judged(name, schema, value.clone())))
             && (name != "apply_patch"
                 || value["patch"]
                     .as_str()
@@ -226,7 +245,10 @@ pub(crate) fn check_chat_call(
         return refuse("pass one argument, `patch`, a string with the whole patch");
     };
     checked?;
-    if serde_json::from_str(arguments).is_ok_and(|value| accepts(&tool.parameters, &value)) {
+    let schema = &tool.parameters;
+    if serde_json::from_str(arguments)
+        .is_ok_and(|value| accepts(schema, &judged(&tool.name, schema, value)))
+    {
         return Ok(());
     }
     check_declared_arguments(spec, arguments)?;
@@ -682,7 +704,7 @@ fn explain_refused_usage(err: CodexErr) -> CodexErr {
 
 impl ModelClientSession {
     pub(super) async fn open_chat_response(
-        &self,
+        &mut self,
         prompt: &Arc<Prompt>,
         model: &ModelInfo,
         telemetry: &SessionTelemetry,
@@ -764,7 +786,13 @@ impl ModelClientSession {
         let setup = client
             .current_client_setup(ClientRouting::ConfiguredProvider)
             .await?;
-        let transport = setup.http_transport(CHAT_PATH)?;
+        // As on the Responses routes: a connection is never lent to another account.
+        if self.turn_state.owner != setup.auth_owner {
+            self.turn_state =
+                ResponsesTurnState::new(setup.auth_owner.clone(), /*token*/ None);
+        }
+        let http = &mut self.turn_state.http;
+        let (transport, _) = http.for_request(&setup, CHAT_PATH).await?;
         let auth = AuthRequestTelemetryContext::new(
             setup.auth.as_ref().map(CodexAuth::auth_mode),
             setup.api_auth.as_ref(),
@@ -784,6 +812,7 @@ impl ModelClientSession {
             setup.api_auth,
             request_telemetry,
         );
+        let http_completed = http.start_request();
         let stream = api
             .stream_request(
                 request,
@@ -796,7 +825,10 @@ impl ModelClientSession {
                         || Ok(None),
                     )
                 },
-                move |calls, group| {
+                move |mut calls, group| {
+                    for call in &mut calls {
+                        arguments::mend(&mut call.function.arguments);
+                    }
                     if !sampling.group_checked {
                         check_offered(&catalog, &calls)?;
                     }
@@ -821,7 +853,7 @@ impl ModelClientSession {
             client: Arc::clone(&client.state),
             interceptors,
             continuation: None,
-            http_completed: None,
+            http_completed,
         })
     }
 }
