@@ -477,11 +477,13 @@ fn looking_changes_nothing_and_starts_no_program() {
         .git(&["config", "hook.x.event", "post-index-change"]);
     session.write(".gitattributes", "*.txt diff=x\n");
     session.write("a.txt", "uno\n");
+    // Git writes another index for the lines of some, without those that are new.
+    session.write("new.txt", "new\n");
 
     let folders = || [all(&session.own.work()), all(&session.folder)];
     let before = folders();
     let own = session.compared();
-    assert_eq!(own.changes.len(), 2, "{own:?}");
+    assert_eq!(own.changes.len(), 3, "{own:?}");
     assert_eq!(own.apart.unwrap().blocked, None);
     assert!(!mark.exists(), "a program ran");
     let now = folders();

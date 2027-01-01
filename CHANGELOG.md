@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Looking at the changes in the window runs no hook of the repository.** With `hook.*.command` in the repository's Git
+  configuration, some changes made Git run that command outside the sandbox.
 - **The window removes worktrees that nothing needs**, under Settings → General. It shows them with their size first, by
   the same rules as `skel sessions prune`: one with uncommitted work, with a commit on no branch or with a session stays.
 - **You can set a model's context size in the window** when Skel has to guess it. Until now a note told you which setting

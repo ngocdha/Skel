@@ -283,11 +283,9 @@ impl Taken<'_> {
         let others = all.iter().map(|own| (own.name.as_path(), own.was.as_ref()));
         let others: Vec<_> = others.filter(|(name, _)| !names.contains(name)).collect();
         let top = self.checkout.top.as_path();
-        put(
-            &self.room,
-            &self.room.git(&self.checkout, top, ONLY),
-            &others,
-        )?;
+        let mut own = self.room.git(&self.checkout, top, ONLY);
+        own.settings.extend(self.hooks.iter().cloned());
+        put(&self.room, &own, &others)?;
 
         let mut git = self.room.git(&self.checkout, folder, ONLY);
         // A session can write `.gitattributes`, and so keep a person from seeing what it changed. There
