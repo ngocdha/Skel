@@ -14,8 +14,6 @@ use crate::ToolDefinition;
 
 pub const DEFAULT_EXEC_YIELD_TIME_MS: u64 = 10_000;
 pub const DEFAULT_WAIT_YIELD_TIME_MS: u64 = 10_000;
-pub const DEFAULT_MAX_OUTPUT_TOKENS_PER_EXEC_CALL: usize = 10_000;
-
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ExecuteRequest {
     pub tool_call_id: String,
@@ -49,11 +47,6 @@ impl From<CellId> for TerminateRequest {
             max_output_tokens: None,
         }
     }
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct WaitToPendingRequest {
-    pub cell_id: CellId,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
@@ -105,12 +98,6 @@ pub enum ExecuteToPendingOutcome {
         pending_tool_call_ids: Vec<String>,
     },
     Completed(RuntimeResponse),
-}
-
-#[derive(Debug, Deserialize, PartialEq, Serialize)]
-pub enum WaitToPendingOutcome {
-    LiveCell(ExecuteToPendingOutcome),
-    MissingCell(RuntimeResponse),
 }
 
 impl From<WaitOutcome> for RuntimeResponse {

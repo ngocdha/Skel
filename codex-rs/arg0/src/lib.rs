@@ -217,38 +217,6 @@ fn prepare_path_env_var_with_aliases(
     }
 }
 
-/// While we want to deploy the Codex CLI as a single executable for simplicity,
-/// we also want to expose some of its functionality as distinct CLIs, so we use
-/// the "arg0 trick" to determine which CLI to dispatch. This effectively allows
-/// us to simulate deploying multiple executables as a single binary on Mac and
-/// Linux (but not Windows).
-///
-/// When the current executable is invoked through the hard-link or alias named
-/// `codex-linux-sandbox` we *directly* execute
-/// [`codex_linux_sandbox::run_main`] (which never returns). Otherwise we:
-///
-/// 1.  Load `.env` values from `~/.codex/.env` before creating any threads.
-/// 2.  Spawn a main runtime thread with a controlled stack size.
-/// 3.  Construct a Tokio multi-thread runtime.
-/// 4.  Capture the current executable path and derive the
-///     `codex-linux-sandbox` helper path (falling back to the current
-///     executable if needed) so children can re-invoke the sandbox when running
-///     on Linux.
-/// 5.  Execute the provided async `main_fn` inside that runtime, forwarding any
-///     error. Note that `main_fn` receives [`Arg0DispatchPaths`], which
-///     contains the helper executable paths needed to construct
-///     [`codex_core::config::Config`].
-///
-/// This function should be used to wrap any `main()` function in binary crates
-/// in this workspace that depends on these helper CLIs.
-pub fn arg0_dispatch_or_else<F, Fut>(main_fn: F) -> anyhow::Result<()>
-where
-    F: FnOnce(Arg0DispatchPaths) -> Fut + Send + 'static,
-    Fut: Future<Output = anyhow::Result<()>>,
-{
-    arg0_dispatch_with_setup(|| Ok(()), main_fn)
-}
-
 /// Like [`arg0_dispatch_or_else`], but call `setup` before loading `.env` or
 /// creating aliases. Helpers never reach it. They can run inside a sandbox with
 /// a scrubbed environment, where the home may be wrong, hidden or read-only.

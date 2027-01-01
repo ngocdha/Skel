@@ -7,9 +7,6 @@ use crate::models::AudioReference;
 use crate::models::ImageDetail;
 use crate::models::ImageReference;
 
-/// Conservative cap so one user message cannot monopolize a large context window.
-pub const MAX_USER_INPUT_TEXT_CHARS: usize = 1 << 20;
-
 /// User input
 #[non_exhaustive]
 #[derive(derive_more::Debug, Clone, Deserialize, Serialize, PartialEq, TS, JsonSchema)]
@@ -73,21 +70,6 @@ impl TextElement {
         Self {
             byte_range,
             placeholder,
-        }
-    }
-
-    /// Returns a copy of this element with a remapped byte range.
-    ///
-    /// The placeholder is preserved as-is; callers must ensure the new range
-    /// still refers to the same logical element (and same placeholder)
-    /// within the new text.
-    pub fn map_range<F>(&self, map: F) -> Self
-    where
-        F: FnOnce(ByteRange) -> ByteRange,
-    {
-        Self {
-            byte_range: map(self.byte_range),
-            placeholder: self.placeholder.clone(),
         }
     }
 

@@ -1978,10 +1978,6 @@ pub fn is_local_image_open_tag_text(text: &str) -> bool {
         .is_some_and(|rest| rest.ends_with(LOCAL_IMAGE_OPEN_TAG_SUFFIX))
 }
 
-pub fn is_local_image_close_tag_text(text: &str) -> bool {
-    is_image_close_tag_text(text)
-}
-
 pub fn is_image_open_tag_text(text: &str) -> bool {
     text == IMAGE_OPEN_TAG
 }
@@ -2011,10 +2007,6 @@ pub fn local_audio_open_tag_text_with_path(label_number: usize, path: &std::path
 pub fn is_local_audio_open_tag_text(text: &str) -> bool {
     text.strip_prefix(LOCAL_AUDIO_OPEN_TAG_PREFIX)
         .is_some_and(|rest| rest.ends_with(LOCAL_AUDIO_OPEN_TAG_SUFFIX))
-}
-
-pub fn is_local_audio_close_tag_text(text: &str) -> bool {
-    is_audio_close_tag_text(text)
 }
 
 pub fn is_audio_open_tag_text(text: &str) -> bool {

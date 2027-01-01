@@ -4,7 +4,6 @@ use crate::agent::api::AgentControl;
 use crate::config::ConstraintResult;
 use crate::context::ContextualUserFragment;
 use crate::context::GuardianReviewEvidence;
-use crate::cyber_access_program::ContinuationCyberAccessProgram;
 use crate::elicitation::ElicitationRegistration;
 use crate::session::SessionIo;
 use crate::session::SessionSettingsUpdate;
@@ -90,7 +89,6 @@ use codex_thread_store::ThreadStoreError;
 use codex_thread_store::ThreadStoreResult;
 use codex_user_input::ResolvedUserInput;
 use codex_utils_absolute_path::AbsolutePathBuf;
-use codex_utils_path_uri::LegacyAppPathString;
 use codex_utils_path_uri::PathUri;
 use futures::future::BoxFuture;
 use rmcp::model::ReadResourceRequestParams;
@@ -605,13 +603,6 @@ impl CodexThread {
         self.session.emit_thread_idle_lifecycle_if_idle(cause).await;
     }
 
-    /// Checkpoint initialization without activating speculative persistence.
-    pub async fn checkpoint_preparation(&self) -> std::io::Result<()> {
-        self.session
-            .try_ensure_rollout_materialized(PersistContext::ThreadPreparation)
-            .await
-    }
-
     #[doc(hidden)]
     pub async fn ensure_rollout_materialized(&self) {
         self.session
@@ -745,22 +736,6 @@ impl CodexThread {
             return None;
         }
         crate::GoalDaybreakSnapshot::capture_saved(&self.session).await
-    }
-
-    /// Captures the exact turn's saved preference, never a later foreground turn's.
-    pub async fn capture_originating_saved_goal_daybreak(
-        &self,
-        expected_turn_id: &str,
-    ) -> Option<crate::GoalDaybreakSnapshot> {
-        if !self.daybreak_program_propagation_enrolled() {
-            return None;
-        }
-        let active = self.session.active_turn.lock().await;
-        let task = active.as_ref()?.task.as_ref()?;
-        if task.turn_context.sub_id != expected_turn_id || task.cancellation_token.is_cancelled() {
-            return None;
-        }
-        crate::GoalDaybreakSnapshot::from_turn(&task.turn_context)
     }
 
     /// Starts a new internal continuation turn when idle, including in Plan mode.
@@ -1041,29 +1016,6 @@ impl CodexThread {
             .clone()
     }
 
-    /// Returns the trusted root when the expected turn is currently active.
-    pub async fn active_turn_root(&self, expected_turn_id: &str) -> Option<String> {
-        let active = self.session.active_turn.lock().await;
-        let task = active.as_ref()?.task.as_ref()?;
-        if task.turn_context.sub_id != expected_turn_id {
-            return None;
-        }
-        task.turn_context.turn_metadata_state.root_turn_id()
-    }
-
-    /// Returns the explicit program captured for continuations of the named active turn.
-    pub async fn active_turn_continuation_program(
-        &self,
-        expected_turn_id: &str,
-    ) -> Option<Arc<ContinuationCyberAccessProgram>> {
-        let active = self.session.active_turn.lock().await;
-        let task = active.as_ref()?.task.as_ref()?;
-        if task.turn_context.sub_id != expected_turn_id {
-            return None;
-        }
-        task.turn_context.extension_data.get()
-    }
-
     pub async fn set_app_server_client_info(
         &self,
         app_server_client_name: Option<String>,
@@ -1215,11 +1167,6 @@ impl CodexThread {
 
     pub async fn agent_status(&self) -> AgentStatus {
         self.io.agent_status().await
-    }
-
-    /// Returns whether the runtime has published its shutdown status.
-    pub fn has_shutdown_status(&self) -> bool {
-        matches!(*self.io.agent_status.borrow(), AgentStatus::Shutdown)
     }
 
     pub async fn list_background_terminals(&self) -> Vec<BackgroundTerminalInfo> {
@@ -1582,20 +1529,6 @@ impl CodexThread {
         self.session.fail_exec_approval(approval_id, turn_id).await;
     }
 
-    /// Returns the active turn's reviewer, including live updates, or the thread default.
-    pub async fn approvals_reviewer_for_turn(&self, turn_id: &str) -> ApprovalsReviewer {
-        if let Some((turn, settings, _, _)) = self
-            .session
-            .active_turn_context_and_strict_auto_review()
-            .await
-            && turn.sub_id == turn_id
-        {
-            settings.approvals_reviewer()
-        } else {
-            self.config_snapshot().await.approvals_reviewer
-        }
-    }
-
     /// Returns thread-owned settings suitable for rollout persistence and resume.
     pub async fn thread_settings_snapshot(&self) -> ThreadSettingsSnapshot {
         self.session.thread_settings_snapshot().await
@@ -1614,15 +1547,6 @@ impl CodexThread {
     /// Returns the files that supplied the thread's loaded model instructions.
     pub async fn instruction_sources(&self) -> Vec<PathUri> {
         self.session.instruction_sources().await
-    }
-
-    /// Returns loaded instruction sources rendered as legacy app-server path strings.
-    pub async fn legacy_instruction_sources(&self) -> Vec<LegacyAppPathString> {
-        self.instruction_sources()
-            .await
-            .into_iter()
-            .map(Into::into)
-            .collect()
     }
 
     /// The thread's MCP manager also owns its actor-scoped plugin and runtime auth state.
@@ -1876,26 +1800,6 @@ impl CodexThread {
             .services
             .mcp_runtime
             .matching_status_snapshot(config, auth, keys, context)
-            .await
-    }
-
-    pub async fn start_mcp_event_stream(
-        &self,
-        name: &str,
-        arguments: serde_json::Value,
-        meta: Option<serde_json::Value>,
-    ) -> anyhow::Result<codex_mcp::McpEventStream> {
-        let meta = match meta.as_ref() {
-            Some(serde_json::Value::Object(meta)) => Some(meta),
-            Some(other) => {
-                anyhow::bail!("MCP event request _meta must be a JSON object, got {other}")
-            }
-            None => None,
-        };
-        let _ = self.session.services.auth_manager.auth().await;
-        self.session.refresh_mcp_if_dirty().await;
-        codex_mcp::McpResourceClient::new(Arc::clone(&self.session.services.mcp_runtime))
-            .open_event_stream(name, &arguments, meta)
             .await
     }
 

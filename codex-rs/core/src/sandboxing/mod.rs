@@ -97,23 +97,6 @@ impl PreparedLocalExecRequest {
         Ok(Self(request))
     }
 
-    /// Borrow the prepared command for a caller that owns its terminal and output streams.
-    pub fn direct_command(&self) -> Option<DirectSandboxCommand<'_>> {
-        let launch = &self.0.launch;
-        if launch.sandbox == SandboxType::WindowsRestrictedToken {
-            return None;
-        }
-        let (program, args) = launch.program_and_args()?;
-        Some(DirectSandboxCommand {
-            program,
-            args,
-            arg0: &launch.arg0,
-            attachments: launch.attached_fds.as_slice(),
-            cwd: &launch.cwd,
-            env: &launch.env,
-        })
-    }
-
     pub fn into_exec_request(self) -> ExecRequest {
         self.0
     }

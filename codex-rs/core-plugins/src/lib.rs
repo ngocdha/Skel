@@ -66,7 +66,6 @@ pub use codex_core_plugin_common::PluginIdentity;
 pub use command_migration::CommandDescriptionMode;
 pub use command_migration::CommandMigrationProfile;
 pub use command_migration::RewriteProfile as CommandRewriteProfile;
-pub use command_migration::count_missing_commands_with_profile;
 pub use command_migration::import_commands_with_profile;
 pub use command_migration::missing_command_names_with_profile;
 pub use discoverable::ToolSuggestDiscoverablePlugin;

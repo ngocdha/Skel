@@ -4,14 +4,11 @@
 use crate::local_media::audio_mime_for_path;
 use crate::local_media::read_local_audio_url;
 use crate::local_media::read_local_image_bytes;
-use codex_file_system::EnvironmentAccess;
-use codex_file_system::GetMetadataOptions;
 use codex_protocol::models::AudioReference;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::DEFAULT_IMAGE_DETAIL;
 use codex_protocol::models::ImageDetail;
 use codex_protocol::models::ImageReference;
-use codex_protocol::models::MAX_PROMPT_AUDIO_INPUT_BYTES;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::models::audio_close_tag_text;
 use codex_protocol::models::local_audio_open_tag_text_with_path;
@@ -19,14 +16,10 @@ use codex_protocol::models::local_image_content_items;
 use codex_protocol::models::local_image_content_items_with_label_number;
 use codex_protocol::user_input::TextElement;
 use codex_protocol::user_input::UserInput;
-use codex_utils_image::MAX_PROMPT_IMAGE_INPUT_BYTES;
 use codex_utils_image::data_url_from_bytes;
-use codex_utils_path_uri::PathUri;
-use futures::TryStreamExt;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -111,71 +104,6 @@ impl ResolvedUserInput {
                 Self::LocalAudio { path, audio_url }
             }
         }
-    }
-
-    /// Resolves model-supplied input before dispatch. Only local paths need the sender's
-    /// executor and permissions. An unsupported input or a failed read rejects the batch.
-    pub async fn resolve_in_executor<'a, F: EnvironmentAccess>(
-        input: UserInput,
-        source: impl FnOnce() -> Result<(&'a PathUri, F), String> + Send,
-    ) -> Result<Self, String> {
-        enum Media {
-            Image(Option<ImageDetail>),
-            Audio,
-        }
-
-        let (path, media) = match InputToResolve::try_from(input)? {
-            InputToResolve::Ready(input) => return Ok(input),
-            InputToResolve::LocalImage { path, detail } => (path, Media::Image(detail)),
-            InputToResolve::LocalAudio { path } => (path, Media::Audio),
-        };
-        let (cwd, fs) = source()?;
-        let uri = cwd
-            .join_native_no_dotdot(path.as_os_str().as_encoded_bytes())
-            .map_err(|err| format!("local media {err}"))?;
-        let (kind, mime, limit) = match media {
-            Media::Image(_) => (
-                "image",
-                "application/octet-stream",
-                MAX_PROMPT_IMAGE_INPUT_BYTES,
-            ),
-            Media::Audio => {
-                let mime = uri
-                    .basename()
-                    .and_then(|name| audio_mime_for_path(Path::new(&name)))
-                    .ok_or_else(|| format!("unsupported audio format: {uri}"))?;
-                ("audio", mime, MAX_PROMPT_AUDIO_INPUT_BYTES)
-            }
-        };
-        let read_error = |err| format!("failed to read local {kind} at {uri}: {err}");
-        if fs
-            .get_metadata(&uri, GetMetadataOptions::default())
-            .await
-            .map_err(read_error)?
-            .size
-            > limit as u64
-        {
-            return Err(format!("{kind} input exceeds {limit} bytes"));
-        }
-        let mut stream = fs.read_file_stream(&uri).await.map_err(read_error)?;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = stream.try_next().await.map_err(read_error)? {
-            if bytes.len().saturating_add(chunk.len()) > limit {
-                return Err(format!("{kind} input exceeds {limit} bytes"));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(match media {
-            Media::Image(detail) => Self::LocalImage {
-                path,
-                detail,
-                bytes: Ok(bytes.into()),
-            },
-            Media::Audio => Self::LocalAudio {
-                path,
-                audio_url: Ok(data_url_from_bytes(mime, &bytes).into()),
-            },
-        })
     }
 
     pub fn text(text: String) -> Self {

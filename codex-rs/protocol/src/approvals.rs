@@ -22,15 +22,6 @@ pub struct ResolvedPermissionProfile {
     pub permission_profile: PermissionProfile,
 }
 
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EscalationPermissions {
-    /// Permissions to merge with the active turn permissions.
-    AdditionalPermissionProfile(AdditionalPermissionProfile),
-    /// Fully resolved permissions that should replace the active turn permissions.
-    ResolvedPermissionProfile(ResolvedPermissionProfile),
-}
-
 /// Proposed execpolicy change to allow commands starting with this prefix.
 ///
 /// The `command` tokens form the prefix that would be added as an execpolicy

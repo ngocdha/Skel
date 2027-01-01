@@ -43,7 +43,6 @@ mod projectless_directory_tests;
 mod windows;
 
 pub use application::LocalApplicationRequirements;
-pub use application::load_local_application_requirements;
 
 use self::layer_io::LoadedConfigLayers;
 use crate::CONFIG_TOML_FILE;

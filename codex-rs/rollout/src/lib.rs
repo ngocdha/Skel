@@ -112,7 +112,6 @@ pub use compression::open_rollout_line_reader;
 pub use compression::plain_rollout_path;
 pub use compression::spawn_rollout_compression_worker;
 pub use seekable_reader::open_rollout_seekable_reader;
-pub use seekable_reader::read_rollout_prefix;
 pub use seekable_reader::rollout_contains_prefix;
 
 /// Materializes a compressed rollout as plain JSONL before another rollout references it.
@@ -164,7 +163,6 @@ pub use policy::into_persisted_rollout_items;
 pub use policy::persisted_rollout_item;
 pub use policy::persisted_rollout_items;
 pub use policy::should_persist_response_item;
-pub use policy::should_persist_response_item_for_memories;
 pub use recorder::RolloutGitInfo;
 pub use recorder::RolloutRecorder;
 pub use recorder::RolloutRecorderParams;
@@ -179,7 +177,6 @@ pub use search::RolloutSearchMatches;
 pub use search::RolloutSnippetMatcher;
 pub use search::search_rollout_matches;
 pub use search::search_rollout_matches_with_progress;
-pub use search::search_rollout_paths;
 pub use session_index::append_thread_name;
 pub use session_index::find_thread_meta_by_name_str;
 pub use session_index::find_thread_meta_candidates_by_name_str;

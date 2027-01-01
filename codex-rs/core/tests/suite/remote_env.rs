@@ -396,8 +396,6 @@ async fn remote_test_env_exposes_target_shell_and_exec_guidance_to_model() -> Re
         .into_iter()
         .find(|text| text.starts_with("<environment_context>"))
         .context("environment context should be model visible")?;
-    // TODO(anp): Assert Wine-exec exposes a `C:\\...` cwd after model-visible paths preserve
-    // target-native spelling instead of the Linux orchestrator's `/C:/...` representation.
     let expected_shell = match test_target_os() {
         TestTargetOs::Linux => "<shell>bash</shell>",
         TestTargetOs::Windows => "<shell>powershell</shell>",
@@ -3211,12 +3209,6 @@ async fn deferred_executor_guardian_uses_newly_ready_step_environment(
     const EXEC_CALL_ID: &str = "guardian-ready-environment-command";
     const DENIAL_RATIONALE: &str = "The remote environment policy denies this action.";
 
-    if tool == "mcp_elicitation" {
-        core_test_support::skip_if_wine_exec!(
-            Ok(()),
-            "the MCP fixture requires a host Python interpreter"
-        );
-    }
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let server = start_mock_server().await;
     let completed_response =

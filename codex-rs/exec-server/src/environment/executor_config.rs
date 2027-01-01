@@ -126,33 +126,6 @@ impl Environment {
             .await
     }
 
-    /// Reserve before scheduling. A prewarm never queues behind an active refresh.
-    pub fn try_prewarm_policy_inputs<E, T, F>(
-        self: Arc<Self>,
-        cwd: PathUri,
-        ttl: T,
-        fetch: F,
-    ) -> Option<impl Future<Output = ()> + use<E, T, F>>
-    where
-        T: Fn() -> Duration,
-        F: Future<Output = Result<(EnvironmentConfigReadResponse, EnvironmentInfo), E>>,
-    {
-        if ttl().is_zero() {
-            return None;
-        }
-        let refresh = Arc::clone(&self.executor_config.refresh)
-            .try_acquire_owned()
-            .ok()?;
-        Some(async move {
-            let _refresh = refresh;
-            if !ttl().is_zero() {
-                let _ = self
-                    .load_policy_inputs(&cwd, /*cacheable*/ true, ttl, fetch)
-                    .await;
-            }
-        })
-    }
-
     async fn load_policy_inputs<E>(
         self: &Arc<Self>,
         cwd: &PathUri,

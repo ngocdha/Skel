@@ -1,11 +1,9 @@
 //! Account-bound Daybreak intent for one live goal generation.
 
-use super::SavedIntent;
 use super::eligible_owner;
 use super::saved_choice;
 use super::turn::SavedProgramContext;
 use super::turn::SavedProgramResolution;
-use super::turn::explicit_program_for_spawn;
 use super::turn::select_program;
 use crate::config::Config;
 use crate::session::session::Session;
@@ -43,21 +41,6 @@ impl GoalDaybreakSnapshot {
             Err(error) => Err(error),
         };
         Some(Self { owner, choice })
-    }
-
-    pub(crate) fn from_turn(turn: &TurnContext) -> Option<Self> {
-        // An explicit choice is governed only by the explicit continuation path.
-        if explicit_program_for_spawn(turn).is_some() {
-            return None;
-        }
-        if let Some(snapshot) = turn.extension_data.get::<Self>() {
-            return Some(snapshot.as_ref().clone());
-        }
-        let intent = turn.extension_data.get::<SavedIntent>()?;
-        Some(Self {
-            owner: intent.owner.clone(),
-            choice: intent.choice.clone(),
-        })
     }
 
     pub(crate) fn apply(&self, session: &Session, turn: &mut TurnContext) {

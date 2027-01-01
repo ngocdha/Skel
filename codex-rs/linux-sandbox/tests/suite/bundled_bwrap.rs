@@ -10,10 +10,7 @@ use std::process::Command;
 
 #[test]
 fn packaged_bwrap_rejects_tampering() {
-    if option_env!("BAZEL_PACKAGE").is_none()
-        && option_env!("CODEX_BWRAP_SHA256")
-            .is_none_or(|digest| digest.trim_matches('0').is_empty())
-    {
+    if option_env!("CODEX_BWRAP_SHA256").is_none_or(|digest| digest.trim_matches('0').is_empty()) {
         eprintln!("skipping packaged bwrap test: this build has no bundled bubblewrap digest");
         return;
     }

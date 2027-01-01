@@ -550,21 +550,6 @@ impl ReadDenyMatcher {
     ) -> bool {
         FileSystemSandboxPolicy::matches_prepared_read_deny(path, context, &self.prepared)
     }
-
-    /// Checks an enumerated path using a canonical location already resolved by
-    /// the caller, without reopening the file to canonicalize it.
-    ///
-    /// Bulk filesystem walkers may derive this location from a freshly resolved
-    /// parent and a non-symlink directory entry. Symlinks and Windows junctions
-    /// must be resolved separately. Do not reuse these locations across walks:
-    /// a later operation must observe newly created files and changed links.
-    pub fn is_local_path_read_denied_with_canonical_path(
-        &self,
-        path: &Path,
-        canonical_path: &Path,
-    ) -> bool {
-        self.is_local_path_read_denied(path) || self.is_local_path_read_denied(canonical_path)
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -2170,15 +2155,6 @@ impl FileSystemSandboxPolicy {
     /// Returns explicit unreadable roots resolved against the provided cwd.
     pub fn get_unreadable_roots_with_cwd(&self, cwd: &Path) -> Vec<AbsolutePathBuf> {
         self.get_unreadable_roots_with_cwd_impl(cwd, FileSystemPolicyProjection::Native)
-    }
-
-    /// Includes literal denies alongside their resolved targets so Linux can reject a denial
-    /// through a writable symlink instead of only masking the symlink's current target.
-    pub fn get_unreadable_roots_with_cwd_preserving_symlinks(
-        &self,
-        cwd: &Path,
-    ) -> Vec<AbsolutePathBuf> {
-        self.get_unreadable_roots_with_cwd_impl(cwd, FileSystemPolicyProjection::LinuxMounts)
     }
 
     fn get_unreadable_roots_with_cwd_impl(

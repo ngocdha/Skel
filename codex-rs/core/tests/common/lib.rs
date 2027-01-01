@@ -36,7 +36,6 @@ use std::sync::Arc;
 
 pub mod apps_test_server;
 #[cfg(unix)]
-pub mod code_mode_host;
 pub mod context_snapshot;
 pub mod guardian;
 pub mod hooks;
@@ -59,7 +58,6 @@ pub(crate) use test_environment::TestEnvironment;
 pub use test_environment::TestTargetOs;
 pub use test_environment::is_remote_test_environment;
 #[doc(hidden)]
-pub use test_environment::is_wine_exec_test_environment;
 #[doc(hidden)]
 pub use test_environment::test_docker_container_name;
 pub(crate) use test_environment::test_environment;
@@ -827,25 +825,6 @@ macro_rules! skip_if_no_remote_env {
             eprintln!("Skipping test because it requires a remote test environment.");
             return $return_value;
         }
-    }};
-}
-
-#[macro_export]
-macro_rules! skip_if_wine_exec {
-    ($reason:expr $(,)?) => {{
-        $crate::skip_if_test_condition!(
-            $crate::is_wine_exec_test_environment(),
-            "the Wine-exec test environment",
-            $reason,
-        );
-    }};
-    ($return_value:expr, $reason:expr $(,)?) => {{
-        $crate::skip_if_test_condition!(
-            $return_value,
-            $crate::is_wine_exec_test_environment(),
-            "the Wine-exec test environment",
-            $reason,
-        );
     }};
 }
 

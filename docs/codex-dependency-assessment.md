@@ -78,8 +78,8 @@ A second wire format alone no longer justifies a second engine.
 
 ## Current pruning inventory
 
-The [refreshed graph](skel/dependency-graph.txt) has **131 workspace
-packages and 701 macOS workspace edges** since 26 December 2026,
+The [refreshed graph](skel/dependency-graph.txt) has **130 workspace
+packages and 678 macOS workspace edges** since 1 January 2027,
 down from 183 and 1,158. Phase 4 route checks use
 `codex-model-provider` and `sha2` directly. Both packages were already
 in the Skel build. The [Skel manifest list](skel/skel-members.tsv)
@@ -89,9 +89,8 @@ still matter when copying member manifests unchanged.
 
 | Roots | macOS local | Linux local | All local manifests |
 | --- | ---: | ---: | ---: |
-| Skel | 117 | 118 | 129 |
-| Skel and schema generator | 118 | 119 | 130 |
-| Skel, schema generator and bubblewrap | 119 | 120 | 131 |
+| Skel | 116 | 117 | 129 |
+| Skel and schema generator | 117 | 118 | 130 |
 
 The last row is the whole workspace. Replacing the sample with Skel swapped
 one root and added

@@ -347,13 +347,6 @@ pub fn format_config_error(error: &ConfigError, contents: &str) -> String {
     output.trim_end().to_string()
 }
 
-pub fn format_config_error_with_source(error: &ConfigError) -> String {
-    match std::fs::read_to_string(&error.path) {
-        Ok(contents) => format_config_error(error, &contents),
-        Err(_) => format_config_error(error, ""),
-    }
-}
-
 fn position_for_offset(contents: &str, index: usize) -> TextPosition {
     let bytes = contents.as_bytes();
     if bytes.is_empty() {

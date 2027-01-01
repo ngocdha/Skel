@@ -537,16 +537,6 @@ pub fn augment_tool_definition(
     definition
 }
 
-pub fn enabled_tool_metadata(definition: &ToolDefinition) -> EnabledToolMetadata {
-    EnabledToolMetadata {
-        tool_name: definition.tool_name.clone(),
-        global_name: normalize_code_mode_identifier(&definition.name),
-        description: definition.description.clone(),
-        kind: definition.kind,
-        signature: definition.signature.clone(),
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct EnabledToolMetadata {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -555,17 +545,6 @@ pub struct EnabledToolMetadata {
     pub global_name: String,
     pub description: String,
     pub kind: CodeModeToolKind,
-}
-
-pub fn render_code_mode_sample(
-    description: &str,
-    tool_name: &str,
-    input_name: &str,
-    input_type: String,
-    output_type: String,
-) -> String {
-    let signature = render_method_signature(tool_name, input_name, &input_type, &output_type);
-    render_description_with_signature(description, &signature)
 }
 
 fn render_code_mode_sample_for_definition(

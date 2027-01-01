@@ -10,7 +10,6 @@ codex-apply-patch	1	1	apply-patch/Cargo.toml
 codex-arg0	1	1	arg0/Cargo.toml
 codex-async-utils	1	1	async-utils/Cargo.toml
 codex-attachment-store	1	1	attachment-store/Cargo.toml
-codex-aws-auth	1	1	aws-auth/Cargo.toml
 codex-backend-client	1	1	backend-client/Cargo.toml
 codex-backend-openapi-models	1	1	codex-backend-openapi-models/Cargo.toml
 codex-build-info	1	1	build-info/Cargo.toml
@@ -53,7 +52,7 @@ codex-home	1	1	codex-home/Cargo.toml
 codex-hooks	1	1	hooks/Cargo.toml
 codex-http-client	1	1	http-client/Cargo.toml
 codex-http-headers-helper	1	1	http-headers-helper/Cargo.toml
-codex-image-generation-extension	1	1	ext/image-generation/Cargo.toml
+codex-image-generation-extension	0	0	ext/image-generation/Cargo.toml
 codex-install-context	1	1	install-context/Cargo.toml
 codex-keyring-store	1	1	keyring-store/Cargo.toml
 codex-linux-sandbox	1	1	linux-sandbox/Cargo.toml

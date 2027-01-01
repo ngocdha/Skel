@@ -1,8 +1,5 @@
-use crate::config::NetworkDomainPermissions;
 use crate::config::NetworkMode;
 use crate::config::NetworkProxyConfig;
-use crate::config::NetworkUnixSocketPermissions;
-use crate::mitm_hook::MitmHookConfig;
 use crate::mitm_hook::compile_mitm_hooks;
 use crate::mitm_hook::validate_mitm_hook_config;
 use crate::policy::DomainPattern;
@@ -34,25 +31,6 @@ pub struct NetworkProxyConstraints {
     pub denylist_expansion_enabled: Option<bool>,
     pub allow_unix_sockets: Option<Vec<String>>,
     pub allow_local_binding: Option<bool>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct PartialNetworkProxyConfig {
-    pub enabled: Option<bool>,
-    pub mode: Option<NetworkMode>,
-    pub allow_upstream_proxy: Option<bool>,
-    pub dangerously_allow_non_loopback_proxy: Option<bool>,
-    pub dangerously_allow_all_unix_sockets: Option<bool>,
-    #[serde(default)]
-    pub domains: Option<NetworkDomainPermissions>,
-    #[serde(default)]
-    pub unix_sockets: Option<NetworkUnixSocketPermissions>,
-    pub allow_local_binding: Option<bool>,
-    pub mitm: Option<bool>,
-    pub credential_broker: Option<bool>,
-    pub dangerously_allow_plaintext_credential_injection: Option<bool>,
-    #[serde(default)]
-    pub mitm_hooks: Option<Vec<MitmHookConfig>>,
 }
 
 /// Compile rules without loading or creating a CA on the controller.

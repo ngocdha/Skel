@@ -257,14 +257,6 @@ impl NetworkProxyBuilder {
         self
     }
 
-    pub fn blocked_request_observer_arc(
-        mut self,
-        observer: Arc<dyn BlockedRequestObserver>,
-    ) -> Self {
-        self.blocked_request_observer = Some(observer);
-        self
-    }
-
     const MISSING_STATE: &str =
         "NetworkProxyBuilder requires a state; supply one via builder.state(...)";
 

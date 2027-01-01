@@ -5,7 +5,6 @@ pub(crate) mod config;
 mod lookup;
 pub mod manager;
 pub mod model_info;
-pub mod model_presets;
 mod originator;
 mod popular;
 pub mod test_support;

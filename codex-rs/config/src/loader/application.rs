@@ -3,10 +3,8 @@
 
 use crate::ApplicationRequirementsToml;
 use crate::CloudRequirementsTomlBundle;
-use crate::LoaderOverrides;
 use crate::RequirementsLayerEntry;
 use crate::compose_requirements;
-use codex_file_system::ExecutorFileSystem;
 use std::io;
 use toml::Value;
 
@@ -35,49 +33,6 @@ impl LocalApplicationRequirements {
         Ok(compose_requirements(layers)?
             .and_then(|requirements| requirements.into_toml().application))
     }
-}
-
-/// Reads only the local sources that can set application requirements.
-/// macOS policy reads require a successful preference refresh before using cached values.
-pub async fn load_local_application_requirements(
-    fs: &dyn ExecutorFileSystem,
-    overrides: &LoaderOverrides,
-) -> io::Result<LocalApplicationRequirements> {
-    if overrides.ignore_managed_requirements {
-        return Ok(LocalApplicationRequirements {
-            ignore_managed: true,
-            ..Default::default()
-        });
-    }
-    let system_path = super::system_requirements_toml_file_with_overrides(overrides)?;
-    let system = super::load_requirements_toml(fs, &system_path)
-        .await?
-        .map(application_layer)
-        .transpose()?
-        .flatten();
-    #[cfg(target_os = "macos")]
-    let mdm = {
-        super::refresh_managed_preferences(overrides).await?;
-        super::macos::load_managed_admin_requirements_layer(
-            overrides
-                .macos_managed_config_requirements_base64
-                .as_deref(),
-        )
-        .await?
-        .map(application_layer)
-        .transpose()?
-        .flatten()
-    };
-    #[cfg(not(target_os = "macos"))]
-    let mdm = None;
-    let local = LocalApplicationRequirements {
-        system,
-        mdm,
-        ignore_managed: false,
-    };
-    // Validate local requirements before cloud loading.
-    local.compose(CloudRequirementsTomlBundle::default())?;
-    Ok(local)
 }
 
 fn application_layer(layer: RequirementsLayerEntry) -> io::Result<Option<RequirementsLayerEntry>> {

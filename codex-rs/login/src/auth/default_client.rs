@@ -220,32 +220,6 @@ pub fn create_client() -> HttpClient {
     build_default_client(default_http_client_builder())
 }
 
-/// Creates an API client retaining managed policy, ChatGPT cookies, and no request diagnostics.
-pub fn create_client_with_chatgpt_cookies(http_client_factory: &HttpClientFactory) -> HttpClient {
-    let builder = default_http_client_builder()
-        .with_chatgpt_cookies(http_client_factory)
-        .without_request_logging();
-    if !http_client_factory.network_policy().is_managed()
-        && !http_client_factory.protects_sensitive_headers()
-    {
-        return build_default_client(builder);
-    }
-    let mut pool = RouteAwareClientPool::with_builder(
-        http_client_factory.clone(),
-        ClientRouteClass::Api,
-        builder,
-    );
-    if is_sandboxed() {
-        pool = pool.with_legacy_direct_proxy_and_custom_ca_fallback();
-    } else if matches!(
-        http_client_factory.outbound_proxy_policy(),
-        OutboundProxyPolicy::ReqwestDefault
-    ) {
-        pool = pool.with_legacy_custom_ca_fallback();
-    }
-    pool.into_client()
-}
-
 /// Create the default HTTP client without request URL or response-header diagnostics.
 ///
 /// This preserves the default client's legacy custom-CA fallback and transport proxy behavior while
@@ -374,22 +348,6 @@ pub async fn create_client_for_route_async(
             ClientRedirectPolicy::Reject => default_http_client_builder().without_redirects(),
         },
         legacy_fallback,
-    )
-    .await
-}
-
-/// Builds a routed default client without request URL or response-header diagnostics.
-pub async fn create_client_for_route_without_request_logging_async(
-    http_client_factory: HttpClientFactory,
-    request_url: String,
-    route_class: ClientRouteClass,
-) -> std::io::Result<HttpClient> {
-    create_client_for_route_async_with_builder(
-        http_client_factory,
-        request_url,
-        route_class,
-        || default_http_client_builder().without_request_logging(),
-        /*legacy_fallback*/ true,
     )
     .await
 }
