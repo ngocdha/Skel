@@ -1,5 +1,10 @@
 # Skel changelog
 
+## Unreleased
+
+- **You can sign out and remove API keys in the window**, under [Providers](docs/skel/desktop.md#providers). It asks
+  first and says what else is affected.
+
 ## [v0.1.0](https://github.com/ngocdha/Skel/tree/v0.1.0)
 
 - **A release has the [desktop app](docs/skel/desktop.md#install) as a download of its own**, for Linux x86-64 and macOS

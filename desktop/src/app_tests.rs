@@ -975,6 +975,7 @@ fn the_form_says_what_is_missing() {
         app.form.folder = TextEdit::new("/");
         let missing = Standing::None {
             missing: Some("KEY".into()),
+            saved: false,
         };
         app.standings.insert("p".into(), Known::Is(missing));
         assert_eq!(app.wanted(), Err("Add the API key first"));

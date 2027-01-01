@@ -305,8 +305,13 @@ fn repository() -> (tempfile::TempDir, Window) {
     let folder = root.path().display().to_string();
     w.rt.update(move |app, tx| {
         app.form.folder = TextEdit::new(folder);
-        app.standings
-            .insert("p".into(), Known::Is(Standing::None { missing: None }));
+        app.standings.insert(
+            "p".into(),
+            Known::Is(Standing::None {
+                missing: None,
+                saved: false,
+            }),
+        );
         app.choose("p");
         app.edit = TextEdit::new("  Fix it\nnow");
         tx.instant();

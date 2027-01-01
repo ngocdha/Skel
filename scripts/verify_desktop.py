@@ -1053,6 +1053,18 @@ def providers(p):
     require(env.stat().st_mode & 0o777 == 0o600, "others can read the key")
     require(not p.shown(key="add-deepseek"), "it is offered twice")
     require("sk-fixture-1" not in json.dumps(p.w("tree")), "the window shows the key")
+    # It goes only after a yes, and what else the file has stays.
+    p.reach("leave-deepseek")
+    p.there("leave-yes")
+    p.picture("providers-leave")
+    p.tap("leave-cancel")
+    p.gone(key="leave-yes")
+    require("sk-fixture-1" in env.read_text(), "the key went without a yes")
+    p.reach("leave-deepseek")
+    p.reach("leave-yes")
+    p.sees("API key missing")
+    require(env.read_text() == "MINE=1\n", "the key is still in .env")
+    p.gone(key="leave-deepseek")
     # A server of their own needs no key, and answers at once.
     p.reach("add-other")
     p.there("add-name")

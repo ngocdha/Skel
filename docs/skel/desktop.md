@@ -376,6 +376,11 @@ which also says [what commands may do](README.md#profiles).
 - **Sign-in.** The login goes from your browser to Claude Code or to `skel`. The window never sees it. For
   each session you confirm that paid usage is off, and Skel still makes its [own
   checks](claude-code.md#never-spend-claude-credits).
+- **Sign out** and **Remove key** ask first, and name the other profiles that lose the login or key too.
+  Signing out of Claude runs Claude Code's own sign-out, which affects every account on this machine, in your
+  terminal too. It also deletes the MCP server logins and plugin secrets that Claude Code saved.
+- Removing a key only deletes Skel's copy: end the key itself on the provider's website. If your environment
+  has the same variable, Skel uses that one from then on. It isn't Skel's to remove.
 
 ## Panels
 

@@ -31,7 +31,10 @@ fn window() -> Window {
             ..Home::default()
         });
         for name in ["claude", "router"] {
-            let ready = Standing::None { missing: None };
+            let ready = Standing::None {
+                missing: None,
+                saved: false,
+            };
             app.standings.insert(name.into(), Known::Is(ready));
         }
         let login = "l".to_owned();

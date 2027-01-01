@@ -38,7 +38,7 @@ use crate::past::Spending;
 
 /// The number of this protocol. The two programs are installed together, so with another number
 /// they do not talk at all.
-pub const WINDOW: u32 = 10;
+pub const WINDOW: u32 = 11;
 
 /// The longest line the engine takes. A prompt can hold a pasted file.
 pub const MOST_UP: usize = 16 << 20;
@@ -90,6 +90,13 @@ pub enum Down {
     Standing {
         profile: String,
         standing: Standing,
+    },
+    /// The answer to [`Up::SignOut`] and [`Up::Forget`] where they worked. How each profile stands now
+    /// has to be asked anew: several can have shared what is gone.
+    Left {
+        profile: String,
+        /// What the person still has to do elsewhere, if anything.
+        note: Option<String>,
     },
     /// The answer to [`Up::Models`].
     Models {
@@ -198,6 +205,19 @@ pub enum Up {
     Key {
         profile: String,
         key: Secret,
+    },
+    /// Signs out of the account of a profile. The person was asked about this kind of login and, where
+    /// it has one, this label. If the profile has another one now, nothing is done.
+    SignOut {
+        profile: String,
+        login: Confirms,
+        label: Option<String>,
+    },
+    /// Removes the saved key of a profile. The person was asked about this variable, and if the profile
+    /// names another one now, nothing is done.
+    Forget {
+        profile: String,
+        key: String,
     },
     /// Something that the person does with a saved session in the list. One that a process has can only
     /// get another name or place.
@@ -566,8 +586,11 @@ pub struct Panel {
 #[serde(rename_all = "snake_case")]
 pub enum Standing {
     /// This profile has no account that can be asked about. A key it wants is missing if one is
-    /// named.
-    None { missing: Option<String> },
+    /// named. If it is `saved`, it is in `.env` in the Skel home, and [`Up::Forget`] can remove it.
+    None {
+        missing: Option<String>,
+        saved: bool,
+    },
     /// Signed in, as the profile needs it. The checks at the start of a session still count.
     Ready {
         /// The labels the person can confirm, where the profile asks for one.
@@ -712,7 +735,7 @@ mod tests {
         );
         assert_eq!(
             said(&Up::Hello(Hello::new("0.1"))),
-            r#"{"hello":{"window":10,"version":"0.1"}}"#
+            r#"{"hello":{"window":11,"version":"0.1"}}"#
         );
         let said = |down: &Down| serde_json::to_string(down).unwrap();
         let down = Down::Event(Event::Withdrawn { id: 7 });

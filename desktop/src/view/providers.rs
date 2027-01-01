@@ -200,9 +200,14 @@ fn state(app: &App, p: &Pal, profile: &Profile) -> (Color, String) {
         Some(Known::Asked) => (p.muted, "Checking"),
         Some(Known::Failed(_)) => (p.danger, "Couldn't check it"),
         Some(Known::Is(own)) => match own {
-            Standing::None { missing: Some(_) } => (p.warning, "API key missing"),
-            Standing::None { missing: None } if profile.key.is_some() => (p.success, "API key set"),
-            Standing::None { missing: None } => (p.success, "No API key needed"),
+            Standing::None {
+                missing: Some(_), ..
+            } => (p.warning, "API key missing"),
+            Standing::None { saved: true, .. } => (p.success, "API key set"),
+            Standing::None { .. } if profile.key.is_some() => {
+                (p.success, "API key set in your environment")
+            }
+            Standing::None { .. } => (p.success, "No API key needed"),
             Standing::Ready { labels } => {
                 let who = labels
                     .first()
@@ -219,7 +224,7 @@ fn state(app: &App, p: &Pal, profile: &Profile) -> (Color, String) {
     (ink, words.into())
 }
 
-/// One profile: how it stands, and the one thing to do about it.
+/// One profile: how it stands, the one thing to do about it, and the way out of it.
 fn provider(app: &App, p: &Pal, profile: &Profile) -> El {
     let k = &kit(p);
     let name = profile.name.clone();
@@ -230,12 +235,17 @@ fn provider(app: &App, p: &Pal, profile: &Profile) -> El {
     };
     let writes = app.key_for.as_ref() == Some(&name);
     let signs = app.is_at(What::SignIn, &name);
+    let asks = app.leaves.as_ref() == Some(&name);
+    let goes = [What::SignOut, What::Forget]
+        .into_iter()
+        .find(|what| app.is_at(*what, &name));
+    let busy = writes || signs || asks || goes.is_some();
     let next = match standing {
-        _ if profile.fault.is_some() || writes || signs => None,
+        _ if profile.fault.is_some() || busy => None,
         Some(Standing::SignedOut { .. } | Standing::WrongAccount { .. }) => {
             Some(sign_in_button(p, profile, "Sign in"))
         }
-        Some(Standing::None { missing }) if profile.key.is_some() => {
+        Some(Standing::None { missing, .. }) if profile.key.is_some() => {
             let (word, variant) = match missing {
                 Some(_) => ("Add key", ButtonVariant::Contrast),
                 None => ("Change key", ButtonVariant::Neutral),
@@ -249,11 +259,34 @@ fn provider(app: &App, p: &Pal, profile: &Profile) -> El {
         }
         // There is nothing about it that could be another way, or the button is beside the command.
         Some(Standing::None { .. } | Standing::NotInstalled { .. }) => None,
+        // "Check all" is above for an account that is as it should be.
+        Some(Standing::Ready { .. }) => None,
         _ => Some(check_again(p, profile)),
     };
+    let leave = match standing {
+        _ if profile.fault.is_some() || busy => None,
+        Some(Standing::Ready { .. } | Standing::CreditsOn { .. }) => Some("Sign out"),
+        Some(Standing::None { saved: true, .. }) => Some("Remove key"),
+        _ => None,
+    };
+    let leave = leave.map(|word| {
+        let of = name.clone();
+        let own = button(word, ButtonVariant::Ghost)
+            .on_press(move |app: &mut App, tx: &mut Tx| app.ask_to_let_go(&of, tx))
+            .build(k)
+            .key(format!("leave-{name}"));
+        own.label(format!("{word}, {name}"))
+    });
     let detail = match standing {
         _ if writes => Some(key(app, p, profile)),
         _ if signs => Some(sign_in(app, p, profile, framed(p))),
+        _ if asks => Some(ask_to_let_go(app, p, profile)),
+        _ if goes == Some(What::SignOut) => {
+            Some(framed(p).child(status_row(p, "leaving-account", "Signing out")))
+        }
+        _ if goes.is_some() => {
+            Some(framed(p).child(status_row(p, "leaving-account", "Removing the key")))
+        }
         Some(
             Standing::CreditsOn { why }
             | Standing::Unknown { why }
@@ -300,7 +333,14 @@ fn provider(app: &App, p: &Pal, profile: &Profile) -> El {
                         .child(text(words).font(style::UI_SMALL).color(p.text).truncate()),
                 ),
         )
+        .children(leave)
         .children(next);
+    let after = app.after_leaving.as_ref();
+    let after = after.filter(|(of, _)| *of == name);
+    let after = after.map(|(_, note)| {
+        let own = quiet(p, one_row(note)).key("after-leaving").role("status");
+        own.wrap_anywhere().selectable(true)
+    });
     let refused = (!writes && !signs)
         .then(|| refused(app, p, &name))
         .flatten();
@@ -316,7 +356,67 @@ fn provider(app: &App, p: &Pal, profile: &Profile) -> El {
         .fill(p.layer1)
         .child(head)
         .children(detail)
+        .children(after)
         .children(refused)
+}
+
+/// Before a login or a key is gone: what goes with it.
+fn ask_to_let_go(app: &App, p: &Pal, profile: &Profile) -> El {
+    let k = &kit(p);
+    let whose = app.label(&profile.name).map(one_row);
+    let title = match (profile.confirms, whose) {
+        (Confirms::TeamCredits, _) => "Sign out of Claude?".to_owned(),
+        (Confirms::ChatgptAccount, Some(whose)) => format!("Sign out of ChatGPT as {whose}?"),
+        (Confirms::ChatgptAccount, None) => "Sign out of ChatGPT?".to_owned(),
+        (Confirms::Nothing, _) => "Remove the API key?".to_owned(),
+    };
+    let (what, word) = match profile.confirms {
+        Confirms::TeamCredits => (
+            "This signs Claude Code out of every account on this machine, in your terminal too. It \
+             also deletes the MCP server logins and plugin secrets that Claude Code saved, and can \
+             end those logins on your other computers. Open Claude sessions stop working.",
+            "Sign out",
+        ),
+        Confirms::ChatgptAccount => (
+            "Skel deletes the login from this machine and asks OpenAI to end it. Open ChatGPT \
+             sessions may stop working until you sign in again.",
+            "Sign out",
+        ),
+        Confirms::Nothing => (
+            "Skel deletes its copy of the key. Open sessions keep it until you close them. The key \
+             itself works until you end it on the provider's website.",
+            "Remove key",
+        ),
+    };
+    let shares = |own: &&Profile| {
+        own.name != profile.name
+            && own.confirms == profile.confirms
+            && (own.confirms != Confirms::Nothing || own.key == profile.key)
+    };
+    let others = app.profiles().iter().filter(shares);
+    let others: Vec<String> = others
+        .map(|own| format!("\u{201c}{}\u{201d}", one_row(&own.name)))
+        .collect();
+    let others = match &others[..] {
+        [] => String::new(),
+        [one] => format!(" The profile {one} uses it too."),
+        all => format!(" These profiles use it too: {}.", all.join(", ")),
+    };
+    let yes = button(word, ButtonVariant::Danger)
+        .on_press(App::let_go)
+        .build(k)
+        .key("leave-yes");
+    let no = button("Cancel", ButtonVariant::Ghost)
+        .on_press(App::keep_account)
+        .build(k)
+        .key("leave-cancel");
+    framed(p)
+        .role("alertdialog")
+        .label(title.clone())
+        .described_by("leave-what")
+        .child(label(p, &title))
+        .child(quiet(p, format!("{what}{others}")).key("leave-what"))
+        .child(row().gap(8.0).child(yes).child(no))
 }
 
 fn not_installed(app: &App, p: &Pal, profile: &Profile, why: &str, words: &str) -> El {
@@ -641,8 +741,10 @@ pub fn account(app: &App, p: &Pal, profile: &Profile) -> Option<El> {
         Known::Is(standing) => standing,
     };
     Some(match standing {
-        Standing::None { missing: None } => return None,
-        Standing::None { missing: Some(_) } => key(app, p, profile),
+        Standing::None { missing: None, .. } => return None,
+        Standing::None {
+            missing: Some(_), ..
+        } => key(app, p, profile),
         Standing::NotInstalled { why, command } => not_installed(app, p, profile, why, command),
         Standing::Ready { labels } => ready(app, p, profile, labels),
         Standing::SignedOut { .. } => {

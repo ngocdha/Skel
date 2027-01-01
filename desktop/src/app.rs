@@ -379,6 +379,10 @@ pub struct App {
     /// The key that the person writes, and for which profile they asked to.
     pub key: TextEdit,
     pub key_for: Option<String>,
+    /// The profile whose login or key the person is asked to let go of.
+    pub leaves: Option<String>,
+    /// What the person still has to do after they signed out of a profile.
+    pub after_leaving: Option<(String, String)>,
     /// What they write of a service to add, and where it goes once that form is gone.
     pub writes: Option<Writes>,
     pub lost: TextEdit,
@@ -575,6 +579,8 @@ impl App {
             refused: None,
             key: errand::no_key(),
             key_for: None,
+            leaves: None,
+            after_leaving: None,
             writes: None,
             lost: TextEdit::new(""),
             tab: Tab::default(),
@@ -985,6 +991,8 @@ impl App {
         self.dialog = None;
         self.key = errand::no_key();
         self.key_for = None;
+        self.leaves = None;
+        self.after_leaving = None;
         self.writes = None;
         self.not_added = None;
         self.asks_key = None;
@@ -1279,7 +1287,12 @@ impl App {
     fn confirmed(&self, profile: &Profile, open: &mut Open) -> Result<(), &'static str> {
         let standing = self.standings.get(&profile.name);
         match (profile.confirms, standing) {
-            (Confirms::Nothing, Some(Known::Is(Standing::None { missing: Some(_) }))) => {
+            (
+                Confirms::Nothing,
+                Some(Known::Is(Standing::None {
+                    missing: Some(_), ..
+                })),
+            ) => {
                 return Err("Add the API key first");
             }
             (Confirms::Nothing, _) => {}
@@ -1935,6 +1948,7 @@ impl App {
                     | Down::Found(_)
                     | Down::Added(_)
                     | Down::Refused { .. }
+                    | Down::Left { .. }
                     | Down::Tidied { .. }
                     | Down::Archived { .. }
                     | Down::Models { .. },
@@ -2650,7 +2664,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     let before = std::mem::replace(&mut app.clock, now);
     app.now_ms = now_ms();
     let mut changed = app.hear_desk(tx)
-        | app.hear_errand()
+        | app.hear_errand(tx)
         | app.hear_engine(tx)
         | app.hear_asides(tx)
         | app.come(tx);
