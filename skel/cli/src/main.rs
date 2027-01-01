@@ -63,6 +63,7 @@ use clap::Parser;
 use clap::Subcommand;
 use clap::ValueEnum;
 use codex_config::ProfileV2Name;
+use codex_core::config::ApprovalGuidance;
 use codex_core::config::BackgroundLifetime;
 use codex_core_api::Arg0DispatchPaths;
 use codex_core_api::AuthManager;
@@ -1803,6 +1804,9 @@ async fn start(
     let servers = mcp::Servers::load(&mut config, about)?;
     if guards.read_only {
         guards.mode.begin(&mut config)?;
+    }
+    if config.features.enabled(Feature::SkelPrompt) {
+        config.approval_guidance = ApprovalGuidance::Skel;
     }
     let db = init_state_db(&config).await;
     let mut store = ThreadStoreBuilder::from_config(&config, db.clone())

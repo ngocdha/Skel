@@ -166,6 +166,10 @@ read. Of the Rust, Python and Markdown files in this repository, 2% are longer.
 catalog entry has. It names four tools: `exec_command`, `wait_command`, `read` and `apply_patch`. In an
 unattended run it adds that nobody will answer questions.
 
+With it comes Skel's own text on [when to ask for your
+approval](../../codex-rs/prompts/templates/permissions/approval_policy/skel_on_request.md). It has the same
+rules as Codex's in less than a third of the length.
+
 Your own `model_instructions_file` or `instructions` takes its place. A resumed session uses the instructions
 that your settings name at that time, and not the ones it started with.
 

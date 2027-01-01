@@ -347,6 +347,7 @@ fn empty_catalog_permission_message_preserves_non_sandbox_sections() {
             ..WORKSPACE_CONTEXT
         },
         ApprovalPromptContext {
+            guidance: ApprovalGuidance::Stock,
             reviewer: ApprovalsReviewer::User,
             messages: ResolvedApprovalMessages::new(/*messages*/ None),
             permission_messages: ResolvedPermissionMessages::new(Some(&messages)),
@@ -513,6 +514,7 @@ fn empty_catalog_approval_message_suppresses_legacy_approval_section() {
             ..WORKSPACE_CONTEXT
         },
         ApprovalPromptContext {
+            guidance: ApprovalGuidance::Stock,
             reviewer: ApprovalsReviewer::User,
             messages: ResolvedApprovalMessages::new(Some(&messages)),
             permission_messages: ResolvedPermissionMessages::new(/*messages*/ None),
@@ -888,6 +890,7 @@ fn preserves_supplied_path_spellings_and_order() {
             ..WORKSPACE_CONTEXT
         },
         ApprovalPromptContext {
+            guidance: ApprovalGuidance::Stock,
             reviewer: ApprovalsReviewer::User,
             messages: ResolvedApprovalMessages::new(Some(&approval_messages)),
             permission_messages: ResolvedPermissionMessages::new(Some(&permission_messages)),
@@ -1000,6 +1003,7 @@ fn catalog_writable_roots_select_displayed_count_after_truncation() {
     let actual = PermissionsInstructions::from_resolved(
         context,
         ApprovalPromptContext {
+            guidance: ApprovalGuidance::Stock,
             permission_messages: ResolvedPermissionMessages::new(Some(&messages)),
             ..user_approval_context()
         },
@@ -1029,6 +1033,7 @@ fn suppressed_writable_roots_leave_the_path_budget_for_denied_reads() {
             ..WORKSPACE_CONTEXT
         },
         ApprovalPromptContext {
+            guidance: ApprovalGuidance::Stock,
             permission_messages: ResolvedPermissionMessages::new(Some(&messages)),
             ..user_approval_context()
         },
@@ -1054,6 +1059,7 @@ fn suppressed_oversized_root_does_not_report_omitted_paths() {
             ..WORKSPACE_CONTEXT
         },
         ApprovalPromptContext {
+            guidance: ApprovalGuidance::Stock,
             permission_messages: ResolvedPermissionMessages::new(Some(&messages)),
             ..user_approval_context()
         },
@@ -1223,4 +1229,61 @@ fn path_warning_copy_is_bounded_without_suppressing_omitted_denials() {
             assert_eq!(actual.text, expected);
         }
     }
+}
+
+fn approvals_told(context: PermissionsRenderContext<'_>, guidance: ApprovalGuidance) -> String {
+    let approval_context = user_approval_context().with_guidance(guidance);
+    let told = PermissionsInstructions::from_resolved(context, approval_context);
+    told.body().expect_text()
+}
+
+#[test]
+fn skel_says_less_of_approvals_and_leaves_out_no_rule() {
+    let stock = approvals_told(WORKSPACE_CONTEXT, ApprovalGuidance::Stock);
+    let skel = approvals_told(WORKSPACE_CONTEXT, ApprovalGuidance::Skel);
+    assert!(stock.contains("# Escalation Requests") && !skel.contains("# Escalation Requests"));
+    assert!(skel.len() + 2_500 < stock.len(), "{}", skel.len());
+    for rule in [
+        // Who decides, how to ask, and that the question is the request itself.
+        "only if the user approves it or one of their rules allows it",
+        "`sandbox_permissions` set to `\"require_escalated\"`",
+        "a short question for the user in `justification`",
+        "Do not send a message first",
+        // When.
+        "failed because of the sandbox",
+        "network or download error",
+        "write in another directory, or to open a window, such as a browser",
+        "could destroy something, such as `rm` or `git reset`, and the user did not explicitly ask",
+        // When not.
+        "Ask only for what the task needs",
+        "never get around an approval with another tool",
+        // What a prefix is for, and what it may never be.
+        "the start of similar commands",
+        "Keep it narrow",
+        "never one that allows arbitrary scripts, such as [\"python3\"]",
+        "never for a destructive command such as `rm`",
+        "never for a command with a heredoc or herestring",
+    ] {
+        assert!(skel.contains(rule), "{rule}");
+    }
+
+    // The sandbox, the roots and the saved prefixes are told as before.
+    let prefixes = [vec!["git".to_string(), "push".to_string()]];
+    let roots = ["/work".to_string()];
+    let context = PermissionsRenderContext {
+        approved_command_prefixes: &prefixes,
+        writable_roots: &roots,
+        ..WORKSPACE_CONTEXT
+    };
+    let skel = approvals_told(context, ApprovalGuidance::Skel);
+    for told in ["`workspace-write`", "/work", r#"["git", "push"]"#] {
+        assert!(skel.contains(told), "{told}");
+    }
+    // A profile that lets commands ask for a part of it has Codex's words for that.
+    let context = PermissionsRenderContext {
+        exec_permission_approvals_enabled: true,
+        ..WORKSPACE_CONTEXT
+    };
+    let parts = approvals_told(context, ApprovalGuidance::Skel);
+    assert!(parts.contains("with_additional_permissions"));
 }
