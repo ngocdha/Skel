@@ -241,9 +241,10 @@ To allow more retries, raise both `request_max_retries` and `stream_max_retries`
 smaller one counts, up to 100. With 6 for both, Skel waits about a minute in all. It never retries with a
 ChatGPT or Claude plan.
 
-With the Responses API, Skel can retry until the whole answer has arrived. With Chat Completions it can't once
-the server has started to respond: if the connection then breaks or goes silent, the turn ends. The one
-exception is a rate limit or an overload that the server reports before any output.
+**If an answer breaks off,** Skel asks for it again. It uses an answer only once all of it has arrived, so
+nothing has run and nothing is saved. What you saw of it goes, and the model writes it anew. You may pay for the
+lost part too. With Chat Completions, Skel does this at most three times for one answer, and it doesn't retry if
+the server reports an error after its first output.
 
 **If the server goes silent**, Skel waits five minutes for a response to start, and as long again between any
 two pieces of it. `stream_idle_timeout_ms` in the provider's table changes that time. A long answer is never
@@ -316,7 +317,8 @@ their older thoughts aren't sent back. You can turn thinking off only on your ow
 **When a response is damaged,** the turn ends with `Incomplete response returned` and the reason, and none of
 its calls run. This happens if:
 
-- the stream ends without `[DONE]`, or a part of it can't be read
+- the stream ends after its finish reason but without `[DONE]`, or a part of it can't be read. If it breaks
+  off earlier, Skel [retries](#when-a-server-is-busy)
 - it holds more than one choice, a whole `message`, a refusal, an old-style `function_call`, or a role other
   than `assistant`
 - the finish reason doesn't fit, such as `stop` with a call still open, `tool_calls` without a call, or one

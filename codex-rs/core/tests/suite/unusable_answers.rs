@@ -78,6 +78,15 @@ impl Turn {
         })
     }
 
+    /// Each time that the request was sent again, as which retry of how many.
+    fn retries(&self) -> Vec<(u64, u64)> {
+        let retries = self.events.iter().filter_map(|event| match event {
+            EventMsg::StreamError(own) => own.retry_attempt.zip(own.retry_limit),
+            _ => None,
+        });
+        retries.collect()
+    }
+
     /// The tokens of the whole session.
     fn used(&self) -> i64 {
         let counts = self.events.iter().filter_map(|event| match event {
@@ -274,6 +283,59 @@ async fn other_routes_end_with_the_empty_answer() -> Result<()> {
         let turn = turn(route, vec![thought]).await?;
         assert_eq!((turn.requests.len(), turn.warnings()), (1, 0), "{route:?}");
         assert_eq!((turn.answer(), turn.error()), (None, None), "{route:?}");
+    }
+    Ok(())
+}
+
+/// It had a thought, words and a part of a call. None of it is used, and nobody is told of it twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_answer_that_breaks_off_is_asked_for_again() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let function = json!({"name": "exec_command", "arguments": "{\"cmd\":\"touch ran"});
+    let broken = chat(
+        &[
+            json!({"role": "assistant", "reasoning_content": "Hm."}),
+            json!({"content": "Do"}),
+            json!({"tool_calls": [{"index": 0, "id": "call", "function": function}]}),
+        ],
+        /*ends*/ false,
+    );
+    let usage = json!({"prompt_tokens": USED - 1, "completion_tokens": 1});
+    let counted = format!(
+        "{broken}data: {}\n\n",
+        json!({"choices": [], "usage": usage})
+    );
+    for route in CHAT {
+        let [_, _, words] = answers(route);
+        for (broken, used) in [
+            // What the two used is not known. It is not made up, and nothing else is counted less.
+            (&broken, USED),
+            (&counted, 3 * USED),
+        ] {
+            let turn = turn(
+                Some(route),
+                vec![broken.clone(), broken.clone(), words.clone()],
+            )
+            .await?;
+            assert_eq!(turn.answer(), Some("Done."), "{route:?}");
+            assert_eq!(turn.error(), None, "{route:?}");
+            assert_eq!(turn.retries(), [(1, 3), (2, 3)], "{route:?}");
+            assert_eq!(turn.requests.len(), 3);
+            assert!(turn.requests.iter().all(|own| *own == turn.requests[0]));
+            assert_eq!(turn.used(), used, "{route:?}");
+            let told = turn.events.iter().filter_map(|event| match event {
+                EventMsg::AgentMessage(own) => Some(own.message.as_str()),
+                EventMsg::ExecCommandBegin(_) => Some("a command"),
+                _ => None,
+            });
+            assert_eq!(told.collect::<Vec<_>>(), ["Done."], "{route:?}");
+        }
+        let turn = turn(Some(route), vec![broken.clone(); 4]).await?;
+        assert_eq!((turn.requests.len(), turn.retries().len()), (4, 3));
+        assert_eq!(
+            turn.error(),
+            Some("Incomplete response returned, reason: Chat Completions: EOF before [DONE]")
+        );
     }
     Ok(())
 }

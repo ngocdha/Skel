@@ -128,6 +128,8 @@ pub enum IncompleteKind {
     /// Nothing: it would end the same way, or nobody can tell.
     #[default]
     Final,
+    /// A whole one: the stream broke or fell silent before the model was done.
+    Broken,
     /// The model was done without a word or a call. It may have thought.
     Empty,
 }
@@ -551,6 +553,9 @@ impl CodexErr {
                 ) =>
             {
                 RetryPolicy::Never
+            }
+            CodexErrorDetails::ResponseIncomplete(cut) if cut.kind == IncompleteKind::Broken => {
+                RetryPolicy::Backoff
             }
             CodexErrorDetails::TurnAborted
             | CodexErrorDetails::SessionBudgetExceeded

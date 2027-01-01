@@ -1263,7 +1263,8 @@ async fn assert_silent(parts: Vec<(Duration, String)>, at: u128) {
     let (last, took) = end(timed(parts, stream::pending())).await;
     assert!(
         matches!(&last, Some(Err(ApiError::ResponseIncomplete(error)))
-            if error.reason == "Chat Completions: idle timeout"),
+            if error.reason == "Chat Completions: idle timeout"
+                && error.kind == IncompleteKind::Broken),
         "{last:?}"
     );
     assert_eq!(took, at);
@@ -1296,7 +1297,8 @@ async fn comments_alone_end_at_six_idle_limits() {
     let (last, took) = end(timed(vec![], forever())).await;
     assert!(
         matches!(&last, Some(Err(ApiError::ResponseIncomplete(error)))
-            if error.reason == "Chat Completions: no event for 6s, only keep-alive bytes"),
+            if error.reason == "Chat Completions: no event for 6s, only keep-alive bytes"
+                && error.kind == IncompleteKind::Final),
         "{last:?}"
     );
     assert_eq!(took, 6000);
@@ -1911,6 +1913,63 @@ async fn the_done_frame_ends_the_answer_at_every_split_point() {
                     "split at {at} of {body:?}: {events:?}"
                 );
             }
+        }
+    }
+}
+
+/// Another request can get the whole of an answer that broke off. Once the model was done only the end is
+/// missing. A connection that broke there may hold the next time, but a server that ends the body without
+/// `[DONE]` does so each time.
+#[tokio::test]
+async fn an_answer_that_breaks_off_can_be_asked_for_again() {
+    use IncompleteKind::Broken;
+    use IncompleteKind::Final;
+    let text = event(json!({"role":"assistant","content":"Hel"}), None);
+    let call = json!({"index":0,"id":"a","function":{"name":"one","arguments":"{"}});
+    let called = event(json!({"tool_calls":[call]}), None);
+    let counted = json!({"choices":[], "usage":{"prompt_tokens":8,"completion_tokens":5}});
+    let stop = event(json!({"content":"lo"}), Some("stop"));
+    let length = event(json!({}), Some("length"));
+    for (body, ended, broke, used) in [
+        (String::new(), Broken, Broken, None),
+        (text.clone(), Broken, Broken, None),
+        (format!("{text}{called}"), Broken, Broken, None),
+        // In the middle of a chunk.
+        (format!("{text}{}", &stop[..30]), Broken, Broken, None),
+        // What it reported until then counts. Without a report nothing is known.
+        (
+            format!("{text}data: {counted}\n\n"),
+            Broken,
+            Broken,
+            Some(13),
+        ),
+        (format!("{text}{stop}"), Final, Broken, None),
+        (
+            format!("{text}{stop}data: {counted}\n\n"),
+            Final,
+            Broken,
+            Some(13),
+        ),
+        // These are over, whatever the connection does then.
+        (format!("{text}{length}"), Final, Final, None),
+        (format!("{text}{DONE}"), Final, Final, None),
+        (format!("{text}data: bad\n\n"), Final, Final, None),
+    ] {
+        for (breaks, kind) in [(false, ended), (true, broke)] {
+            let mut answer = response(body.as_bytes(), 7);
+            if breaks {
+                let lost = codex_client::TransportError::Network("reset".into());
+                answer.bytes = Box::pin(answer.bytes.chain(stream::iter([Err(lost)])));
+            }
+            let idle = Duration::from_secs(2);
+            let events = spawn_stream(answer, idle, |_, _| panic!("a call of a broken answer"));
+            let last = events.collect::<Vec<_>>().await.pop();
+            let Some(Err(ApiError::ResponseIncomplete(error))) = last else {
+                panic!("{body}: {last:?}");
+            };
+            assert_eq!(error.kind, kind, "{body}: {}", error.reason);
+            let total = error.token_usage.as_ref().map(|usage| usage.total_tokens);
+            assert_eq!(total, used, "{body}");
         }
     }
 }

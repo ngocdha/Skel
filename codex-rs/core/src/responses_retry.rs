@@ -19,6 +19,7 @@ use chrono::TimeDelta;
 use chrono::Utc;
 use codex_analytics::CompactionPhase;
 use codex_client::RetryOperation;
+use codex_config::config_toml::ResponseProcessMode;
 use codex_features::Feature;
 use codex_http_client::RetryAfter;
 use codex_model_provider_info::WireApi;
@@ -26,6 +27,7 @@ use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrKind;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::CodexErrorSubreason;
+use codex_protocol::error::IncompleteKind;
 use codex_protocol::error::status_words;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
@@ -40,6 +42,8 @@ const LONG_RETRY_WAIT: Duration = Duration::from_secs(10);
 const INITIAL_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(60);
 const MAX_POST_TURN_REMOTE_COMPACTION_RETRIES: u64 = 2;
+/// How often one step asks again for an answer on Chat that broke off. What came of each is paid for.
+const MAX_BROKEN_ANSWERS: u64 = 3;
 /// The first wait for a busy server that gave no delay, on Skel's validated routes. Each later
 /// wait is twice the one before.
 const BUSY_FIRST_WAIT: Duration = Duration::from_secs(1);
@@ -152,14 +156,26 @@ fn said(err: &CodexErr) -> String {
                 id.unwrap_or_default()
             )
         }
+        CodexErrorDetails::ResponseIncomplete(cut) if is_broken(err) => {
+            let why = cut.reason.trim_start_matches("Chat Completions: ");
+            format!("the answer broke off: {why}")
+        }
         _ => err.to_string(),
     }
+}
+
+/// An answer on Chat whose stream broke, and that another request can get whole.
+fn is_broken(err: &CodexErr) -> bool {
+    matches!(err.details(), CodexErrorDetails::ResponseIncomplete(cut) if cut.kind == IncompleteKind::Broken)
 }
 
 /// A new generation cannot repair a terminal provider response or settle the
 /// previous attempt's bill. Preserve these outcomes across transport retries,
 /// same-turn steering, and compaction's fallback to another model.
 pub(crate) fn is_terminal_sampling_outcome(error: &CodexErr) -> bool {
+    if is_broken(error) {
+        return false;
+    }
     matches!(
         error.details(),
         CodexErrorDetails::ResponseIncomplete(_)
@@ -173,6 +189,8 @@ pub(crate) fn is_terminal_sampling_outcome(error: &CodexErr) -> bool {
 
 pub(crate) struct ResponsesStreamRetryState {
     retries: u64,
+    /// Those of them that followed an answer on Chat which broke off.
+    broken_answers: u64,
     connection_retries: u64,
     connection_retry_delay: Duration,
 }
@@ -181,6 +199,7 @@ impl Default for ResponsesStreamRetryState {
     fn default() -> Self {
         Self {
             retries: 0,
+            broken_answers: 0,
             connection_retries: 0,
             connection_retry_delay: INITIAL_CONNECTION_RETRY_DELAY,
         }
@@ -219,12 +238,22 @@ pub(crate) async fn handle_response_stream_error(
     if validated && err.subreason() == Some(CodexErrorSubreason::BalanceExhausted) {
         return Err(CodexErr::QuotaExceeded);
     }
-    // Chat stream failures are terminal after opening, but for a rate limit or an
-    // overload that came before any output, which the decoder gives as a
+    // An answer that broke off is asked for again only if nothing came of it. Core
+    // gets one from Skel's routes once it is whole, so no call of it has started and
+    // no part of it is in the history. A summary is never used before its end.
+    let broken = is_broken(&err);
+    let used_as_it_comes = matches!(request, ResponsesStreamRequest::Sampling)
+        && turn_context.config.response_process_mode == ResponseProcessMode::Streaming;
+    if broken && used_as_it_comes {
+        return Err(err);
+    }
+    // Other Chat stream failures are terminal after opening, but for a rate limit or
+    // an overload that came before any output, which the decoder gives as a
     // `RateLimitExceeded`. Only retry that and transient opening errors, with no
     // Responses guidance or transport switching. `Stream` is an opening error here:
     // the server closed a kept connection just as the request went out on it.
     if chat
+        && !broken
         && !matches!(
             err.details(),
             CodexErrorDetails::ConnectionFailed(_)
@@ -316,6 +345,10 @@ pub(crate) async fn handle_response_stream_error(
     if post_turn && matches!(request, ResponsesStreamRequest::RemoteCompactionV2(_)) {
         max_retries = max_retries.min(MAX_POST_TURN_REMOTE_COMPACTION_RETRIES);
     }
+    if broken {
+        let left = MAX_BROKEN_ANSWERS.saturating_sub(retry_state.broken_answers);
+        max_retries = max_retries.min(retry_state.retries.saturating_add(left));
+    }
     let requires_http_fallback = !chat && err.requires_http_fallback();
     let switched = !chat
         && (requires_http_fallback || retry_state.retries >= max_retries)
@@ -341,6 +374,7 @@ pub(crate) async fn handle_response_stream_error(
 
     if retry_state.retries < max_retries {
         retry_state.retries = retry_count;
+        retry_state.broken_answers += u64::from(broken);
         log_retry(request, turn_context, &err, retry_count, max_retries, delay);
 
         // Keep quick reconnects quiet. Explain long server-directed waits before sleeping.

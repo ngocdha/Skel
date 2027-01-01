@@ -38,6 +38,7 @@ from verify_skel import (
     verify,
 )
 from verify_skel_tui import OVER, READY, Session
+from verify_skel_window import Engine
 
 # Groups with one wrong call: none of them runs, and the model is told why.
 REFUSED = (
@@ -116,6 +117,8 @@ CASES = (
     *FAILURES,
     *HTTP_ERRORS,
     "no-headers",
+    "broken",
+    "broken-once",
     "busy-once",
     "failed-once",
 )
@@ -137,6 +140,8 @@ CAUSES = {
 HOST = "chat.fixture.invalid"
 TOKEN = "synthetic-hosted-chat-token"
 DONE = b"data: [DONE]\n\n"
+# An answer that is cut after the fourth word.
+BREAKS = "It stops at the last newline."
 # Some servers answer 200 and report a rate limit in the stream.
 LIMIT_ERROR = {"message": "Rate limit reached", "code": "rate_limit_exceeded"}
 STREAM_ERROR = b"data: " + encode({"error": LIMIT_ERROR}) + b"\n\n"
@@ -279,6 +284,9 @@ def calls_for(case):
 def reply(case):
     if case == "bare-done":
         return DONE
+    if case in ("broken", "broken-once"):
+        # It ends in the middle of a call, without a word of why.
+        return reply("shell").partition(b'"finish_reason":"tool_calls"')[0]
     if case == "first-error":
         return STREAM_ERROR
     if case == "text-then-error":
@@ -435,6 +443,22 @@ class ChatFixture(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if server.case == "breaks":
+            # The first answer begins, and its connection goes once the beginning was seen. The
+            # second waits until that was seen too.
+            first = len(server.requests) == 1
+            if not first:
+                server.seen.wait(20)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(frame({"content": BREAKS[:14] if first else BREAKS}))
+            self.wfile.flush()
+            if first:
+                server.begun.wait(20)
+                return
+            self.wfile.write(frame({}, "stop") + DONE)
+            return
         if server.case in ("compact", "compact-thinking"):
             # Count two bytes per token and, like llama.cpp, report it only on request.
             prompt = len(encode(request)) // 2
@@ -469,7 +493,7 @@ class ChatFixture(BaseHTTPRequestHandler):
                 }
                 payload += b"data: " + encode({"choices": [], "usage": usage}) + b"\n\n"
             payload += DONE
-        elif len(server.requests) == 1:
+        elif len(server.requests) == 1 or server.case == "broken":
             payload = reply(server.case)
         elif server.case in ("repeated-wrong", "varied-wrong"):
             # In the second case the number is in the arguments too.
@@ -848,6 +872,76 @@ def check_terminal(cli, server, root):
     )
 
 
+def check_broken(cli, server, root):
+    """An answer whose connection breaks is written again, and only the whole one is kept."""
+    env = fixture_env(root)
+    (root / "env.json").write_text(json.dumps(env))
+    home = root / "home"
+    config = fixture_config(server, "fixture-model", "workspace-write")
+    config = config.replace('"responses"', '"chat"').replace("max_retries = 0", "max_retries = 1")
+    (home / "config.toml").write_text(config)
+    (home / "freehand.config.toml").write_text("")
+    subprocess.run(["git", "init", "-q"], cwd=root / "work", env=env, check=True)
+
+    def begin():
+        server.case, server.requests, server.attempts, server.arrivals = "breaks", [], [], []
+        server.begun, server.seen = threading.Event(), threading.Event()
+
+    def asked_twice(where):
+        require(
+            len(server.requests) == 2 and server.requests[0] == server.requests[1],
+            f"broken answer in {where}",
+            f"{len(server.requests)} requests",
+        )
+
+    begin()
+    session = Session(cli, root, server)
+    try:
+        session.until(READY)
+        session.say("Where?")
+        session.until(BREAKS[:14])
+        server.begun.set()
+        session.until("the answer broke off: EOF before [DONE]", "retrying (1/1)")
+        server.seen.set()
+        session.until(BREAKS, OVER)
+        session.leave()
+    finally:
+        session.close()
+    require("cut off" not in session.text, "a repeated answer was called cut off", "")
+    asked_twice("the terminal")
+
+    begin()
+    window = Engine(cli, root, server)
+    try:
+        window.open()
+        window.do({"say": "Where?"})
+        window.until("preview", lambda own: own == {"text": BREAKS[:14]})
+        server.begun.set()
+        retry = window.until("retrying")
+        server.seen.set()
+        answer = window.until("answer")
+        window.until("turn_ended")
+        window.do("quit")
+        window.rest()
+        require(
+            (retry["attempt"], retry["limit"], retry["why"])
+            == (1, 1, "the answer broke off: EOF before [DONE]")
+            and answer == BREAKS
+            and [kind for kind, _ in window.seen].count("answer") == 1,
+            "broken answer in the window",
+            str(window.seen[-9:]),
+        )
+    finally:
+        window.close()
+    asked_twice("the window")
+    said = [item for item in saved_items(home) if item.get("role") == "assistant"]
+    require(
+        [item["content"][0]["text"] for item in said] == [BREAKS] * 2,
+        "saved answers",
+        str(said)[:600],
+    )
+
+
 def journal_records(text):
     return [
         record
@@ -876,7 +970,7 @@ def check(cli, server, case, root):
     fixed = case in ("patch", "inspect-workspace-write")
     if server.hosted:
         config = hosted_config(server, config, env, trust_ca=case != "untrusted-ca")
-    if case in FAILURES:
+    if case in FAILURES or case in ("broken", "broken-once"):
         # A terminal stream or validation error must not consume a retry.
         config = config.replace("max_retries = 0", "max_retries = 2")
     if case == "no-headers":
@@ -1022,6 +1116,30 @@ def check(cli, server, case, root):
                 "error before output",
                 detail,
             )
+            return None
+        if case in ("broken", "broken-once"):
+            # Nothing of it was used, so the same request goes out again, for as long as it may.
+            once = case == "broken-once"
+            waits = [e["data"] for e in events if e["type"] == "request.retrying"]
+            told = events[-1]["data"]
+            require(
+                proc.returncode == int(not once)
+                and len(server.requests) == (2 if once else 3)
+                and all(r == server.requests[0] for r in server.requests)
+                and kinds[-1] == ("turn.completed" if once else "turn.failed")
+                and "command.started" not in kinds
+                and [e["data"]["text"] for e in events if e["type"] == "message"]
+                == (["OK"] if once else [])
+                and [(w["attempt"], w["limit"]) for w in waits]
+                == ([(1, 2)] if once else [(1, 2), (2, 2)])
+                and all("the answer broke off: EOF before [DONE]" in w["message"] for w in waits)
+                and told["counters"]["reconnects"] == len(waits),
+                "answer that broke off",
+                detail,
+            )
+            (path,) = (home / "sessions").rglob("*.jsonl")
+            check_no_calls(path)
+            require("Checking." not in path.read_text(), "a part of an answer was saved", case)
             return None
         if not resume and (
             case in FAILURES
@@ -1422,6 +1540,7 @@ if __name__ == "__main__":
             "compact",
             "compact-thinking",
             "terminal",
+            "breaks",
             "picture",
         ),
     )
@@ -1476,5 +1595,9 @@ if __name__ == "__main__":
                     with tempfile.TemporaryDirectory() as tmp:
                         check_terminal(cli, server, Path(tmp).resolve())
                         print("device Chat terminal passed")
+                if not server.hosted and args.case in (None, "breaks"):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        check_broken(cli, server, Path(tmp).resolve())
+                        print("device Chat breaks passed in the terminal and the window")
         finally:
             server.shutdown()

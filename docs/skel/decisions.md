@@ -549,7 +549,9 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    for Responses-only fallbacks that must never run on Chat.
    Retry transient failures only before committed output or tool execution,
    which includes a rate limit or overload that a Chat stream reports first,
-   honoring cancellation, deadline and server backoff. Distinguish invalid auth,
+   honoring cancellation, deadline and server backoff. No part of an answer is
+   committed before its end, so one that [breaks off](#a-second-chance-for-an-answer)
+   is asked for again on either wire. Distinguish invalid auth,
    unsupported fields, rate limits, context overflow and interrupted generation.
    No blind retry after a side effect. Record intent before a mutating tool,
    then its outcome in the protected rollout. Require durable acknowledgement
@@ -566,6 +568,7 @@ nobody watched. These are now mended or asked for again, each within a bound.
 | What came | What Skel does | Where it stops |
 | --- | --- | --- |
 | Arguments that are no JSON object | It mends them if they can mean only one thing: a bare control character in a string, a backslash before a letter, a digit or a dot that starts no escape, or the object sent as a string. What is asked about, journaled, run and sent back is the mended text. | At any doubt, a truncated object above all. A slip puts every other escape in doubt: `C:\Work\temp` is a folder, or `C:\Work`, a tab and `emp`, and a command would remove another one. |
+| A Chat answer whose stream broke or fell silent | It sends the request again, as it always did on Responses. Core gets an answer only once it is whole, so no call of this one has started and nothing of it is saved. The interfaces take away what they showed of it. It is paid for all the same: what it reported until then counts, and without a report its tokens stay unknown. | At three for a step, within the step's one budget. Never where the server would do the same again: it was done and left out `[DONE]`, sent only keep-alive bytes for six idle limits, or sent an error or something unreadable after output. |
 | An answer with no words and no call, or with only thought, on Responses too | It tells the model why and asks once more. The usage counts. Nothing of the answer is sent back, since a server can refuse a thought that led to nothing. | At the second in a row. Never on a ChatGPT or Claude plan. |
 
 ### Qualification matrix

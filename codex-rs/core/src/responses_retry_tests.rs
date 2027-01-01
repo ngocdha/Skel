@@ -17,6 +17,7 @@ use crate::session::turn_context::TurnContext;
 use chrono::DateTime;
 use chrono::Utc;
 use codex_analytics::CompactionPhase;
+use codex_config::config_toml::ResponseProcessMode;
 use codex_http_client::RetryAfter;
 use codex_login::CodexAuth;
 use codex_model_provider_info::ValidatedRoute;
@@ -25,6 +26,8 @@ use codex_model_provider_info::create_oss_provider_with_base_url;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::CodexErrorSubreason;
+use codex_protocol::error::IncompleteKind;
+use codex_protocol::error::ResponseIncompleteError;
 use codex_protocol::error::RetryLimitReachedError;
 use codex_protocol::error::SpendLimitScope;
 use codex_protocol::error::UnexpectedResponseError;
@@ -112,9 +115,24 @@ async fn session_on(
                 config.model_provider = provider;
             }
             config.model_provider.stream_max_retries = Some(limit);
+            if route.is_some() {
+                config.response_process_mode = ResponseProcessMode::AfterCompleteResponse;
+            }
         },
     )
     .await
+}
+
+/// An answer that the Chat decoder gives up, as one that another request can make good or not.
+fn incomplete(kind: IncompleteKind) -> CodexErr {
+    CodexErrorDetails::ResponseIncomplete(Box::new(ResponseIncompleteError {
+        kind,
+        partial_output: vec![],
+        reason: "Chat Completions: stream disconnected".into(),
+        response_id: None,
+        token_usage: None,
+    }))
+    .into()
 }
 
 fn status(status: u16, body: &str) -> CodexErr {
@@ -564,6 +582,111 @@ async fn a_request_that_a_closing_connection_lost_is_sent_again() {
             again.events.as_slice(),
             [EventMsg::StreamError(_)]
         ));
+    }
+}
+
+/// What came of an answer that broke off is paid for, so a step asks again three times at most, and
+/// never more often than the profile allows for all of its retries together.
+#[tokio::test]
+async fn a_chat_answer_that_broke_off_is_asked_for_again_within_the_budget() {
+    for route in [ValidatedRoute::Device, ValidatedRoute::HostedChat] {
+        for (limit, before, expected) in [
+            (4, 0, vec![(1, 3), (2, 3), (3, 3)]),
+            (9, 0, vec![(1, 3), (2, 3), (3, 3)]),
+            (2, 0, vec![(1, 2), (2, 2)]),
+            (0, 0, vec![]),
+            // Retries for another reason have used up a part.
+            (4, 2, vec![(3, 4), (4, 4)]),
+            (9, 2, vec![(3, 5), (4, 5), (5, 5)]),
+        ] {
+            let (session, turn_context, events) = session_on(Some(route), limit).await;
+            while events.try_recv().is_ok() {}
+            let step_context = StepContext::for_test(turn_context);
+            let mut client_session = session.services.model_client.new_session();
+            let mut retry_state = ResponsesStreamRetryState {
+                retries: before,
+                ..Default::default()
+            };
+            tokio::time::pause();
+            let start = Instant::now();
+            let ended = loop {
+                let again = handle_response_stream_error(
+                    &mut retry_state,
+                    incomplete(IncompleteKind::Broken),
+                    &mut client_session,
+                    &session,
+                    &step_context,
+                    ResponsesStreamRequest::Sampling,
+                );
+                if let Err(err) = again.await {
+                    break err;
+                }
+            };
+            // It waits as for any connection that broke.
+            assert!(start.elapsed() < Duration::from_secs(8));
+            tokio::time::resume();
+            let mut notices = vec![];
+            while let Ok(Event { msg, .. }) = events.try_recv() {
+                let EventMsg::StreamError(notice) = msg else {
+                    panic!("{msg:?}");
+                };
+                assert_eq!(
+                    notice.additional_details.as_deref(),
+                    Some("the answer broke off: stream disconnected")
+                );
+                notices.push((
+                    notice.retry_attempt.expect("attempt"),
+                    notice.retry_limit.expect("limit"),
+                ));
+            }
+            assert_eq!(notices, expected, "{route:?} {limit} {before}");
+            // The turn ends with the decoder's own words, as it did at once before.
+            assert_eq!(
+                ended.to_string(),
+                "Incomplete response returned, reason: Chat Completions: stream disconnected"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_answer_is_not_asked_for_again_if_that_cannot_help_or_some_of_it_was_used() {
+    let route = Some(ValidatedRoute::HostedChat);
+    for kind in [IncompleteKind::Final, IncompleteKind::Empty] {
+        let ended = tried(
+            route,
+            /*limit*/ 4,
+            /*retries*/ 0,
+            incomplete(kind),
+        )
+        .await;
+        assert!(ended.result.is_err() && ended.events.is_empty(), "{kind:?}");
+    }
+    // Where Core gets an answer as it comes, a call of it can have run, or a part of it is saved.
+    let (session, turn_context, _events) = session_on(route, /*limit*/ 4).await;
+    let mut turn_context = Arc::into_inner(turn_context).expect("the only turn");
+    let config = Arc::make_mut(&mut turn_context.config);
+    config.response_process_mode = ResponseProcessMode::Streaming;
+    let step_context = StepContext::for_test(Arc::new(turn_context));
+    let mut client_session = session.services.model_client.new_session();
+    for (request, again) in [
+        (ResponsesStreamRequest::Sampling, false),
+        // A summary is taken whole or not at all.
+        (
+            ResponsesStreamRequest::LocalCompaction(CompactionPhase::MidTurn),
+            true,
+        ),
+    ] {
+        let mut retry_state = ResponsesStreamRetryState::default();
+        let handled = handle_response_stream_error(
+            &mut retry_state,
+            incomplete(IncompleteKind::Broken),
+            &mut client_session,
+            &session,
+            &step_context,
+            request,
+        );
+        assert_eq!(handled.await.is_ok(), again, "{request:?}");
     }
 }
 

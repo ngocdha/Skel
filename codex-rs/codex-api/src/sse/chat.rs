@@ -632,11 +632,20 @@ async fn read_answer(
     let mut wait = Wait::new(idle, Instant::now(), Instant::now());
     let mut started = false;
     loop {
+        // A server that is done with its answer and sends no `[DONE]` would leave it out again.
+        let stopped = match answer.finish {
+            Some(_) => IncompleteKind::Final,
+            None => IncompleteKind::Broken,
+        };
         let bytes = tokio::time::timeout_at(wait.deadline(), body.next())
             .await
-            .map_err(|_| incomplete(wait.quiet().as_deref().unwrap_or("idle timeout")))?
-            .ok_or_else(|| incomplete("EOF before [DONE]"))?
-            .map_err(|_| incomplete("stream disconnected"))?;
+            .map_err(|_| match wait.quiet() {
+                // It is there and does not go on. Another request would wait as long.
+                Some(reason) => incomplete(&reason),
+                None => incomplete_as(stopped, "idle timeout"),
+            })?
+            .ok_or_else(|| incomplete_as(stopped, "EOF before [DONE]"))?
+            .map_err(|_| incomplete_as(IncompleteKind::Broken, "stream disconnected"))?;
         // The `[DONE]` frame ends the answer. Count bytes only through it and
         // ignore what follows, so the outcome cannot depend on how the
         // transport split the body.
