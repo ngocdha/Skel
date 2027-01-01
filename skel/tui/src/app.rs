@@ -44,6 +44,7 @@ use crate::markdown;
 use crate::panel::Fold;
 use crate::panel::List;
 use crate::panel::Panel;
+use crate::panel::leaves_out;
 use crate::preview;
 use crate::preview::Preview;
 use crate::screen::Block;
@@ -419,7 +420,7 @@ impl App {
         if let Some(note) = note {
             let own = drawn.clone();
             let whole = Block::new(move |width| own(width, true));
-            let hides = move |width| drawn(width, false) != drawn(width, true);
+            let hides = move |width| leaves_out(&drawn(width, false));
             self.remember_fold("Diagram".into(), whole.draw, note, hides);
         }
     }
@@ -1004,7 +1005,7 @@ impl App {
             own(width, open.load(Ordering::Relaxed))
         }));
         let whole = Block::new(move |width| whole(width, true));
-        let hides = move |width| drawn(width, false) != drawn(width, true);
+        let hides = move |width| leaves_out(&drawn(width, false));
         self.remember_fold("Changes".into(), whole.draw, files, hides);
     }
 
@@ -1027,7 +1028,7 @@ impl App {
             })
             .call(),
         );
-        let hides = move |width| drawn(width, false) != drawn(width, true);
+        let hides = move |width| leaves_out(&drawn(width, false));
         self.remember_fold(name, whole.draw, note, hides);
     }
 

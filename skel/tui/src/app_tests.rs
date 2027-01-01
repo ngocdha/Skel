@@ -3778,3 +3778,119 @@ fn a_reason_for_a_no_has_its_cursor_where_the_terminal_draws_it() {
     person.app.shown_on(&look, person.now);
     assert_eq!(column(&mut person), empty + 6);
 }
+
+/// Whether a block hides something is read off its folded rows alone. So these have to say it wherever
+/// the whole block has other rows, and nowhere else, whatever a command printed.
+#[test]
+fn folded_rows_say_exactly_when_the_whole_has_more() {
+    type Draws = Box<dyn Fn(usize, bool) -> Vec<Line>>;
+    let cwd = PathBuf::from("/w");
+    let lines = |count: usize, line: &str| format!("{line}\n").repeat(count);
+    let mut blocks: Vec<(String, Draws)> = vec![];
+    let outputs = [
+        "one",
+        &"wide ".repeat(30),
+        "\u{4f60}\u{597d}\u{4e16}\u{754c}\u{4f60}\u{597d}\ta tab",
+        // As if a command printed what Skel does.
+        "  … 41 more rows · ctrl+o",
+    ];
+    for (line, count) in outputs
+        .iter()
+        .flat_map(|line| (0..14).map(move |n| (line, n)))
+    {
+        let output = lines(count, line);
+        let ran = |code| Finish::Ran {
+            code,
+            output: output.clone(),
+            millis: 5,
+        };
+        for finish in [
+            ran(0),
+            ran(1),
+            Finish::Done(output.clone()),
+            Finish::Failed(output.clone()),
+            Finish::Stopped(output.clone()),
+            Finish::Declined(Some(output.clone())),
+            Finish::Ended,
+        ] {
+            // The command itself can be folded, or both.
+            for command in ["make".to_string(), lines(count, "echo a && echo b")] {
+                let (finish, cwd) = (finish.clone(), cwd.clone());
+                let name = format!("{command:?} {finish:?}");
+                let tool = Tool::Run { command };
+                let draws = move |width, open| tool::finished(&tool, &finish, &cwd, width, open);
+                blocks.push((name, Box::new(draws)));
+            }
+        }
+    }
+    for count in [0, 1, 5, 11, 12, 13, 14, 15, 16, 17, 40] {
+        let text = lines(
+            count,
+            "let a = \"some code that is rather wide for a small window\";",
+        );
+        let diff = format!("@@ -1,0 +1,{count} @@\n") + &text.replace("let", "+let");
+        for edit in [
+            Edit::Added(text.clone()),
+            Edit::Removed(text),
+            Edit::Changed(diff),
+        ] {
+            let change = |path: &str| Change {
+                path: PathBuf::from(path),
+                moved_to: None,
+                edit: edit.clone(),
+            };
+            let (changes, cwd) = (vec![change("/w/a.rs"), change("/w/b.txt")], cwd.clone());
+            let (tool, own) = (
+                Tool::Patch {
+                    changes: changes.clone(),
+                },
+                cwd.clone(),
+            );
+            blocks.push((
+                format!("patch {count}"),
+                Box::new(move |width, open| {
+                    tool::finished(&tool, &Finish::Patched, &own, width, open)
+                }),
+            ));
+            let untold = [PathBuf::from("/w/c.bin")];
+            blocks.push((
+                format!("/diff {count}"),
+                Box::new(move |width, open| tool::compared(&changes, &untold, &cwd, width, open)),
+            ));
+        }
+    }
+    let diagram = "```mermaid\ngraph TD\nA[Read the file] --> B[Write it]\n```";
+    for text in [
+        format!("So:\n\n{diagram}\n\nThen."),
+        diagram.to_string(),
+        format!(
+            "1. In a list\n\n{}",
+            diagram
+                .replace("```", "   ```")
+                .replace("\ngraph", "\n   graph")
+                .replace("\nA", "\n   A")
+        ),
+        diagram.lines().map(|line| format!("> {line}\n")).collect(),
+        "```mermaid\nno diagram at all\n```".to_string(),
+        "Only mermaid as a word · ctrl+o".to_string(),
+    ] {
+        let name = text.clone();
+        blocks.push((
+            name,
+            Box::new(move |width, open| markdown::answer(&text, width, open)),
+        ));
+    }
+
+    let mut found = [0, 0];
+    for (name, draws) in &blocks {
+        for width in [8, 12, 20, 33, 60, 80, 150] {
+            let (folded, whole) = (draws(width, false), draws(width, true));
+            let hides = crate::panel::leaves_out(&folded);
+            assert_eq!(hides, folded != whole, "{width}: {name}");
+            assert!(!crate::panel::leaves_out(&whole), "{width}: {name}");
+            found[usize::from(hides)] += 1;
+        }
+    }
+    // Enough of each kind.
+    assert!(found.iter().all(|own| *own > 500), "{found:?}");
+}

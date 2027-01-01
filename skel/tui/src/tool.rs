@@ -417,10 +417,13 @@ fn head(tool: &Tool, cwd: &Path, width: usize, open: bool) -> Vec<Line> {
     let over = said.len().saturating_sub(COMMAND);
     if !open && over > 1 {
         said.truncate(COMMAND);
-        said.push(Line::styled(
-            cut(&format!("… {over} more rows · ctrl+o"), room),
-            style::dim(),
-        ));
+        said.push(
+            Line::styled(
+                cut(&format!("… {over} more rows · ctrl+o"), room),
+                style::dim(),
+            )
+            .folding(),
+        );
     }
     if said.is_empty() {
         said.push(Line::default());
@@ -439,7 +442,10 @@ fn head(tool: &Tool, cwd: &Path, width: usize, open: bool) -> Vec<Line> {
             spans.push(Span::raw(" "));
         }
         spans.extend(row.spans);
-        out.push(Line::from(spans));
+        out.push(Line {
+            folds: row.folds,
+            ..Line::from(spans)
+        });
     }
     out
 }
@@ -468,17 +474,13 @@ fn folded(printed: &[&str], (head, tail): (usize, usize), width: usize, open: bo
         let mut out: Vec<Line> = printed.iter().map(row).collect();
         let wide = |row: &&str| columns(&output_row(row)) > width.saturating_sub(4);
         if printed.iter().any(wide) {
-            out.push(behind("… full rows · ctrl+o", quiet, width));
+            out.push(behind("… full rows · ctrl+o", quiet, width).folding());
         }
         return out;
     }
     let hidden = printed.len() - head - tail;
     let mut out: Vec<Line> = printed[..head].iter().map(row).collect();
-    out.push(behind(
-        &format!("… {hidden} more rows · ctrl+o"),
-        quiet,
-        width,
-    ));
+    out.push(behind(&format!("… {hidden} more rows · ctrl+o"), quiet, width).folding());
     out.extend(printed[printed.len() - tail..].iter().map(row));
     out
 }
@@ -628,7 +630,7 @@ fn changed(
     if !open && over > 1 {
         body.truncate(DIFF);
         let more = format!("    … {over} more rows · ctrl+o");
-        body.push(Line::styled(cut(&more, width), style::dim()));
+        body.push(Line::styled(cut(&more, width), style::dim()).folding());
     }
     rows.append(&mut body);
     rows

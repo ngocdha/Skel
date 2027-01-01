@@ -1,5 +1,12 @@
 # Skel changelog
 
+## Unreleased
+
+- **Ctrl+O opens at once after you resize the window**, also in a session with a lot of output. Skel drew every finished
+  command twice, folded and whole, to learn whether the fold hides something, and did so again for up to 100 of them after
+  a resize. With 40 outputs of 1 MiB that took 440 ms, and now takes 11 ms. The end of such a command takes 0.5 ms of the
+  interface's time, not 12 ms.
+
 ## [v0.1.0](https://github.com/ngocdha/Skel/tree/v0.1.0)
 
 - **Skel is faster and wastes fewer requests.**
