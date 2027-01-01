@@ -83,10 +83,6 @@ CRATES = [
 SERIAL_CRATES = ["codex-otel"]
 # These start the stock Code Mode host, a separate binary that Skel never runs.
 CORE_SKIP = "code_mode_host::"
-# So does this one, of `codex-guardian-v2`. It is the whole name, so no other test is skipped.
-GUARDIAN_SKIP = [
-    "cached_delivery::confirmed_root_delivery_invalidates_root_and_worker_cached_approvals",
-]
 # Four `codex-exec-server` tests that run a shell snapshot under the Linux
 # sandbox. They fail on Linux at the stock Codex commit Skel forked from
 # (`e783d554bf`) too, on a GitHub Ubuntu runner and in a Debian container, and
@@ -321,9 +317,7 @@ def crate_tests(suite, cargo):
         suite.results.append(("every modified crate is in CRATES", 1, 0))
     test = ["cargo", "test", *cargo, "--no-fail-fast"]
     test += [flag for name in packages for flag in ("-p", name)]
-    skip = list(GUARDIAN_SKIP)
-    if sys.platform == "linux":
-        skip += EXEC_SERVER_LINUX_SKIP
+    skip = EXEC_SERVER_LINUX_SKIP if sys.platform == "linux" else []
     suite.run(
         "changed crates",
         [*test, "--", *(f"--skip={name}" for name in skip)],

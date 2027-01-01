@@ -250,9 +250,9 @@ Three details change the economics of reuse.
 Two independent paths pull in most of the extra source. Both are easy to miss
 when inspecting a macOS build.
 
-- [Sandboxing has a Linux dependency on Statsig](../codex-rs/sandboxing/Cargo.toml#L34)
-  for [one helper-pinning decision](../codex-rs/sandboxing/src/linux.rs#L254).
-  [Statsig](../codex-rs/statsig/Cargo.toml#L17) reaches login and the model provider.
+- [Sandboxing has a Linux dependency on Statsig](https://github.com/ngocdha/Skel/blob/b3f599f969/codex-rs/sandboxing/Cargo.toml#L34)
+  for [one helper-pinning decision](https://github.com/ngocdha/Skel/blob/b3f599f969/codex-rs/sandboxing/src/linux.rs#L254).
+  [Statsig](https://github.com/ngocdha/Skel/blob/b3f599f969/codex-rs/statsig/Cargo.toml#L17) reaches login and the model provider.
   [Login's dev dependencies](../codex-rs/login/Cargo.toml#L53) reach core test support.
 - [Exec-server references the Linux sandbox](../codex-rs/exec-server/Cargo.toml#L80).
   The [Linux test suite](../codex-rs/linux-sandbox/Cargo.toml#L45) depends directly on
