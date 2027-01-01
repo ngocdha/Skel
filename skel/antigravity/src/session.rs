@@ -36,6 +36,7 @@ use codex_claude_code::session::Request;
 use serde_json::Value;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::BufRead;
 use std::io::BufReader;
@@ -63,6 +64,10 @@ const OPEN_LIMIT: Duration = Duration::from_secs(60);
 const IDLE_LIMIT: Duration = Duration::from_secs(360);
 const EXIT_LIMIT: Duration = Duration::from_secs(1);
 const QUOTA_LIMIT: Duration = Duration::from_secs(20);
+/// How long `agy` has to be silent before a call counts as later than its words.
+const SETTLE: Duration = Duration::from_millis(50);
+/// The longest wait for that.
+const SETTLE_LIMIT: Duration = Duration::from_millis(500);
 
 /// How to start `agy`, and what it is given.
 #[derive(Clone, Debug)]
@@ -274,6 +279,8 @@ pub struct Session {
     // Dropped in this order: the process ends before its folder goes.
     input: Option<mpsc::Sender<Vec<u8>>>,
     lines: mpsc::Receiver<From>,
+    /// What came while words were waited for, oldest first.
+    later: VecDeque<From>,
     tools: BTreeMap<usize, (UnixStream, mpsc::Sender<Vec<u8>>)>,
     _group: Group,
     _place: Place,
@@ -293,6 +300,22 @@ fn read(from: impl Read, mut send: impl FnMut(Vec<u8>) -> bool) {
             return;
         }
     }
+}
+
+/// The lines of `agy`'s that it wrote before a call that has just come. Words and calls take different
+/// ways, and a call can be the faster one. Anything else goes to `later`.
+fn said_before(lines: &mpsc::Receiver<From>, later: &mut VecDeque<From>) -> VecDeque<Vec<u8>> {
+    let end = Instant::now() + SETTLE_LIMIT;
+    let mut said = VecDeque::new();
+    while let Some(left) = end.checked_duration_since(Instant::now())
+        && let Ok(line) = lines.recv_timeout(left.min(SETTLE))
+    {
+        match line {
+            From::Agy(line) => said.push_back(line),
+            other => later.push_back(other),
+        }
+    }
+    said
 }
 
 /// Writes what it is sent from a thread of its own, so that who stops reading can't block a stop.
@@ -369,6 +392,7 @@ impl Session {
         let mut session = Self {
             input: Some(input),
             lines,
+            later: VecDeque::new(),
             tools: BTreeMap::new(),
             _group: group,
             flow: Flow::new(request, &folder.to_string_lossy(), &place.tag()),
@@ -445,6 +469,9 @@ impl Session {
         let line = loop {
             ensure!(!stop.load(Ordering::SeqCst), "interrupted");
             ensure!(Instant::now() < end, "timed out");
+            if let Some(line) = self.later.pop_front() {
+                break line;
+            }
             match self.lines.recv_timeout(Duration::from_millis(25)) {
                 Ok(line) => break line,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -454,7 +481,29 @@ impl Session {
         let parsed = |line: &[u8]| unique_json(line).ok().context("bad event");
         let step = match line {
             From::Agy(line) => self.flow.receive(&parsed(&line)?, on_piece)?,
-            From::Tools(n, line) => self.flow.serve(n, &parsed(&line)?, check)?,
+            From::Tools(n, line) => {
+                let call = parsed(&line)?;
+                let mut said = VecDeque::new();
+                if call["method"] == "tools/call" && self.flow.answering() {
+                    said = said_before(&self.lines, &mut self.later);
+                }
+                let mut step = None;
+                while step.is_none()
+                    && let Some(own) = said.pop_front()
+                {
+                    step = self.flow.receive(&parsed(&own)?, on_piece)?;
+                }
+                if step.is_some() {
+                    // The answer was over without the call, which waits for the next step.
+                    self.later.push_front(From::Tools(n, line));
+                    for own in said.into_iter().rev() {
+                        self.later.push_front(From::Agy(own));
+                    }
+                    step
+                } else {
+                    self.flow.serve(n, &call, check)?
+                }
+            }
             From::Joined(n, stream) => {
                 let writes = writer(stream.try_clone()?);
                 self.tools.insert(n, (stream, writes));

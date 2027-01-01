@@ -79,6 +79,26 @@ fn a_conversation_runs_through_the_process_and_leaves_nothing() {
     assert!(!place.exists());
 }
 
+/// A call comes over a socket and words over a pipe, so on a busy machine the call can be first.
+#[test]
+fn words_that_a_call_has_overtaken_still_come_before_it() {
+    let (sends, lines) = mpsc::channel();
+    let late = std::thread::spawn(move || {
+        sends.send(From::Tools(0, b"next".to_vec())).unwrap();
+        for words in ["Reading", ". "] {
+            std::thread::sleep(Duration::from_millis(5));
+            sends.send(From::Agy(words.into())).unwrap();
+        }
+        sends
+    });
+    let mut later = VecDeque::new();
+    let said = said_before(&lines, &mut later);
+    assert_eq!(said, [b"Reading".to_vec(), b". ".to_vec()]);
+    assert!(matches!(later.pop_front(), Some(From::Tools(0, line)) if line == b"next"));
+    assert!(later.is_empty());
+    drop(late.join().unwrap());
+}
+
 #[test]
 fn a_failure_says_which() {
     let stop = AtomicBool::new(false);
