@@ -512,7 +512,7 @@ against a different endpoint or a retry with tools silently stripped.
 request, on either API, if the host is `openrouter.ai` and the model's ID starts with `anthropic/`.
 [OpenRouter caches](https://openrouter.ai/docs/guides/best-practices/prompt-caching) Claude's prompts
 only then. One function decides by host and model, and nothing is asked again without the field. A
-[live check](../../scripts/check_openrouter_cache.py) has yet to confirm it. Without a `session_id`, which
+[live check](../../scripts/check_openrouter_cache.py) confirmed it on 1 January 2027, over Chat on Claude Haiku 5.5. Without a `session_id`, which
 Skel doesn't send, OpenRouter keeps a conversation at one host only once a request has read the cache.
 Until then each can go to another host and write the prompt there anew.
 

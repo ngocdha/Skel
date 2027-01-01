@@ -16,8 +16,9 @@
   over up to four times. A `stream_idle_timeout_ms` of your own is not followed by another request either.
 - **Cached tokens are counted with more Chat services**, such as DeepSeek and Moonshot. Costs and spending limits count what
   Claude and newer OpenAI models write to their cache at 1.25 times the input price.
-- **Claude through OpenRouter is asked to cache the conversation.** Not yet confirmed with a real account:
-  `scripts/check_openrouter_cache.py` checks it.
+- **Claude through OpenRouter is asked to cache the conversation.** What a request repeats then costs about a tenth. With
+  a real account, the second of two equal requests read 14,283 of its 14,287 tokens from the cache, over Chat Completions
+  on Claude Haiku 5.5. `scripts/check_openrouter_cache.py` checks it with yours.
 - A release build fails if its binary or its memory use grows past a [limit](scripts/report_skel_build.py), and the fixtures
   fail if a silent Git holds the start or `sites` adds a fixed wait to each command.
 - Core edits: `client.rs`, `client/chat.rs`, `codex_thread.rs` and `unified_exec/`. Edits beside Core: `codex-api`,
