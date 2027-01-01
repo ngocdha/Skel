@@ -1932,6 +1932,133 @@ def anew(start):
     s.leave()
 
 
+def switches(start):
+    """/sessions lists the folder's other sessions and goes on with one in the same terminal."""
+    s = start(["Noted.", "Nothing.", "42."])
+    s.until(READY)
+    s.say("remember 42")
+    s.until("Noted.", OVER)
+    s.forget()
+    s.say("/new")
+    s.until("Resume: skel resume --profile freehand ", READY)
+    s.say("what was it?")
+    s.until("Nothing.", OVER)
+    s.forget()
+    # By the name that other tools have for it, and by some of its words.
+    s.say("/resume")
+    s.until("remember 42", "enter switch")
+    require("what was it?" not in s.text, "the session itself is on its list")
+    s.key("zzz")
+    s.until("no session matches")
+    s.key("\x7f\x7f\x7f")
+    s.forget()
+    s.key("MEMBER")
+    s.until("remember 42")
+    s.say("")
+    s.until("╱ remember 42", "resumed", READY)
+    s.say("and now?")
+    s.until("42.", OVER)
+    history = json.dumps(s.server.requests[-1]["input"])
+    require("remember 42" in history, "it does not know what was said in it")
+    require("what was it?" not in history, "it knows the session it took the place of")
+    s.leave()
+    # What holds a session back holds the next one too.
+    s = start([{"patch": PATCH, "call_id": "call_1"}, "Tried."], arguments=("--read-only",))
+    s.until(READY)
+    s.say("/sessions")
+    s.until("remember 42")
+    s.say("")
+    s.until("╱ remember 42", "resumed", "read-only", READY)
+    s.say("write")
+    s.until("Tried.", OVER)
+    require((s.cwd / "a.txt").read_text() == "one\n", "read-only was lost with the session")
+    s.leave()
+    # One with other tools is opened with them.
+    s = start(["Made."], arguments=("--codex-defaults",))
+    s.until(READY)
+    s.say("made with other tools")
+    s.until("Made.", OVER)
+    s.leave()
+    s = start(["Here."])
+    s.until(READY)
+    s.say("/sessions")
+    s.until("made with other tools")
+    s.key("made")
+    s.say("")
+    s.until("╱ made with other tools", "resumed", READY)
+    s.leave()
+    # One whose settings changed since is refused, and the session before comes back.
+    own = Path(s.env["SKEL_HOME"]) / "config.toml"
+    settings = own.read_text()
+    own.write_text(settings.replace("fixture-model", "another-model"))
+    s = start(["Here.", "Still here."])
+    s.until(READY)
+    s.say("the one before")
+    s.until("Here.", OVER)
+    s.say("/sessions")
+    s.until("remember 42")
+    s.key("remember")
+    s.forget()
+    s.say("")
+    s.until("Changed: model", "goes back to the session before", "╱ the one before", READY)
+    s.say("hello")
+    s.until("Still here.", OVER)
+    s.leave()
+    own.write_text(settings)
+    # One that cannot be opened is refused before this one ends.
+    s = start(["Still here."])
+    s.until(READY)
+    # Its profile goes while the list is open.
+    s.say("/sessions")
+    s.until("remember 42")
+    profile = Path(s.env["SKEL_HOME"]) / "freehand.config.toml"
+    kept = profile.read_text()
+    profile.unlink()
+    s.key("remember")
+    s.say("")
+    s.until("still in this session: its profile is gone")
+    profile.write_text(kept)
+    s.key("\x1b")
+    s.pump(0.3)
+    s.say("hello")
+    s.until("Still here.", OVER)
+    s.leave()
+
+
+def differs(start):
+    """/diff shows what changed since the session began, and runs no program of the repository."""
+    work = start.root / "work"
+    ran = work.parent / "ran"
+    (work / ".gitattributes").write_text("*.txt diff=own\n")
+    git = ["git", "-c", "user.name=a", "-c", "user.email=a@b.c"]
+    for step in (
+        ["add", "."],
+        ["commit", "-qm", "Begin"],
+        ["config", "diff.own.textconv", f"touch {shlex.quote(str(ran))}; cat"],
+        ["config", "core.fsmonitor", f"touch {shlex.quote(str(ran))}"],
+        ["config", "hook.own.command", f"touch {shlex.quote(str(ran))}"],
+        ["config", "hook.own.event", "post-index-change"],
+    ):
+        subprocess.run([*git, *step], cwd=work, check=True, capture_output=True)
+
+    def change(_):
+        (work / "a.txt").write_text("one\nthree\n")
+        (work / "new.txt").write_text("fresh\n")
+        return "Done."
+
+    s = start([change])
+    s.until(READY)
+    s.say("/diff")
+    s.until("nothing differs from the commit this session started at")
+    s.say("change it")
+    s.until("Done.", OVER)
+    s.forget()
+    s.say("/diff")
+    s.until("2 files differ from the commit this session started at +2", "Edit a.txt +1", "Create new.txt +1")
+    require(not ran.exists(), "a program of the repository ran")
+    s.leave()
+
+
 def sessions(start):
     """`skel sessions` lists what there is to come back to, without a profile or a terminal."""
     s = start(["One.", f"The ledger balances.{HOSTILE}"])
@@ -2282,6 +2409,8 @@ CASES = {
         processes,
         left_behind,
         anew,
+        switches,
+        differs,
         sessions,
         refused,
     )

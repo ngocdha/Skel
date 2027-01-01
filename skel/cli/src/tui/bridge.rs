@@ -373,6 +373,9 @@ impl Bridge {
             | Request::Alert(_)
             | Request::Resting(_)
             | Request::Anew
+            | Request::Instead(_)
+            | Request::Compare
+            | Request::Sessions
             | Request::Quit
             | Request::Lost => {}
         }

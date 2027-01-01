@@ -112,6 +112,9 @@ you can scroll, select and copy it as usual.
 | Ctrl+Q | Leave a [background session](sessions.md#leave-a-session-running) running |
 | Ctrl+Z | Suspend Skel until you run `fg`. This doesn't work with `skel --ssh`. To suspend `ssh` instead, press Enter, `~` and Ctrl+Z with nothing typed, but not while an approval is open, because Enter would answer it |
 
+Commands are found by some of their letters too, and by what other tools call them: `/hlp` finds `/help`, and
+`/resume` finds `/sessions`. After a match by letters, the first Enter only completes the name.
+
 Type `@` to insert a project file or folder. A few letters of the path are enough: `@apptest` finds
 `app_tests.rs`. You can add lines, as in `@apptest#20-40`, which the model reads as `app_tests.rs:20-40`. Type
 `/` for the commands, or `?` alone for the main keys. To send a `?` by itself, press Esc and then Enter. The
@@ -127,7 +130,9 @@ message box also has the usual editing keys of a shell, such as Ctrl+W, Ctrl+K a
 | `/open` | Lists what was folded, newest first. Enter prints it in full |
 | `/copy` | Copies the last answer as the model wrote it. If no clipboard tool works (`wl-copy`, `xclip` or `xsel` on Linux), or over SSH, Skel asks your terminal to copy it, up to 100,000 bytes. Some terminals refuse, so paste to check |
 | `/copy FILE` | Writes the last answer to a new file. It never replaces a file. A relative name starts at the folder where you ran `skel`, and with `--ssh` the file is on the other machine |
+| `/diff` | Shows how the folder differs from the commit that the session started at, whoever changed it, new files included. What was changed before the session and not committed counts too. Ctrl+O shows long changes in full. It runs no program that the repository names |
 | `/compact` | Replaces the older conversation with a [summary](context.md) to free up context. Messages you send meanwhile are queued |
+| `/sessions` | Lists the other sessions of this folder. Type to search by what was asked first, and press Enter to leave this session and continue that one. The next session is read-only if this one is, and has the same limits. If it can't be opened, Skel says why and you stay in this one. If commands still run in the background, it names them and waits for a second Enter. Not available where `/new` isn't |
 | `/new` | Leaves this session and starts an empty one with the same profile and folder. Not available in background sessions, over SSH, or with a ChatGPT or Claude profile |
 | `/detach` | Leaves a background session running |
 | `/quit` | Leaves |
@@ -232,7 +237,7 @@ Your messages are still in the saved sessions.
 ## Resume a session
 
 ```sh
-skel resume              # the last session in this folder
+skel resume              # the last session in this folder; /sessions switches from inside Skel
 skel sessions            # the saved sessions of this folder, each with its resume command
 skel resume THREAD_ID
 ```

@@ -19,8 +19,8 @@ rule first, or drop the change.
 ✗ Run cargo test · exit 101 · 2.8s
   │ test parse ... FAILED
 
-─ ╲ Working 12s ───────────────────────────────────────────────────
-╱ Send a message while Skel works
+░░╲ Working 12s░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+╱░Send a message while Skel works░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
   edits this folder · asks for more access                 esc stop
   ~/skel on main · 1 changed      deepseek-flash · high  context 12%
 ```
@@ -32,11 +32,13 @@ rule first, or drop the change.
    first column, so that they copy cleanly. Nothing that the model asks for or a command prints may start in
    the first two columns, so a command can't imitate a choice in an approval. The choices have their number on
    the second edge and their text on the third. `/help` and `/status` share one column for their descriptions.
-2. **No boxes, and one rule.** A full-width line means "you type here". There is only one, above the message
-   box or an approval, with one label at its left: the state of the session, or what the approval asks. Below
-   the message box are two quiet rows that start at the third column and end at the window's edge. The first
+2. **No frames, and one band.** A band of the same shade is behind what you type, what you sent and the row
+   that Enter takes. The message box has a row of it above your words for the state of the session. Only an
+   approval has a full-width line, with what it asks, so a line always means that Skel waits for you. Where a
+   terminal can't draw the band, the message box has a quiet line instead. Below the message box are two quiet
+   rows that start at the third column and end at the window's edge. The first
    says what Skel may do and what the keys do now, and the second is the footer. This way your words stay in
-   the same column when they move from the message box into the transcript. A blank row stands above the line,
+   the same column when they move from the message box into the transcript. A blank row stands above the box,
    except in windows with fewer than 16 rows.
 3. **One sign for each state, everywhere**, including the window title.
 
@@ -54,17 +56,17 @@ rule first, or drop the change.
    such as a thought or a note, has no sign. Words don't repeat a sign: a failed call has `✗` and doesn't also
    say "failed", and the summary of a turn has its sign and its time. A turn that only answered has no
    summary.
-4. **One place for each fact.** The line above the message box has the state. The row below it has what Skel
+4. **One place for each fact.** The first row of the message box has the state. The row below it has what Skel
    may do and what the keys do now. The footer has the folder, what runs in the background, the model and the
    context. How long a turn took and what it did stands under that turn. Everything else, such as the tokens,
    is in `/status`. The header next to the logo has only the profile and the address it sends to.
-5. **One thing moves** once the logo has been drawn: the axis in the line above the message box. It never
+5. **One thing moves** once the logo has been drawn: the axis in the first row of the message box. It never
    moves in the first two columns, where `╱` means yours.
 6. **Colour is for signs and single words**, and each colour keeps its meaning: rust for you and for what
    runs, moss for done, ochre for waiting, brick for failed, slate for names and code. They are five different
    hues. Brick leans to crimson and ochre to gold, so that a failure isn't mistaken for the brand colour in a
-   single sign. They also differ in lightness, for people who confuse red and green. The line above the
-   message box is quiet, and has a colour only over an approval, because that waits. Secondary text has a
+   single sign. They also differ in lightness, for people who confuse red and green. The line over an
+   approval has a colour, because that waits. Secondary text has a
    shade of its own, because a terminal's faint text is often too faint to read. No shade may go below a
    contrast of 4.5 to 1.
 7. **A key means one thing.** Arrows select, Enter takes, Esc leaves the innermost thing. A letter is always
@@ -82,7 +84,8 @@ rule first, or drop the change.
    Enter also never costs you what you were reading: a message sent while an answer is being written waits
    until the answer is complete. Messages are read in the order they were sent, and Up takes back the last one
    that Skel still holds.
-8. **Every hint is true at that moment** and names the next step. A message about something that is over goes
+8. **Every hint is true at that moment** and names the next step. Its keys have the terminal's own colour and
+   the rest is quiet, so that a key is found at a glance. A message about something that is over goes
    with it.
 9. **What may never count looks unfinished.** A response that is still arriving is drawn only in the live
    area. It goes into the transcript once Skel has all of it, or with `□ cut off` under it if it never will.
@@ -121,8 +124,9 @@ dangerous", not "asks for more access".
 - **Switches that loosen the sandbox, the network or the approvals, or change the model.** They are part of
   what a session records, and it would not resume. `/read-only` only makes them stricter, and the record keeps
   what the profile allows.
-- **A diff of the whole turn.** Each change is drawn as it is made. `git diff` after Ctrl+Z also shows what
-  commands changed, except over `skel --ssh`, where Ctrl+Z doesn't work.
+- **A full screen with tabs and a sidebar.** It would give up the terminal's own scrolling, selection and search.
+- **Calls folded into a count.** What Skel did is what you have to judge.
+- **A leader key and a catalogue of themes.** Both are more to learn and to choose.
 - **Links to files.** A click would open something that the model may have just written, in whatever program
   opens that kind of file. Only web addresses are links.
 

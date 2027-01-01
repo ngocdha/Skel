@@ -24,6 +24,7 @@ use super::changes::Room;
 use super::changes::Taken;
 use super::commit;
 use super::undo;
+use crate::export;
 
 /// The work of a session.
 pub struct Work {
@@ -76,26 +77,24 @@ impl Work {
             .map(|why| said(&why.context("Nothing was changed")))
     }
 
+    /// Only which files differ and how, for the terminal.
+    pub fn differs(&self) -> Compared {
+        let told = self.take().and_then(|(taken, _)| self.told(&taken));
+        told.map_or_else(
+            |why| cannot(&why),
+            |(changes, untold)| Compared {
+                changes,
+                untold,
+                ..Compared::default()
+            },
+        )
+    }
+
     fn compare(&self) -> anyhow::Result<Compared> {
         let (taken, into) = self.take()?;
+        let (changes, untold) = self.told(&taken)?;
         let folder = self.folder.canonicalize()?;
-        let told = taken.edits(&folder, &self.base)?;
-        // The names are from the top of the checkout on, and the session knows its folder by its own.
-        let below = folder.strip_prefix(&taken.checkout.top)?;
         let whole = commit::whole(self, &taken)?;
-        let missed = taken.missed.iter().filter(|own| {
-            own.starts_with(below) && !told.changes.iter().any(|(name, _)| name == *own)
-        });
-        let untold = told.untold.iter().chain(missed);
-        let mut untold: Vec<PathBuf> = untold.map(|own| whole(own)).collect();
-        untold.sort();
-        untold.dedup();
-        let changes = told.changes.into_iter().map(|(name, edit)| Change {
-            path: whole(&name),
-            moved_to: None,
-            edit,
-        });
-        let changes = changes.collect();
         let apart = into.map(|into| match bring::plan(self, &taken, &into) {
             Ok(plan) => Apart {
                 into: into.top,
@@ -123,6 +122,28 @@ impl Work {
             git: skel_events::git::read(&self.folder),
             apart,
         })
+    }
+
+    /// The files that differ, and those whose lines are not told.
+    fn told(&self, taken: &Taken<'_>) -> anyhow::Result<(Vec<Change>, Vec<PathBuf>)> {
+        let folder = self.folder.canonicalize()?;
+        let told = taken.edits(&folder, &self.base)?;
+        // The names are from the top of the checkout on, and the session knows its folder by its own.
+        let below = folder.strip_prefix(&taken.checkout.top)?;
+        let whole = commit::whole(self, taken)?;
+        let missed = taken.missed.iter().filter(|own| {
+            own.starts_with(below) && !told.changes.iter().any(|(name, _)| name == *own)
+        });
+        let untold = told.untold.iter().chain(missed);
+        let mut untold: Vec<PathBuf> = untold.map(|own| whole(own)).collect();
+        untold.sort();
+        untold.dedup();
+        let changes = told.changes.into_iter().map(|(name, edit)| Change {
+            path: whole(&name),
+            moved_to: None,
+            edit,
+        });
+        Ok((changes.collect(), untold))
     }
 
     /// Takes what is in the folder, or in the whole worktree if it can go back to a main checkout, which
@@ -156,6 +177,41 @@ fn refused(done: anyhow::Result<Committed>) -> Committed {
 pub fn head(folder: &Path) -> Option<String> {
     let own = Checkout::around(folder).ok()??;
     bring::commit(&own.git(&own.top)).ok()?
+}
+
+/// How `folder` differs from the commit that the session with the record `file` began at, or from the
+/// one it is at now for a session that has no record yet. Git is killed once `stop` is set.
+pub async fn since_it_began(
+    home: PathBuf,
+    folder: PathBuf,
+    file: Option<PathBuf>,
+    stop: Arc<AtomicBool>,
+) -> Compared {
+    let base = async {
+        let Some(file) = file.filter(|file| file.exists()) else {
+            return Ok(None);
+        };
+        let meta = codex_rollout::read_session_meta_line(&file).await;
+        let meta = meta.context("could not read the session's record")?;
+        anyhow::Ok(Some(export::base(&meta)?.to_string()))
+    };
+    let base = match base.await {
+        Ok(base) => base,
+        Err(why) => return cannot(&why),
+    };
+    let done = tokio::task::spawn_blocking(move || {
+        let Some(base) = base.or_else(|| head(&folder)) else {
+            return cannot(&anyhow::anyhow!("the session did not start at a commit"));
+        };
+        Work {
+            home,
+            folder,
+            base,
+            stop,
+        }
+        .differs()
+    });
+    done.await.unwrap_or_else(|why| cannot(&why.into()))
 }
 
 /// Why nothing can be told of the changes.

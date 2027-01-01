@@ -144,6 +144,10 @@ struct Args {
     /// its plan includes.
     #[arg(long, global = true, value_name = "LABEL")]
     verified_chatgpt_account: Option<String>,
+    /// What this Skel is to be instead if it cannot begin, as a JSON list of arguments: the session
+    /// that `/sessions` left for this one.
+    #[arg(long, hide = true)]
+    or_else: Option<String>,
     /// Use Codex's prompt and tools instead of Skel's own. A session keeps the ones it
     /// started with, so resume it with the same option.
     #[arg(long, global = true)]
@@ -468,6 +472,34 @@ impl Anew {
     }
 }
 
+/// The session that was to take the place of another one was refused with `err`. That one comes back
+/// then, and the person reads why. What ended later, or was stopped, has ended.
+#[cfg(unix)]
+fn go_back(
+    err: anyhow::Error,
+    back: &str,
+    folder: Option<PathBuf>,
+    exe: Option<PathBuf>,
+) -> anyhow::Error {
+    let Exit { code, error } = Exit::of(&err);
+    let words: Result<Vec<std::ffi::OsString>, _> = serde_json::from_str::<Vec<String>>(back)
+        .map(|words| words.into_iter().map(Into::into).collect());
+    let (true, Ok(mut words), Some(exe)) = (code == REFUSED, words, exe) else {
+        return err;
+    };
+    if err.is::<Anew>() {
+        return err;
+    }
+    if let Some(error) = error {
+        terminal::complain(&format!("skel: {error}"));
+    }
+    terminal::complain("Skel goes back to the session before.");
+    if let Some(folder) = folder {
+        words.splice(0..0, ["--cd".into(), folder.into()]);
+    }
+    Anew { exe, words }.into()
+}
+
 async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     let args = Args::parse();
     #[cfg(unix)]
@@ -479,7 +511,14 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         return window::serve(paths).await;
     }
     ensure!(!args.window, "--window is only for skel-desktop");
-    session(args, paths, None).await
+    let (back, folder) = (args.or_else.clone(), args.cd.clone());
+    let exe = config::itself(&paths);
+    let done = session(args, paths, None).await;
+    match (done, back) {
+        #[cfg(unix)]
+        (Err(err), Some(back)) => Err(go_back(err, &back, folder, exe)),
+        (done, _) => done,
+    }
 }
 
 /// The desktop window in the place of a terminal.
@@ -1143,7 +1182,7 @@ async fn session(
         false => None,
     };
     let mut last = None;
-    let mut anew = false;
+    let mut over = tui::Over::Left;
     let sandbox = sandbox.await.ok().flatten();
     if !interface && let Some(warning) = &sandbox {
         eprintln!("warning: {warning}");
@@ -1197,6 +1236,7 @@ async fn session(
                     && window.is_none()
                     && args.via.is_none()
                     && confirms.is_none(),
+                compares: cfg!(unix) && model.away.is_none(),
                 confirms,
                 codex_defaults: args.codex_defaults,
                 account,
@@ -1228,13 +1268,20 @@ async fn session(
                 session,
                 previews,
                 (settings, chosen, recall),
-                (mode.clone(), budget.clone(), cut_off, skills, servers),
+                (
+                    mode.clone(),
+                    budget.clone(),
+                    cut_off,
+                    skills,
+                    servers,
+                    asked,
+                ),
                 &mut signals,
                 place,
             )
             .await;
             last = terminal;
-            result.map(|over| anew = over == tui::Over::Anew)
+            result.map(|own| over = own)
         }
         (Ok(cut_off), None) => {
             ui.session(
@@ -1255,6 +1302,8 @@ async fn session(
             .await
         }
     };
+    // With its first message it gets a file, and only then is there something to come back to.
+    let saved = thread.rollout_path().is_some_and(|file| file.exists());
     let shutdown = timeout(Duration::from_secs(10), async {
         let result = thread.shutdown_and_wait().await;
         manager.remove_thread(&thread_id).await;
@@ -1275,27 +1324,36 @@ async fn session(
         host.over(last, exit.code, exit.error, whole);
     }
     #[cfg(unix)]
-    if anew && result.is_ok() {
-        // The folder is the session's own, a worktree's too. Nothing else of it goes on.
-        let mut words = vec![
+    if over != tui::Over::Left && result.is_ok() {
+        // What holds this session holds the next one too: read-only, and the ceilings it was given.
+        let words = |profile: &str, codex: bool, resume: Option<String>| -> Vec<String> {
             // In one word, for a name that begins with a dash.
-            format!("--profile={profile}").into(),
-            "--cd".into(),
-            folder.into(),
-        ];
-        if args.codex_defaults {
-            words.push("--codex-defaults".into());
-        }
-        // The new session is as this one is now, and has the ceilings this one was given.
-        if mode.is_on() {
-            words.push("--read-only".into());
-        }
-        words.extend(asked.options().into_iter().map(Into::into));
+            let mut words = vec![format!("--profile={profile}")];
+            words.extend(codex.then(|| "--codex-defaults".into()));
+            words.extend(mode.is_on().then(|| "--read-only".into()));
+            words.extend(asked.options());
+            words.extend(resume.into_iter().flat_map(|id| ["resume".into(), id]));
+            words
+        };
+        let own = |resume| words(profile.as_str(), args.codex_defaults, resume);
+        // The folder is the session's own, a worktree's too. Nothing else of it goes on.
+        let mut all: Vec<std::ffi::OsString> = vec!["--cd".into(), folder.into()];
+        let next = match over {
+            tui::Over::Instead(next) => {
+                // Only the next one can tell whether its settings are still those it began with.
+                let back = serde_json::to_string(&own(saved.then(|| thread_id.to_string())))?;
+                all.extend(["--or-else".into(), back.into()]);
+                words(&next.profile, next.codex, Some(next.id))
+            }
+            _ => own(None),
+        };
+        all.extend(next.into_iter().map(Into::into));
+        let words = all;
         let exe = exe.context("cannot tell where this Skel is")?;
         return Err(Anew { exe, words }.into());
     }
     #[cfg(not(unix))]
-    let _ = (anew, folder, exe);
+    let _ = (over, folder, exe, saved);
     result
 }
 

@@ -26,6 +26,7 @@ use crate::panel;
 use crate::panel::List;
 use crate::panel::Row;
 use crate::printable::one_row;
+use crate::saved;
 use crate::screen::Cursor;
 use crate::style;
 use crate::terms;
@@ -220,8 +221,10 @@ fn waiting(app: &App, now: Instant) -> Vec<Line> {
             // The person's, but nobody has read them yet.
             Span::styled(style::AXIS, style::dim()),
             Span::raw(text),
-            Span::styled(state, style::dim()),
         ]));
+        if let Some(own) = out.last_mut() {
+            own.spans.extend(cells::keyed(&state));
+        }
     };
     for text in &app.told {
         own(text, &["Skel reads this next", "next"]);
@@ -357,14 +360,14 @@ fn composer(app: &App, now: Instant) -> (Vec<Line>, Option<Cursor>) {
         },
         right: notice(app).unwrap_or_else(|| {
             let hints = list.map_or_else(|| hints(app), |(_, hints)| hints);
-            hints
-                .iter()
-                .map(|text| vec![Span::styled(*text, style::dim())])
-                .collect()
+            hints.iter().map(|text| cells::keyed(text)).collect()
         }),
         keep_left: false,
     };
-    let mut out = cells::ruled(rows, width, look, &top, &bottom);
+    let mut out = match app.panels() {
+        true => cells::boxed(rows, width, &top, &bottom),
+        false => cells::ruled(rows, width, look, &top, &bottom),
+    };
     // The screen keeps the last rows of a low window. The one typed in must be among them, so
     // what is offered has the rest, and the footer what that leaves.
     let room = app.height.saturating_sub(1 + out.len());
@@ -442,6 +445,14 @@ fn open_list(app: &App) -> Option<(&'static str, &'static [&'static str])> {
                 "enter insert",
             ],
         )),
+        Some(Offer::Session(_)) => Some((
+            "Sessions",
+            &[
+                "type to search · enter switch · esc close",
+                "enter switch · esc close",
+                "enter switch",
+            ],
+        )),
         None => None,
     }
 }
@@ -449,7 +460,7 @@ fn open_list(app: &App) -> Option<(&'static str, &'static [&'static str])> {
 /// What the keys do now, the longest way to say it first.
 fn hints(app: &App) -> &'static [&'static str] {
     if let Some(name) = app.typed_command() {
-        return match crate::keys::known(&name) {
+        return match crate::keys::runs(&name) {
             true => &["enter run · esc clear"],
             false => &["esc clear"],
         };
@@ -535,6 +546,21 @@ fn under_composer(app: &App, now: Instant, room: usize) -> Vec<Line> {
             name: one_row(&path),
             note: String::new(),
             path: true,
+        },
+        Offer::Session(own) => Row {
+            name: match one_row(own.asked.trim()) {
+                asked if asked.is_empty() => "no messages yet".into(),
+                asked => asked,
+            },
+            note: match (own.blocked, own.runs) {
+                (Some(why), _) => why,
+                (None, true) => "running in the background".into(),
+                (None, false) => {
+                    let ago = saved::ago(Duration::from_secs(own.ago));
+                    format!("{ago} · {}", one_row(&own.profile))
+                }
+            },
+            path: false,
         },
     });
     let rows: Vec<Row> = rows.collect();

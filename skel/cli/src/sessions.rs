@@ -24,6 +24,7 @@ use codex_thread_store::SortDirection;
 use codex_thread_store::StoredThread;
 use codex_thread_store::ThreadSortKey;
 use codex_thread_store::ThreadStore;
+use skel_events::Kept;
 use skel_events::past::Saying;
 use skel_events::window::Confirms;
 use skel_events::window::Listed;
@@ -166,6 +167,104 @@ pub async fn find(
     most: usize,
 ) -> anyhow::Result<Found> {
     Ok(search(home, folder, profile, most, None).await?.0)
+}
+
+/// A session in a terminal that can give way to another one of its folder.
+pub struct Gives<'a> {
+    pub home: &'a AbsolutePathBuf,
+    pub folder: &'a Path,
+    pub thread: ThreadId,
+    pub profile: &'a str,
+    /// It is read-only, or has ceilings of its own, which the next one has to keep.
+    pub held: bool,
+    /// One of them is in money, which only a profile with a price can keep.
+    pub spends: bool,
+}
+
+/// The others that `own` can give way to, the last used first, each that it cannot with the reason.
+pub async fn beside(own: &Gives<'_>) -> anyhow::Result<Vec<Kept>> {
+    const MOST: usize = 200;
+    let found = find(own.home, Some(own.folder), None, MOST + 1).await?;
+    let now = Utc::now();
+    let mut kept = vec![];
+    for (saved, recorded) in &found.saved {
+        if saved.thread_id == own.thread {
+            continue;
+        }
+        let state = found.state(own.home, &saved.thread_id);
+        // One that runs may have been resumed under another name, which is then the one to ask by.
+        let runs = found.running.iter().find(|r| r.thread == saved.thread_id);
+        let profile = runs.map(|runs| runs.profile.clone()).or(recorded.clone());
+        let meta = match &saved.rollout_path {
+            Some(path) => codex_rollout::read_session_meta_line(path).await.ok(),
+            None => None,
+        };
+        let route = meta.and_then(|meta| meta.meta.route);
+        let codex = route.and_then(|route| crate::route::has_codex_tools(&route)) == Some(true);
+        let blocked = match &profile {
+            Some(profile) => own.blocked(saved, profile, state),
+            None => Some("its record names no profile"),
+        };
+        let name = saved.name.clone();
+        let name = name.filter(|name| !name.trim().is_empty());
+        let ago = (now - saved.recency_at).num_seconds();
+        kept.push(Kept {
+            id: saved.thread_id.to_string(),
+            asked: in_a_row(&name.unwrap_or_else(|| saved.preview.clone())),
+            profile: profile.unwrap_or_default(),
+            ago: u64::try_from(ago).unwrap_or_default(),
+            runs: state == Some(Runs::Away),
+            codex,
+            blocked: blocked.map(Into::into),
+        });
+    }
+    kept.truncate(MOST);
+    Ok(kept)
+}
+
+/// What was asked, as a row shows it and words are looked for in it: one space between two words, and
+/// not all of a file that was pasted.
+fn in_a_row(asked: &str) -> String {
+    const MOST: usize = 2_000;
+    let asked: String = asked.chars().take(MOST).collect();
+    let words: Vec<&str> = asked.split_whitespace().collect();
+    words.join(" ")
+}
+
+impl Gives<'_> {
+    /// Why this session cannot give way to `saved`, as far as that is known without opening it.
+    fn blocked(
+        &self,
+        saved: &StoredThread,
+        profile: &str,
+        state: Option<Runs>,
+    ) -> Option<&'static str> {
+        match state {
+            Some(Runs::Open | Runs::Shown) => return Some("open elsewhere; close it there first"),
+            Some(Runs::Silent) => return Some("running, but not responding"),
+            // It goes on as it was started, so nothing could hold it back.
+            Some(Runs::Away) if self.held => {
+                return Some("in the background, where your limits would not apply");
+            }
+            Some(Runs::Away) | None => {}
+        }
+        // Nobody looked at that account for this, so nothing may say that they did.
+        if config::confirms(&saved.model_provider) != Confirms::Nothing {
+            return Some("needs a --verified option");
+        }
+        let Ok(name) = profile.parse() else {
+            return Some("its record names no profile");
+        };
+        // One that runs has read its own, and has its own price.
+        if state.is_some() {
+            return None;
+        }
+        if config::has_profile(self.home, &name).is_err() {
+            return Some("its profile is gone");
+        }
+        (self.spends && profile != self.profile)
+            .then_some("another profile, which --max-spend may not fit")
+    }
 }
 
 /// The session of `folder` that was last used, whatever its profile, and the profile it says it has.

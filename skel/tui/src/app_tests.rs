@@ -1396,7 +1396,6 @@ fn what_is_meant_for_skel_is_not_sent_to_the_model() {
     for (typed, said) in [
         ("/compact keep the notes", "/compact takes no arguments"),
         ("/model", "cannot change during a session"),
-        ("/resume", "run skel sessions"),
         ("/zzz", "no command /zzz · press esc"),
     ] {
         person.enter(typed);
@@ -1404,6 +1403,19 @@ fn what_is_meant_for_skel_is_not_sent_to_the_model() {
         assert_eq!(person.app.composer.text(), typed);
         person.app.composer.clear();
     }
+    // A command that this session cannot carry out says what can.
+    person.enter("/resume the parser work");
+    assert!(person.draw().contains("leave first, then"));
+    assert_eq!(person.app.composer.text(), "/resume the parser work");
+    person.app.composer.clear();
+    person.enter("/resume");
+    assert!(
+        person
+            .draw()
+            .contains("leave first, then run skel sessions")
+    );
+    person.enter("/diff");
+    assert!(person.draw().contains("files are on another machine"));
     assert_eq!(person.requests(), []);
     person.enter("/tmp has a file");
     assert_eq!(person.requests(), [say("/tmp has a file")]);
@@ -1411,7 +1423,7 @@ fn what_is_meant_for_skel_is_not_sent_to_the_model() {
     for c in "/zz".chars() {
         person.hit(KeyCode::Char(c));
     }
-    assert!(person.draw().contains("no command starts with /zz"));
+    assert!(person.draw().contains("no command is called /zz"));
     person.hit(KeyCode::Tab);
     assert!(person.app.later.is_empty());
     person.hit(KeyCode::Esc);
@@ -3072,6 +3084,307 @@ fn hostile_answer() -> String {
     )
 }
 
+#[test]
+fn a_command_is_found_by_another_name_or_a_slip() {
+    let mut person = Person::new();
+    let session = Session {
+        renews: true,
+        compares: true,
+        efforts: vec![("low".into(), String::new())],
+        ..(*person.app.session).clone()
+    };
+    person.app.session = Arc::new(session);
+    for (typed, found) in [
+        ("/clear", &["new"][..]),
+        ("/exit", &["quit"]),
+        ("/resu", &["sessions"]),
+        ("/think", &["effort"]),
+        ("/sto", &["ps"]),
+        ("/hlp", &["help"]),
+        // What begins so is all that is offered.
+        ("/co", &["copy", "compact"]),
+        ("/zzz", &[]),
+        ("/model", &[]),
+    ] {
+        person.app.composer.set(typed);
+        let offers = person.app.offers().into_iter().map(|offer| match offer {
+            crate::keys::Offer::Command(name, _) => name,
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(offers.collect::<Vec<_>>(), found, "{typed}");
+    }
+    // With more after it, another tool's name is how a message begins.
+    for text in [
+        "/review the parser",
+        "/plan the work",
+        "/continue with it",
+        "/stop that",
+    ] {
+        person.app.composer.set(text);
+        assert!(person.app.offers().is_empty() && person.app.typed_command().is_none());
+        person.app.composer.clear();
+        person.enter(text);
+        assert_eq!(person.requests(), [say(text)], "{text}");
+    }
+    person.tell(Event::TurnEnded {
+        end: End::Done,
+        unread: vec![],
+    });
+    person.enter("/think");
+    assert!(person.draw().contains("  Effort "));
+}
+
+fn kept(id: &str, asked: &str) -> skel_events::Kept {
+    skel_events::Kept {
+        id: id.into(),
+        asked: asked.into(),
+        profile: "studio".into(),
+        ago: 7_200,
+        ..Default::default()
+    }
+}
+
+/// A session that can give way to these, with their list open.
+fn switching(all: Vec<skel_events::Kept>) -> Person {
+    let mut person = Person::new();
+    let session = Session {
+        renews: true,
+        ..(*person.app.session).clone()
+    };
+    person.app.session = Arc::new(session);
+    person.enter("/sessions");
+    assert_eq!(person.requests(), [Request::Sessions]);
+    assert!(person.draw().contains("reading sessions…"));
+    person.tell(Event::Sessions(all));
+    person
+}
+
+#[test]
+fn another_session_is_found_by_its_words_and_takes_the_place_of_this_one() {
+    let mut person = switching(vec![
+        kept("1", "Fix the parser"),
+        kept("2", "Write the docs"),
+    ]);
+    let drawn = person.draw();
+    assert!(
+        drawn.contains("› Fix the parser") && drawn.contains("2h ago · studio"),
+        "{drawn}"
+    );
+    "THE DOC".chars().for_each(|c| {
+        person.hit(KeyCode::Char(c));
+    });
+    let drawn = person.draw();
+    assert!(
+        drawn.contains("› Write the docs") && !drawn.contains("parser"),
+        "{drawn}"
+    );
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [Request::Instead(Some("2".into()))]);
+    // It cannot be opened after all, so this one goes on, with the list as it is now.
+    person.tell(Event::Sessions(vec![kept("1", "Fix the parser")]));
+    person.tell(Event::Warning(
+        "still in this session: open elsewhere".into(),
+    ));
+    assert!(person.draw().contains("still in this session"));
+
+    // Words that nothing has go nowhere, and Escape leaves the list.
+    let mut person = switching(vec![kept("1", "Fix the parser")]);
+    assert_eq!(person.enter("zzz"), None);
+    assert!(person.draw().contains("no session matches"));
+    assert_eq!(person.app.composer.text(), "/sessions zzz");
+    person.hit(KeyCode::Esc);
+    assert!(person.app.composer.is_empty());
+    assert_eq!(person.requests(), []);
+}
+
+#[test]
+fn a_session_does_not_give_way_over_work_or_to_one_that_cannot_be_opened() {
+    let blocked = skel_events::Kept {
+        blocked: Some("open elsewhere; close it there first".into()),
+        ..kept("1", "Fix the parser")
+    };
+    let mut person = switching(vec![blocked]);
+    person.hit(KeyCode::Enter);
+    assert!(person.draw().contains("close it there first"));
+    assert_eq!(person.requests(), []);
+
+    // A turn that runs is not stopped for it.
+    let mut person = switching(vec![kept("1", "Fix the parser")]);
+    person.tell(Event::TurnStarted);
+    person.hit(KeyCode::Enter);
+    assert!(person.draw().contains("Skel is working · stop it or wait"));
+    assert_eq!(person.requests(), []);
+
+    // What would stop with this one is named before it does.
+    let mut person = switching(vec![kept("1", "Fix the parser")]);
+    person.app.composer.clear();
+    person.tell(run("a", "npm run dev"));
+    person.tell(Event::Background { id: "a".into() });
+    person.enter("/sessions");
+    person.requests();
+    person.tell(Event::Sessions(vec![kept("1", "Fix the parser")]));
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), []);
+    let drawn = person.draw();
+    assert!(
+        drawn.contains("enter again to leave · stops npm run dev"),
+        "{drawn}"
+    );
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [Request::Instead(Some("1".into()))]);
+}
+
+#[test]
+fn a_list_that_is_yet_to_come_brings_back_no_earlier_message() {
+    let mut person = Person::new();
+    person.enter("delete the branch");
+    person.tell(Event::TurnEnded {
+        end: End::Done,
+        unread: vec![],
+    });
+    person.requests();
+    let session = Session {
+        renews: true,
+        ..(*person.app.session).clone()
+    };
+    person.app.session = Arc::new(session);
+    person.enter("/sessions");
+    for key in [KeyCode::Up, KeyCode::Enter, KeyCode::Down, KeyCode::Enter] {
+        person.hit(key);
+    }
+    assert_eq!(person.requests(), [Request::Sessions]);
+    // A search that was given up is no message either, and does not stand in their way.
+    "zzz".chars().for_each(|c| {
+        person.hit(KeyCode::Char(c));
+    });
+    person.tell(Event::Sessions(vec![kept("1", "Fix the parser")]));
+    person.hit(KeyCode::Enter);
+    person.hit(KeyCode::Esc);
+    person.hit(KeyCode::Up);
+    assert_eq!(person.app.composer.text(), "delete the branch");
+}
+
+#[test]
+fn who_leaves_the_list_stays_in_this_session() {
+    let mut person = switching(vec![kept("1", "Fix the parser")]);
+    person.hit(KeyCode::Enter);
+    assert!(person.draw().contains("opening…"));
+    person.hit(KeyCode::Esc);
+    assert!(!person.draw().contains("opening…"));
+    let asked = Request::Instead(Some("1".into()));
+    assert_eq!(person.requests(), [asked, Request::Instead(None)]);
+    // Nor does the word stay once it was refused.
+    let mut person = switching(vec![kept("1", "Fix the parser")]);
+    person.hit(KeyCode::Enter);
+    person.tell(Event::Warning(
+        "still in this session: it took too long".into(),
+    ));
+    assert!(!person.draw().contains("opening…"));
+}
+
+#[test]
+fn a_slip_is_completed_first_and_plan_never_ends_read_only() {
+    let mut person = Person::new();
+    for (typed, whole) in [
+        ("/cmpact", "/compact"),
+        ("/qt", "/quit"),
+        ("/redo", "/read-only"),
+    ] {
+        assert_eq!(person.enter(typed), None, "{typed}");
+        assert_eq!(person.app.composer.text(), whole);
+        assert_eq!(person.requests(), []);
+        person.app.composer.clear();
+    }
+    person.enter("/plan");
+    assert_eq!(person.requests(), [Request::ReadOnly(true)]);
+    let session = Session {
+        read_only: true,
+        ..(*person.app.session).clone()
+    };
+    person.app.session = Arc::new(session);
+    for typed in ["/plan", "/readonly"] {
+        person.enter(typed);
+        assert!(person.draw().contains("read-only is on"));
+        assert_eq!(person.requests(), []);
+    }
+    person.enter("/read-only");
+    assert_eq!(person.requests(), [Request::ReadOnly(false)]);
+}
+
+#[test]
+fn what_changed_waits_for_a_card_and_hides_no_retry() {
+    let told = || {
+        Event::Compared(Box::new(Compared {
+            untold: vec!["/w/logo.png".into()],
+            ..Compared::default()
+        }))
+    };
+    let mut person = Person::new();
+    person.tell(Event::TurnStarted);
+    person.tell(again("connection refused"));
+    person.tell(Event::Sessions(vec![]));
+    person.tell(told());
+    assert!(person.app.retrying.is_some());
+    assert!(person.transcript().contains("logo.png"));
+    person.printed.clear();
+    person.ask(1, "make");
+    person.tell(told());
+    assert!(!person.transcript().contains("logo.png"));
+    person.wait(2_000);
+    person.hit(KeyCode::Char('2'));
+    assert!(person.transcript().contains("logo.png"));
+}
+
+#[test]
+fn what_changed_is_shown_with_its_sum_and_what_cannot_be() {
+    let compared = |told| Event::Compared(Box::new(told));
+    let mut person = Person::new();
+    let session = Session {
+        compares: true,
+        ..(*person.app.session).clone()
+    };
+    person.app.session = Arc::new(session);
+    person.enter("/diff");
+    assert_eq!(person.requests(), [Request::Compare]);
+    person.tell(compared(Compared::default()));
+    assert!(
+        person
+            .draw()
+            .contains("nothing differs from the commit this session started at")
+    );
+    person.tell(compared(Compared {
+        fault: Some("The session did not start at a commit".into()),
+        ..Compared::default()
+    }));
+    assert!(person.draw().contains("did not start at a commit"));
+    let change = |path: &str, edit| Change {
+        path: path.into(),
+        moved_to: None,
+        edit,
+    };
+    person.tell(compared(Compared {
+        changes: vec![
+            change(
+                "/w/a.rs",
+                Edit::Changed("@@ -1 +1,2 @@\n-a\n+b\n+c\n".into()),
+            ),
+            change("/w/new.rs", Edit::Added("x\n".into())),
+        ],
+        untold: vec!["/w/logo.png".into()],
+        ..Compared::default()
+    }));
+    let printed = person.transcript();
+    for said in [
+        "╱ /diff",
+        "  3 files differ from the commit this session started at +3 −1",
+        "  Edit a.rs +2 −1",
+        "  Create new.rs +1",
+        "  logo.png · not shown",
+    ] {
+        assert!(printed.contains(said), "{said}: {printed}");
+    }
+}
+
 /// Sessions in which everything that neither Skel nor the person's own settings say is
 /// [`HOSTILE`]: the names of files, the label of a login, and what was said and noted before. One
 /// can begin anew in its place, one cannot and is on another machine, and one cannot and is here.
@@ -3101,6 +3414,7 @@ fn hostile_sessions() -> [Session; 3] {
         notes: vec![text()],
         detachable: true,
         renews: true,
+        compares: true,
         ..Session::default()
     };
     let there = Session {
@@ -3265,6 +3579,15 @@ fn hostile_turn() -> Vec<Event> {
         end: End::Failed,
         unread: vec![text()],
     });
+    events.push(Event::Compared(Box::new(Compared {
+        changes: changes(),
+        untold: vec![path()],
+        ..Compared::default()
+    })));
+    events.push(Event::Compared(Box::new(Compared {
+        fault: Some(text()),
+        ..Compared::default()
+    })));
     events
 }
 
@@ -3353,6 +3676,21 @@ fn only_text_is_drawn_in(session: Session) {
         person.hit(KeyCode::Enter);
         only_text_is_drawn(&mut person, command);
         person.hit(KeyCode::Esc);
+    }
+    if person.app.session.renews {
+        person.app.composer.clear();
+        person.app.composer.set("/sessions ");
+        person.app.seen(person.now);
+        person.tell(Event::Sessions(vec![Kept {
+            asked: HOSTILE.into(),
+            profile: HOSTILE.into(),
+            ..Kept::default()
+        }]));
+        assert_eq!(person.app.offers().len(), 1);
+        only_text_is_drawn(&mut person, "/sessions");
+        person.app.composer.clear();
+        person.app.seen(person.now);
+        person.requests();
     }
     person.app.paste(HOSTILE, person.now);
     only_text_is_drawn(&mut person, "a paste");

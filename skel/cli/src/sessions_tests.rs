@@ -307,3 +307,12 @@ async fn sessions_of_other_folders_do_not_hide_the_ones_that_are_wanted() {
     let (ids, more, _) = home.find(None, None, 500, "ledger").await;
     assert_eq!((ids.len(), more), (208, false));
 }
+
+#[test]
+fn what_was_asked_is_one_row_with_one_space_between_words() {
+    assert_eq!(
+        in_a_row("Fix the\r\n\n  parser\t now "),
+        "Fix the parser now"
+    );
+    assert!(in_a_row(&"é ".repeat(40_000)).len() < 4_000);
+}
