@@ -54,7 +54,7 @@ pub fn page(app: &App, p: &Pal) -> El {
         }
         Known::Is(home) => {
             let rows = home.profiles.iter().map(|own| provider(app, p, own));
-            col().w_full().gap(8.0).children(rows)
+            parts::rows(p, rows)
         }
     };
     let again = button("Check all", ButtonVariant::Ghost)
@@ -143,15 +143,17 @@ fn more(app: &App, p: &Pal) -> Vec<El> {
     };
     let mut hosted = col().key("hosted").w_full().gap(8.0);
     hosted = hosted.child(label(p, "Add a service").key("hosted-head"));
-    for service in offers {
-        let (_, called, takes) = about(*service);
+    let offers = offers.iter().map(|service| {
+        let (key, called, takes) = about(*service);
         let wanted = Add::Service(NewProfile::of(*service));
-        hosted = hosted.child(offer(app, p, wanted, called, takes));
-        let own = app.writes.as_ref();
-        if let Some(writes) = own.filter(|own| own.service == *service) {
-            hosted = hosted.child(adding(app, p, writes));
-        }
-    }
+        let writes = app.writes.as_ref();
+        let writes = writes.filter(|own| own.service == *service);
+        let form = writes.map(|writes| adding(app, p, writes).mb(12.0));
+        let own = col().key(format!("service-{key}")).w_full();
+        own.child(offer(app, p, wanted, called, takes))
+            .children(form)
+    });
+    hosted = hosted.child(parts::rows(p, offers).key("offers"));
     let hosted =
         hosted.child(quiet(p, "A service receives your prompts and code.").key("hosted-note"));
     let refused = app.not_added.as_ref().map(|why| {
@@ -349,11 +351,8 @@ fn provider(app: &App, p: &Pal, profile: &Profile) -> El {
         .role("group")
         .label(one_row(&name))
         .w_full()
-        .px(12.0)
-        .py(10.0)
+        .py(12.0)
         .gap(10.0)
-        .radius(8.0)
-        .fill(p.layer1)
         .child(head)
         .children(detail)
         .children(after)
@@ -554,7 +553,7 @@ fn server(app: &App, p: &Pal, own: &Server) -> El {
         };
         offer(app, p, wanted, &one_row(&model.id), &under)
     });
-    col().w_full().gap(8.0).children(models)
+    parts::rows(p, models)
 }
 
 /// A model that can be added, and the button that does it.
@@ -578,12 +577,9 @@ fn offer(app: &App, p: &Pal, wanted: Add, name: &str, under: &str) -> El {
     row()
         .key(row_key)
         .w_full()
-        .px(12.0)
-        .py(10.0)
+        .py(12.0)
         .gap(12.0)
         .center_y()
-        .radius(8.0)
-        .fill(p.layer1)
         .child(
             col()
                 .grow(1.0)

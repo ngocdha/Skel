@@ -152,10 +152,7 @@ pub fn choice(app: &App, p: &Pal, name: &'static str, what: &str, own: El) -> El
         .role("group")
         .label(name)
         .w_full()
-        .px(12.0)
-        .py(10.0)
-        .radius(8.0)
-        .fill(p.layer1)
+        .py(12.0)
         .child(words)
         .child(own)
 }
@@ -356,7 +353,7 @@ fn general(app: &App, p: &Pal) -> El {
         ),
         choice(app, p, "Keys", "Show the keyboard shortcuts.", keys),
     ];
-    col().w_full().gap(8.0).children(all)
+    parts::rows(p, all)
 }
 
 fn about(app: &App, p: &Pal) -> El {

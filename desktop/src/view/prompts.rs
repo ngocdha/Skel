@@ -23,6 +23,7 @@ use rune::text;
 use rune_kit::ButtonVariant;
 
 use super::home::quiet;
+use super::parts;
 use crate::app::App;
 use crate::prompts::PROMPT_NAME;
 use crate::rail::preview;
@@ -103,7 +104,7 @@ pub fn page(app: &App, p: &Pal) -> El {
     let none = app.prompts.all().is_empty();
     let none = none.then(|| quiet(p, "No saved prompts yet."));
     let page = col().w_full().gap(8.0).child(quiet(p, what));
-    page.children(why).children(none).children(all)
+    page.children(why).children(none).child(parts::rows(p, all))
 }
 
 fn one(app: &App, p: &Pal, name: &str, words: &str) -> El {
@@ -123,10 +124,6 @@ fn one(app: &App, p: &Pal, name: &str, words: &str) -> El {
         .child(text(format!("/{name}")).font(BODY_MED).color(p.text))
         .child(text(preview(words)).font(BODY).color(p.muted).truncate());
     let own = row().key(format!("prompt-{name}")).role("group").w_full();
-    let own = own.label(name.to_owned()).px(12.0).py(10.0).gap(16.0);
-    own.center_y()
-        .radius(8.0)
-        .fill(p.layer1)
-        .child(both)
-        .child(remove)
+    let own = own.label(name.to_owned()).py(12.0).gap(16.0);
+    own.center_y().child(both).child(remove)
 }

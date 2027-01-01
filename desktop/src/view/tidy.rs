@@ -35,6 +35,7 @@ use skel_events::window::Tidy;
 use super::dialog::question;
 use super::folder;
 use super::home::quiet;
+use super::parts;
 use crate::app::App;
 use crate::app::Known;
 use crate::app::asked;
@@ -141,11 +142,7 @@ pub fn archived(app: &App, p: &Pal) -> El {
     }
     let now = u64::try_from(app.now_ms / 1000).unwrap_or_default();
     let rows = sessions.iter().map(|own| one(app, p, own, now));
-    let rows = col()
-        .key("archived-list")
-        .role("list")
-        .w_full()
-        .children(rows);
+    let rows = parts::rows(p, rows).key("archived-list").role("list");
     let older = more.then(|| quiet(p, "There are older ones that aren't shown."));
     page.child(rows).children(older)
 }

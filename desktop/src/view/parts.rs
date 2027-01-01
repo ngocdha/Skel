@@ -6,6 +6,7 @@ use opencode_ui::style;
 use rune::El;
 use rune::Icon;
 use rune::Tx;
+use rune::col;
 use rune::el;
 use rune::icon;
 use rune::row;
@@ -17,6 +18,16 @@ use crate::keys;
 
 /// How high the row at the top of the window is.
 pub const TOP: f32 = 36.0;
+
+/// Rows one under the other, with a thin line between two of them. They take the place of `gap` and of
+/// a colour behind each, so that a page of them reads as one list.
+pub fn rows(p: &Pal, all: impl IntoIterator<Item = El>) -> El {
+    let all = all.into_iter().enumerate().map(|(at, own)| match at {
+        0 => own,
+        _ => own.border_sides([1.0, 0.0, 0.0, 0.0], p.border_muted),
+    });
+    col().w_full().children(all)
+}
 
 /// A row at the top of the window, which moves it. Those beside each other make one bar with a line
 /// under it. One that is the `first` from the left keeps clear of the buttons that a Mac draws there.

@@ -163,17 +163,23 @@ fn begin(app: &App, p: &Pal, word: &'static str) -> El {
 /// A new session: what it is to do. The folder and the model are in the message box, as they were
 /// the last time.
 fn fresh(app: &App, p: &Pal, cx: &Cx<App>) -> El {
+    // Where it works is named before anything is sent, since the last folder is taken again.
+    let title = match app.form_folder() {
+        Some(path) => {
+            let name = words::name(&path);
+            format!(
+                "What should Skel do in {}?",
+                skel_events::attention::short(name, 28)
+            )
+        }
+        None => "What should Skel do?".into(),
+    };
     let head = col()
         .w_full()
         .items_center()
         .gap(12.0)
         .child(parts::logo(p, 40.0))
-        .child(
-            text("What should Skel do?")
-                .role("heading")
-                .font(TITLE)
-                .color(p.text),
-        );
+        .child(text(title).role("heading").font(TITLE).color(p.text));
     let first = super::light::composer(app, p);
     let first = col().key("form-first").w_full().gap(6.0).child(first);
     let first = first.children(super::offers::over_the_box(app, p, cx));
