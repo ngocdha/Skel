@@ -171,16 +171,26 @@ const HELD: &str = "Skel is running in it";
 const LOCK: &str = "skel.lock";
 
 /// Says that this process works in the worktree that `folder` is in, for as long as the file is kept.
-/// Fails if the worktree is being removed. `None` in a main checkout, which never is.
-pub fn hold(folder: &Path) -> anyhow::Result<Option<File>> {
-    let git = at(folder);
+/// Fails if the worktree is being removed. `None` outside [`folders`], where nothing is.
+pub fn hold(home: &Path, folder: &Path) -> anyhow::Result<Option<File>> {
+    let (Ok(folder), Ok(all)) = (folder.canonicalize(), folders(home)) else {
+        return Ok(None);
+    };
+    let Some(top) = all.iter().find(|top| folder.starts_with(top)) else {
+        return Ok(None);
+    };
+    let git = at(top);
     let (Some(own), Some(common)) = (git.own()?, git.common()?) else {
         return Ok(None);
     };
+    // One that lost its `.git` can be in a repository of the person's.
     if own == common {
         return Ok(None);
     }
-    let file = lock_file(&own)?;
+    // Where it cannot be made, Git could not remove the worktree either.
+    let Ok(file) = lock_file(&own) else {
+        return Ok(None);
+    };
     // Whoever only looks has it for a moment.
     let free = tries(|| !matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)));
     ensure!(free, "the worktree is being removed");

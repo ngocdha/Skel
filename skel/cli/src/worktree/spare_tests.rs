@@ -82,8 +82,10 @@ fn a_worktree_with_something_that_no_status_tells_stays() {
 
     // A Skel that waits for its first message there.
     let spare = look(&own.home(), &folder).unwrap();
-    let held = hold(&folder).unwrap();
-    assert!(held.is_some() && hold(&own.work()).unwrap().is_none());
+    let inside = folder.join("deep");
+    std::fs::create_dir(&inside).unwrap();
+    let held = hold(&own.home(), &inside).unwrap();
+    assert!(held.is_some() && hold(&own.home(), &own.work()).unwrap().is_none());
     stays(&own, &folder, HELD);
     assert_eq!(spare.remove().unwrap_err().to_string(), HELD);
     drop(held);

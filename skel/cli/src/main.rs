@@ -919,7 +919,6 @@ async fn session(
             None => ensure!(resume.is_none(), "no saved session {thread_id}"),
         }
     }
-    let in_worktree = worktree.is_some();
     let cd = match worktree {
         Some(branch) => {
             // A mistyped profile must not leave a worktree behind.
@@ -937,11 +936,10 @@ async fn session(
         }
         None => cd,
     };
-    // Until the session is saved nothing else says that its worktree is needed.
-    let _works_there = match &cd {
-        Some(folder) if in_worktree => worktree::spare::hold(folder)?,
-        _ => None,
-    };
+    // Until the session is saved nothing else says that its worktree is needed. After `/new` and with
+    // `--cd` it is in one too.
+    let here = cd.as_deref().unwrap_or(Path::new("."));
+    let _works_there = worktree::spare::hold(home.as_path(), here)?;
     let exe = config::itself(&paths);
     let picked = match &resume {
         // It keeps the one that it began with.
