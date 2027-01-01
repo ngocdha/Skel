@@ -31,6 +31,7 @@ use crate::tools::is_goal_tool;
 use crate::tools::lifecycle::notify_tool_finish;
 use crate::tools::lifecycle::notify_tool_start;
 use crate::tools::router::tool_log_payload;
+use crate::tools::spec_plan::check_host_allows;
 use crate::tools::tool_dispatch_trace::ToolDispatchTrace;
 use crate::util::error_or_panic;
 use codex_analytics::ControlToolCallStatus;
@@ -1019,6 +1020,9 @@ impl ToolRegistry {
         }
 
         // Environment resolution, pre-tool hooks and Guardian may all have waited.
+        if let Err(err) = check_host_allows(&invocation.session, &invocation.turn, &tool_name) {
+            return Err(fail_before_execution(dispatch_trace, &invocation, err).await);
+        }
         let mut start_denial = invocation.session.tool_start_denial();
         let mut invocation_guard = None;
         if matches!(start_denial, Ok(None)) {

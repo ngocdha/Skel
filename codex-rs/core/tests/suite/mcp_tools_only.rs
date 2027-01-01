@@ -3,11 +3,18 @@
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use anyhow::Context as _;
 use anyhow::Result;
 use codex_config::McpServerConfig;
 use codex_core::config::Config;
+use codex_extension_api::ExtensionRegistryBuilder;
+use codex_extension_api::ToolName;
+use codex_extension_api::ToolPolicy;
+use codex_extension_api::ToolRestriction;
 use codex_features::Feature;
 use codex_protocol::approvals::ElicitationAction;
 use codex_protocol::approvals::ElicitationRequest;
@@ -288,5 +295,85 @@ async fn a_person_answers_until_they_allow_a_tool_as_it_is() -> Result<()> {
     let last = requests.last_request().context("no request")?;
     let refused = last.function_call_output("c2")["output"].to_string();
     assert!(refused.contains("not that one"), "{refused}");
+    Ok(())
+}
+
+/// Skel turned read-only on while the person was asked, so their yes comes too late. The server hears
+/// of that call as little as of the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_is_not_asked_for_what_the_host_refuses_by_now() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let model = responses::start_mock_server().await;
+    let folder = tempfile::tempdir()?;
+    let log = folder.path().join("log");
+    let answers = vec![
+        asks_for("one", "echo", &json!({"text": "1"})),
+        asks_for("two", "echo", &json!({"text": "2"})),
+        responses::sse_completed("done"),
+    ];
+    let requests = responses::mount_sse_sequence(&model, answers).await;
+    let server = serde_json::from_value(fake(&log, &[], &["echo"])?)?;
+    let refuses = Arc::new(AtomicBool::new(false));
+    let now = Arc::clone(&refuses);
+    let provider = move |_: &Config, _: &_, _: &_| {
+        let callable = ToolPolicy {
+            allowed_tools: Some(vec![ToolName::plain("exec_command")]),
+            ..Default::default()
+        };
+        now.load(Ordering::SeqCst).then(|| ToolRestriction::Refuse {
+            declared: Arc::default(),
+            callable: Arc::new(callable),
+            refusal: "not now".into(),
+        })
+    };
+    let extensions = ExtensionRegistryBuilder::new();
+    let session = test_codex()
+        .with_extensions(Arc::new(
+            extensions.build_with_tool_policy(Some(Arc::new(provider))),
+        ))
+        .with_config(move |config| {
+            as_skel(config, server);
+            let policy = &mut config.permissions.approval_policy;
+            policy.set(AskForApproval::OnRequest).expect("a policy");
+        })
+        .build(&model)
+        .await?;
+    session.start_text_turn("Go.").await?;
+
+    let mut asked = 0;
+    loop {
+        let event = session.codex.next_event().await?;
+        match event.msg {
+            EventMsg::ElicitationRequest(own) => {
+                asked += 1;
+                refuses.store(true, Ordering::SeqCst);
+                let answer = Op::ResolveElicitation {
+                    server_name: own.server_name,
+                    request_id: own.id,
+                    decision: ElicitationAction::Accept,
+                    content: None,
+                    meta: Some(json!({"persist": "session"})),
+                };
+                session.codex.submit(answer).await?;
+            }
+            EventMsg::TurnComplete(_) => break,
+            _ => {}
+        }
+    }
+    assert_eq!(asked, 1);
+    assert_eq!(sent(&log)?, Vec::<String>::new());
+    let tools: Vec<String> = requests
+        .requests()
+        .iter()
+        .map(|own| own.body_json()["tools"].to_string())
+        .collect();
+    assert!(tools[0].contains("mcp__fake__echo"), "{}", tools[0]);
+    assert_eq!(tools, vec![tools[0].clone(); 3]);
+    let last = requests.last_request().context("no request")?;
+    for id in ["one", "two"] {
+        let said = last.function_call_output(id)["output"].to_string();
+        assert!(said.contains("echo: not now"), "{id}: {said}");
+    }
     Ok(())
 }

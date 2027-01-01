@@ -524,6 +524,18 @@ impl PermissionProfile {
         ))
     }
 
+    /// Whether nothing can be written and nothing reached, as [`Self::intersect_with_read_only`]
+    /// leaves it.
+    pub fn is_read_only(&self) -> bool {
+        let file_system = self.file_system_sandbox_policy();
+        !file_system.has_full_disk_write_access()
+            && !file_system
+                .entries
+                .iter()
+                .any(|entry| entry.access.can_write())
+            && !self.network_sandbox_policy().is_enabled()
+    }
+
     /// Managed workspace-write filesystem access with restricted network
     /// access.
     ///

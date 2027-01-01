@@ -28,6 +28,7 @@ use crate::tools::registry::RegisteredTool;
 use crate::tools::registry::ToolArgumentDiffConsumer;
 use crate::tools::router::ToolCall;
 use crate::tools::router::ToolCallSource;
+use crate::tools::spec_plan::check_host_allows;
 use codex_analytics::IncompleteReason;
 use codex_analytics::IncompleteReason::Unclassified;
 use codex_analytics::IncompleteReason::UnsupportedOperation;
@@ -326,6 +327,11 @@ impl ToolCallRuntime {
             async move {
                 let _nested_blocker = nested_blocker;
                 let _message_admission = message_admission?;
+                // Before anything waits for the tool, such as for the server that has it to start.
+                if let Err(refusal) = check_host_allows(&session, &turn, &dispatch_tool_name) {
+                    record_result_ready(&turn.sub_id, &dispatch_tool_name, &dispatch_call_id);
+                    return Err(refusal.into());
+                }
                 // A response replayed after settlement can already have exhausted the budget.
                 // Record its denial without waiting for a handler that will never start.
                 if session.work_budget().is_exhausted() {
@@ -1038,6 +1044,127 @@ mod tests {
     }
 
     impl CoreToolRuntime for ImmediateHandler {}
+
+    /// A tool of a server, which has to start before it can be asked.
+    #[derive(Default)]
+    struct ServerTool {
+        waited: AtomicUsize,
+        waits: Notify,
+        asked: AtomicUsize,
+    }
+
+    impl ToolExecutor<ToolInvocation> for ServerTool {
+        fn tool_name(&self) -> codex_tools::ToolName {
+            ToolName::plain("server_tool")
+        }
+
+        fn spec(&self) -> codex_tools::ToolSpec {
+            ImmediateHandler {
+                tool_name: self.tool_name(),
+                supports_parallel: false,
+                calls: AtomicUsize::default(),
+            }
+            .spec()
+        }
+
+        fn handle(&self, _invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                let done = FunctionToolOutput::from_text("done".to_string(), Some(true));
+                Ok(Box::new(done) as Box<dyn crate::tools::context::ToolOutput>)
+            })
+        }
+    }
+
+    impl CoreToolRuntime for ServerTool {
+        fn wait_until_ready<'a>(
+            &'a self,
+            _session: &'a Arc<Session>,
+        ) -> Option<futures::future::BoxFuture<'a, ()>> {
+            self.waited.fetch_add(1, Ordering::SeqCst);
+            self.waits.notify_one();
+            Some(Box::pin(std::future::ready(())))
+        }
+    }
+
+    /// Skel turned read-only on after the model made the call.
+    #[tokio::test]
+    async fn a_call_that_the_host_refuses_by_now_neither_waits_for_its_server_nor_asks_it()
+    -> anyhow::Result<()> {
+        use codex_extension_api::ToolPolicy;
+        use codex_extension_api::ToolRestriction;
+        use std::sync::atomic::AtomicBool;
+
+        let (mut session, turn_context) = crate::session::tests::make_session_and_context().await;
+        let refuses = Arc::new(AtomicBool::new(false));
+        let now = Arc::clone(&refuses);
+        let provider = move |_: &crate::config::Config, _: &_, _: &_| {
+            now.load(Ordering::SeqCst).then(|| ToolRestriction::Refuse {
+                declared: Arc::default(),
+                callable: Arc::new(ToolPolicy {
+                    allowed_tools: Some(vec![ToolName::plain("read")]),
+                    ..Default::default()
+                }),
+                refusal: "not now".into(),
+            })
+        };
+        session.services.extensions = Arc::new(
+            codex_extension_api::ExtensionRegistryBuilder::new()
+                .build_with_tool_policy(Some(Arc::new(provider))),
+        );
+        let tool = Arc::new(ServerTool::default());
+        let router = Arc::new(ToolRouter::from_parts(
+            ToolRegistry::from_tools([tool.clone() as Arc<dyn CoreToolRuntime>]),
+            Vec::new(),
+            ToolMode::Direct,
+            BTreeMap::new(),
+            /*exec_definitions*/ None,
+            /*tool_namespaces_info*/ None,
+        ));
+        let step = StepContext::for_test(Arc::new(turn_context)).with_tool_router_for_test(router);
+        let tracker = Arc::new(tokio::sync::Mutex::new(TurnDiffTracker::new()));
+        let runtime = ToolCallRuntime::new(Arc::new(session), step, tracker);
+        let call = |id: &str| {
+            let call = ToolCall {
+                tool_name: tool.tool_name(),
+                call_id: id.into(),
+                payload: ToolPayload::Function {
+                    arguments: "{}".to_string(),
+                },
+                encrypted_function_args: None,
+                native_call: None,
+            };
+            runtime
+                .clone()
+                .handle_tool_call(call, CancellationToken::new())
+        };
+        let said = |answer: codex_history::ResponseItemEnvelope| match answer.item {
+            codex_protocol::models::ResponseItem::FunctionCallOutput { output, .. } => {
+                output.to_string()
+            }
+            other => panic!("{other:?}"),
+        };
+        let count = || {
+            let count = |own: &AtomicUsize| own.load(Ordering::SeqCst);
+            (count(&tool.waited), count(&tool.asked))
+        };
+        assert_eq!(said(call("before").await?), "done");
+        assert_eq!(count(), (1, 1));
+        tool.waits.notified().await;
+
+        // This one waits for its turn as the host begins to refuse.
+        let turn = Arc::clone(&runtime.parallel_execution).write_owned().await;
+        let waiting = tokio::spawn(call("waiting"));
+        tokio::time::timeout(Duration::from_secs(10), tool.waits.notified()).await?;
+        refuses.store(true, Ordering::SeqCst);
+        drop(turn);
+        assert_eq!(said(waiting.await??), "server_tool: not now");
+        assert_eq!(count(), (2, 1));
+
+        assert_eq!(said(call("after").await?), "server_tool: not now");
+        assert_eq!(count(), (2, 1));
+        Ok(())
+    }
 
     #[derive(Default)]
     struct PausedToolLifecycle {

@@ -71,6 +71,9 @@ pub(crate) struct ExecCommandHandlerOptions {
     pub(crate) direct_tools: bool,
     /// Omit escalation parameters that the approval policy always rejects.
     pub(crate) hide_escalation: bool,
+    /// The approval policy does not always reject them. Where they are omitted all the same, as
+    /// nobody is there to approve, a call that has them is denied like any other request.
+    pub(crate) takes_escalation: bool,
     /// Skel's `skel_tools` setting: drop `shell` and `login`, point at
     /// `wait_command`, and name every parameter in argument errors.
     pub(crate) skel_tools: bool,
@@ -174,10 +177,23 @@ impl ExecCommandHandler {
     }
 
     fn check_skel_arguments(&self, arguments: &str) -> Result<(), FunctionCallError> {
-        if self.options.skel_tools {
-            check_declared_arguments(&self.spec(), arguments)?;
+        if !self.options.skel_tools {
+            return Ok(());
         }
-        Ok(())
+        let declared = check_declared_arguments(&self.spec(), arguments);
+        if declared.is_err() && self.options.hide_escalation && self.options.takes_escalation {
+            let whole = Self {
+                options: ExecCommandHandlerOptions {
+                    hide_escalation: false,
+                    ..self.options
+                },
+                lifetime: self.lifetime,
+            };
+            if check_declared_arguments(&whole.spec(), arguments).is_ok() {
+                return Ok(());
+            }
+        }
+        declared
     }
 }
 
@@ -410,7 +426,10 @@ impl ExecCommandHandler {
                 }))
             }
             Err(err) => {
-                let message = format!("exec_command failed: {err:?}");
+                let message = match err {
+                    UnifiedExecError::Refused(reason) => format!("exec_command refused: {reason}"),
+                    err => format!("exec_command failed: {err:?}"),
+                };
                 Err(FunctionCallError::RespondToModel(truncate_middle_chars(
                     &message,
                     EXEC_COMMAND_REJECTION_MAX_BYTES,

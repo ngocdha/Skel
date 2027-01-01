@@ -63,6 +63,7 @@ use clap::Parser;
 use clap::Subcommand;
 use clap::ValueEnum;
 use codex_config::ProfileV2Name;
+use codex_core::config::ApprovalGuidance;
 use codex_core::config::BackgroundLifetime;
 use codex_core_api::Arg0DispatchPaths;
 use codex_core_api::AuthManager;
@@ -1806,6 +1807,11 @@ async fn start(
     if guards.read_only {
         guards.mode.begin(&mut config)?;
     }
+    config.approval_guidance = match guards.attended {
+        true if config.features.enabled(Feature::SkelPrompt) => ApprovalGuidance::Skel,
+        true => ApprovalGuidance::Stock,
+        false => ApprovalGuidance::Unattended,
+    };
     let db = init_state_db(&config).await;
     let mut store = ThreadStoreBuilder::from_config(&config, db.clone())
         .with_session_route(route, check, confirm_legacy_route)
@@ -1959,7 +1965,10 @@ async fn start(
         images,
         beside_others,
     }));
-    let policy = tools::policy(guards.mode.flag(), Arc::clone(&servers.offered));
+    let offered = Arc::clone(&servers.offered);
+    let notice = read_only::Notice::new(guards.mode.clone(), &config, Arc::clone(&offered));
+    extensions.prompt_contributor(Arc::new(notice));
+    let policy = tools::policy(guards.mode, offered, guards.attended);
     // Also without skills: a session that goes on may have had some.
     let skills = Arc::new(skills::ReadSkill::new(guards.skills, page, held));
     extensions.tool_contributor(Arc::clone(&skills) as _);

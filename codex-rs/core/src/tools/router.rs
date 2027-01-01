@@ -18,6 +18,7 @@ use crate::tools::registry::ToolArgumentDiffConsumer;
 use crate::tools::registry::ToolExposure;
 use crate::tools::registry::ToolRegistry;
 use crate::tools::registry::unsupported_tool_call_message;
+use crate::tools::spec_plan::check_host_allows;
 #[cfg(test)]
 use crate::tools::spec_plan::finalize_tool_router;
 use crate::tools::spec_plan::is_hidden_by_code_mode_only;
@@ -392,6 +393,7 @@ impl ToolRouter {
                 call.tool_name
             )));
         }
+        check_host_allows(session, &step.turn, &call.tool_name)?;
         tool.runtime.check_call(session, step, &call.payload)
     }
 

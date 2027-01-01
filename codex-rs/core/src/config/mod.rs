@@ -215,6 +215,7 @@ pub use codex_config::ConstraintError;
 pub use codex_config::ConstraintResult;
 pub use codex_config::LoaderOverrides;
 pub use codex_network_proxy::NetworkProxyAuditMetadata;
+pub use codex_prompts::ApprovalGuidance;
 pub use codex_sandboxing::system_bwrap_warning;
 pub use managed_features::ManagedFeatures;
 pub(crate) use metrics::emit_session_start_metrics;
@@ -1210,6 +1211,9 @@ pub struct Config {
     /// Whether `rm -f` runs where nobody is asked and nothing is sandboxed. Not read from config.toml
     /// here: Skel takes it from the user's own `[skel]`.
     pub allow_forced_rm: bool,
+
+    /// Host override: what the model is told of approvals. Skel sets it. Not read from config.toml.
+    pub approval_guidance: ApprovalGuidance,
 
     /// Host override that calls the tools of MCP servers and does nothing else
     /// with them. Every one is asked for the newest protocol first, whatever
@@ -5106,6 +5110,7 @@ impl Config {
             declare_apply_patch: false,
             model_images: None,
             allow_forced_rm: false,
+            approval_guidance: ApprovalGuidance::default(),
             mcp_tools_only: false,
             ignore_environment_mcp_servers: false,
             own_network: OwnNetwork::default(),

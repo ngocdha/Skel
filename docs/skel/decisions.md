@@ -98,6 +98,22 @@ interface does not show, and built the same day.
 - **`skel sessions` gets built.** It was left for later in
   [Phase 7.5](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#stage-a-six-small-features).
 
+### Read-only in the middle of a session
+
+**Decided on 1 January 2027.** When you turn read-only on or off, each request keeps the tools that it had.
+Before, `apply_patch`, `request_permissions`, the tools of MCP servers and the parameters that ask for approval
+went away and came back. They stand at the start of a request, so the server read the whole conversation again
+both times.
+
+- **Core refuses each call instead**, by [a list of the tools that only read](../../skel/cli/src/tools.rs). A
+  tool that nobody thought of is refused too. Core asks Skel right before a call starts, before it waits for a
+  server and again before it sends one anything. So this also stops a call that the model made earlier.
+- **Commands are held as before:** nowhere to write, no network, and no approval or rule that lets them out. A
+  command that was still waiting when the mode was turned on doesn't run.
+- **The model is told once**, at the end of the conversation, when the mode is turned on and when it is turned
+  off.
+- **A session that starts read-only doesn't offer these tools**, and starts no MCP server.
+
 ### Go on after a crash
 
 **Decided on 28 December 2026.** A session whose last call lost its result was refused
@@ -292,7 +308,7 @@ new is who decides.
 | Each call is asked about, with the server, the tool and all that is sent. A yes is for once, or for that tool until the session ends or the tool says something else of itself. | A server's hints are its own word. No policy, reviewer or hook answers. |
 | Where nobody can be asked, only a tool that the person's own settings name is offered. | A run in the background must not stop, or widen anything. |
 | An interface asks about the servers that wait once it has asked about the skills, one at a time ([asks.rs](../../skel/cli/src/extensions/asks.rs)). A no ends those of its kind alone. A yes that comes after the first request counts from the next session on. | One rule and one order for both. A server that came later would change the start of each request. |
-| No tool of a server in a read-only, an ephemeral or a remote session. | Nobody knows what a tool changes, an ephemeral run records no call, and a server here would work on the wrong machine. |
+| No tool of a server in a session that starts read-only, an ephemeral or a remote one, and no call of one [while read-only is on](#read-only-in-the-middle-of-a-session). | Nobody knows what a tool changes, an ephemeral run records no call, and a server here would work on the wrong machine. |
 | The sandbox is that of the session's commands, without the network. `network` and `unsandboxed` are rights that the person reads. | A server then gives the model nothing that a command would not, until somebody says so. |
 | No word of `run`, no first line of a script and no folder of `PATH` may lead to where commands write. | Else a command could become the server, and have its network and its token. |
 | A file elsewhere that one of these names is compared with what it was at the yes, before each start, unless only root can change it ([named.rs](../../skel/cli/src/extensions/named.rs)). | A command can still change it: with a grant, from another project, or by a hard link. What an interpreter loads by itself stays open. |

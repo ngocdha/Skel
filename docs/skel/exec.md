@@ -5,9 +5,9 @@ Part of [Skel's guide](README.md).
 ## Unattended runs
 
 `skel exec`, `--json` and piped input each run a single turn without asking you anything. A request that needs
-your approval counts as denied. The only calls to an MCP server that run are those you [allowed in
-advance](mcp.md#each-call-asks-you). If the model's server is busy, the run [keeps asking for about two
-minutes](routes.md#when-a-server-is-busy).
+your approval counts as denied. The model knows that nobody can approve anything, and no tool tells it how to
+ask. The only calls to an MCP server that run are those you [allowed in advance](mcp.md#each-call-asks-you). If
+the model's server is busy, the run [keeps asking for about two minutes](routes.md#when-a-server-is-busy).
 
 ```sh
 skel exec "Why does the build fail?"            # the answer on stdout
@@ -75,7 +75,8 @@ model to look: small models sometimes edit files anyway.
 - Commands have nowhere to write and no network, as with `sandbox_mode = "read-only"`.
 - Skel asks for no approvals. A command that the sandbox blocks fails, and a request to leave the sandbox is
   refused. Rules in the Skel home and earlier approvals don't let a command out either.
-- The model doesn't get `apply_patch`, the tools of MCP servers or a way to ask for more permissions.
+- The model can't use `apply_patch`, the tools of MCP servers or anything that asks for more permissions. A
+  session that starts read-only doesn't offer them.
 
 The option applies to this run only. The saved session keeps what the profile allows, so you can resume it
 with or without `--read-only`. It needs a sandbox that Skel makes itself: if `thread.started` says
@@ -86,6 +87,10 @@ In the terminal interface, Shift+Tab or `/read-only` turns it on and off between
 that start from the next turn on. A command that is already running in the background keeps its permissions
 until it ends or you stop it with `/ps`. Skel still asks about a [skill](skills.md) that waits for your
 approval, and about a [command that was cut off](sessions.md#after-an-interrupted-command).
+
+A session that you switch keeps offering the same tools, because its server would otherwise read the whole
+conversation again. Skel refuses each call of a tool that read-only rules out, and tells the model once when
+you turn it on or off.
 
 <a id="ceilings"></a>
 

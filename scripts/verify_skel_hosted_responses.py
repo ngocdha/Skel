@@ -157,6 +157,10 @@ def check(binary, server, root, case):
             case,
             "missing test",
         )
+        # OpenAI alone is told of the checkout, once Git has answered.
+        told = server.requests[-1]["client_metadata"]["x-codex-turn-metadata"]
+        (checkout_told,) = json.loads(told)["workspaces"]
+        require(checkout_told == str(cwd.parent), case, checkout_told)
         auth.write_text(json.dumps({"OPENAI_API_KEY": TOKEN + "-rotated"}))
         events = run("resume", thread, "Confirm without changing files.")
         require(

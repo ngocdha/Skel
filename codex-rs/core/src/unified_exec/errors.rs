@@ -9,6 +9,9 @@ pub(crate) enum UnifiedExecError {
     Cancelled,
     #[error("Failed to create unified exec process: {message}")]
     CreateProcess { message: String },
+    /// Under Skel's `skel_tools` setting: a person, a policy or a mode said no.
+    #[error("refused: {0}")]
+    Refused(String),
     #[error("Unified exec process failed: {message}")]
     ProcessFailed { message: String },
     // The model is trained on `session_id`, but internally we track a `process_id`.

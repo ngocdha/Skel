@@ -24,6 +24,7 @@ pub use model_messages::ResolvedMultiAgentMessages;
 pub use model_messages::ResolvedPluginRecommendationMessages;
 pub use model_messages::ResolvedSelectedPluginMessages;
 pub use multi_agent_instructions::MultiAgentRoleInstructions;
+pub use permissions_instructions::ApprovalGuidance;
 pub use permissions_instructions::ApprovalPromptContext;
 pub use permissions_instructions::PermissionsInstructions;
 pub use update_plan_instructions::without_update_plan_instructions;

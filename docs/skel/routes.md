@@ -393,9 +393,10 @@ them. Hosted services get none of this.
   file or web page could use that to pose as you or as Skel. So Skel sends `< |im_end|>`, and takes the space
   out again in answers, commands and patches. Your files don't change. It knows the markers of common models,
   not all of them.
-- **Details of your project.** Over the Responses API, a server on *this* machine also receives an ID of your
-  Skel installation, and the project's path, Git remote addresses and current commit. Servers on your network
-  and hosted services don't. Keep it in mind if your local server passes requests on.
+- **An ID of your Skel installation.** Over the Responses API, a server on *this* machine also receives one.
+  Servers on your network and hosted services don't. Keep it in mind if your local server passes requests on.
+  Your project's Git remote addresses and current commit go only to OpenAI, with the provider `openai` and with
+  a ChatGPT plan.
 
 Skel also handles some common mistakes of small models:
 

@@ -233,13 +233,28 @@ def terminal(binary, root):
         s.key("\x0f")
         s.pump(0.3)
 
+        # The tools stay when read-only is switched, and so does the process. A call of one that it
+        # rules out is refused.
+        made = cwd / "made.txt"
+        patch = {"patch": f"*** Begin Patch\n*** Add File: {made.name}\n+x\n*** End Patch"}
+        for count, mode in ((6, "on"), (8, "off")):
+            s.key("\x1b[Z")
+            s.until(f"Read-only is {mode}")
+            s.pump(0.3)
+            say(f"NOW-{mode}", {"calls": [[mode, "apply_patch", patch]]}, {"text": f"NOW-{mode}"})
+            expect(1, count, f"read-only is turned {mode}")
+            require(made.exists() == (mode == "off"), f"read-only {mode}", last()[-900:])
+            require(f"Read-only mode is {mode}" in last(), f"read-only {mode}", last()[-900:])
+            refused = "apply_patch: not run, because read-only mode is on" in last()
+            require(refused, f"read-only {mode}", last()[-900:])
+
         s.forget()
         s.say("/compact")
         s.until("Compacted", OVER)
         s.pump(0.3)
-        expect(2, 5, "a compaction is a process of its own")
+        expect(2, 9, "a compaction is a process of its own")
         say("THIRD-35", {"text": "THIRD-35"})
-        expect(3, 6, "the compacted history starts another")
+        expect(3, 10, "the compacted history starts another")
         # Core keeps the latest work word for word beside the summary.
         require("SUMMARY-35" in last(), "compaction", "the summary was lost")
 
@@ -252,9 +267,9 @@ def terminal(binary, root):
         s.key("\x1b")
         s.until(STOPPED)
         s.pump(0.5)
-        expect(3, 7, "a stopped answer")
+        expect(3, 11, "a stopped answer")
         say("FOURTH-35", {"text": "FOURTH-35"})
-        expect(4, 8, "a stop ends the process, and the next prompt starts one")
+        expect(4, 12, "a stop ends the process, and the next prompt starts one")
         require("SUMMARY-35" in last(), "stop", "the history was lost")
         # Thoughts are the person's. No process was given one.
         sent = (root / "tmp/fixture-requests").read_text()
@@ -745,7 +760,7 @@ def run(binary, root, case, live, model=MODEL):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--case", choices=["ok", "approve", "versions", "names"])
+    parser.add_argument("--case", choices=["ok", "approve", "terminal", "versions", "names"])
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--model", choices=[MODEL, SONNET], default=MODEL)
     parser.add_argument(FLAG, action="store_true")

@@ -3064,6 +3064,15 @@ impl ThreadManagerState {
         };
         let registered = Arc::new(AtomicBool::new(false));
         thread_extension_init.insert(ThreadRegistrationReceipt(Arc::clone(&registered)));
+        let git_enrichment_policy = if matches!(
+            &tracked_session_source,
+            SessionSource::Internal(InternalSessionSource::Guardian)
+        ) || !config.model_provider.takes_git_metadata()
+        {
+            GitEnrichmentPolicy::Skip
+        } else {
+            GitEnrichmentPolicy::Fresh
+        };
         let spawn_result = Session::spawn(SessionSpawnArgs {
             child_service_tier,
             attached_thread,
@@ -3126,14 +3135,7 @@ impl ThreadManagerState {
             attestation_provider: self.attestation_provider.clone(),
             external_time_provider: self.external_time_provider.clone(),
             inherited_multi_agent_version: startup_context.multi_agent_version,
-            git_enrichment_policy: if matches!(
-                &tracked_session_source,
-                SessionSource::Internal(InternalSessionSource::Guardian)
-            ) {
-                GitEnrichmentPolicy::Skip
-            } else {
-                GitEnrichmentPolicy::Fresh
-            },
+            git_enrichment_policy,
             windows_sandbox_proxy_settings_mode,
         })
         .await;

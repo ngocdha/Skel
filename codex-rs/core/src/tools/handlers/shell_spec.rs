@@ -20,6 +20,13 @@ pub(super) const SKEL_EXEC_COMMAND_DESCRIPTION: &str = "Runs a shell command and
 const SKEL_WAIT_COMMAND_DESCRIPTION: &str = "Waits for a command that is still running and returns its new output. Set `stop` to true to interrupt it. `input` requires a command started with `tty` true.";
 pub(crate) const WRITE_STDIN_TOOL_NAME: &str = "write_stdin";
 pub(crate) const WAIT_COMMAND_TOOL_NAME: &str = "wait_command";
+/// The parameters with which a command asks for more than its sandbox gives.
+pub(crate) const ESCALATION_PARAMETERS: [&str; 4] = [
+    "sandbox_permissions",
+    "justification",
+    "prefix_rule",
+    "additional_permissions",
+];
 
 pub(super) enum ShellToolContext {
     Direct,

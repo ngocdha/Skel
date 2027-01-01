@@ -124,8 +124,8 @@ The tool also has to be in the server's `extension.toml`. Where you can be asked
 
 **There are no MCP tools** in a session that starts [read-only](exec.md#read-only), in one whose [commands run
 on another machine](routes.md#run-commands-on-another-machine), and with `--ephemeral`, which keeps no record
-of the calls. If you turn on read-only with Shift+Tab, the model can't use the tools any more, but servers
-that are already running keep running.
+of the calls. If you turn on read-only with Shift+Tab, Skel refuses each call before it reaches a server.
+Servers that are already running keep running.
 
 <a id="what-holds-a-server"></a>
 
