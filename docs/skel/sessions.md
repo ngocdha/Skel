@@ -230,10 +230,12 @@ new files, but none that Git ignores. In a worktree of its own, that is the sess
 you share with it, your own later changes are in the patch too.
 
 If the session didn't start at a commit, or its folder is gone, Skel says so and builds the patch from the
-session's record. `--recorded` always does that. Such a patch has only the edits that Skel made with its patch
-tool, and nothing that commands changed, such as `sed -i` or a formatter. If a command moved lines between two
-of those edits, a hunk can land in the wrong place: `git apply --check -v` reports an offset for it. Where the
-session replaced a file of yours as if it were new, Git refuses the patch while your file is still there.
+session's record. It also does that if Git took more than two seconds to answer as the session started,
+because the record then has no commit, branch or remote. `--recorded` always does it. Such a patch has only the
+edits that Skel made with its patch tool, and nothing that commands changed, such as `sed -i` or a formatter.
+If a command moved lines between two of those edits, a hunk can land in the wrong place: `git apply --check -v`
+reports an offset for it. Where the session replaced a file of yours as if it were new, Git refuses the patch
+while your file is still there.
 
 **`--markdown`** leaves out what commands printed, the model's thoughts, and its calls to `read` and to MCP
 servers.

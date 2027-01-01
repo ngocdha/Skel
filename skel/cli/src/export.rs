@@ -140,7 +140,7 @@ pub fn base(meta: &SessionMetaLine) -> anyhow::Result<&str> {
         "the session's files are on another machine"
     );
     let commit = commit(meta);
-    commit.context("the session did not start at a commit")
+    commit.context("the session's record names no commit to compare with")
 }
 
 fn commit(meta: &SessionMetaLine) -> Option<&str> {

@@ -1,8 +1,8 @@
 use codex_protocol::ThreadId;
-use codex_protocol::protocol::GitInfo;
 use codex_protocol::protocol::SessionMeta;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_rollout::RolloutItem;
+use codex_rollout::SessionGitInfo;
 use futures::future::BoxFuture;
 use std::any::Any;
 use std::fmt;
@@ -206,11 +206,12 @@ pub trait ThreadStore: Any + Send + Sync {
     /// Creates a new live thread.
     fn create_thread(&self, params: CreateThreadParams) -> ThreadStoreFuture<'_, ()>;
 
-    /// Stores that write an initial history header can reuse the live thread's Git snapshot.
+    /// Stores that write an initial history header can reuse the live thread's Git snapshot. They
+    /// wait for it only as they write that header.
     fn create_thread_with_git_info(
         &self,
         params: CreateThreadParams,
-        _git_info: Option<GitInfo>,
+        _git_info: SessionGitInfo,
     ) -> ThreadStoreFuture<'_, ()> {
         self.create_thread(params)
     }
