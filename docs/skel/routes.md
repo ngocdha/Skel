@@ -283,8 +283,9 @@ machine for both parts, and keeps the project's files from the Skel that runs th
 
 ## Chat Completions
 
-Support for Chat Completions is experimental. Repairs with local models have passed. No hosted service has
-been tried. To change between the two APIs, start a new session. Skel doesn't switch by itself.
+Support for Chat Completions is experimental. Repairs with local models have passed, and [one small
+session](status.md#tested-with-real-models) with DeepSeek V4.1 Flash through OpenRouter. To change
+between the two APIs, start a new session. Skel doesn't switch by itself.
 
 **What Skel sends.** Each request goes to `/chat/completions` under the base URL, with the whole conversation
 as text and the tools as functions. `apply_patch` is a function that takes one string, `patch`. Skel doesn't
@@ -294,7 +295,7 @@ that, [turn it off](context.md#token-counts-on-chat-servers).
 **Images.** `read` can open a picture if the [model accepts them](#models-that-skel-knows). Many servers take
 only text as a tool's result, so the picture follows in a message with the role `user`, marked as put there by
 Skel. A request carries at most 16 MiB of pictures. Beyond that Skel leaves out the oldest, with a note in
-their place. This has been tested with stand-ins only.
+their place. One picture has been read this way by a hosted model.
 
 **Reasoning effort.** If the profile sets `model_reasoning_effort`, Skel sends it as `reasoning_effort` with
 every request, summaries included. Without the setting it sends none, and `/effort` offers nothing to choose.
@@ -307,7 +308,7 @@ report counts. If its numbers don't add up, Skel uses the larger total and compa
 **Thinking.** Skel shows and saves thoughts that arrive as `reasoning_content` or `reasoning`. It sends each
 one back with its answer, under the same name, also after you resume. DeepSeek [refuses requests with
 tools](https://api-docs.deepseek.com/guides/thinking_mode) that leave them out. This has been tested with
-stand-ins and with Qwen3-4B on a local llama.cpp, but never with a hosted service. Thoughts that arrive after
+stand-ins, with Qwen3-4B on a local llama.cpp, and once through OpenRouter. Thoughts that arrive after
 the answer's text has started are dropped. Sessions from before 31 December 2026 don't record the name, so
 their older thoughts aren't sent back. You can turn thinking off only on your own server, with
 [`thinking = false`](#sampling).

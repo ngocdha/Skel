@@ -24,6 +24,15 @@ fault = case if invocation == "2" else ""
 if args == ["--version"]:
     print("2.1.355 (Claude Code)")
     sys.exit()
+signed_out = f"{logs}/fixture-signed-out"
+if args == ["auth", "logout"]:
+    if case != "stays":
+        open(signed_out, "w").close()
+    if case == "leaves":
+        print("It may still work until you revoke it at example.invalid", file=sys.stderr)
+    sys.exit(case == "stays")
+if os.path.exists(signed_out):
+    case = "signed_out"
 if args == base + ["auth", "status", "--json"]:
     print(
         json.dumps(

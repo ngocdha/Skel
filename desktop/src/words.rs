@@ -183,6 +183,29 @@ pub fn tokens(count: u64) -> String {
     }
 }
 
+/// The size of files, as `1.2 GB`.
+pub fn bytes(size: u64) -> String {
+    let size = size as f64;
+    match size {
+        ..1e6 => format!("{:.0} KB", (size / 1e3).ceil()),
+        ..1e9 => format!("{:.0} MB", size / 1e6),
+        _ => format!("{:.1} GB", size / 1e9),
+    }
+}
+
+/// How many tokens the person wrote, as `32768`, `32k` or `1M`. A model's `k` is 1024, as its maker
+/// counts it.
+pub fn many(text: &str) -> Option<i64> {
+    let text = text.trim().replace([',', '_', ' '], "").to_lowercase();
+    let (number, times) = match text.strip_suffix(['k', 'm']) {
+        Some(number) if text.ends_with('k') => (number, 1024),
+        Some(number) => (number, 1024 * 1024),
+        None => (&text[..], 1),
+    };
+    let number: i64 = number.parse().ok()?;
+    number.checked_mul(times).filter(|own| *own > 0)
+}
+
 /// The text of a small file of Git's. The window waits for it, and a command can have put anything in its
 /// place: a pipe that nobody writes to, or a file without an end.
 fn small(path: &Path) -> Option<String> {

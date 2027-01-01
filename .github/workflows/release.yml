@@ -300,11 +300,15 @@ jobs:
               ~/.local/lib/skel-desktop/skel --version
             '
           done
-      - name: Unpack the app and start both programs
+      - name: Take the app out of its disk image and start both programs
         if: ${{ runner.os == 'macOS' }}
         run: |
-          mkdir "$RUNNER_TEMP/apps"
-          tar -xzf "$RUNNER_TEMP"/dist/skel-desktop-*.tar.gz -C "$RUNNER_TEMP/apps" --strip-components=1
+          mkdir "$RUNNER_TEMP/image" "$RUNNER_TEMP/apps"
+          hdiutil attach "$RUNNER_TEMP"/dist/skel-desktop-*.dmg -readonly -nobrowse -mountpoint "$RUNNER_TEMP/image"
+          test "$(readlink "$RUNNER_TEMP/image/Applications")" = /Applications
+          # As a person drags it out.
+          ditto "$RUNNER_TEMP/image/Skel.app" "$RUNNER_TEMP/apps/Skel.app"
+          hdiutil detach "$RUNNER_TEMP/image" -force
           codesign --verify --deep --strict "$RUNNER_TEMP/apps/Skel.app"
           "$RUNNER_TEMP/apps/Skel.app/Contents/MacOS/skel-desktop" --version
           "$RUNNER_TEMP/apps/Skel.app/Contents/MacOS/skel" --version
@@ -333,10 +337,11 @@ jobs:
       - name: Write one list of checksums
         working-directory: dist
         run: |
-          test "$(ls -- *.tar.gz | wc -l)" -eq 4
+          test "$(ls -- *.tar.gz | wc -l)" -eq 3
+          test "$(ls -- *.dmg | wc -l)" -eq 1
           test "$(ls -- build-report-*.json | wc -l)" -eq 2
-          cat -- *.tar.gz.sha256 > SHA256SUMS
-          rm -- *.tar.gz.sha256
+          cat -- *.sha256 > SHA256SUMS
+          rm -- *.sha256
           sha256sum --check --strict SHA256SUMS
           tee -a "$GITHUB_STEP_SUMMARY" < SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

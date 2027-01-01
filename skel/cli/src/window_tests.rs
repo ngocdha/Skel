@@ -355,14 +355,14 @@ async fn a_look_lists_profiles_and_what_is_wrong_with_them() -> anyhow::Result<(
     assert_eq!(found.offers, offers);
     assert!(found.sessions.is_empty() && !found.more);
     let gone = Arc::new(AtomicBool::new(false));
-    assert_eq!(
-        standing(&home, "keyed", gone.clone()).await,
-        Standing::None {
-            missing: Some("SKEL_TEST_NO_SUCH_KEY".into())
-        }
-    );
+    let none = HashSet::new();
+    let missing = Standing::None {
+        missing: Some("SKEL_TEST_NO_SUCH_KEY".into()),
+        saved: false,
+    };
+    assert_eq!(standing(&home, "keyed", &none, gone.clone()).await, missing);
     for unknown in ["broken", "not a name", "../keyed"] {
-        let own = standing(&home, unknown, gone.clone()).await;
+        let own = standing(&home, unknown, &none, gone.clone()).await;
         assert!(
             matches!(own, Standing::Unknown { .. }),
             "{unknown}: {own:?}"
@@ -371,13 +371,52 @@ async fn a_look_lists_profiles_and_what_is_wrong_with_them() -> anyhow::Result<(
     // A key goes where the next engine reads it, and only for a profile that wants one.
     assert!(save_key(&home, "claude", "sk-1").await.is_err());
     let saved = save_key(&home, "keyed", "sk-1").await?;
-    assert_eq!(saved, Standing::None { missing: None });
+    let there = Standing::None {
+        missing: None,
+        saved: true,
+    };
+    assert_eq!(saved, there);
+    assert_eq!(standing(&home, "keyed", &none, gone.clone()).await, there);
     let env = std::fs::read_to_string(folder.path().join(".env"))?;
     assert_eq!(env, "SKEL_TEST_NO_SUCH_KEY='sk-1'\n");
-    // Nor is there anything to sign in to.
+    // Nor is there anything to sign in to or out of.
     assert!(sign_in(&home, "keyed", gone.clone()).await.is_err());
+    assert!(
+        sign_out(&home, "keyed", Confirms::Nothing, None)
+            .await
+            .is_err()
+    );
+    // It is removed from there, and only once.
+    let key = "SKEL_TEST_NO_SUCH_KEY";
+    assert!(forget_key(&home, "claude", key).await.is_err());
+    // The person was asked about something else than the profile names now.
+    assert!(forget_key(&home, "keyed", "OTHER").await.is_err());
+    for (name, login) in [
+        ("plan", Confirms::TeamCredits),
+        ("keyed", Confirms::TeamCredits),
+    ] {
+        let why = sign_out(&home, name, login, None).await.unwrap_err();
+        assert_eq!(why.to_string(), CHANGED, "{name}");
+    }
+    assert_eq!(forget_key(&home, "keyed", key).await?, None);
+    assert_eq!(std::fs::read_to_string(folder.path().join(".env"))?, "");
+    assert!(forget_key(&home, "keyed", key).await.is_err());
+    assert_eq!(standing(&home, "keyed", &none, gone.clone()).await, missing);
+    // The size of the context goes into the profile, beside what the person wrote there.
+    let file = folder.path().join("keyed.config.toml");
+    let before = std::fs::read_to_string(&file)?;
+    std::fs::write(&file, format!("# mine\n{before}"))?;
+    let size = |model: &'static str, tokens| save_size(&home, "keyed", model, tokens);
+    for (model, tokens) in [("other", 32_768), ("m", 0), ("m", i64::MAX)] {
+        assert!(size(model, tokens).await.is_err(), "{model} {tokens}");
+    }
+    size("m", 32_768).await?;
+    size("m", 65_536).await?;
+    let after = std::fs::read_to_string(&file)?;
+    assert!(after.starts_with("# mine\n") && after.contains("model_context_window = 65536"));
+    assert!(!after.contains("32768") && after.contains("SKEL_TEST_NO_SUCH_KEY"));
     // No login was ever made, and to ask makes none.
-    let own = standing(&home, "plan", gone).await;
+    let own = standing(&home, "plan", &none, gone).await;
     assert!(matches!(own, Standing::SignedOut { .. }), "{own:?}");
     assert!(!folder.path().join("chatgpt-auth").exists());
     Ok(())

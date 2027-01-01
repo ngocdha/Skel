@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import verify_skel_tui as tui
 from verify_skel_tui import ESCALATED, alive, call, require, run
 
-HELLO = {"hello": {"window": 10, "version": "test"}}
+HELLO = {"hello": {"window": 13, "version": "test"}}
 DEEPSEEK = {"service": "deepseek", "name": None, "url": None, "model": None, "chat": True, "key": False}
 # The window takes these on a thread of its own, and what it starts inherits that they are blocked.
 BLOCKED = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
@@ -263,8 +263,8 @@ def looks(start):
     e.say({"check": {"profile": "keyed"}})
     e.say({"check": {"profile": "freehand"}})
     keyed, free = e.until("standing"), e.until("standing")
-    require(keyed["standing"] == {"none": {"missing": "NO_SUCH_KEY"}}, keyed)
-    require(free["standing"] == {"none": {"missing": None}}, free)
+    require(keyed["standing"] == {"none": {"missing": "NO_SUCH_KEY", "saved": False}}, keyed)
+    require(free["standing"] == {"none": {"missing": None, "saved": False}}, free)
     # It can still open a session, which another one then finds.
     e.open()
     e.do({"say": "remember me"})
@@ -318,7 +318,7 @@ def adds(start):
     require(profiles[0]["model"] == "deepseek-flash" and not profiles[0]["fault"], profiles)
     e.say({"check": {"profile": "deepseek"}})
     told = e.until("standing")["standing"]
-    require(told == {"none": {"missing": "DEEPSEEK_API_KEY"}}, told)
+    require(told == {"none": {"missing": "DEEPSEEK_API_KEY", "saved": False}}, told)
     require(not e.server.requests, "it asked a model")
     e.leave()
     e.ends(0)
@@ -672,8 +672,32 @@ def keys(start):
     env = home / ".env"
     require("DEEPSEEK_API_KEY='sk-fixture'" in env.read_text(), "the key is not saved")
     require(env.stat().st_mode & 0o777 == 0o600, "others can read the key")
-    e.say({"sign_in": {"profile": "deepseek"}})
-    require("no login" in e.until("refused")["why"], "it signs in without a login")
+    for way, more in (("sign_in", {}), ("sign_out", {"login": "nothing", "label": None})):
+        e.say({way: {"profile": "deepseek"} | more})
+        require("no login" in e.until("refused")["why"], f"{way} without a login")
+    e.leave()
+    e.ends(0)
+    # The next engine has it in its environment, and knows better once it is removed.
+    e = Engine(e.process.args[0], e.root, e.server, cwd=e.cwd)
+
+    def stands():
+        e.say({"check": {"profile": "deepseek"}})
+        return e.until("standing")["standing"]["none"]
+
+    require(stands() == {"missing": None, "saved": True}, e.seen[-1])
+    e.say({"forget": {"profile": "deepseek", "key": "DEEPSEEK_API_KEY"}})
+    require(e.until("left") == {"profile": "deepseek", "note": None}, e.seen[-1])
+    require("sk-fixture" not in env.read_text(), "the key is still saved")
+    require(stands() == {"missing": "DEEPSEEK_API_KEY", "saved": False}, e.seen[-1])
+    e.say({"forget": {"profile": "deepseek", "key": "DEEPSEEK_API_KEY"}})
+    require("is not in .env" in e.until("refused")["why"], e.seen[-1])
+    e.leave()
+    e.ends(0)
+    # One of the person's own environment is used, and is not Skel's to remove.
+    env_file = e.root / "env.json"
+    env_file.write_text(json.dumps(json.loads(env_file.read_text()) | {"DEEPSEEK_API_KEY": "sk-own"}))
+    e = Engine(e.process.args[0], e.root, e.server, cwd=e.cwd)
+    require(stands() == {"missing": None, "saved": False}, e.seen[-1])
     e.leave()
     e.ends(0)
 
@@ -1262,6 +1286,30 @@ def accounts(binary):
             require(not (root / "home/sessions").exists(), "it began a session")
             e.close()
             told = {"account": case, "profile": name, "told": kind}
+            print(json.dumps(told), flush=True)
+    for (case, kind), name in product(
+        (("ok", "left"), ("leaves", "left"), ("stays", "refused")), ("claude", "work")
+    ):
+        with tui.tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp).resolve()
+            cwd, env = configure(root, False)
+            (root / "home/claude.config.toml").rename(root / f"home/{name}.config.toml")
+            env["SKEL_FIXTURE_CASE"] = case
+            (root / "env.json").write_text(json.dumps(env))
+            e = Engine(binary, root, SimpleNamespace(requests=[]), cwd=cwd)
+            e.say({"sign_out": {"profile": name, "login": "chatgpt_account", "label": None}})
+            require("has changed" in e.until("refused")["why"], "it signs out of something else")
+            require(not (root / "tmp/fixture-starts").exists(), "it started Claude Code")
+            e.say({"sign_out": {"profile": name, "login": "team_credits", "label": None}})
+            told = e.until(kind, timeout=60)
+            words = told.get("note") or told.get("why") or ""
+            require(("claude auth logout" in words) == (kind == "refused"), told)
+            require(("could not confirm" in words) == (case == "leaves"), told)
+            require("example.invalid" not in json.dumps(told), "it repeats what was printed")
+            starts = (root / "tmp/fixture-starts").read_text().splitlines()
+            require(starts[0] == "auth logout" and "auth logout" not in starts[1:], starts)
+            e.close()
+            told = {"account": case, "profile": name, "told": kind, "at": "the sign-out"}
             print(json.dumps(told), flush=True)
     first = (("credits_on", "credits_on"), ("no_plan", "wrong_account"))
     for (case, kind), name in product(first, ("claude", "work")):

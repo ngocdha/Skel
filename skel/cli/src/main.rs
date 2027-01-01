@@ -975,6 +975,10 @@ async fn session(
         }
         None => cd,
     };
+    // Until the session is saved nothing else says that its worktree is needed. After `/new` and with
+    // `--cd` it is in one too.
+    let here = cd.as_deref().unwrap_or(Path::new("."));
+    let _works_there = worktree::spare::hold(home.as_path(), here)?;
     let exe = config::itself(&paths);
     let picked = match &resume {
         // It keeps the one that it began with.
@@ -1197,10 +1201,7 @@ async fn session(
             described.notes.extend(sandbox);
             described.notes.extend(notes);
             if model.assumed {
-                described.notes.push(
-                    "the size of this model's context window is a guess: set model_context_window in the profile to the server's value"
-                        .into(),
-                );
+                described.notes.push(skel_events::GUESSED.into());
             }
             described
                 .notes

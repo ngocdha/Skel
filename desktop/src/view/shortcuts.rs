@@ -14,6 +14,7 @@ use rune::text;
 use rune_kit::ButtonVariant;
 
 use super::home::quiet;
+use super::parts;
 use crate::app::App;
 use crate::keys::ALL;
 use crate::keys::Shortcut;
@@ -32,7 +33,7 @@ pub fn page(app: &App, p: &Pal) -> El {
     let all = ALL.iter().enumerate();
     let all = all.map(|(at, own)| one(app, p, at, own));
     let page = col().w_full().gap(4.0).child(quiet(p, what).pb(6.0));
-    page.children(reset).children(all)
+    page.children(reset).child(parts::rows(p, all))
 }
 
 fn one(app: &App, p: &Pal, at: usize, own: &Shortcut) -> El {
@@ -71,6 +72,6 @@ fn one(app: &App, p: &Pal, at: usize, own: &Shortcut) -> El {
         why.font(BODY).color(p.danger).wrap()
     });
     let all = col().key(format!("key-{at}")).role("group").label(own.name);
-    let all = all.w_full().px(12.0).py(6.0).gap(4.0).radius(8.0);
-    all.fill(p.layer1).child(line).children(why)
+    let all = all.w_full().py(6.0).gap(4.0);
+    all.child(line).children(why)
 }
