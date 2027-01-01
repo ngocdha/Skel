@@ -62,9 +62,17 @@ impl ImagePreparationMode {
     }
 
     pub(crate) fn for_model(features: &ManagedFeatures, model_info: &ModelInfo) -> Self {
+        let decoder = match prompt_image_decoder(features) {
+            // Skel only. A picture that is on record is replayed as it was, or the cache of the
+            // provider would be lost.
+            PromptImageDecoder::Legacy if features.enabled(Feature::SkelTools) => {
+                PromptImageDecoder::Lighter
+            }
+            decoder => decoder,
+        };
         Self {
             unified_budget: unified_image_budget_enabled(features, model_info),
-            decoder: prompt_image_decoder(features),
+            decoder,
             replay: false,
         }
     }

@@ -81,6 +81,7 @@ CRATES = [
     "codex-utils-cache",
     "codex-utils-cached-str",
     "codex-utils-cargo-bin",
+    "codex-utils-image",
     "codex-utils-output-truncation",
     "codex-utils-path",
     "codex-utils-path-uri",

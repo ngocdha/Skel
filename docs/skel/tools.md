@@ -92,6 +92,9 @@ file than in the shell. Errors are in Skel's own words, since the original ones 
 - No line is cut. If one is too long for a page, the model gets a `sed` command that prints its start.
 - Skel reads at most the first 8 MiB of a file. The model needs the shell for the rest.
 - Text has to be UTF-8 without NUL bytes. Pictures are shown to models that accept them.
+- Every later request sends a picture again. So a photo of more than 1 MiB goes out as a JPEG, if that is at
+  most half as large. Text, drawings, most screenshots and anything with transparency stay exact. The same
+  goes for pictures that you attach. Your files don't change.
 
 With `skel_tools` off, the result is JSON with `content` and `next_offset`, which is `null` at the end of the
 file. A page then also stops at 200 lines or 16 KiB.
