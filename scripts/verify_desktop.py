@@ -186,8 +186,9 @@ class Person:
         self.tap(f"settings-{page}")
         self.until(lambda: self.shown(key="settings-title")[0].get("text") == page, page)
 
-    def pictures(self, name):
-        """Both appearances, at the usual width and in a narrow window."""
+    def pictures(self, name, rest=True):
+        """Both appearances, at the usual width and in a narrow window. Without `rest` something moves
+        all the time, so that the window never comes to rest."""
         if not self.options.pictures:
             return
         for look in ("Dark", "Light"):
@@ -195,7 +196,7 @@ class Person:
             for size, width in (("narrow", 480), ("wide", 1100)):
                 self.w("window.resize", width=width, height=760)
                 time.sleep(0.4)
-                self.picture(f"{name}-{size}-{look.lower()}")
+                self.picture(f"{name}-{size}-{look.lower()}", rest)
 
     # What came of it.
     def engines(self):
@@ -621,13 +622,14 @@ def early_keys(p):
 
 
 def interrupt(p):
-    p.server.script = [run(WAIT.format("cmd"), "call_1"), "Still here."]
+    # It goes to the background only after the pictures, which take longer than it has by default.
+    p.server.script = [run(WAIT.format("cmd"), "call_1", yield_time_ms=30_000), "Still here."]
     p.open()
     p.start()
     p.say("wait")
     pid = p.pid_in("cmd")
     p.sees("ticking")
-    p.pictures("working")
+    p.pictures("working", rest=False)
     p.tap("prompt")
     p.keys("Escape")
     p.until(lambda: not alive(pid), "the command to stop")
@@ -640,7 +642,7 @@ def interrupt(p):
     pid = p.pid_in("again")
     p.keys("cmd+q")
     p.there("leave-stop")
-    p.picture("leave")
+    p.picture("leave", rest=False)
     require(alive(pid), "it stopped before the person said so")
     p.quits(lambda: p.tap("leave-stop"))
     p.until(lambda: not alive(pid), "the command to stop")
