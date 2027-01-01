@@ -146,6 +146,87 @@ async fn replay_regenerates_the_recorded_jpeg_from_its_original() {
     assert_eq!(replayed, vec![recorded]);
 }
 
+/// A heavy picture goes out with every later request, so Skel makes it lighter as it comes in. One that
+/// is on record stays as it is, whether an older version wrote it or this one.
+#[tokio::test(flavor = "multi_thread")]
+async fn heavy_pictures_are_made_lighter_once_and_replayed_as_recorded() {
+    let (_, turn) = crate::session::tests::make_session_and_context().await;
+    let mut random = 1u32;
+    let pixels = image::RgbImage::from_fn(1100, 800, |x, y| {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let soft = |from: u32, bits: u32| (from % 200 + (random >> bits) % 8) as u8;
+        image::Rgb([soft(x / 9, 10), soft(y / 7, 18), soft((x + y) / 11, 26)])
+    });
+    let mut bytes = Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(pixels)
+        .write_to(&mut bytes, ImageFormat::Png)
+        .expect("encode PNG");
+    // As `read` and the person's own pictures come.
+    let source = data_url_from_bytes("image/png", &bytes.into_inner());
+    let prepared = async |image_url: &str, mode| {
+        let mut items = vec![ResponseItem::FunctionCallOutput {
+            id: None,
+            call_id: Some("read".to_string()),
+            name: None,
+            namespace: None,
+            output: FunctionCallOutputPayload::from_content_items(vec![
+                FunctionCallOutputContentItem::InputImage {
+                    image: ImageReference::Inline {
+                        image_url: image_url.to_string(),
+                    },
+                    detail: Some(ImageDetail::High),
+                },
+            ]),
+            internal_chat_message_metadata_passthrough: None,
+        }];
+        prepare_response_items(
+            "thread",
+            /*ephemeral*/ false,
+            &mut items,
+            mode,
+            ImageResizeNoticeMode::Disabled,
+            &InlineAttachmentStore,
+        )
+        .await;
+        let [ResponseItem::FunctionCallOutput { output, .. }] = &items[..] else {
+            panic!("expected the output alone");
+        };
+        let Some([FunctionCallOutputContentItem::InputImage { image, .. }]) =
+            output.content_items()
+        else {
+            panic!("expected a picture");
+        };
+        let ImageReference::Inline { image_url } = image else {
+            panic!("expected the picture itself");
+        };
+        image_url.clone()
+    };
+    let mut features = turn.config.features.clone();
+    let modes = |features: &ManagedFeatures| {
+        (
+            ImagePreparationMode::for_model(features, turn.model_info()),
+            ImagePreparationMode::for_replay(features),
+        )
+    };
+    features
+        .set_enabled(Feature::SkelTools, true)
+        .expect("feature");
+    let (comes_in, replayed) = modes(&features);
+    let lighter = prepared(&source, comes_in).await;
+    assert!(lighter.starts_with("data:image/jpeg;base64,"));
+    assert!(lighter.len() * 2 <= source.len());
+    for recorded in [&source, &lighter] {
+        assert!(prepared(recorded, replayed).await == *recorded);
+    }
+
+    // Codex's own tools keep its way.
+    features
+        .set_enabled(Feature::SkelTools, false)
+        .expect("feature");
+    let (comes_in, _) = modes(&features);
+    assert!(prepared(&source, comes_in).await == source);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn preparation_preserves_small_image_bytes_and_replaces_remote_urls() {
     let (data_url, original_bytes) = png_data_url(/*width*/ 64, /*height*/ 32);

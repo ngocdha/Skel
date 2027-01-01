@@ -73,6 +73,9 @@ pub(crate) const WINDOWS_INITIAL_EXEC_YIELD_TIME_FLOOR_MS: u64 = 10_000;
 // Minimum yield time for an empty `write_stdin`.
 pub(crate) const MIN_EMPTY_YIELD_TIME_MS: u64 = 5_000;
 pub(crate) const MAX_YIELD_TIME_MS: u64 = 30_000;
+/// Under Skel's `skel_tools` setting, how long a call waits for a command that runs, unless it says
+/// otherwise. Each hand-back costs the model a request, and a command that ends is not waited for.
+pub(crate) const SKEL_YIELD_TIME_MS: u64 = 30_000;
 pub(crate) const DEFAULT_MAX_BACKGROUND_TERMINAL_TIMEOUT_MS: u64 = 300_000;
 pub(crate) const DEFAULT_MAX_OUTPUT_TOKENS: usize = 10_000;
 pub(crate) const UNIFIED_EXEC_OUTPUT_MAX_BYTES: usize = 1024 * 1024; // 1 MiB
@@ -122,6 +125,13 @@ pub(crate) struct TerminalSession {
     process: Arc<UnifiedExecProcess>,
     call_id: String,
     pub(crate) environment_id: String,
+}
+
+impl TerminalSession {
+    /// False once the command has exited, also where it left processes running.
+    pub(crate) fn command_runs(&self) -> bool {
+        !self.process.exit_reported()
+    }
 }
 
 #[derive(Debug)]

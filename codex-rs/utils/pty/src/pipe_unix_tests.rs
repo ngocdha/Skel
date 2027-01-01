@@ -67,6 +67,7 @@ async fn descriptor_capture_pressure_falls_back_to_direct_spawn() -> anyhow::Res
         (12, Transport::Pty),
         (20, Transport::Pipe(super::PipeStdinMode::Piped)),
         (20, Transport::Pipe(super::PipeStdinMode::Null)),
+        (20, Transport::Pipe(super::PipeStdinMode::NullAndOneOutput)),
         (20, Transport::Pty),
     ] {
         source.rewind()?;
@@ -133,6 +134,25 @@ async fn descriptor_capture_pressure_falls_back_to_direct_spawn() -> anyhow::Res
             assert_eq!(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) }, 0);
         }
     }
+    Ok(())
+}
+
+/// Whoever makes one of them not wait for space would make the other fail as well, if they were copies.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_ends_of_one_output_have_flags_of_their_own() -> anyhow::Result<()> {
+    let mut command = crate::Command::new("unused");
+    let _reader = super::share_output(&mut command)?;
+    let ends = [&command.stdout_file, &command.stderr_file];
+    let ends = ends.map(|end| end.as_ref().map(AsRawFd::as_raw_fd).unwrap_or(-1));
+    // SAFETY: both descriptors are open as long as `command` is.
+    let waits = |fd| unsafe { libc::fcntl(fd, libc::F_GETFL) & libc::O_NONBLOCK == 0 };
+    assert_eq!(ends.map(waits), [true, true]);
+    assert_eq!(
+        unsafe { libc::fcntl(ends[1], libc::F_SETFL, libc::O_NONBLOCK) },
+        0
+    );
+    assert_eq!(ends.map(waits), [true, false]);
     Ok(())
 }
 

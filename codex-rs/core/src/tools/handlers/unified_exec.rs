@@ -13,6 +13,7 @@ use crate::tools::context::ToolPayload;
 use crate::tools::handlers::parse_arguments;
 use crate::tools::hook_names::HookToolName;
 use crate::tools::registry::PostToolUsePayload;
+use crate::unified_exec::SKEL_YIELD_TIME_MS;
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_shell_command::shell_detect::detect_shell_type;
 use codex_tools::ToolSpec;
@@ -98,8 +99,8 @@ pub(crate) struct ExecCommandArgs {
     login: Option<bool>,
     #[serde(default = "default_tty")]
     tty: bool,
-    #[serde(default = "default_exec_yield_time_ms")]
-    yield_time_ms: u64,
+    #[serde(default)]
+    yield_time_ms: Option<u64>,
     #[serde(default)]
     timeout_ms: Option<u64>,
     #[serde(default)]
@@ -240,8 +241,11 @@ pub(crate) fn check_declared_arguments(
     }
 }
 
-fn default_exec_yield_time_ms() -> u64 {
-    10_000
+fn default_exec_yield_time_ms(skel_tools: bool) -> u64 {
+    match skel_tools {
+        true => SKEL_YIELD_TIME_MS,
+        false => 10_000,
+    }
 }
 
 fn default_write_stdin_yield_time_ms() -> u64 {

@@ -16,7 +16,7 @@ const EXEC_COMMAND_DESCRIPTION: &str =
 const DIRECT_EXEC_COMMAND_DESCRIPTION: &str = "Runs a shell command and returns its output, or a session ID for `write_stdin` if it is still running after `yield_time_ms`. Stdin is closed unless `tty` is true.";
 pub(super) const DIRECT_WRITE_STDIN_DESCRIPTION: &str = "Waits for a running command and returns its new output. Set `chars` to \\u0003 (Ctrl-C) to interrupt it. Other input requires a command started with `tty` true.";
 // Skel's `skel_tools` setting renames `write_stdin` and drops `shell` and `login`.
-pub(super) const SKEL_EXEC_COMMAND_DESCRIPTION: &str = "Runs a shell command and returns its output, or a session ID for `wait_command` if it is still running after `yield_time_ms`. Stdin is closed unless `tty` is true.";
+pub(super) const SKEL_EXEC_COMMAND_DESCRIPTION: &str = "Runs a shell command and returns its output, or a session ID for `wait_command` if it is still running after `yield_time_ms`. Start a server or a watcher with `&`, and the call returns at once. Stdin is closed unless `tty` is true.";
 const SKEL_WAIT_COMMAND_DESCRIPTION: &str = "Waits for a command that is still running and returns its new output. Set `stop` to true to interrupt it. `input` requires a command started with `tty` true.";
 pub(crate) const WRITE_STDIN_TOOL_NAME: &str = "write_stdin";
 pub(crate) const WAIT_COMMAND_TOOL_NAME: &str = "wait_command";
@@ -51,7 +51,9 @@ pub(super) fn create_exec_command_tool(
     options: ExecCommandHandlerOptions,
     context: ShellToolContext,
 ) -> ToolSpec {
-    let yield_time_ms_description = if cfg!(windows) {
+    let yield_time_ms_description = if options.skel_tools {
+        "Milliseconds to wait for the command to end before the call returns a session ID. 30000 by default and at most."
+    } else if cfg!(windows) {
         "Maximum time to wait before returning a session ID for a still-running command. Commands that finish sooner return immediately. For ordinary commands, omit this parameter to use the 10000 ms default. Effective range on Windows is 10000-30000 ms."
     } else {
         "Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms."
@@ -199,7 +201,7 @@ pub(super) fn create_wait_command_tool() -> ToolSpec {
         (
             "wait".to_string(),
             JsonSchema::number(Some(
-                "Milliseconds to wait for new output: 5000 by default, up to 300000. With `input` or `stop`: 250 by default, up to 30000.".to_string(),
+                "Milliseconds to wait for the command to end: 30000 by default, up to 300000. If it has ended and only left processes running: 5000 by default. With `input` or `stop`: 250 by default, up to 30000.".to_string(),
             )),
         ),
         (

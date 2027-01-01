@@ -786,6 +786,199 @@ async fn a_command_that_read_only_overtakes_does_not_run() -> anyhow::Result<()>
     Ok(())
 }
 
+/// A session whose commands run without a sandbox and without a question, with Skel's tools or Codex's.
+async fn session_with_tools_of(skel: bool) -> (Arc<Session>, Arc<TurnContext>) {
+    use codex_protocol::models::PermissionProfile;
+    use codex_protocol::protocol::AskForApproval;
+
+    let (session, turn, _events) =
+        crate::session::tests::make_session_and_context_with_auth_and_config_and_rx(
+            codex_login::CodexAuth::from_api_key("Test API Key"),
+            Vec::new(),
+            move |config| {
+                config
+                    .features
+                    .set_enabled(codex_features::Feature::SkelTools, skel)
+                    .expect("feature");
+                config
+                    .permissions
+                    .set_permission_profile(PermissionProfile::Disabled)
+                    .expect("permissions");
+                config.permissions.approval_policy =
+                    codex_config::Constrained::allow_any(AskForApproval::Never);
+            },
+        )
+        .await;
+    (session, turn)
+}
+
+/// Calls the command tool with these arguments. The person writes a message once `message` is over.
+async fn run_until_message(
+    session: &Arc<Session>,
+    turn: &Arc<TurnContext>,
+    arguments: &str,
+    message: impl Future<Output = ()> + Send + 'static,
+) -> (Duration, ExecCommandToolOutput) {
+    use crate::tools::handlers::unified_exec::preparation::ExecCommandLifetime;
+    use crate::tools::handlers::unified_exec::preparation::ParsedExecCommand;
+
+    let manager = &session.services.unified_exec_manager;
+    let (context, _said) = context_with_message(session, turn, message);
+    let environment = turn
+        .initial_environments
+        .resolve_env(/*target*/ None)
+        .expect("default environment");
+    let prepared = ParsedExecCommand::parse(arguments, session, &context.step_context, environment)
+        .expect("arguments")
+        .prepare(ExecCommandLifetime::Interactive)
+        .expect("command");
+    let request = ExecCommandRequest {
+        prepared,
+        reservation: manager.reserve_process_id().await,
+        network: None,
+    };
+    let started = Instant::now();
+    let output = manager.exec_command(request, &context).await;
+    (started.elapsed(), output.expect("result"))
+}
+
+/// The context of a call during which the person writes a message once `message` is over. It is never
+/// written if the task that comes with it is dropped before.
+fn context_with_message(
+    session: &Arc<Session>,
+    turn: &Arc<TurnContext>,
+    message: impl Future<Output = ()> + Send + 'static,
+) -> (UnifiedExecContext, tokio_util::task::AbortOnDropHandle<()>) {
+    let step = crate::session::step_context::StepContext::for_test(Arc::clone(turn));
+    let wrote = step.preempt.clone().expect("a message can preempt");
+    let said = tokio::spawn(async move {
+        message.await;
+        wrote.cancel();
+    });
+    let context = UnifiedExecContext::new(
+        Arc::clone(session),
+        step,
+        CancellationToken::new(),
+        "call".to_string(),
+    );
+    (context, tokio_util::task::AbortOnDropHandle::new(said))
+}
+
+/// The model reads a message with the next request, which comes only after the call. So neither half a
+/// minute for a command nor five for a server may be between them. The command goes on meanwhile.
+#[tokio::test]
+async fn a_message_ends_the_wait_for_a_command_and_not_the_command() -> anyhow::Result<()> {
+    skip_if_sandbox!(Ok(()));
+    const SOON: Duration = Duration::from_millis(400);
+    const LONG: Duration = Duration::from_secs(10);
+    let (session, turn) = session_with_tools_of(/*skel*/ true).await;
+    let manager = &session.services.unified_exec_manager;
+    let folder = tempfile::tempdir()?;
+    // It would be waited for to the end otherwise. One of them never stops to write.
+    for command in ["sleep 20", "yes"] {
+        let mark = folder.path().join(command);
+        let before = format!("echo before; touch '{}'; {command}", mark.display());
+        let arguments = serde_json::json!({"cmd": before, "login": false}).to_string();
+        let message = async move {
+            while !mark.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let (took, output) = run_until_message(&session, &turn, &arguments, message).await;
+        assert!(took < LONG, "{command}: {took:?}");
+        assert!(output.raw_output.text.starts_with("before\n"), "{command}");
+        assert_eq!(output.exit_code, None, "{command}");
+        let process_id = output.process_id.expect("the command goes on");
+
+        // The same while the model waits for it, and for what a command left running.
+        let terminal = manager.resolve_terminal(process_id).await?;
+        assert!(terminal.command_runs());
+        let (took, poll) = wait_until_message(&session, &turn, &terminal, SOON).await;
+        assert!(took >= SOON && took < LONG, "{command}: {took:?}");
+        assert_eq!(poll.process_id, Some(process_id), "{command}");
+        assert!(manager.terminate_process(process_id).await);
+    }
+    let arguments = r#"{"cmd":"sleep 20 & echo up","login":false}"#;
+    let message = tokio::time::sleep(LONG);
+    let (took, output) = run_until_message(&session, &turn, arguments, message).await;
+    assert!(took < LONG, "{took:?}");
+    assert_eq!(output.exit_code, Some(0));
+    let process_id = output.process_id.expect("something is left running");
+    let terminal = manager.resolve_terminal(process_id).await?;
+    assert!(!terminal.command_runs());
+    let (took, _) = wait_until_message(&session, &turn, &terminal, SOON).await;
+    assert!(took >= SOON && took < LONG, "{took:?}");
+    session.close_unified_exec_processes().await;
+
+    // Codex's own tools wait for as long as they were told.
+    let (session, turn) = session_with_tools_of(/*skel*/ false).await;
+    let arguments = r#"{"cmd":"sleep 20","login":false,"yield_time_ms":1000}"#;
+    let message = std::future::ready(());
+    let (took, _) = run_until_message(&session, &turn, arguments, message).await;
+    assert!(took >= Duration::from_secs(1), "{took:?}");
+    session.close_unified_exec_processes().await;
+    Ok(())
+}
+
+async fn wait_until_message(
+    session: &Arc<Session>,
+    turn: &Arc<TurnContext>,
+    terminal: &TerminalSession,
+    message: Duration,
+) -> (Duration, ExecCommandToolOutput) {
+    let (context, _said) = context_with_message(session, turn, tokio::time::sleep(message));
+    let request = WriteStdinRequest {
+        terminal,
+        input: "",
+        yield_time_ms: DEFAULT_MAX_BACKGROUND_TERMINAL_TIMEOUT_MS,
+        max_output_tokens: None,
+        truncation_policy: turn.model_info().truncation_policy.into(),
+        interaction_event: None,
+    };
+    let started = Instant::now();
+    let manager = &session.services.unified_exec_manager;
+    let output = manager.write_stdin(&context, request).await;
+    (started.elapsed(), output.expect("result"))
+}
+
+/// An error stands under the step it belongs to, and not after what came later.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_model_reads_output_and_errors_in_the_order_they_were_written() {
+    skip_if_sandbox!();
+    let (session, turn) = session_with_tools_of(/*skel*/ true).await;
+    let command = "for i in $(seq 300); do echo out$i; echo err$i >&2; done";
+    let arguments = serde_json::json!({"cmd": command, "login": false}).to_string();
+    let no_message = std::future::pending();
+    let (_, output) = run_until_message(&session, &turn, &arguments, no_message).await;
+    let expected = (1..=300)
+        .map(|i| format!("out{i}\nerr{i}\n"))
+        .collect::<String>();
+    assert_eq!(output.raw_output.text, expected);
+}
+
+/// A call that names no time waits for Skel's or for Codex's, and both end with the command.
+#[tokio::test]
+async fn skel_waits_longer_for_a_command_that_runs() -> anyhow::Result<()> {
+    use crate::tools::handlers::unified_exec::preparation::ExecCommandLifetime;
+    use crate::tools::handlers::unified_exec::preparation::ParsedExecCommand;
+
+    for (skel, expected) in [(true, 30_000), (false, 10_000)] {
+        let (session, turn) = session_with_tools_of(skel).await;
+        let step = crate::session::step_context::StepContext::for_test(Arc::clone(&turn));
+        let environment = turn.initial_environments.resolve_env(/*target*/ None)?;
+        for (arguments, expected) in [
+            (r#"{"cmd":"true"}"#, expected),
+            (r#"{"cmd":"true","yield_time_ms":500}"#, 500),
+        ] {
+            let prepared = ParsedExecCommand::parse(arguments, &session, &step, environment)?
+                .prepare(ExecCommandLifetime::Interactive)?;
+            assert_eq!(prepared.yield_time_ms, expected, "{skel} {arguments}");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn unified_exec_timeouts() -> anyhow::Result<()> {
     skip_if_sandbox!(Ok(()));

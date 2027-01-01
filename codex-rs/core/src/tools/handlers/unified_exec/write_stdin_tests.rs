@@ -14,7 +14,7 @@ fn wait_command() -> WriteStdinHandler {
     }
 }
 
-fn mapped(arguments: serde_json::Value) -> (String, u64) {
+fn mapped(arguments: serde_json::Value) -> (String, Option<u64>) {
     let args = wait_command()
         .parse_args(&payload(arguments))
         .expect("valid wait_command arguments");
@@ -44,26 +44,25 @@ fn the_tool_setting_renames_the_handler() {
 
 #[test]
 fn wait_command_fields_map_to_the_write_stdin_request() {
-    // A plain wait keeps today's default; the manager then holds it to 5000 ms or more.
     assert_eq!(
         mapped(serde_json::json!({"session_id": 7})),
-        (String::new(), 250)
+        (String::new(), None)
     );
     assert_eq!(
         mapped(serde_json::json!({"session_id": 7, "wait": 12_000})),
-        (String::new(), 12_000)
+        (String::new(), Some(12_000))
     );
     assert_eq!(
         mapped(serde_json::json!({"session_id": 7, "input": "y\n", "wait": 900})),
-        ("y\n".to_string(), 900)
+        ("y\n".to_string(), Some(900))
     );
     assert_eq!(
         mapped(serde_json::json!({"session_id": 7, "stop": true})),
-        ("\u{3}".to_string(), 250)
+        ("\u{3}".to_string(), None)
     );
     assert_eq!(
         mapped(serde_json::json!({"session_id": 7, "stop": false, "input": "q"})),
-        ("q".to_string(), 250)
+        ("q".to_string(), None)
     );
     assert_eq!(
         error(
@@ -78,16 +77,32 @@ fn wait_command_fields_map_to_the_write_stdin_request() {
 fn wait_command_treats_null_optional_fields_as_omitted() {
     assert_eq!(
         mapped(serde_json::json!({"session_id": 7, "wait": null, "input": null, "stop": null})),
-        (String::new(), 250)
+        (String::new(), None)
     );
     assert_eq!(
         mapped(serde_json::json!({"session_id": 7, "input": null, "stop": true})),
-        ("\u{3}".to_string(), 250)
+        ("\u{3}".to_string(), None)
     );
     assert_eq!(
         mapped(serde_json::json!({"session_id": 7, "input": "y\n", "stop": null})),
-        ("y\n".to_string(), 250)
+        ("y\n".to_string(), None)
     );
+}
+
+/// A command that runs is waited for as long as `exec_command` does. What it left running when it ended,
+/// such as a server, can run for days. The manager makes at least 5000 ms of the time for that.
+#[test]
+fn a_wait_without_a_time_is_long_only_for_a_command_that_runs() {
+    let stock = WriteStdinHandler::default();
+    for (handler, chars, runs, expected) in [
+        (&wait_command(), "", true, 30_000),
+        (&wait_command(), "", false, 250),
+        (&wait_command(), "y\n", true, 250),
+        (&wait_command(), INTERRUPT, true, 250),
+        (&stock, "", true, 250),
+    ] {
+        assert_eq!(handler.default_yield_time_ms(chars, runs), expected);
+    }
 }
 
 #[test]

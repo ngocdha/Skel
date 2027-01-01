@@ -297,10 +297,22 @@ fn skel_tools_drop_shell_login_and_output_tokens_and_point_at_wait_command() {
     assert!(!skel.description.contains("write_stdin"));
     assert_eq!(keys(&skel), ["cmd", "tty", "workdir", "yield_time_ms"]);
     assert_eq!(skel.parameters.required, stock.parameters.required);
+    // What is meant to run on is started so that no call waits for it.
+    assert!(
+        skel.description
+            .contains("Start a server or a watcher with `&`")
+    );
     let stock_properties = stock.parameters.properties.as_ref().unwrap();
     for (name, schema) in skel.parameters.properties.as_ref().unwrap().iter() {
-        assert_eq!(Some(schema), stock_properties.get(name), "{name}");
+        // Skel waits longer.
+        let same = Some(schema) == stock_properties.get(name);
+        assert_eq!(same, name != "yield_time_ms", "{name}");
     }
+    let wait = &skel.parameters.properties.as_ref().unwrap()["yield_time_ms"];
+    assert!(wait.description.as_ref().unwrap().ends_with(&format!(
+        "{} by default and at most.",
+        crate::unified_exec::SKEL_YIELD_TIME_MS
+    )));
     let output = skel.output_schema.unwrap().into_value();
     assert_eq!(
         output["properties"]["session_id"]["description"],
@@ -330,7 +342,7 @@ fn wait_command_tool_matches_expected_spec() {
                 },
                 "wait": {
                     "type": "number",
-                    "description": "Milliseconds to wait for new output: 5000 by default, up to 300000. With `input` or `stop`: 250 by default, up to 30000."
+                    "description": "Milliseconds to wait for the command to end: 30000 by default, up to 300000. If it has ended and only left processes running: 5000 by default. With `input` or `stop`: 250 by default, up to 30000."
                 },
                 "input": {
                     "type": "string",

@@ -1,3 +1,4 @@
+use crate::connection_lifecycle::take_unnamed;
 use crate::state::NetworkProxyState;
 use rama_core::Service;
 use rama_core::error::BoxError;
@@ -46,16 +47,26 @@ where
     type Error = BoxError;
 
     async fn serve(&self, mut stream: TcpStream) -> Result<Self::Output, Self::Error> {
+        let unnamed = take_unnamed(&stream);
         let state = match read_attribution_token(&mut stream).await? {
-            Some(token) => self.state.for_execution_token(&token).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "unknown network proxy attribution token",
-                )
-            })?,
-            None => self
-                .state
-                .for_environment_id(self.environment_id.as_deref()),
+            Some(token) => {
+                let state = self.state.for_execution_token(&token).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "unknown network proxy attribution token",
+                    )
+                })?;
+                // It counts for its execution now.
+                drop(unnamed);
+                state
+            }
+            None => {
+                let mut state = self
+                    .state
+                    .for_environment_id(self.environment_id.as_deref());
+                state.open = unnamed;
+                state
+            }
         };
         if let Some(expected_environment_id) = self.environment_id.as_deref()
             && state

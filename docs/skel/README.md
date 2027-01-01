@@ -97,7 +97,7 @@ you can scroll, select and copy it as usual.
 
 | Key | What it does |
 | --- | --- |
-| Enter | Send. While Skel works, it reads your message as soon as it can: right away if the model is thinking, or after the command it is waiting for. An answer that is being written is finished first |
+| Enter | Send. While Skel works, it reads your message as soon as it can: right away if the model is thinking, or if it is waiting for a command, which then goes on in the background. An answer that is being written is finished first |
 | Tab | While Skel works, queue the message until the turn is done |
 | Ctrl+J, Alt+Enter, Shift+Enter | Start a new line. Ctrl+J works everywhere. Some terminals send Shift+Enter as Enter, so Skel suggests it only where the terminal can tell them apart. On a Mac, Alt+Enter may need Option set as Meta |
 | Up, Down | Move through the lines of the message, then through [earlier messages](#earlier-messages). With nothing typed, Up first takes back a queued message |

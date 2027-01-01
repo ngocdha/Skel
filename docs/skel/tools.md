@@ -81,7 +81,14 @@ before 18 December 2026 can't be resumed.
 **Commands** run without a terminal and with no input, unless the model asks for a `tty`. `wait_command` can
 wait for any running command or stop it, but sends input only to one with a `tty`. If the approval policy
 never lets a command leave the sandbox, or nobody can be asked, the model isn't offered that option. The time
-shown for a command includes starting it, but not the wait for your approval.
+shown for a command includes starting it, but not the wait for your approval. On Linux, output and errors stay
+in the order in which they were written, except on another machine or with the feature `shell_snapshot_v2`.
+
+A command that still runs after 30 seconds goes on in the background, and the model can wait for it with
+`wait_command`: for 30 seconds again, or for up to five minutes if it asks. The wait ends as soon as the
+command does, and also when you stop Skel or write a message, which the model then reads at once. The model is
+told to start servers with `&`, so that nothing waits for them. If a command ended and left something like
+that running, `wait_command` waits for only 5 seconds, unless the model asks for more.
 
 **`read`** opens a file with the session's own file permissions, without starting a shell.
 `{"path":"src/main.rs","offset":21,"limit":10}` gives lines 21 to 30. Paths are absolute or relative to the
@@ -93,6 +100,9 @@ file than in the shell. Errors are in Skel's own words, since the original ones 
 - No line is cut. If one is too long for a page, the model gets a `sed` command that prints its start.
 - Skel reads at most the first 8 MiB of a file. The model needs the shell for the rest.
 - Text has to be UTF-8 without NUL bytes. Pictures are shown to models that accept them.
+- Every later request sends a picture again. So a photo of more than 1 MiB goes out as a JPEG, if that is at
+  most half as large. Text, drawings, most screenshots and anything with transparency stay exact. The same
+  goes for pictures that you attach. Your files don't change.
 
 With `skel_tools` off, the result is JSON with `content` and `next_offset`, which is `null` at the end of the
 file. A page then also stops at 200 lines or 16 KiB.
@@ -163,7 +173,7 @@ read. Of the Rust, Python and Markdown files in this repository, 2% are longer.
 
 ## Skel's prompt
 
-[Skel's prompt](../../skel/cli/src/prompt.md) is about 450 words long and replaces the one that the model's
+[Skel's prompt](../../skel/cli/src/prompt.md) is about 480 words long and replaces the one that the model's
 catalog entry has. It names four tools: `exec_command`, `wait_command`, `read` and `apply_patch`. In an
 unattended run it adds that nobody will answer questions.
 
@@ -187,3 +197,11 @@ sometimes copies such numbers into its next patch by mistake: the final JSONL re
 `patches_with_line_numbers`.
 
 If a file starts with a byte-order mark, a patch can match line 1 without it, and the file keeps it.
+
+**If a patch doesn't fit**, Skel changes nothing, and the result names every hunk that misses, in all files. It
+shows the closest lines where the file has some, and is about 10,000 bytes long at most if several miss. Of a
+great many, the last are only counted.
+
+Skel reads two patches in one text as one patch. It ignores a `@@` with no line under it if the file has
+another change. Whatever could mean two things is refused, such as words between two patches, or two that
+change the same file.

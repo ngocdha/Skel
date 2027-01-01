@@ -1736,10 +1736,14 @@ impl NetworkProxy {
             http_addr,
             socks_addr,
         };
-        let ReservedListenerSet {
-            http_listener,
-            socks_listener,
-        } = listeners;
+        // At once, as the command can connect before the tasks below run.
+        let watched = |listener: StdTcpListener| -> Result<_> {
+            listener.set_nonblocking(true)?;
+            let listener = tokio::net::TcpListener::from_std(listener)?;
+            Ok(self.state.arrivals.watch(listener))
+        };
+        let http_listener = watched(listeners.http_listener)?;
+        let socks_listener = listeners.socks_listener.map(watched).transpose()?;
 
         let mut listeners = ProxyListeners::new();
         let environment_id = environment_id.to_string();
@@ -1747,7 +1751,7 @@ impl NetworkProxy {
         let http_decider = self.policy_decider.clone();
         let http_environment_id = Some(environment_id.clone());
         listeners.spawn(move |guard| async move {
-            http_proxy::run_http_proxy_with_std_listener(
+            http_proxy::run_http_proxy_with_listener(
                 http_state,
                 http_listener,
                 http_decider,
@@ -1765,7 +1769,7 @@ impl NetworkProxy {
             let socks_environment_id = Some(environment_id.clone());
             let socks5_udp_enabled = local.socks5_udp_enabled;
             listeners.spawn(move |guard| async move {
-                socks5::run_socks5_with_std_listener(
+                socks5::run_socks5_with_listener(
                     socks_state,
                     listener,
                     socks_decider,

@@ -194,6 +194,7 @@ impl WrappedSandboxCommand {
             windows_sandbox,
             tty: options.tty,
             stdin_open: options.stdin_open,
+            one_output: false,
             inherited_fds,
             linger: None,
         })

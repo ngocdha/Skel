@@ -424,24 +424,43 @@ def stop(start):
     s.say("wait")
     s.until("│ ticking")
     child = pid_in(s, "child")
-    s.say("and then this")
-    s.until("and then this · Skel reads this next")
     s.key("\x1b")
     s.until(STOPPED)
     require(
         re.search(r"□ Run [^│□]*\r\n  │ ticking", s.text),
         "a stopped command's output was lost",
     )
-    # The turn's own command goes with it, and what was not read comes back.
+    # The turn's own command goes with it.
     stopped(child)
     s.pump(0.3)
     require(len(s.server.requests) == 1, "a stopped turn went on")
-    s.key("\r")
+    s.say("and then this")
     s.until("Going on.")
     history = json.dumps(s.server.requests[-1]["input"])
     require(history.count("and then this") == 1, "the prompt was not sent once")
     s.leave()
     s.clean()
+
+
+def spoken_to(start):
+    """The model reads a message while its command runs, and the command goes on. Without the message it
+    would wait for 30 seconds, which is longer than `until` does."""
+    s = start([run(WAIT.format("child")), "I read it."])
+    s.until(READY)
+    s.say("wait")
+    s.until("│ ticking")
+    child = pid_in(s, "child")
+    s.say("and then this")
+    s.until("in the background", "I read it.", "1 running")
+    require(alive(child), "a message ended the command")
+    asked = s.server.requests[-1]["input"]
+    result = [i for i, own in enumerate(asked) if own["type"] == "function_call_output"]
+    message = [i for i, own in enumerate(asked) if "and then this" in json.dumps(own)]
+    require(len(result) == len(message) == 1 and result < message, "the order is wrong")
+    output = json.dumps(asked[result[0]])
+    require("ticking" in output and "session ID" in output, output)
+    s.leave()
+    stopped(child)
 
 
 def unread(start):
@@ -2217,6 +2236,7 @@ CASES = {
         turn,
         approvals,
         stop,
+        spoken_to,
         unread,
         background,
         waiting,
