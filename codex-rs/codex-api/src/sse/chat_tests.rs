@@ -618,17 +618,23 @@ async fn thinking_alone_is_not_an_answer() {
         ("ignored", "stop", "empty answer"),
     ] {
         let body = format!(
-            "{}{}{}{DONE}",
+            "{}{}{}{}{DONE}",
             event(json!({"role":"assistant","content":null}), None),
             event(json!({field:"Thinking it over."}), None),
             event(json!({"content":""}), Some(finish)),
+            usage_chunk(None),
         );
         let events = final_error(&body).await;
-        assert!(
-            matches!(events.last(), Some(Err(ApiError::ResponseIncomplete(error)))
-                if error.reason == format!("Chat Completions: {reason}")),
-            "{field} {finish}: {events:?}"
-        );
+        let Some(Err(ApiError::ResponseIncomplete(error))) = events.last() else {
+            panic!("{field} {finish}: {events:?}");
+        };
+        assert_eq!(error.reason, format!("Chat Completions: {reason}"));
+        // Only a model that was done with nothing said is asked once more, and that answer is paid
+        // for like any other.
+        let empty = finish == "stop";
+        assert_eq!(error.kind == IncompleteKind::Empty, empty, "{reason}");
+        let counted = error.token_usage.as_ref().map(|usage| usage.total_tokens);
+        assert_eq!(counted, (finish != "tool_calls").then_some(13), "{reason}");
     }
 }
 
@@ -818,7 +824,6 @@ fn a_reason_names_what_was_wrong_and_stays_short() {
             chunk(json!({"content":"x"}), json!(long)),
             "unsupported finish reason `",
         ),
-        (chunk(json!({}), json!("stop")), "empty answer"),
         (
             chunk(json!({"tool_calls":[{"index":0,"id":"a"}]}), json!("stop")),
             "finish reason stop with a tool call pending",

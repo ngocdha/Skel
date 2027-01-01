@@ -122,11 +122,22 @@ enum RetryPolicy {
     FallBackToHttp,
 }
 
+/// What another request can make of an incomplete response.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IncompleteKind {
+    /// Nothing: it would end the same way, or nobody can tell.
+    #[default]
+    Final,
+    /// The model was done without a word or a call. It may have thought.
+    Empty,
+}
+
 /// A terminal response that stopped before the model finished, with any reported usage.
 /// Content-filter retries and explicit interruptions have separate handling.
 #[derive(derive_more::Debug, Error, PartialEq, Eq)]
 #[error("Incomplete response returned, reason: {reason}")]
 pub struct ResponseIncompleteError {
+    pub kind: IncompleteKind,
     /// Provider output items explicitly marked incomplete, retained for failed inference traces.
     #[debug(skip)]
     pub partial_output: Vec<serde_json::Value>,

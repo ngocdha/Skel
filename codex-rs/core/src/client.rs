@@ -42,6 +42,7 @@ mod own_server;
 mod response_delivery;
 #[path = "client_tool_metadata.rs"]
 mod tool_metadata;
+mod unanswered;
 
 use http_transport::ResponsesTransportCache;
 pub(crate) use http_transport::ResponsesTurnState;
@@ -1195,6 +1196,9 @@ impl ModelClient {
         let (base, consumed) = prompt.request_instructions(self_hosted);
         let mut input = prompt.get_formatted_input_for_request(model_info);
         input.drain(..consumed);
+        if self.state.provider.info().has_validated_route() {
+            unanswered::leave_out(&mut input);
+        }
         if self_hosted {
             if self.state.refused.late_instructions() {
                 input = own_server::fold_instructions(input);

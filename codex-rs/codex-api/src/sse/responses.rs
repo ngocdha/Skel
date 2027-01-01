@@ -457,6 +457,7 @@ pub(super) fn incomplete_error(response: Option<&Value>, reason: &str) -> ApiErr
         .and_then(|usage| serde_json::from_value::<ResponseCompletedUsage>(usage.clone()).ok())
         .map(Into::into);
     ApiError::ResponseIncomplete(Box::new(ResponseIncompleteError {
+        kind: Default::default(),
         partial_output: response
             .and_then(|r| r.get("output")?.as_array())
             .into_iter()

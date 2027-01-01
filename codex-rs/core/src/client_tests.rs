@@ -2729,6 +2729,7 @@ async fn incomplete_response_traces_attempted_call_without_streaming_it() -> any
         let attempt = started_inference_attempt(&temp)?;
         let api_stream = futures::stream::iter([Err(codex_api::ApiError::ResponseIncomplete(
             Box::new(codex_protocol::error::ResponseIncompleteError {
+                kind: Default::default(),
                 reason: "invalid_recipient".to_string(),
                 response_id: Some("response".to_string()),
                 token_usage: None,

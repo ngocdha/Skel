@@ -319,8 +319,9 @@ its calls run. This happens if:
 - the stream ends without `[DONE]`, or a part of it can't be read
 - it holds more than one choice, a whole `message`, a refusal, an old-style `function_call`, or a role other
   than `assistant`
-- the finish reason doesn't fit, such as `stop` without any text or with a call still open, `tool_calls`
-  without a call, or one that Skel doesn't know
+- the finish reason doesn't fit, such as `stop` with a call still open, `tool_calls` without a call, or one
+  that Skel doesn't know
+- the answer is [empty](#empty-answers) for the second time in a row
 - a call has no index, ID, name or arguments, two calls share an ID, or the calls aren't numbered from 0
   without gaps
 - anything follows the finish reason, or the response's ID changes
@@ -396,6 +397,9 @@ Skel also handles some common mistakes of small models:
 - **Tool calls written as text.** Skel never runs them. The first time in a turn it warns you, tells the model
   and asks it again. If this keeps happening, the server may not know how the model calls tools. This applies
   to every provider.
+- <a id="empty-answers"></a>**Empty answers.** If the model stops without a word or a tool call, or only
+  thinks, Skel warns you, tells the model and asks it once more. If the next answer is empty too, the turn ends.
+  The tokens of both count. This applies to every provider except the ChatGPT and Claude plans.
 - **`<think>` tags.** If an answer starts with thoughts between these tags, Skel shows them as thoughts. This
   also applies to hosted services.
 - <a id="slips-in-arguments"></a>**Slips in a call's arguments.** Skel mends arguments that are no JSON object

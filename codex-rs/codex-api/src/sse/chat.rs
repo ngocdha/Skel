@@ -23,6 +23,7 @@ use codex_client::StreamResponse;
 use codex_http_client::CodexHeaderMap;
 use codex_http_client::RetryAfter;
 use codex_protocol::ResponseItemId;
+use codex_protocol::error::IncompleteKind;
 use codex_protocol::error::ResponseIncompleteError;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ReasoningItemReasoningSummary;
@@ -52,7 +53,12 @@ const MAX_CODE: usize = 64;
 type Events = mpsc::Sender<Result<ResponseEvent, ApiError>>;
 
 fn incomplete(reason: &str) -> ApiError {
+    incomplete_as(IncompleteKind::Final, reason)
+}
+
+fn incomplete_as(kind: IncompleteKind, reason: &str) -> ApiError {
     ApiError::ResponseIncomplete(Box::new(ResponseIncompleteError {
+        kind,
         reason: format!("Chat Completions: {reason}"),
         response_id: None,
         partial_output: vec![],
@@ -296,6 +302,8 @@ fn retain(slot: &mut Option<String>, fragment: Option<String>) -> Result<(), Api
 enum CutOff {
     Length,
     ContentFilter,
+    /// The model was done before it said or called anything.
+    Empty,
 }
 
 /// What one chunk gives the person to read.
@@ -331,6 +339,13 @@ impl Answer {
         let error = match self.cut_off {
             Some(CutOff::Length) => incomplete("length"),
             Some(CutOff::ContentFilter) => return ApiError::ContentFilter,
+            Some(CutOff::Empty) => {
+                let reason = match self.thought {
+                    true => "the answer was only thinking",
+                    false => "empty answer",
+                };
+                incomplete_as(IncompleteKind::Empty, reason)
+            }
             None => error,
         };
         match (error, &self.usage) {
@@ -481,13 +496,13 @@ impl Answer {
                 return Err(incomplete("finish reason stop with a tool call pending"));
             }
             "stop" if !self.text.trim().is_empty() => {}
-            "stop" if self.thought => return Err(incomplete("the answer was only thinking")),
-            "stop" => return Err(incomplete("empty answer")),
+            // Keep reading after this and the next ones, so the usage chunk that follows is
+            // not lost.
+            "stop" => self.cut_off = Some(CutOff::Empty),
             "tool_calls" if called => {}
             "tool_calls" => {
                 return Err(incomplete("finish reason tool_calls without a tool call"));
             }
-            // Keep reading so the usage chunk that follows is not lost.
             // Mistral says `model_length` when the model's own window is full.
             "length" | "model_length" => self.cut_off = Some(CutOff::Length),
             "content_filter" => self.cut_off = Some(CutOff::ContentFilter),

@@ -337,6 +337,14 @@ impl ModelProviderInfo {
         )
     }
 
+    /// A ChatGPT or Claude plan, where Skel sends no request a second time.
+    pub fn uses_plan(&self) -> bool {
+        matches!(
+            self.capabilities.and_then(|caps| caps.validated_route),
+            Some(ValidatedRoute::ChatGptSubscription | ValidatedRoute::ClaudeCode)
+        )
+    }
+
     /// Another company's API has no use for the installation ID or the checkout's
     /// path, commit and remotes that Codex attaches for OpenAI. Neither has another machine.
     pub fn omits_client_metadata(&self) -> bool {

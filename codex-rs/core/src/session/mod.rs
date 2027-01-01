@@ -260,6 +260,7 @@ mod config_refresh;
 pub(crate) mod context_parts;
 pub(crate) mod context_window;
 mod daemon_recovery;
+mod empty_answer;
 mod environment;
 mod environment_attach;
 mod executor_discovery;

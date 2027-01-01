@@ -521,11 +521,7 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    Hold executable calls until the complete batch passes validation. For `stop`
    require a complete text answer with no pending tools. For `tool_calls` require
    a complete batch with unique IDs and a JSON object of arguments for each call.
-   Since 1 January 2027 arguments that are no object are mended first, where they can mean
-   only one thing: a bare control character in a string, a backslash that starts no escape
-   before a letter, a digit or a dot, or an object sent as a string. Beside an escape such
-   as `\t` nothing is mended. `C:\Work\temp` is a folder or has a tab, and a command with
-   the tab removes another folder.
+   Both have an [exception](#a-second-chance-for-an-answer).
    Send an unknown name, a schema mismatch or a bad patch to Core's group check,
    which runs none of the batch and tells the model why. Without a tool journal
    there is no such check, so a wrong call fails the answer.
@@ -561,6 +557,16 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    result. If completion is uncertain, inspect the working tree and request
    resolution before another mutation. Do not promise exactly-once execution
    for arbitrary shell commands across a crash.
+
+### A second chance for an answer
+
+**Decided on 1 January 2027.** On Chat one slip of a small model ended the turn, and with it a run that
+nobody watched. These are now mended or asked for again, each within a bound.
+
+| What came | What Skel does | Where it stops |
+| --- | --- | --- |
+| Arguments that are no JSON object | It mends them if they can mean only one thing: a bare control character in a string, a backslash before a letter, a digit or a dot that starts no escape, or the object sent as a string. What is asked about, journaled, run and sent back is the mended text. | At any doubt, a truncated object above all. A slip puts every other escape in doubt: `C:\Work\temp` is a folder, or `C:\Work`, a tab and `emp`, and a command would remove another one. |
+| An answer with no words and no call, or with only thought, on Responses too | It tells the model why and asks once more. The usage counts. Nothing of the answer is sent back, since a server can refuse a thought that led to nothing. | At the second in a row. Never on a ChatGPT or Claude plan. |
 
 ### Qualification matrix
 

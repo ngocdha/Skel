@@ -666,7 +666,12 @@ def launch(cli, server, cwd, env, case, resume=None):
         require(
             kinds[-1] == "turn.failed"
             and "empty answer" in events[-1]["data"]["message"]
-            and "message" not in kinds,
+            and "message" not in kinds
+            # It was asked once more, and nothing of the first empty answer went back.
+            and len(requests) == (3 if case == "empty-after-tool" else 2)
+            and requests[-1]["input"][:-1] == requests[-2]["input"]
+            and "<empty_answer>" in json.dumps(requests[-1]["input"][-1])
+            and err.count("asked once more") == 1,
             case,
             f"empty answer not reported: {out[-400:]}",
         )

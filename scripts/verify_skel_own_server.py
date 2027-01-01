@@ -229,6 +229,21 @@ def check(binary, server, wire):
     _, records, err, _ = session(binary, server, wire, ["<think>\nHm.\n</think>\n\nYes."])
     case("thought", messages(records) == ["Yes."], (messages(records), err))
 
+    # One that only thinks is told so, in the one way that this server takes, and asked once more.
+    asked, records, err, _ = session(
+        binary, server, wire, ["<think>\nHm.\n</think>", "Yes."], strict=True
+    )
+    last = asked[-1].get("messages") or asked[-1]["input"]
+    case(
+        "empty answer",
+        messages(records) == ["Yes."]
+        and last[-1]["role"] == "user"
+        and "<empty_answer>" in json.dumps(last[-1])
+        and "Hm." not in json.dumps(last)
+        and err.count("asked once more") == 1,
+        (last[-1], messages(records), err),
+    )
+
     asked, records, err, _ = session(binary, server, wire, ["Wait, once more. " * 40_000])
     case(
         "loop",
