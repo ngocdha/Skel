@@ -23,6 +23,10 @@ pub fn composer(app: &App, p: &Pal) -> El {
     let live = composer::ready(app) || composer::stopping(app);
     plain(&mut own, p, live);
     let mut own = pastes(own);
+    if !p.dark {
+        // It has the page's own colour there, and is to stand out as what is written on.
+        own = own.fill(p.bg_base.mix(Color::WHITE, 0.6));
+    }
     if p.forced {
         // Its own edge is a shadow, which is too faint for a system that asks for more contrast.
         own = own.border(1.0, p.border);

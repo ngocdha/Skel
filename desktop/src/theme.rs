@@ -48,10 +48,11 @@ const DARK: Ground = Ground {
     faint: 0x8A8A91,
     on_fill: 0x131315,
 };
+/// The page is not quite white, which is easier on the eyes for hours.
 const LIGHT: Ground = Ground {
-    base: 0xFFFFFF,
-    deep: 0xF7F7F8,
-    layers: [0xF1F1F3, 0xE9E9EC, 0xDEDEE2, 0xCBCBD1],
+    base: 0xFAFAFA,
+    deep: 0xF3F3F5,
+    layers: [0xEDEDEF, 0xE5E5E8, 0xDADADE, 0xC8C8CE],
     text: 0x1A1A1D,
     icon: 0x414146,
     faint: 0x6C6C74,
@@ -111,7 +112,8 @@ fn tokens(dark: bool, minimal: bool, more: bool) -> Map<String, Value> {
     // Between the text and what is quiet: most of a code's words are not the ones to look for.
     let keyword = mixed(quiet, own.text, 0x55);
     let [layer1, layer2, layer3, layer4] = own.layers;
-    let tint = |hue| mixed(own.base, hue, 0x22);
+    // Weaker on the light page, for the words of the same hue that stand on it.
+    let tint = |hue| mixed(own.base, hue, if dark { 0x22 } else { 0x1C });
     let edge = |hue| mixed(own.base, hue, 0x55);
     let all = [
         ("background-bg-base", own.base),
@@ -260,7 +262,7 @@ mod tests {
                     shade(&tokens, &format!("state-fg-{hue}")),
                     shade(&tokens, &format!("state-bg-{hue}")),
                 );
-                assert!(own >= 4.0, "dark {dark}: {hue} on its tint is {own:.2}");
+                assert!(own >= 4.5, "dark {dark}: {hue} on its tint is {own:.2}");
             }
         }
     }

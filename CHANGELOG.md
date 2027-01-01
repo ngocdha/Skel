@@ -4,6 +4,8 @@
 
 - **Skel's logo is redrawn.** The axis now cuts the ring in two, and the halves are slid apart along it, which hints at an
   S. The lines are thicker, and sizes up to 32 pixels have a drawing of their own, in the window and in its icons.
+- **The window's light theme is a little softer.** The page is no longer pure white, and the message box stands out from
+  it.
 - **Code from stock Codex that Skel never ran is gone**, about 25,000 lines: Guardian's asynchronous scorer, which only
   tests started, with the tests for it; the Statsig client, which nothing started, with its outside crate; the files for
   Bazel and Wine; and the page on OpenAI's grants. Skel works as before, and every feature name and setting stays. Core
