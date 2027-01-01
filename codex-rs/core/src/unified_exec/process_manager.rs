@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::oneshot::Completion;
 use super::process::OutputDrainPolicy;
+use super::stdin_approval::held_by_read_only;
 
 use crate::codex_thread::BackgroundTerminalInfo;
 use crate::exec_env::CODEX_PERMISSION_PROFILE_ENV_VAR;
@@ -113,7 +114,7 @@ const BACKGROUND_GROUP_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// How often a poll of a retained group checks whether the group has ended.
 const BACKGROUND_GROUP_EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_STDIN_APPROVAL_BYTES: usize = 8_000;
-const INTERRUPT: &str = "\u{3}";
+pub(super) const INTERRUPT: &str = "\u{3}";
 
 /// Test-only override for deterministic unified exec process IDs.
 ///
@@ -277,6 +278,8 @@ struct PreparedProcessHandles {
     tool_cwd: Option<PathUri>,
     process_id: i32,
     tty: bool,
+    /// [`ProcessEntry::is_held`], right before the input would be written.
+    held: bool,
 }
 
 pub(super) enum ExecMode<'a, 'b> {
@@ -1210,7 +1213,7 @@ impl UnifiedExecProcessManager {
             tool_cwd,
             process_id,
             tty,
-            ..
+            held,
         } = self
             .prepare_process_handles(process_id, locked_process)
             .await?;
@@ -1236,11 +1239,15 @@ impl UnifiedExecProcessManager {
         let remote_exited =
             process.has_exited() && output.drain_policy == OutputDrainPolicy::WaitForOutputClosure;
         if has_input && !remote_exited {
-            if request.input == INTERRUPT && process.background_retained() {
+            if request.input == INTERRUPT && (held || process.background_retained()) {
                 // Background jobs ignore SIGINT. Stopping a retained group sends
                 // TERM, waits briefly, then kills it, and ends the session.
-                process.terminate_gracefully().await;
+                // A held command is ended the same way: it could take the interrupt as input.
+                process.stop_confirmed().await?;
                 self.release_process(process_id, locked_process).await;
+            } else if held {
+                // The session became read-only while an approval waited.
+                return Err(held_by_read_only());
             } else if !tty {
                 if request.input == INTERRUPT {
                     process.interrupt().await?;
@@ -1490,6 +1497,7 @@ impl UnifiedExecProcessManager {
                 .then(|| entry.cwd.clone()),
             process_id: entry.process_id,
             tty: entry.tty,
+            held: entry.is_held(),
         })
     }
 
@@ -2296,6 +2304,7 @@ impl UnifiedExecProcessManager {
                 process_id: entry.process_id.to_string(),
                 command: entry.hook_command.clone(),
                 cwd: entry.cwd.clone(),
+                read_only: entry.permissions.is_read_only(),
             })
             .collect()
     }
