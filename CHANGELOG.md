@@ -1,6 +1,6 @@
 # Skel changelog
 
-## Unreleased
+## [v0.1.0](https://github.com/ngocdha/Skel/tree/v0.1.0)
 
 - **Ctrl+O opens at once after you resize the window**, also in a session with a lot of output. Skel drew every finished
   command twice, folded and whole, to learn whether the fold hides something, and did so again for up to 100 of them after
@@ -26,9 +26,6 @@
   fail if a silent Git holds the start or `sites` adds a fixed wait to each command.
 - Core edits: `client.rs`, `client/chat.rs`, `codex_thread.rs` and `unified_exec/`. Edits beside Core: `codex-api`,
   `model-provider-info` and `protocol`.
-
-## [v0.1.0](https://github.com/ngocdha/Skel/tree/v0.1.0)
-
 - **Skel is faster and wastes fewer requests.**
   - **Chat Completions keeps its connection** from one request to the next. Until now each request made a new one.
   - **A slow or stuck Git no longer holds the start.** The session's record waits for it for two seconds at most, and
