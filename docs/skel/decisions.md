@@ -110,6 +110,15 @@ both times.
   server and again before it sends one anything. So this also stops a call that the model made earlier.
 - **Commands are held as before:** nowhere to write, no network, and no approval or rule that lets them out. A
   call that was still waiting when the mode was turned on doesn't run, and a yes to any question counts no more.
+- **Skel asks about what already runs.** Nobody can take access away from a running command, and the model can
+  act through one that only reads a pipe. So the mode is turned on first, and then the terminal interface names
+  the commands that were started with more access and asks whether to stop them. One can be your server:
+  the question opens with "No", and no answer means no. A command whose access Skel can't tell is named too.
+- **No turn begins before the answer.** A message sent earlier waits in the queue. After a yes it also waits
+  until the commands have ended, or were killed after two seconds. A turn that began under the question could
+  use a command before you answer.
+- **The model can't type into such a terminal**, whatever `write_stdin_approval` or an earlier approval says.
+  When the model stops such a command, Skel ends it and sends no Ctrl+C, which a program could take as a key.
 - **The model is told once**, at the end of the conversation, when the mode is turned on and when it is turned
   off.
 - **A session that starts read-only doesn't offer these tools**, and starts no MCP server.

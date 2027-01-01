@@ -203,6 +203,7 @@ token, it warns you and continues without a login.
   command started. This doesn't protect your servers: a program can still ask the proxy for `localhost`, or
   for other machines on your network. To prevent that, use `sites`.
 - If you turn on read-only mode, running commands lose the login and the network, but can still change files.
+  Skel [asks whether to stop them](exec.md#read-only).
 
 ## Sites
 

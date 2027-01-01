@@ -154,6 +154,10 @@ pub struct Permissions {
     #[serde(serialize_with = "lossy::some_paths")]
     pub writable: Option<Vec<PathBuf>>,
     pub asked_for: Vec<String>,
+    /// As read-only is turned on: the commands that still run and were started with more than it
+    /// allows, each after the `id` of its call. A terminal asks what becomes of them.
+    #[serde(default)]
+    pub wider: Vec<(String, String)>,
 }
 
 impl Session {
@@ -1212,6 +1216,7 @@ mod tests {
                 network: false,
                 writable: Some(vec!["/w".into()]),
                 asked_for: vec!["permissions".into()],
+                wider: vec![("call 1".into(), "serve".into())],
             }),
             Event::Warning("w".into()),
             Event::Quit,

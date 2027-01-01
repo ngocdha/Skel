@@ -566,7 +566,9 @@ impl App {
             );
             return;
         }
-        self.outbox.push(Request::ReadOnly(!self.session.read_only));
+        let on = !self.session.read_only;
+        self.asked_read_only = on;
+        self.outbox.push(Request::ReadOnly(on));
     }
 
     fn suspend(&mut self, now: Instant) -> Option<Action> {

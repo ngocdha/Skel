@@ -7,6 +7,7 @@
 use super::ProcessEntry;
 use super::UnifiedExecContext;
 use super::UnifiedExecError;
+use super::process_manager::INTERRUPT;
 use crate::config::NetworkProxySpec;
 use crate::session::turn_context::TurnContext;
 use crate::session::turn_context::TurnEnvironment;
@@ -87,6 +88,11 @@ impl TerminalPolicy {
     }
 }
 
+/// Skel only: what the model is told of input that read-only mode keeps from a terminal.
+const HELD_BY_READ_ONLY: &str = "read-only mode is on, and this command keeps the wider access it \
+     was started with, so nothing was sent to it. It takes no input until the user turns the mode \
+     off. You can still wait for it or stop it";
+
 impl TerminalPermissions {
     pub(crate) fn for_launch(
         environment: &TurnEnvironment,
@@ -115,6 +121,13 @@ impl TerminalPermissions {
     pub(crate) fn with_filesystem_escalation(mut self) -> Self {
         self.filesystem_escalated = true;
         self
+    }
+
+    /// Whether the terminal was opened with nothing to write and no network, grants included.
+    pub(super) fn is_read_only(&self) -> bool {
+        !self.launch_permissions.requests_sandbox_override()
+            && !self.filesystem_escalated
+            && self.policy.sandbox.permissions.is_read_only()
     }
 
     /// Compares launch policy with current policy including retained grants,
@@ -188,12 +201,24 @@ impl TerminalPermissions {
 }
 
 impl ProcessEntry {
+    /// Skel only: the session is read-only, and this terminal may do more. Then it takes no input,
+    /// whatever the feature or an earlier approval says, and a stop ends it.
+    pub(super) fn is_held(&self) -> bool {
+        codex_sandboxing::confined() && !self.permissions.is_read_only()
+    }
+
     pub(super) fn stdin_approval(
         &self,
         context: &UnifiedExecContext,
         input: &str,
         strict_auto_review: bool,
     ) -> Result<Option<(ApprovalAction, String)>, UnifiedExecError> {
+        if self.is_held() {
+            return match input {
+                "" | INTERRUPT => Ok(None),
+                _ => Err(held_by_read_only()),
+            };
+        }
         if input.is_empty()
             || (!self.tty && input == "\u{3}")
             || !context
@@ -290,6 +315,10 @@ impl ProcessEntry {
 
 fn approval_error(reason: impl std::fmt::Display) -> UnifiedExecError {
     UnifiedExecError::StdinApproval(ToolError::Rejected(reason.to_string()))
+}
+
+pub(super) fn held_by_read_only() -> UnifiedExecError {
+    approval_error(HELD_BY_READ_ONLY)
 }
 
 #[cfg(test)]

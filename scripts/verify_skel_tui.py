@@ -1447,6 +1447,10 @@ def shut(start):
         for answer, reaches in (("Two.", False), ("Three.", True)):
             s.forget()
             s.key("\x1b[Z")
+            if not reaches:
+                # It may still change files, so the person is asked about it, and has it go on.
+                s.until("Stop this background command?", "esc no")
+                s.key("\x1b")
             s.pump(0.6)
             seen.clear()
             s.pump(1.5)
@@ -2231,6 +2235,8 @@ def read_only(start):
     refused. A session that begins so has none of them."""
     profile = start.root / "home/freehand.config.toml"
     more = "request_permissions_tool = true\nexec_permission_approvals = true\n"
+    # Input to a terminal is asked about by default. In the mode it is refused whatever this says.
+    more += "write_stdin_approval = false\n"
     profile.write_text(profile.read_text() + more)
     away = start.root / "away"
     away.mkdir()
@@ -2242,11 +2248,15 @@ def read_only(start):
         "justification": "May I?",
     }
 
-    def typed(request):
-        """Input to the terminal that was opened while the session could write."""
-        [shown] = [i["output"] for i in request["input"] if i.get("call_id") == "c2" and "output" in i]
-        number = int(re.search(r"session ID (\d+)", str(shown))[1])
-        return call("wait_command", {"session_id": number, "input": "typed\n"}, "m7")
+    def told_terminal(call_id, **what):
+        """Something for the terminal that was opened while the session could write."""
+
+        def step(request):
+            [shown] = [i["output"] for i in request["input"] if i.get("call_id") == "c2" and "output" in i]
+            number = int(re.search(r"session ID (\d+)", str(shown))[1])
+            return call("wait_command", {"session_id": number, **what}, call_id)
+
+        return step
 
     s = start(
         [
@@ -2260,7 +2270,8 @@ def read_only(start):
             call("request_permissions", wants, "m4"),
             run("echo x", "m5", **ESCALATED),
             run(f"touch {away}/made", "m6", **own),
-            typed,
+            told_terminal("m7", input="typed\n"),
+            told_terminal("m8", stop=True),
             "Could not.",
             run("echo three > three.txt", "c4"),
             {"patch": patch, "call_id": "c5"},
@@ -2280,15 +2291,19 @@ def read_only(start):
     while not (s.cwd / "typed.txt").exists() and time.monotonic() < end:
         s.pump(0.05)
     require((s.cwd / "typed.txt").exists(), f"the terminal never opened its file: {s.text[-600:]!r}")
+    s.forget()
     s.key("\x1b[Z")
-    s.until("Read-only is on", "read-only · no edits")
+    s.until("Read-only is on", "Stop this background command?", "  cat > typed.txt", "esc no")
+    s.key("\x1b")
+    s.until("cat > typed.txt keeps running. It can still", "read-only · no edits", "1 running")
     s.forget()
     s.say("write more")
     s.until("Could not.", OVER)
     # None of it was asked about, and none of it was done.
     require("Allow this" not in s.text and "No, and tell Skel" not in s.text, s.text[-900:])
     made = [path.name for path in (s.cwd / "two.txt", s.cwd / "patched.txt", away / "made") if path.exists()]
-    require(not made and not (s.cwd / "typed.txt").read_text(), f"a read-only turn made {made}")
+    typed = (s.cwd / "typed.txt").read_text()
+    require(not made and not typed, f"a read-only turn made {made} and typed {typed!r}")
     s.say("/status")
     s.until("shift+tab turns it off", "commands cannot change files")
     # Typed, it does the same as the key.
@@ -2319,7 +2334,8 @@ def read_only(start):
         "m4": ("request_permissions: not run, because read-only mode is on",),
         "m5": ("cannot ask for escalated permissions",),
         "m6": ("cannot ask for escalated permissions",),
-        "m7": ("wait_command rejected",),
+        "m7": ("wait_command rejected: read-only mode is on",),
+        "m8": ("process exited with code",),
     }.items():
         require(any(own in got[call_id].lower() for own in words), f"{call_id}: {got[call_id]}")
 
@@ -2329,7 +2345,7 @@ def read_only(start):
         return [word for text in texts for word in re.findall(r"Read-only mode is (on|off)\b", text)]
 
     counts = [len(told(request)) for request in requests]
-    require(counts == [0] * 4 + [1] * 8 + [2] * 3 + [3], f"told {counts}")
+    require(counts == [0] * 4 + [1] * 9 + [2] * 3 + [3], f"told {counts}")
     require(told(requests[-1]) == ["on", "off", "on"], told(requests[-1]))
     said = json.dumps(requests[-1]["input"])
     require("`apply_patch` and `request_permissions` are still listed" in said, said[-3000:])
@@ -2357,6 +2373,78 @@ def read_only(start):
     for request, words in zip(s.server.requests, (["on", "off", "on"], ["on", "off", "on", "off"])):
         require(json.dumps(request["tools"]) == first, "the tools are not all there")
         require(told(request) == words, told(request))
+
+
+# Writes what comes through a pipe into a file. Told to end, it goes on with that for a second.
+WATCHER = """\
+import os, signal, time
+ends = []
+signal.signal(signal.SIGTERM, lambda *_: ends.append(time.monotonic() + 1))
+os.mkfifo("go")
+pipe = os.open("go", os.O_RDWR | os.O_NONBLOCK)
+with open("made.txt", "w") as made, open("watcher.pid", "w") as own:
+    print(os.getpid(), file=own, flush=True)
+    while not ends or time.monotonic() < ends[0]:
+        try:
+            print(os.read(pipe, 99).decode(), end="", file=made, flush=True)
+        except BlockingIOError:
+            time.sleep(0.01)
+"""
+
+
+def before_read_only(start):
+    """A command from before read-only was turned on can still write for the model, which needs only a
+    pipe that the command reads. It is named, and a yes ends it before the model goes on. Without one it
+    goes on. A message that is sent before the answer waits for it. One that was started read-only is
+    neither named nor stopped."""
+    watcher = f"{shlex.quote(sys.executable)} watcher.py"
+    s = start(
+        [
+            run(watcher, "c1", yield_time_ms=250),
+            "It waits.",
+            # Opened so, the pipe needs no reader, and the command ends also where there is none.
+            run("echo left 1<>go", "m1"),
+            run("sleep 65", "m3", yield_time_ms=250),
+            "Wrote once.",
+            run("echo gone 1<>go", "m2"),
+            "Wrote twice.",
+        ]
+    )
+    (s.cwd / "watcher.py").write_text(WATCHER)
+    s.until(READY)
+    s.say("watch")
+    s.until("It waits.", "1 running", OVER)
+    own = pid_in(s, "watcher")
+    made = s.cwd / "made.txt"
+
+    def turned_on(message):
+        s.forget()
+        s.key("\x1b[Z" + message + "\r")
+        s.until("Read-only is on", "Stop this background command?", "watcher.py\r\n", "esc no")
+        sent = json.dumps(s.server.requests[-1]["input"])
+        require(message not in sent, "a turn began before the answer")
+
+    turned_on("write once")
+    # Enter out of habit stops nothing.
+    s.key("\r")
+    s.until("keeps running. It can still", "Wrote once.", OVER)
+    require(alive(own), "a command was stopped without a yes")
+    # On macOS the sandbox lets nothing write to a pipe either.
+    expected = "left\n" if sys.platform == "linux" else ""
+    end = time.monotonic() + 10
+    while made.read_text() != expected and time.monotonic() < end:
+        s.pump(0.05)
+    require(made.read_text() == expected, f"the pipe was not read: {made.read_text()!r}")
+    s.key("\x1b[Z")
+    s.until("Read-only is off", "2 running")
+
+    turned_on("write twice")
+    require("  sleep 65\r\n" not in s.text, "a command that can change nothing is asked about")
+    s.key("1")
+    s.until(re.compile(r"✓ Run [^✓]*watcher\.py · "), "1 running", "Wrote twice.", OVER)
+    stopped(own)
+    require(made.read_text() == expected, f"read-only changed a file: {made.read_text()!r}")
+    s.leave()
 
 
 CASES = {
@@ -2411,6 +2499,7 @@ CASES = {
         edits,
         effort,
         read_only,
+        before_read_only,
         processes,
         left_behind,
         anew,

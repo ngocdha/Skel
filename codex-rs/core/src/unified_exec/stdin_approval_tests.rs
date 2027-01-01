@@ -56,6 +56,65 @@ fn reduced_permissions_require_review() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Skel only: while the session is read-only, no other terminal takes input.
+#[tokio::test]
+async fn only_a_terminal_that_can_change_nothing_is_read_only() -> anyhow::Result<()> {
+    let networked = PermissionProfile::from_runtime_permissions(
+        &FileSystemSandboxPolicy::read_only(),
+        NetworkSandboxPolicy::Enabled,
+    );
+    let external = PermissionProfile::External {
+        network: NetworkSandboxPolicy::Restricted,
+    };
+    for (profile, expected) in [
+        (PermissionProfile::read_only(), true),
+        (PermissionProfile::workspace_write(), false),
+        (networked, false),
+        (PermissionProfile::Disabled, false),
+        // Skel does not know what that sandbox allows.
+        (external, false),
+    ] {
+        let own = terminal_permissions(&profile);
+        assert_eq!(own.is_read_only(), expected, "{profile:?}");
+    }
+    let own = || terminal_permissions(&PermissionProfile::read_only());
+    assert!(!own().with_filesystem_escalation().is_read_only());
+    let mut bypassed = own();
+    bypassed.launch_permissions = SandboxPermissions::RequireEscalated;
+    assert!(!bypassed.is_read_only());
+
+    let (_session, turn) = make_session_and_context().await;
+    let mut environment = turn
+        .initial_environments
+        .resolve_env(/*target*/ None)
+        .expect("environment")
+        .clone();
+    environment.config_mut().permission_profile =
+        PermissionProfileSnapshot::legacy(PermissionProfile::read_only());
+    for (grant, expected) in [
+        (
+            json!({"file_system": {"read": [turn.config.cwd.join("a")]}}),
+            true,
+        ),
+        (
+            json!({"file_system": {"write": [turn.config.cwd.join("a")]}}),
+            false,
+        ),
+        (json!({"network": {"enabled": true}}), false),
+    ] {
+        let granted = TerminalPermissions::for_launch(
+            &environment,
+            &turn,
+            TerminalSandboxSource::Native,
+            SandboxPermissions::UseDefault,
+            Some(&serde_json::from_value(grant.clone())?),
+            /*internal_permissions*/ None,
+        );
+        assert_eq!(granted.is_read_only(), expected, "{grant}");
+    }
+    Ok(())
+}
+
 #[test]
 fn proxy_bypass_requires_review_even_when_permissions_match() -> anyhow::Result<()> {
     let baseline = PermissionProfile::Disabled;

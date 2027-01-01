@@ -61,6 +61,7 @@ use skel_tui::Ui;
 use skel_tui::Visitor;
 use skel_tui::Way;
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
 use self::bridge::Bridge;
@@ -290,6 +291,7 @@ async fn permissions(thread: &CodexThread, mode: &ReadOnly, cwd: &Path) -> Permi
             roots.map(|root| root.root.into_path_buf()).collect()
         }),
         asked_for: asked_for(settings.approval_policy),
+        wider: vec![],
     }
 }
 
@@ -568,6 +570,10 @@ async fn prepared(
 /// a command left something behind.
 const DONE: Duration = Duration::from_secs(1);
 
+/// How long is waited for commands that were told to stop. On this machine each is killed after two
+/// seconds.
+const ENDS: Duration = Duration::from_secs(5);
+
 async fn run(
     thread: &Arc<CodexThread>,
     session: Session,
@@ -636,10 +642,20 @@ async fn run(
     let mut looks = tokio::time::interval(DONE);
     looks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut alerts = vec![];
+    // What was told to stop, each with whether it is gone.
+    let mut ending = vec![];
     let mut rested = false;
     let mut awake = Awake::new(own.awake);
     // The question of a session that was cut off is there before anything comes.
-    let mut begun = perform(&mut bridge, thread, &ui, &chosen, (&mode, &folder)).await;
+    let mut begun = perform(
+        &mut bridge,
+        thread,
+        &ui,
+        &chosen,
+        (&mode, &folder),
+        &mut ending,
+    )
+    .await;
     // Those about extensions come after it. No turn waits for them.
     let home = &thread.config().await.codex_home;
     let asks = Arc::new(Asks::new(home, &skills.waiting, &bridge.servers.waiting));
@@ -820,7 +836,15 @@ async fn run(
             bridge.still_run(&still_run(thread).await);
         }
         // What came before an error is still shown.
-        let done = perform(&mut bridge, thread, &ui, &chosen, (&mode, &folder)).await;
+        let done = perform(
+            &mut bridge,
+            thread,
+            &ui,
+            &chosen,
+            (&mode, &folder),
+            &mut ending,
+        )
+        .await;
         if let Err(err) = step.and(done) {
             break Err(err);
         }
@@ -943,6 +967,23 @@ async fn still_run(thread: &CodexThread) -> Vec<i32> {
         .collect()
 }
 
+/// Those of them that were started with more than read-only allows, or nobody knows with what, each
+/// with its command.
+async fn wider(thread: &CodexThread) -> Vec<(i32, String)> {
+    let listed = thread.list_background_terminals().await.into_iter();
+    let wider = listed.filter(|own| !own.read_only);
+    wider
+        .filter_map(|own| Some((own.process_id.parse().ok()?, own.command)))
+        .collect()
+}
+
+/// Waits for what was told to stop. Whether all of it is gone.
+async fn stopped(ending: &mut Vec<JoinHandle<bool>>) -> bool {
+    let all = futures::future::join_all(ending.drain(..));
+    let all = tokio::time::timeout(ENDS, all).await;
+    all.is_ok_and(|all| all.into_iter().all(|gone| gone.unwrap_or(false)))
+}
+
 /// The turns after this have `effort`, or what Core makes of it. A running one goes on with its own.
 async fn set_effort(thread: &Arc<CodexThread>, effort: &str) -> anyhow::Result<String> {
     let wanted = effort.parse::<ReasoningEffort>();
@@ -980,6 +1021,7 @@ async fn perform(
     ui: &Shown,
     chosen: &Chosen,
     (mode, folder): (&ReadOnly, &Path),
+    ending: &mut Vec<JoinHandle<bool>>,
 ) -> anyhow::Result<()> {
     while let Some(step) = bridge.steps.pop_front() {
         match step {
@@ -995,6 +1037,12 @@ async fn perform(
                 ui.send(event);
             }
             Step::Say(text) => {
+                // Until it is gone, a read-only turn could still act through what was told to stop.
+                if mode.is_on() && !bridge.running() && !stopped(ending).await {
+                    let why = "a command that was told to stop still runs";
+                    bridge.said(text, Err(why.into()));
+                    continue;
+                }
                 let input = TurnInputRequest::user_input(vec![UserInput::Text {
                     text: text.clone(),
                     text_elements: vec![],
@@ -1052,9 +1100,16 @@ async fn perform(
                 }
             }
             Step::Stop(process) => {
-                // It gets a moment to clean up, and nothing here waits for that.
+                // It gets a moment to clean up, and only what has to come after it waits for that.
                 let thread = Arc::clone(thread);
-                tokio::spawn(async move { thread.terminate_background_terminal(process).await });
+                // Only a read-only session asks what became of each.
+                if !mode.is_on() {
+                    ending.retain(|stop| !stop.is_finished());
+                }
+                ending.push(tokio::spawn(async move {
+                    thread.terminate_background_terminal(process).await;
+                    !still_run(&thread).await.contains(&process)
+                }));
             }
             Step::Effort(effort) => ui.send(match set_effort(thread, &effort).await {
                 Ok(now) => {
@@ -1077,14 +1132,21 @@ async fn perform(
                     true => Err(anyhow::anyhow!("a turn is running; stop it first")),
                     false => mode.set(thread, on).await,
                 };
+                let on = on && changed.is_ok();
                 if let Err(err) = changed {
                     let stays = if mode.is_on() { "on" } else { "off" };
                     ui.send(Event::Warning(format!(
                         "read-only is still {stays}: {err:#}"
                     )));
                 }
+                let mut may = permissions(thread, mode, folder).await;
+                if on {
+                    // What ends by itself in a moment is not worth a question.
+                    stopped(ending).await;
+                    may.wider = bridge.named_calls(wider(thread).await);
+                }
                 // The interface shows what it asked for until it is told.
-                ui.send(Event::Permissions(permissions(thread, mode, folder).await));
+                ui.send(Event::Permissions(may));
             }
         }
     }
@@ -1096,6 +1158,28 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn what_was_told_to_stop_is_waited_for_but_not_without_end() {
+        let gone = |is: bool| tokio::spawn(async move { is });
+        let slow = || {
+            tokio::spawn(async {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                true
+            })
+        };
+        let begun = tokio::time::Instant::now();
+        assert!(stopped(&mut vec![]).await);
+        assert!(stopped(&mut vec![gone(true), slow()]).await);
+        assert_eq!(begun.elapsed(), Duration::from_secs(2));
+        // One that could not be stopped, and one that nobody says anything of. Each is told once.
+        let mut ending = vec![gone(false), gone(true)];
+        assert!(!stopped(&mut ending).await);
+        assert!(stopped(&mut ending).await);
+        let begun = tokio::time::Instant::now();
+        assert!(!stopped(&mut vec![tokio::spawn(std::future::pending())]).await);
+        assert_eq!(begun.elapsed(), ENDS);
+    }
 
     #[test]
     fn the_efforts_offered_are_the_models_and_the_profiles() {

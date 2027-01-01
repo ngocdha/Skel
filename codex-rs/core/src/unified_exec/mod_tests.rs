@@ -389,6 +389,7 @@ async fn unified_exec_persists_across_requests() -> anyhow::Result<()> {
             process_id: process_id.to_string(),
             command: "bash -i".to_string(),
             cwd: cwd.into(),
+            read_only: true,
         }]
     );
 
@@ -620,8 +621,159 @@ async fn wall_time_runs_from_before_the_start_and_after_the_approval() -> anyhow
     Ok(())
 }
 
+/// Whether this is a process of its own for the test called `name`, which turns Skel's read-only mode
+/// on: that counts for all of a process. Where it is not, the test has run in one by then.
+async fn is_alone(name: &str) -> anyhow::Result<bool> {
+    const CHILD: &str = "SKEL_TEST_READ_ONLY_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return Ok(true);
+    }
+    let name = format!("unified_exec::tests::{name}");
+    let child = tokio::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", &name])
+        .env(CHILD, "1")
+        .output()
+        .await?;
+    let ran = String::from_utf8_lossy(&child.stdout).contains("1 passed");
+    assert!(child.status.success() && ran, "{child:?}");
+    Ok(false)
+}
+
+/// Skel only: a terminal from before read-only mode takes nothing that the model writes, also where the
+/// person's settings ask about no input. It can be looked at and stopped, and one that was opened in
+/// the mode is used as always.
+#[tokio::test]
+async fn a_terminal_that_may_do_more_takes_no_input_while_read_only() -> anyhow::Result<()> {
+    use crate::session::tests::make_session_and_context_with_auth_and_config_and_rx;
+    use crate::tools::sandboxing::ToolError;
+    use codex_features::Feature;
+    use codex_protocol::models::PermissionProfile;
+    use codex_protocol::models::PermissionProfileSnapshot;
+
+    skip_if_sandbox!(Ok(()));
+    if !is_alone("a_terminal_that_may_do_more_takes_no_input_while_read_only").await? {
+        return Ok(());
+    }
+    for asks in [false, true] {
+        // The turn is one of a read-only session, and so is what it opens.
+        let (session, turn, _events) = make_session_and_context_with_auth_and_config_and_rx(
+            codex_login::CodexAuth::from_api_key("Test API Key"),
+            Vec::new(),
+            move |config| {
+                let features = &mut config.features;
+                features
+                    .set_enabled(Feature::WriteStdinApproval, asks)
+                    .unwrap();
+                config
+                    .permissions
+                    .set_permission_profile(PermissionProfile::read_only())
+                    .unwrap();
+            },
+        )
+        .await;
+        let (session, turn) = (&session, &turn);
+        let manager = &session.services.unified_exec_manager;
+        // It answers an interrupt, and goes on.
+        let command = "trap 'echo got:interrupt' INT; \
+             while :; do IFS= read -r line && echo \"got:$line\"; done";
+        let open = async || {
+            let opened = exec_command(session, turn, command, 250, /*workdir*/ None).await?;
+            anyhow::Ok(opened.process_id.expect("a running terminal"))
+        };
+        // As if it was opened before the session became read-only.
+        let widen = async |process_id: i32, process: Option<UnifiedExecProcess>| {
+            let mut environment = turn
+                .initial_environments
+                .resolve_env(/*target*/ None)?
+                .clone();
+            environment.config_mut().permission_profile =
+                PermissionProfileSnapshot::legacy(PermissionProfile::workspace_write());
+            let mut store = manager.process_store.lock().await;
+            let entry = store.processes.get_mut(&process_id).unwrap();
+            entry.permissions = TerminalPermissions::for_launch(
+                &environment,
+                turn,
+                TerminalSandboxSource::Native,
+                SandboxPermissions::UseDefault,
+                /*additional_permissions*/ None,
+                /*internal_permissions*/ None,
+            );
+            if let Some(process) = process {
+                entry.process = Arc::new(process);
+            }
+            anyhow::Ok(())
+        };
+        let (before, during) = (open().await?, open().await?);
+        widen(before, None).await?;
+        let type_in = async |process_id: i32, input: &str| {
+            let result = write_stdin(session, turn, process_id, input, 1_000).await?;
+            Ok::<_, UnifiedExecError>((result.raw_output.text, result.process_id))
+        };
+        // What comes of it, for which a busy machine may need more than the second.
+        let gets = async |process_id: i32, input: &str, answer: &str| {
+            let (mut text, mut runs) = type_in(process_id, input).await?;
+            for _ in 0..3 {
+                if runs.is_some() && !text.contains(answer) {
+                    let more = type_in(process_id, "").await?;
+                    text.push_str(&more.0);
+                    runs = more.1;
+                }
+            }
+            assert!(text.contains(answer), "{text}");
+            anyhow::Ok(runs)
+        };
+        if !asks {
+            gets(before, "one\n", "got:one").await?;
+        }
+
+        codex_sandboxing::confine(true);
+        let refused = type_in(before, "two\n").await;
+        let Err(UnifiedExecError::StdinApproval(ToolError::Rejected(reason))) = refused else {
+            panic!("{refused:?}");
+        };
+        assert!(reason.starts_with("read-only mode is on"), "{reason}");
+        gets(during, "three\n", "got:three").await?;
+        let listed = session.list_background_terminals().await.into_iter();
+        let mut listed: Vec<_> = listed.map(|own| (own.process_id, own.read_only)).collect();
+        listed.sort_by_key(|(_, read_only)| *read_only);
+        assert_eq!(
+            listed,
+            [(before.to_string(), false), (during.to_string(), true)]
+        );
+
+        // Nothing of it came there, and the command does not get to answer the interrupt either.
+        let (text, process_id) = type_in(before, "").await?;
+        assert_eq!((text.as_str(), process_id), ("", Some(before)));
+        let (text, process_id) = type_in(before, "\u{3}").await?;
+        assert!(!text.contains("got:") && process_id.is_none(), "{text}");
+        assert!(manager.resolve_terminal(before).await.is_err());
+        let runs = gets(during, "\u{3}", "got:interrupt").await?;
+        assert_eq!(runs, Some(during));
+        assert!(session.terminate_background_terminal(during).await);
+
+        // One on another machine has ended once that machine says so.
+        for fails in [None, Some("no route".to_string())] {
+            let process_id = open().await?;
+            let status = WriteStatus::Accepted;
+            let remote =
+                super::process_tests::remote_process(status, fails.clone(), SandboxType::None);
+            widen(process_id, Some(remote.await)).await?;
+            let stopped = type_in(process_id, "\u{3}").await;
+            match fails {
+                None => assert!(matches!(stopped, Ok((_, None))), "{stopped:?}"),
+                Some(_) => assert!(
+                    matches!(stopped, Err(UnifiedExecError::ProcessFailed { .. })),
+                    "{stopped:?}"
+                ),
+            }
+        }
+        codex_sandboxing::confine(false);
+    }
+    Ok(())
+}
+
 /// Skel only: read-only was turned on while a command waited for its yes, or while it had been given
-/// more than its sandbox. The mode counts for the whole process, so this runs in one of its own.
+/// more than its sandbox.
 #[tokio::test]
 async fn a_command_that_read_only_overtakes_does_not_run() -> anyhow::Result<()> {
     use crate::environment_selection::TurnEnvironmentState;
@@ -638,17 +790,8 @@ async fn a_command_that_read_only_overtakes_does_not_run() -> anyhow::Result<()>
     use codex_protocol::protocol::EventMsg;
     use codex_protocol::protocol::ReviewDecision;
 
-    const CHILD: &str = "SKEL_TEST_READ_ONLY_CHILD";
     skip_if_sandbox!(Ok(()));
-    if std::env::var_os(CHILD).is_none() {
-        let name = "unified_exec::tests::a_command_that_read_only_overtakes_does_not_run";
-        let child = tokio::process::Command::new(std::env::current_exe()?)
-            .args(["--exact", name])
-            .env(CHILD, "1")
-            .output()
-            .await?;
-        let ran = String::from_utf8_lossy(&child.stdout).contains("1 passed");
-        assert!(child.status.success() && ran, "{child:?}");
+    if !is_alone("a_command_that_read_only_overtakes_does_not_run").await? {
         return Ok(());
     }
     let (session, turn, events) = make_session_and_context_with_auth_and_config_and_rx(
