@@ -1229,6 +1229,9 @@ pub struct Config {
     /// Whether the model takes images, whatever its catalog entry says. Not read from config.toml here:
     /// Skel takes it from the user's own `[skel]`.
     pub model_images: Option<bool>,
+    /// Whether `rm -f` runs where nobody is asked and nothing is sandboxed. Not read from config.toml
+    /// here: Skel takes it from the user's own `[skel]`.
+    pub allow_forced_rm: bool,
 
     /// Host override that calls the tools of MCP servers and does nothing else
     /// with them. Every one is asked for the newest protocol first, whatever
@@ -5141,6 +5144,7 @@ impl Config {
             direct_tools: false,
             declare_apply_patch: false,
             model_images: None,
+            allow_forced_rm: false,
             mcp_tools_only: false,
             ignore_environment_mcp_servers: false,
             own_network: OwnNetwork::default(),

@@ -2205,6 +2205,78 @@ fn vec_str(items: &[&str]) -> Vec<String> {
     items.iter().map(std::string::ToString::to_string).collect()
 }
 
+/// Skel's `allow_forced_rm`: in every form, and only where nobody is asked and nothing is sandboxed.
+#[tokio::test]
+async fn forced_rm_runs_where_the_user_allows_it() {
+    let shell = |script: &str| vec_str(&["bash", "-lc", script]);
+    let forms = [
+        vec_str(&["rm", "-rf", "old"]),
+        shell("rm -rf old && make"),
+        shell("for x in a b; do rm -rf $x; done"),
+        shell("rm -rf old > /dev/null 2>&1; echo $?"),
+        shell("rm -f \"$(cat list)\""),
+        shell("env A=1 rm -rf old/*"),
+        shell("sudo rm --force old"),
+        shell("trap 'rm -rf old' EXIT; make"),
+    ];
+    let rules = |source: &str| {
+        let mut parser = PolicyParser::new();
+        parser.parse("test.rules", source).expect("rules");
+        Arc::new(parser.build())
+    };
+    let decide = async |manager: &ExecPolicyManager,
+                        command: &[String],
+                        approval_policy: AskForApproval,
+                        permission_profile: PermissionProfile| {
+        let requirement = manager
+            .create_exec_approval_requirement_for_command_platform(
+                ExecApprovalRequest {
+                    command,
+                    approval_policy,
+                    permission_profile,
+                    environment_policy: None,
+                    windows_sandbox_level: WindowsSandboxLevel::Disabled,
+                    sandbox_permissions: SandboxPermissions::UseDefault,
+                    prefix_rule: None,
+                    allow_prefix_rules: AllowPrefixRules::Honor,
+                },
+                DangerousCommandPlatform::Posix,
+            )
+            .await;
+        match requirement {
+            ExecApprovalRequirement::Skip { .. } => "runs",
+            ExecApprovalRequirement::Forbidden { .. } => "refused",
+            _ => "asks",
+        }
+    };
+    let never = AskForApproval::Never;
+    let open = || PermissionProfile::Disabled;
+    let off = ExecPolicyManager::new(rules(""));
+    let on = ExecPolicyManager::new(rules("")).allowing_forced_rm(true);
+    for form in &forms {
+        assert_eq!(
+            decide(&off, form, never, open()).await,
+            "refused",
+            "{form:?}"
+        );
+        assert_eq!(decide(&on, form, never, open()).await, "runs", "{form:?}");
+        // Where somebody can be asked they still are, and a sandbox changes nothing about it.
+        let asked = AskForApproval::OnRequest;
+        assert_eq!(decide(&on, form, asked, open()).await, "asks", "{form:?}");
+        for held in [
+            PermissionProfile::workspace_write(),
+            PermissionProfile::read_only(),
+        ] {
+            assert_eq!(decide(&on, form, never, held).await, "refused", "{form:?}");
+        }
+    }
+    // The user's own rule goes before it.
+    let forbids = r#"prefix_rule(pattern=["rm"], decision="forbidden")"#;
+    let ruled = ExecPolicyManager::new(rules(forbids)).allowing_forced_rm(true);
+    assert_eq!(decide(&ruled, &forms[0], never, open()).await, "refused");
+    assert_eq!(decide(&ruled, &forms[1], never, open()).await, "refused");
+}
+
 #[tokio::test]
 async fn forced_rm_requires_approval_or_specific_rejection_on_all_platforms() {
     let policy = ExecPolicyManager::new(Arc::new(Policy::empty()));

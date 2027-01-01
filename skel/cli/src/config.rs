@@ -1583,6 +1583,11 @@ pub async fn load_with(
     sample(&mut config)?;
     config.model_images = own_settings(&config)?.images;
     shows(config.model_images, &config.model_provider_id)?;
+    config.allow_forced_rm = own_settings(&config)?.allow_forced_rm.unwrap_or(false);
+    let open = config.permissions.effective_permission_profile() == PermissionProfile::Disabled;
+    let never = config.permissions.approval_policy.value()
+        == codex_protocol::protocol::AskForApproval::Never;
+    ensure!(!config.allow_forced_rm || open && never, FORCED_RM);
     if config.model_provider.is_self_hosted()
         && let Some(window) = config.model_context_window
     {
@@ -1751,6 +1756,9 @@ pub async fn load_with(
     }
     Ok(config)
 }
+
+/// Elsewhere it would do nothing: somebody is asked, or the sandbox stays the reason to refuse it.
+const FORCED_RM: &str = "[skel] allow_forced_rm works only with sandbox_mode = \"danger-full-access\" and approval_policy = \"never\". Set both, or remove it";
 
 /// Refuses pictures where nothing would show them.
 fn shows(images: Option<bool>, provider: &str) -> anyhow::Result<()> {
@@ -3476,6 +3484,54 @@ stream_max_retries = 4
             let error = format!("{:#}", load(text).await.unwrap_err());
             assert!(error.contains(why), "{error}");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn forced_deletes_need_no_sandbox_and_no_questions() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let work = tempfile::tempdir()?;
+        let load = async |sandbox: &str, approval: &str, more: &str| {
+            let text = format!(
+                "model = 'm'\nmodel_provider = 'own'\nmodel_context_window = 32768\n\
+                 sandbox_mode = '{sandbox}'\napproval_policy = '{approval}'\n\
+                 [model_providers.own]\nname = 'own'\nbase_url = 'http://127.0.0.1:1/v1'\n\
+                 wire_api = 'chat'\n{more}"
+            );
+            std::fs::write(home.join("p.config.toml"), text)?;
+            let cwd = Some(work.path().to_path_buf());
+            let paths = Arg0DispatchPaths::default();
+            Box::pin(load(home.clone(), "p".parse()?, paths, true, cwd)).await
+        };
+        let (on, open) = ("[skel]\nallow_forced_rm = true\n", "danger-full-access");
+        assert!(load(open, "never", on).await?.allow_forced_rm);
+        assert!(!load(open, "never", "").await?.allow_forced_rm);
+        // What says no is no reason to refuse a start.
+        let off = "[skel]\nallow_forced_rm = false\n";
+        assert!(
+            !load("workspace-write", "on-request", off)
+                .await?
+                .allow_forced_rm
+        );
+        for (sandbox, approval) in [
+            (open, "on-request"),
+            ("workspace-write", "never"),
+            ("read-only", "never"),
+        ] {
+            let error = load(sandbox, approval, on).await.unwrap_err();
+            let error = format!("{error:#}");
+            assert!(error.contains("allow_forced_rm works only with"), "{error}");
+        }
+        // A project cannot give itself this.
+        let folder = work.path().join(".codex");
+        std::fs::create_dir(&folder)?;
+        std::fs::write(folder.join("config.toml"), on)?;
+        let trusted = format!(
+            "[projects.'{}']\ntrust_level = 'trusted'\n",
+            work.path().canonicalize()?.display()
+        );
+        assert!(!load(open, "never", &trusted).await?.allow_forced_rm);
         Ok(())
     }
 
