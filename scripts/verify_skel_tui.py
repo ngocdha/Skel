@@ -2278,8 +2278,9 @@ def check(cli, name, cases=None):
             )
 
             def start(script, **options):
-                server.script, server.requests, server.arrivals = script, [], []
-                sessions.append(Session(cli, root, server, **options))
+                own = start.server
+                own.script, own.requests, own.arrivals = script, [], []
+                sessions.append(Session(cli, root, own, **options))
                 return sessions[-1]
 
             # For cases that prepare the home first, or start Skel without a terminal.

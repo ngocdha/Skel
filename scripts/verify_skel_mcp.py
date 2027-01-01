@@ -7,6 +7,7 @@ network is contacted.
 """
 
 import dataclasses
+import itertools
 import json
 import os
 import re
@@ -1032,7 +1033,7 @@ def nothing(start):
 
 
 class ChatModel(Model):
-    """The same over Chat Completions: a step is a call, or words."""
+    """The same, and over Chat Completions too. There a step is a call, or words."""
 
     def do_POST(self):
         if self.path == "/v1/chat/completions":
@@ -1040,6 +1041,8 @@ class ChatModel(Model):
         super().do_POST()
 
     def respond(self, request, index):
+        if "messages" not in request:
+            return super().respond(request, index)
         script = self.server.script
         step = script[min(index, len(script)) - 1]
         usage = {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
@@ -1088,6 +1091,83 @@ def chat(start):
     require(len(results["c4"]) < 60_000 and "line 1\\n" in results["c4"], len(results["c4"]))
     require("fails is done" in results["c5"], results["c5"])
     require([own for own, _ in fake.calls()] == ["echo", "image", "big", "fails"], fake.calls())
+
+
+def read(request):
+    """What a request says to the model: all but its messages, and each of those. Nothing reads the
+    IDs, and those of the session are for the server's cache and its logs."""
+    messages = request.pop("messages", None) or request.pop("input")
+    for own in ("prompt_cache_key", "client_metadata"):
+        request.pop(own, None)
+    said = [{key: value for key, value in own.items() if key != "id"} for own in messages]
+    return json.dumps(request), [json.dumps(own, ensure_ascii=False) for own in said]
+
+
+def alike(start):
+    """What comes before the task is the same in every session of a folder, and each request goes on
+    from the one before it, also after read-only was switched. So a server reads only what is new.
+    On both wires, with and without somebody there. What read-only refuses is done on neither."""
+    fake = Server(start)
+    fake.approve()
+    patch = {"patch": "*** Begin Patch\n*** Add File: made.txt\n+x\n*** End Patch"}
+    config = start.root / "home/config.toml"
+    theirs = start.server.server_port
+
+    def begins(how, task):
+        """What the first request says before the task."""
+        requests = [read(own) for own in start.server.requests]
+        for (rest, said), (after, more) in itertools.pairwise(requests):
+            require(rest == after, f"{how}: {rest} became {after}")
+            require(more[: len(said)] == said, f"{how}: {said} became {more}")
+        rest, said = requests[0]
+        [at] = [at for at, own in enumerate(said) if task in own]
+        require(at > 1, f"{how}: {said}")
+        return rest, said[:at]
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), ChatModel) as server:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        config.write_text(config.read_text().replace(f":{theirs}/", f":{server.server_port}/"))
+        start.server = server
+        for wire in ("responses", "chat"):
+            config.write_text(config.read_text().replace('"responses"', f'"{wire}"'))
+            there, alone = [], []
+            for task in ("the first task", "another one"):
+                session = start(
+                    [
+                        run("echo one", "c1"),
+                        "Done.",
+                        call("apply_patch", patch, "c2"),
+                        tool("echo", "c3", text="two"),
+                        "Looked.",
+                        "Went on.",
+                    ]
+                )
+                session.until(READY, "MCP server fake is ready")
+                for mode, words, answer in (
+                    (None, task, "Done."),
+                    ("on", "look", "Looked."),
+                    ("off", "go on", "Went on."),
+                ):
+                    if mode:
+                        session.key("\x1b[Z")
+                        session.until(f"Read-only is {mode}")
+                    session.forget()
+                    session.say(words)
+                    session.until(answer, OVER)
+                session.leave()
+                require(len(server.requests) == 6, f"{wire}: {len(server.requests)} requests")
+                said = json.dumps(server.requests[-1])
+                require(said.count(": not run, because read-only mode is on.") == 2, f"{wire}: {said}")
+                there.append(begins(wire, task))
+                execute(start, [run("echo one", "c1"), "Done."], "exec", prompt=task)
+                require(len(server.requests) == 2, f"{wire}: {len(server.requests)} requests")
+                alone.append(begins(f"{wire}, exec", task))
+            require("mcp__fake__echo" in there[0][0], there[0][0])
+            for how, own in (("", there), (", exec", alone)):
+                require(own[0] == own[1], f"{wire}{how}: two sessions begin otherwise: {own}")
+        server.shutdown()
+    require(not fake.calls() and not (fake.work / "made.txt").exists(), "a refused call was made")
 
 
 def window(start):
@@ -1206,6 +1286,7 @@ CASES = {
     "asked": asked,
     "window": window,
     "chat": chat,
+    "alike": alike,
     "changes": changes,
     "refused": refused,
     "outside": outside,
