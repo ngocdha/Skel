@@ -195,8 +195,7 @@ as `0.2.0-alpha.1`, becomes a prerelease.
 
 ## Build report
 
-`report_skel_build.py` measures what a build costs and prints a Markdown table. No number makes it fail. Use
-any of:
+`report_skel_build.py` measures what a build costs and prints a Markdown table. Use any of:
 
 ```sh
 python3 scripts/report_skel_build.py
@@ -212,6 +211,9 @@ python3 scripts/report_skel_build.py --rebuild --binary codex-rs/target/release/
 - `--binary` adds the size of the binary, how long `skel --version` takes, the time from launch to the first
   model request, and the resident memory two seconds into waiting for the model. Times and memory are medians
   of five runs against a local stand-in. `--archive` adds the size of an archive.
+- With both `--binary` and `--archive`, as in the release workflow, the build is one to release: the script
+  fails if its binary or its memory is over the limit in `LIMITS`, at the top of the script. Times have no
+  limit.
 - `--out FILE` saves the numbers as JSON, adding to the file if it exists.
 
 The [Linux workflow](testing.md#linux-ci) puts the report in each run's summary. On pull requests it measures
