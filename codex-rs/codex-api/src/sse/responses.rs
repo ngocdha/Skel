@@ -1,5 +1,7 @@
 use super::ReplyLoop;
 use super::Wait;
+use super::finish_body;
+use super::is_chunked;
 use super::output_check::OutputCheck;
 use super::responses_error::parse_error_event;
 use super::responses_error::parse_failed_response;
@@ -25,7 +27,6 @@ use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::TurnModerationMetadataEvent;
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
-use http::header::TRANSFER_ENCODING;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -36,7 +37,6 @@ use std::sync::PoisonError;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
-use tokio::time::timeout;
 use tokio::time::timeout_at;
 use tracing::debug;
 use tracing::trace;
@@ -45,8 +45,6 @@ const X_REASONING_INCLUDED_HEADER: &str = "x-reasoning-included";
 const X_CODEX_TURN_STATE_HEADER: &str = "x-codex-turn-state";
 const OPENAI_MODEL_HEADER: &str = "openai-model";
 const TRUSTED_ACCESS_FOR_CYBER_VERIFICATION: &str = "trusted_access_for_cyber";
-
-const FINAL_CHUNK_TIMEOUT: Duration = Duration::from_millis(100);
 
 pub fn spawn_response_stream(
     stream_response: StreamResponse,
@@ -75,10 +73,7 @@ pub fn spawn_response_stream(
         .map(str::to_string);
     let safety_buffering_treatment =
         treatment_from_headers(&stream_response.headers).unwrap_or_default();
-    let chunked = stream_response
-        .headers
-        .get(TRANSFER_ENCODING)
-        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"chunked"));
+    let chunked = is_chunked(&stream_response.headers);
     if let Some(turn_state) = turn_state.as_ref()
         && let Some(header_value) = stream_response
             .headers
@@ -798,20 +793,7 @@ async fn process_sse_with_treatment(
     drop(tx_event);
     drop(stream);
     if chunked {
-        // The event channel is closed. Let HTTP/1.1 consume a late terminator
-        // and return the socket to the pool. The parser may already have buffered
-        // bytes after completion. Only count additional body chunks here, stopping
-        // at the first chunk that takes us past the size of a [DONE] marker.
-        let _ = timeout(FINAL_CHUNK_TIMEOUT, async {
-            let mut remaining = b"data: [DONE]\r\n\r\n".len();
-            while let Some(Ok(chunk)) = body.next().await {
-                if chunk.is_empty() || chunk.len() > remaining {
-                    break;
-                }
-                remaining -= chunk.len();
-            }
-        })
-        .await;
+        finish_body(&mut body).await;
     }
 }
 

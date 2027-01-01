@@ -8,10 +8,9 @@
 //! are passed explicitly to streaming and unary methods so that the turn lifetime is visible at the
 //! call site.
 //!
-//! A [`ModelClientSession`] is created per turn and is used to stream one or more Responses API
-//! requests during that turn. It reuses the Responses HTTP pool or WebSocket connection, also of
-//! the turn before, and stores per-turn state such as the `x-codex-turn-state` token used for
-//! sticky routing.
+//! A [`ModelClientSession`] is created per turn and is used to stream one or more requests during
+//! that turn. It reuses the HTTP pool or WebSocket connection, also of the turn before, and stores
+//! per-turn state such as the `x-codex-turn-state` token used for sticky routing.
 //! Cached connections, incremental response state, and turn routing are discarded when auth
 //! ownership changes.
 //!
@@ -2260,7 +2259,10 @@ impl ResponsesHttpExecutor<'_> {
             let kind = codex_extension_api::ModelRequestKind::Generation;
             let contributors = &self.client.request_contributors;
             crate::model_request::check_budget(contributors, &thread_id, kind).await?;
-            let (transport, preparation) = turn_state.http.for_request(&client_setup).await?;
+            let (transport, preparation) = turn_state
+                .http
+                .for_request(&client_setup, RESPONSES_PATH)
+                .await?;
             // Another turn may have exhausted the budget during blocking work.
             if preparation == TransportPreparation::Blocking {
                 crate::model_request::check_budget(contributors, &thread_id, kind).await?;

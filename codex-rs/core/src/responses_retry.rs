@@ -222,11 +222,13 @@ pub(crate) async fn handle_response_stream_error(
     // Chat stream failures are terminal after opening, but for a rate limit or an
     // overload that came before any output, which the decoder gives as a
     // `RateLimitExceeded`. Only retry that and transient opening errors, with no
-    // Responses guidance or transport switching.
+    // Responses guidance or transport switching. `Stream` is an opening error here:
+    // the server closed a kept connection just as the request went out on it.
     if chat
         && !matches!(
             err.details(),
             CodexErrorDetails::ConnectionFailed(_)
+                | CodexErrorDetails::Stream(_)
                 | CodexErrorDetails::Timeout
                 | CodexErrorDetails::RequestTimeout
                 | CodexErrorDetails::ServerOverloaded

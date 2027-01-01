@@ -1,7 +1,9 @@
 use super::*;
 use bytes::Bytes;
 use futures::stream;
+use http::header::TRANSFER_ENCODING;
 use serde_json::json;
+use tokio::sync::oneshot;
 
 fn response(body: &[u8], width: usize) -> StreamResponse {
     let chunks = body
@@ -1906,6 +1908,58 @@ async fn the_done_frame_ends_the_answer_at_every_split_point() {
             }
         }
     }
+}
+
+/// The body of a whole answer whose end comes only once the sender is used. The receiver hears when
+/// the end was read.
+fn late_end(chunked: bool) -> (StreamResponse, oneshot::Sender<()>, oneshot::Receiver<()>) {
+    let (finish, finished) = oneshot::channel::<()>();
+    let (at_end, ended) = oneshot::channel();
+    let end = stream::unfold((finished, at_end), |(finished, at_end)| async move {
+        let _ = finished.await;
+        let _ = at_end.send(());
+        None
+    });
+    let answer = format!("{}{DONE}", event(json!({"content":"ok"}), Some("stop")));
+    let mut body = response(answer.as_bytes(), answer.len());
+    body.bytes = Box::pin(body.bytes.chain(end));
+    if chunked {
+        let chunks = http::HeaderValue::from_static("chunked");
+        body.headers.insert(TRANSFER_ENCODING, chunks);
+    }
+    (body, finish, ended)
+}
+
+/// Nobody waits for it, and a server that never ends the body holds nothing open for long.
+#[tokio::test(start_paused = true)]
+async fn the_end_of_the_body_is_read_after_the_answer_so_that_its_socket_is_free() {
+    let answer = async |body| {
+        let asked = spawn_stream(body, Duration::from_secs(60), |_, _| Ok(vec![]));
+        let (last, took) = end(asked).await;
+        assert!(
+            matches!(&last, Some(Ok(ResponseEvent::Completed { .. }))),
+            "{last:?}"
+        );
+        assert_eq!(took, 0, "the answer waited for the end of its body");
+    };
+    let (body, finish, ended) = late_end(/*chunked*/ true);
+    answer(body).await;
+    finish.send(()).unwrap();
+    ended.await.expect("the end was not read");
+
+    let (body, mut finish, _ended) = late_end(/*chunked*/ true);
+    answer(body).await;
+    assert!(!finish.is_closed());
+    tokio::time::timeout(Duration::from_secs(1), finish.closed())
+        .await
+        .expect("a body without an end was kept open");
+
+    // Where the length is known, nothing is left to read.
+    let (body, mut finish, _ended) = late_end(/*chunked*/ false);
+    answer(body).await;
+    let start = Instant::now();
+    finish.closed().await;
+    assert_eq!(start.elapsed(), Duration::ZERO);
 }
 
 #[test]

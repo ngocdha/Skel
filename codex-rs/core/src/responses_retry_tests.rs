@@ -551,6 +551,22 @@ async fn a_busy_server_is_waited_for_on_the_slow_schedule() {
     }
 }
 
+/// A server can close a connection that was kept for it just as the next request goes out. Nothing
+/// came of that one, so it is sent again at once, on Chat as on Responses.
+#[tokio::test]
+async fn a_request_that_a_closing_connection_lost_is_sent_again() {
+    for route in SKEL_ROUTES {
+        let err = CodexErr::Stream("connection closed before message completed".into());
+        let again = tried(Some(route), /*limit*/ 4, /*retries*/ 0, err).await;
+        assert!(again.result.is_ok(), "{route:?}");
+        assert!(again.waited < Duration::from_millis(300), "{route:?}");
+        assert!(matches!(
+            again.events.as_slice(),
+            [EventMsg::StreamError(_)]
+        ));
+    }
+}
+
 /// What the server asks for wins, a broken stream still reconnects fast, and stock Codex keeps
 /// its 200 ms backoff for a 5xx.
 #[tokio::test]

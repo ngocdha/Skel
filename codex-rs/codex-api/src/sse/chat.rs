@@ -15,7 +15,10 @@ use crate::api_bridge::names_spent_balance;
 use crate::error::parse_terminal_provider_error;
 use crate::sse::ReplyLoop;
 use crate::sse::Wait;
+use crate::sse::finish_body;
+use crate::sse::is_chunked;
 use crate::sse::responses_error::retry_delay_in;
+use codex_client::ByteStream;
 use codex_client::StreamResponse;
 use codex_http_client::CodexHeaderMap;
 use codex_http_client::RetryAfter;
@@ -603,7 +606,7 @@ async fn send(tx: &Events, event: ResponseEvent) -> Result<(), ApiError> {
 }
 
 async fn read_answer(
-    mut stream: StreamResponse,
+    body: &mut ByteStream,
     idle: Duration,
     tx: &Events,
     group: &str,
@@ -614,7 +617,7 @@ async fn read_answer(
     let mut wait = Wait::new(idle, Instant::now(), Instant::now());
     let mut started = false;
     loop {
-        let bytes = tokio::time::timeout_at(wait.deadline(), stream.bytes.next())
+        let bytes = tokio::time::timeout_at(wait.deadline(), body.next())
             .await
             .map_err(|_| incomplete(wait.quiet().as_deref().unwrap_or("idle timeout")))?
             .ok_or_else(|| incomplete("EOF before [DONE]"))?
@@ -701,12 +704,14 @@ pub(crate) fn spawn_stream(
     let upstream_request_id = CodexHeaderMap::from_http(&stream.headers)
         .preferred_request_id()
         .map(str::to_owned);
+    let chunked = is_chunked(&stream.headers);
+    let mut body = stream.bytes;
     let (tx, rx_event) = mpsc::channel(64);
     tokio::spawn(async move {
         let group = Uuid::new_v4().to_string();
         let run = async {
             let mut answer = Answer::default();
-            let read = read_answer(stream, idle, &tx, &group, &mut answer).await;
+            let read = read_answer(&mut body, idle, &tx, &group, &mut answer).await;
             let items = read
                 .and_then(|()| answer.take_calls())
                 .and_then(|calls| validate_batch(calls, &group))
@@ -736,11 +741,20 @@ pub(crate) fn spawn_stream(
             )
             .await
         };
-        tokio::select! {
-            _ = tx.closed() => {}
-            result = run => if let Err(error) = result {
-                let _ = tx.send(Err(error)).await;
+        let whole = tokio::select! {
+            _ = tx.closed() => false,
+            result = run => match result {
+                Ok(()) => true,
+                Err(error) => {
+                    let _ = tx.send(Err(error)).await;
+                    false
+                }
             }
+        };
+        drop(tx);
+        // All has been told, so what comes after `[DONE]` changes nothing.
+        if whole && chunked {
+            finish_body(&mut body).await;
         }
     });
     ResponseStream {
