@@ -8,15 +8,15 @@ in. The [design decisions](decisions.md#desktop-window) explain why there are tw
 
 ## Install
 
-Download `skel-desktop-*.tar.gz` for your system and check it as for [Skel itself](release.md#install-a-release).
-There is no release yet. To build the archive into `dist/`, which needs Rust, a C compiler and about 9 GB of
-memory:
+Download `skel-desktop-*` for your system, a `.dmg` for macOS, and check it as for [Skel
+itself](release.md#install-a-release). To build it into `dist/` instead, which needs Rust, a C compiler and
+about 9 GB of memory:
 
 ```sh
 just package --desktop          # or: python3 scripts/package_skel.py --desktop
 ```
 
-The archive has its own `skel`, because the window works only with one from the same build. After an update,
+The download has its own `skel`, because the window works only with one from the same build. After an update,
 restart every open window: until then it can't start another session.
 
 ### On Linux
@@ -26,9 +26,9 @@ mkdir -p ~/.local
 tar -xzf skel-desktop-*.tar.gz --strip-components=1 -C ~/.local
 ```
 
-It needs glibc 2.35 or later, as in Ubuntu 22.04 and Debian 12, and [what Skel needs](release.md#prerequisites) for its
-sandbox. The desktop entry works only if `~/.local/bin` is on the `PATH` of your desktop session, which isn't always
-the one your terminal has.
+It needs glibc 2.35 or later, as in Ubuntu 22.04 and Debian 12, and [what Skel
+needs](release.md#prerequisites) for its sandbox. The desktop entry works only if `~/.local/bin` is on the
+`PATH` of your desktop session, which isn't always the one your terminal has.
 
 A `skel` that you installed for the terminal stays as it is. If you have none, link to the window's:
 
@@ -51,12 +51,8 @@ in, but nobody has tried them with Skel yet.
 
 ### On macOS
 
-```sh
-tar -xzf skel-desktop-*.tar.gz --strip-components=1 -C /Applications
-```
-
-`Skel.app` is for Apple silicon and macOS 13 or later. macOS blocks it if it came through a browser, because no
-known developer signed it. To allow it:
+Open the `.dmg` and drag Skel to Applications. `Skel.app` is for Apple silicon and macOS 13 or later. macOS
+blocks it if it came through a browser, because no known developer signed it. To allow it:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Skel.app
@@ -136,7 +132,8 @@ the turn or it fails, they go back into the message box unsent.
   or remove. All of it is sent. Links and tables from rich text arrive as Markdown.
 - **Pictures** can be pasted once the session is open: PNG or JPEG, up to 10 MB each and 10 in a message. The
   window keeps them in a private file until the session ends, and the message names it. The model has to
-  [accept images](routes.md#models-that-skel-knows), and the profile has to let commands read `~/.skel/skel-output`.
+  [accept images](routes.md#models-that-skel-knows), and the profile has to let commands read
+  `~/.skel/skel-output`.
 - **Saved prompts.** "Save the message as a prompt" in Ctrl+K gives it a name, and `/name` then puts it into
   the message box. The settings list and remove them.
 - **Drafts**, including unsent comments, come back with their session. A draft for a new session is kept only

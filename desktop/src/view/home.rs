@@ -42,6 +42,8 @@ use crate::words;
 const LINE: &str = "Down to the bone.";
 pub const TITLE: TextStyle = TextStyle::new(20.0, 600.0).lh(28.0);
 const COLUMN: f32 = 480.0;
+/// The room over and under the column of a page.
+const ROOM: f32 = 32.0;
 
 /// A page with one column in its middle, which scrolls where the window is low.
 fn page(app: &App, p: &Pal, key: &'static str, column: El) -> El {
@@ -56,7 +58,7 @@ fn page(app: &App, p: &Pal, key: &'static str, column: El) -> El {
         .w_full()
         .justify_center()
         .px(16.0)
-        .pb(32.0)
+        .py(ROOM)
         .child(column.w_full().max_w(COLUMN).shrink().min_w(0.0));
     col()
         .key(key)
@@ -177,7 +179,7 @@ fn fresh(app: &App, p: &Pal, cx: &Cx<App>) -> El {
     let first = first.children(super::offers::over_the_box(app, p, cx));
     let mut column = col()
         // In the upper middle, where what comes under it moves nothing.
-        .pt((app.height.get() * 0.16).min(140.0))
+        .pt(((app.height.get() * 0.16).min(140.0) - ROOM).max(0.0))
         .gap(16.0)
         .child(head)
         .child(first)

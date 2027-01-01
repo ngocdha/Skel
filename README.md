@@ -34,12 +34,15 @@ Unless your settings say otherwise, commands run in a [sandbox](#security), and 
 outside. Sessions are saved as you go, so you can resume after a crash. If the crash cut off a command, Skel
 first asks you to check what it did.
 
-> **Development preview.** There is no release to download yet, so you build Skel from source. Parts of
-> it have never run with a real model. [Status](#status) says what has been tested.
+> **Development preview.** Parts of Skel have never run with a real model. [Status](#status) says what has
+> been tested.
 
 ## Try it
 
-You need Git, [rustup](https://rustup.rs), a C toolchain and, on Linux, `bubblewrap`. The
+Download [Skel](docs/skel/release.md#install-a-release) or the [desktop app](docs/skel/desktop.md#install) for
+Linux x86-64 or a Mac with Apple silicon. On Linux, Skel also needs `bubblewrap`.
+
+To build Skel instead, you need Git, [rustup](https://rustup.rs), a C toolchain and, on Linux, `bubblewrap`. The
 [prerequisites](docs/skel/release.md#prerequisites) name the packages. The build takes about 9 GB of memory
 and puts `skel` in `~/.cargo/bin`:
 
@@ -120,7 +123,7 @@ does the work. Both pictures on this page show the real programs, with a scripte
 | Local models | [Qwen3.5-4B](docs/skel/device-qwen.md) on llama.cpp: repairs and resumes on macOS. Qwen3-4B on llama.cpp: a one-line repair on Linux | Ollama, LM Studio, vLLM |
 | DeepSeek | [Repairs and resumes](docs/skel/deepseek-verification.md#verify-deepseek-responses) on macOS and Linux | Other companies' Responses APIs |
 | Claude and ChatGPT plans | A few repairs each. Both are experimental | ChatGPT on Linux, the current Claude connection on macOS |
-| Chat Completions | Repairs with local models on macOS and Linux | Hosted services |
+| Chat Completions | Repairs with local models on macOS and Linux, and one with DeepSeek through OpenRouter on Linux | Other hosted models |
 | Systems | macOS on Apple silicon, Linux on x86-64 | Windows, ARM Linux with a live model |
 | Desktop window | Linux with Wayland, macOS on Apple silicon | X11, Windows, screen readers |
 
