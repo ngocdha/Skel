@@ -27,7 +27,8 @@ pass `--offline`.
 | `--rust` | Both of these |
 | `--integration` | Core's integration tests, which nothing else runs. It first builds the helper programs that they start, which a plain `cargo test -p codex-core` doesn't, so tests that need them would fail |
 | `--binary PATH` | The checks below against an existing build, without the Claude Code ones |
-| `--at-once N` | Runs up to four of the checks below side by side, and prints each one's output when it ends |
+| `--part N/OF` | Runs one part of Core's integration tests, or `1/2` or `2/2` of the changed crates |
+| `--at-once N` | Runs up to four of the checks below side by side, and prints each one's output when it ends. Those that measure time run alone, after the others |
 
 The suite leaves out the comparison with stock Codex, timing measurements and everything that needs a real
 model. For the program's own tests alone, run `(cd codex-rs && cargo test --locked -p skel)`.
@@ -128,10 +129,12 @@ other jobs, because GitHub counts a skipped job as passed.
 - **Licenses of the crates**, when a `Cargo.toml`, a lock file, the list or the check changes.
   [check_licenses.py](../../scripts/check_licenses.py) fails if [deny.toml](../../codex-rs/deny.toml) does not
   allow a crate's license, and first proves on made-up crates that it would.
-- **Fixtures**: the checks above, then the [build report](release.md#build-report). A difference from the
+- **Fixtures**: the checks above, two at a time, then the [build report](release.md#build-report). A difference from the
   recorded list of packages is a warning, not a failure.
-- **Changed crates**: every crate that differs from stock Codex, whatever the pull request changes. Three
-  Stateright models are among their tests: the [record of tool
+- **Changed crates**: every crate that differs from stock Codex, whatever the pull request changes, in two
+  jobs of about equal length. The first has the crates in `FIRST_PART` of
+  [test_skel.py](../../scripts/test_skel.py), and the second all others. Three Stateright models are among the
+  tests of the first: the [record of tool
   calls](../../codex-rs/history/tests/journal_model.rs), the [terminal
   interface](../../skel/cli/src/tui/model.rs) and the [conversation with Claude
   Code](../../skel/claude-code/src/flow_model.rs).

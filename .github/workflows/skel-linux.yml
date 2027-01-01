@@ -147,8 +147,9 @@ jobs:
           persist-credentials: false
       - id: setup
         uses: ./.github/actions/setup-skel-linux
+      # Two side by side keep fewer than two of the four processors busy. Those that measure time run alone.
       - name: Run the fixtures
-        run: python3 scripts/test_skel.py --fixtures --offline
+        run: python3 scripts/test_skel.py --fixtures --at-once 2 --offline
       # Graph drift on every run, with startup and memory for the suite's build.
       - name: Report the build
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -166,6 +167,11 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.suite != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # Together they are every crate, and take about as long as each other.
+        part: ["1/2", "2/2"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -174,9 +180,9 @@ jobs:
           fetch-depth: 2
       - id: setup
         uses: ./.github/actions/setup-skel-linux
-      # The Stateright models are among them, and it fails if one is gone.
+      # The Stateright models are in the first part, and it fails if one is gone.
       - name: Test the changed crates
-        run: python3 scripts/test_skel.py --crates --offline
+        run: python3 scripts/test_skel.py --crates --offline --part ${{ matrix.part }}
 
   # It builds the sandbox alone, as it has other features then than in the suite's build.
   sandbox:
