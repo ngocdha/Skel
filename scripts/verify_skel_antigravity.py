@@ -94,7 +94,8 @@ def main():
     args = parser.parse_args()
     binary = args.binary.resolve()
     for case in [args.case] if args.case else CASES:
-        with tempfile.TemporaryDirectory() as tmp:
+        # A socket is made in here, whose path may have 104 bytes on a Mac. Its own folder is too deep.
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
             run(binary, Path(tmp).resolve(), case)
         print(f"PASS antigravity {case}", file=sys.stderr)
 
