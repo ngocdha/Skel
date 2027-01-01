@@ -10,9 +10,9 @@ project made for it. Nothing of yours is in the pictures. They replace those in 
 all of them are made; look at them before you commit. `--only terminal` or `--only desktop` makes half.
 
 The terminal's pictures are drawn here from what Skel wrote, in DejaVu Sans Mono, which matplotlib
-brings along. `--fonts` names another folder that has it. The window is filmed as it is, on the same
-display as in verify_desktop.py. It takes about a minute. Let the machine do nothing else meanwhile, or
-the film stutters.
+brings along, as it does numpy. `--fonts` names another folder that has it. The window is filmed as it
+is, on the same display as in verify_desktop.py. It takes about a minute. Let the machine do nothing
+else meanwhile, or the film stutters.
 """
 
 import argparse
@@ -27,12 +27,14 @@ import tempfile
 import time
 from pathlib import Path
 
+import numpy as np
 import verify_desktop as desktop
 import verify_skel_tui as tui
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 from verify_skel_tui import call, run
 
-IMAGES = Path(__file__).resolve().parent.parent / "docs/skel/images"
+ROOT = Path(__file__).resolve().parent.parent
+IMAGES = ROOT / "docs/skel/images"
 LOOKS = ("dark", "light")
 
 # The task.
@@ -271,6 +273,8 @@ def terminal(look, made, font):
 
 # The window.
 SIZE = (1100, 760)
+# Seconds from one frame to the next. Less is smoother, and the files grow with it.
+PACE = 0.06
 
 
 def later(seconds, step):
@@ -322,7 +326,7 @@ def window(look, made):
                 if image.size != SIZE:
                     image = image.resize(SIZE, Image.LANCZOS)
                 frames.append((image, int((now - begun) * 1000)))
-                time.sleep(max(0, 0.12 - (time.monotonic() - now)))
+                time.sleep(max(0, PACE - (time.monotonic() - now)))
 
         def give(**event):
             p.w.call("input", paced=False, events=[{"t": 0, **event}])
@@ -348,12 +352,21 @@ def window(look, made):
         p.w("wait", idle=True, timeout=10)
         time.sleep(0.5)
         film(0.2)
-        animate(frames, made / f"desktop-{look}.gif")
+        animate(frames, made / f"desktop-{look}.gif", signals(look))
 
     return case
 
 
-def animate(frames, path):
+def signals(look):
+    """The colours with a meaning, such as the green of an added line."""
+    shades = (ROOT / "skel/events/src/palette.rs").read_text()
+    found = re.findall(r"^pub const \w+: Text = \[0x(\w+), 0x(\w+),", shades, re.MULTILINE)
+    if len(found) != 5:
+        raise RuntimeError(f"{len(found)} colours in palette.rs, and the GIF has room for 5")
+    return [tuple(bytes.fromhex(shade[LOOKS.index(look)].replace("_", ""))) for shade in found]
+
+
+def animate(frames, path, signals):
     """One GIF of what changed, each frame for as long as it was there."""
     for image, at in frames:
         # The button that leads to the end shows for a moment when the answer grows past the window.
@@ -381,11 +394,30 @@ def animate(frames, path):
         return line.quantize(most, method=Image.Quantize.MEDIANCUT).getpalette()[: most * 3]
 
     # Greys take most of the picture. The few colours get a large part of the palette all the same.
-    colours = [v for _, c in counted[:110] for v in c]
+    # Those with a meaning are in it for certain: they are on so few pixels that they can be left out.
+    colours = [v for c in [*signals, *(c for _, c in counted[:110])] for v in c]
     colours += part(lambda spread: spread < 24, 40) + part(lambda spread: spread >= 24, 100)
     palette = Image.new("P", (1, 1))
     palette.putpalette(colours + [0] * (768 - len(colours)))
-    first, *rest = [image.quantize(palette=palette, dither=Image.Dither.NONE) for image, _ in kept]
+    shades = np.array(colours, dtype=np.int32).reshape(-1, 3)
+    known = {}
+
+    def nearest(image):
+        """`image` in the palette. Pillow's own search is off by a few shades, also where the palette has
+        the very colour."""
+        raw = np.asarray(image, dtype=np.int32)
+        packed = raw[..., 0] << 16 | raw[..., 1] << 8 | raw[..., 2]
+        found, where = np.unique(packed, return_inverse=True)
+        for shade in found.tolist():
+            if shade not in known:
+                own = (shade >> 16, shade >> 8 & 255, shade & 255)
+                known[shade] = int(((shades - own) ** 2).sum(axis=1).argmin())
+        picked = np.array([known[shade] for shade in found.tolist()], dtype=np.uint8)
+        made = Image.fromarray(picked[where].reshape(packed.shape), "P")
+        made.putpalette(palette.getpalette())
+        return made
+
+    first, *rest = [nearest(image) for image, _ in kept]
     first.save(path, save_all=True, append_images=rest, duration=lasting, loop=0, optimize=False, disposal=1)
 
 

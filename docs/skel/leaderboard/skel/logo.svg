@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="16 8 298 112" width="298" height="112">
-  <!-- Skel's logo and name: a ring with a gap at its upper right, an axis through it, and letters drawn with the same pen. For light grounds. -->
-  <g fill="none" stroke="#242424" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M90.24 33.81A40 40 0 1 1 64 24"/>
+  <!-- Skel's logo and name: a ring cut in two by an axis, its halves slid apart along it, and letters drawn with the same pen. For light grounds. -->
+  <g fill="none" stroke="#242424" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M91.53 44.08A40 40 0 0 1 66.72 110.22M36.47 83.92A40 40 0 0 1 61.28 17.78"/>
     <path d="M82 16L46 112" stroke="#b04417"/>
     <path d="M172.95 47.10A17.5 11.5 0 0 0 157.50 41C145.50 41 140.50 45.60 140.50 52.50C140.50 61.50 149.50 62.60 157.50 64.0C165.50 65.40 175.50 66.50 175.50 75.50C175.50 82.40 169.50 87 157.50 87A17.5 11.5 0 0 1 142.05 80.90M195.00 16.00V87M223.52 41.00L195.00 68.60M206.04 59.40L226.28 87M241.28 64.0H287.28A23.0 23.0 0 1 0 282.40 78.16M306.28 16.00V87"/>
   </g>
