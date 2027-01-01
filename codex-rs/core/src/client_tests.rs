@@ -443,7 +443,7 @@ async fn a_chat_connection_is_kept_for_the_next_step_and_the_next_turn() {
                 Err(err) => panic!("{route:?}: {err}"),
             };
             // A step's calls take longer than the end of the body does.
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
             (end, connections.load(Ordering::Acquire))
         };
         let mut turn = client.new_session();
@@ -1412,6 +1412,10 @@ async fn connecting_to_a_model_takes_at_most_fifteen_seconds_on_skel_routes() {
 }
 
 /// That limit is over once the server took the connection, however long it reads the prompt.
+///
+/// The clock stands only while the server reads. As soon as nothing else is to be done, a clock that
+/// stands goes on to whatever is waited for next, and on macOS a connection, and an answer too, can still
+/// be on its way then. The limit would be over before it began to count.
 #[tokio::test]
 async fn a_server_that_reads_for_minutes_is_waited_for() {
     use tokio::io::AsyncReadExt;
@@ -1422,15 +1426,17 @@ async fn a_server_that_reads_for_minutes_is_waited_for() {
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             stream.read_exact(&mut [0; 4]).await.unwrap();
+            tokio::time::pause();
             tokio::time::sleep(Duration::from_secs(240)).await;
+            tokio::time::resume();
             let head = b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
             stream.write_all(head).await.unwrap();
         }
     });
-    tokio::time::pause();
     for route in MODEL_ROUTES {
         let start = tokio::time::Instant::now();
-        assert!(ask_once(Some(route), address).await.is_none(), "{route:?}");
+        let err = ask_once(Some(route), address).await;
+        assert!(err.is_none(), "{route:?}: {err:?}");
         assert!(start.elapsed() >= Duration::from_secs(240), "{route:?}");
     }
 }
