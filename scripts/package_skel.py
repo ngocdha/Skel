@@ -211,6 +211,11 @@ def desktop_files(cargo, target, binary, window):
         ("icons/hicolor/256x256/apps", "skel-desktop.png"),
     ):
         files.append((f"{share}/{place}/{name}", (DESKTOP / "assets" / name).read_bytes(), 0o644))
+    # Small ones have a drawing of their own, skel-desktop-small.svg.
+    for size in (16, 24, 32):
+        png = (DESKTOP / f"assets/skel-desktop-{size}.png").read_bytes()
+        place = f"{share}/icons/hicolor/{size}x{size}/apps"
+        files.append((f"{place}/skel-desktop.png", png, 0o644))
     files += [(f"{doc}/{name}", data, 0o644) for name, data in desktop_documents(cargo, target)]
     # A panel comes as its source. It is loaded once a person put it into their home and approved it.
     for path in sorted((DESKTOP / "panels").glob("*/*")):
@@ -218,10 +223,11 @@ def desktop_files(cargo, target, binary, window):
     return files
 
 
-def icon(png):
-    """The picture of 256 pixels as an .icns file, which can hold a PNG as it is: once for its own
-    size and once for half of it on a screen with twice the pixels."""
-    entries = b"".join(kind + struct.pack(">I", len(png) + 8) + png for kind in (b"ic08", b"ic13"))
+def icon(png, small):
+    """The pictures of 256 and 32 pixels as an .icns file, which can hold a PNG as it is: the large
+    one for its own size, and each for half its size on a screen with twice the pixels."""
+    kinds = ((b"ic11", small), (b"ic08", png), (b"ic13", png))
+    entries = b"".join(kind + struct.pack(">I", len(png) + 8) + png for kind, png in kinds)
     return b"icns" + struct.pack(">I", len(entries) + 8) + entries
 
 
@@ -247,13 +253,14 @@ def app_files(cargo, target, binary, window, version):
         "NSSupportsSuddenTermination": False,
     }
     png = (DESKTOP / "assets/skel-desktop.png").read_bytes()
+    small = (DESKTOP / "assets/skel-desktop-32.png").read_bytes()
     files = [
         ("Info.plist", plistlib.dumps(plist), 0o644),
         ("MacOS/skel", binary.read_bytes(), 0o755),
         ("MacOS/skel-desktop", window.read_bytes(), 0o755),
         # Cargo builds it beside the window, which looks for it there too.
         ("MacOS/skel-panel", window.with_name("skel-panel").read_bytes(), 0o755),
-        ("Resources/skel-desktop.icns", icon(png), 0o644),
+        ("Resources/skel-desktop.icns", icon(png, small), 0o644),
     ]
     documents = desktop_documents(cargo, target)
     files += [(f"Resources/licenses/{name}", data, 0o644) for name, data in documents]

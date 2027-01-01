@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Skel's logo for 32 pixels and less: a thicker pen, wider gaps and no margin. -->
+  <rect width="256" height="256" rx="48" fill="#1e1e1e"/>
+  <g fill="none" stroke-linecap="round" stroke-width="14" transform="translate(14.6 14.6) scale(2.1)">
+    <path d="M83.78 38.29A40 40 0 0 1 60.49 100.39M24.22 69.71A40 40 0 0 1 47.51 7.61" stroke="#eceae6"/>
+    <path d="M70.15 10.93L37.85 97.07" stroke="#f08a5d"/>
+  </g>
+</svg>
