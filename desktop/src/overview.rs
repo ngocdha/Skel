@@ -147,10 +147,7 @@ pub fn parts(app: &App, talk: &Talk) -> Vec<Part> {
     }
     if let Some(window) = session.window.filter(|_| session.assumed) {
         let window = words::tokens(window);
-        context.say(
-            "Window",
-            format!("{window} tokens, which is a guess. Set model_context_window in the profile"),
-        );
+        context.say("Window", format!("{window} tokens, which is a guess"));
     }
     for (name, tokens) in talk.parts.iter().flat_map(|own| own.named()) {
         if tokens > 0 {

@@ -68,6 +68,7 @@ skel-tui = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "process", "signal", "sync", "time"] }
 tempfile = { workspace = true }
 tiny_http = { workspace = true }
+toml_edit = { workspace = true }
 unicode-normalization = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }

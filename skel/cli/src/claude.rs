@@ -158,6 +158,12 @@ pub fn sign_in(stop: &AtomicBool) -> anyhow::Result<()> {
     team()?.sign_in(stop)
 }
 
+/// Has Claude Code sign the person out, everywhere on this machine.
+#[cfg(unix)]
+pub fn sign_out() -> anyhow::Result<Option<&'static str>> {
+    team()?.sign_out()
+}
+
 #[cfg(unix)]
 fn unfit(err: &anyhow::Error) -> Standing {
     let login = LOGIN.to_string();

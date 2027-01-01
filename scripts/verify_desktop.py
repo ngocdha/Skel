@@ -186,8 +186,9 @@ class Person:
         self.tap(f"settings-{page}")
         self.until(lambda: self.shown(key="settings-title")[0].get("text") == page, page)
 
-    def pictures(self, name):
-        """Both appearances, at the usual width and in a narrow window."""
+    def pictures(self, name, rest=True):
+        """Both appearances, at the usual width and in a narrow window. Without `rest` something moves
+        all the time, so that the window never comes to rest."""
         if not self.options.pictures:
             return
         for look in ("Dark", "Light"):
@@ -195,7 +196,7 @@ class Person:
             for size, width in (("narrow", 480), ("wide", 1100)):
                 self.w("window.resize", width=width, height=760)
                 time.sleep(0.4)
-                self.picture(f"{name}-{size}-{look.lower()}")
+                self.picture(f"{name}-{size}-{look.lower()}", rest)
 
     # What came of it.
     def engines(self):
@@ -621,13 +622,14 @@ def early_keys(p):
 
 
 def interrupt(p):
-    p.server.script = [run(WAIT.format("cmd"), "call_1"), "Still here."]
+    # It goes to the background only after the pictures, which take longer than it has by default.
+    p.server.script = [run(WAIT.format("cmd"), "call_1", yield_time_ms=30_000), "Still here."]
     p.open()
     p.start()
     p.say("wait")
     pid = p.pid_in("cmd")
     p.sees("ticking")
-    p.pictures("working")
+    p.pictures("working", rest=False)
     p.tap("prompt")
     p.keys("Escape")
     p.until(lambda: not alive(pid), "the command to stop")
@@ -640,7 +642,7 @@ def interrupt(p):
     pid = p.pid_in("again")
     p.keys("cmd+q")
     p.there("leave-stop")
-    p.picture("leave")
+    p.picture("leave", rest=False)
     require(alive(pid), "it stopped before the person said so")
     p.quits(lambda: p.tap("leave-stop"))
     p.until(lambda: not alive(pid), "the command to stop")
@@ -1053,6 +1055,18 @@ def providers(p):
     require(env.stat().st_mode & 0o777 == 0o600, "others can read the key")
     require(not p.shown(key="add-deepseek"), "it is offered twice")
     require("sk-fixture-1" not in json.dumps(p.w("tree")), "the window shows the key")
+    # It goes only after a yes, and what else the file has stays.
+    p.reach("leave-deepseek")
+    p.there("leave-yes")
+    p.picture("providers-leave")
+    p.tap("leave-cancel")
+    p.gone(key="leave-yes")
+    require("sk-fixture-1" in env.read_text(), "the key went without a yes")
+    p.reach("leave-deepseek")
+    p.reach("leave-yes")
+    p.sees("API key missing")
+    require(env.read_text() == "MINE=1\n", "the key is still in .env")
+    p.gone(key="leave-deepseek")
     # A server of their own needs no key, and answers at once.
     p.reach("add-other")
     p.there("add-name")
@@ -1071,6 +1085,34 @@ def providers(p):
     p.opens()
     p.say("hi")
     p.sees("Hello from here.")
+
+
+def trees(p):
+    """A worktree that no session needs is shown, and goes after a yes. Another one stays."""
+    for own in (["add", "-A"], ["commit", "-qm", "first"]):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *own]
+        subprocess.run(git, cwd=p.cwd, env=p.env, check=True)
+    p.server.script = ["Done.", "Done."]
+    for more in (["--ephemeral", "--worktree", "spare"], ["--worktree", "used"]):
+        made = [p.options.binary, "exec", "--profile", "freehand", *more, "hi"]
+        subprocess.run(made, cwd=p.cwd, env=p.env, check=True, capture_output=True, timeout=60)
+    places = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=p.cwd, env=p.env,
+                            check=True, capture_output=True, text=True).stdout
+    places = [Path(own[9:]) for own in places.splitlines() if own.startswith("worktree ")][1:]
+    spare, used = (next(own for own in places if name in own.name) for name in ("spare", "used"))
+    p.open()
+    p.there("model-button")
+    p.settings("General")
+    p.reach("trees-find")
+    p.there("trees-yes")
+    p.picture("trees")
+    require(spare.exists(), "it went before anyone said yes")
+    p.reach("trees-yes")
+    p.sees("Removed 1 worktree")
+    require(not spare.exists() and used.exists(), "the wrong one went")
+    heads = subprocess.run(["git", "branch", "--list", "spare"], cwd=p.cwd, env=p.env,
+                           check=True, capture_output=True, text=True).stdout
+    require("spare" in heads, "its branch went too")
 
 
 def apart(p):
@@ -2098,6 +2140,7 @@ CASES = {
     "menus": menus,
     "folders": folders,
     "providers": providers,
+    "trees": trees,
     "apart": apart,
     "undo": undo,
     "commits": commits,

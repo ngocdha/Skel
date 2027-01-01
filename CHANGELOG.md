@@ -1,5 +1,19 @@
 # Skel changelog
 
+## Unreleased
+
+- **Looking at the changes in the window runs no hook of the repository.** With `hook.*.command` in the repository's Git
+  configuration, some changes made Git run that command outside the sandbox.
+- **The window removes worktrees that nothing needs**, under Settings → General. It shows them with their size first, by
+  the same rules as `skel sessions prune`: one with uncommitted work, with a commit on no branch or with a session stays.
+- **You can set a model's context size in the window** when Skel has to guess it. Until now a note told you which setting
+  to write into the profile.
+- **Undo after you archive a session** in the window brings it back.
+- **The window's settings are plain rows** with a thin line between them, in place of a grey box around each. The start
+  page names the folder that Skel will work in.
+- **You can sign out and remove API keys in the window**, under [Providers](docs/skel/desktop.md#providers). It asks
+  first and says what else is affected.
+
 ## [v0.1.0](https://github.com/ngocdha/Skel/tree/v0.1.0)
 
 - **A release has the [desktop app](docs/skel/desktop.md#install) as a download of its own**, for Linux x86-64 and macOS

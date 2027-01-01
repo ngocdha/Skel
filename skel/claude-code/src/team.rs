@@ -1,4 +1,8 @@
 use std::env;
+#[cfg(unix)]
+use std::io::Read;
+#[cfg(unix)]
+use std::io::Seek;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -214,30 +218,64 @@ fn installed(home: &Path) -> Result<PathBuf> {
 #[cfg(unix)]
 const SIGN_IN: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// Waits for a sign-in to end, and ends it once `stop` is set or its time is over.
+/// What Claude Code says when a sign-out left something.
 #[cfg(unix)]
-fn signed_in(mut cmd: Command, stop: &AtomicBool, most: std::time::Duration) -> Result<()> {
+const LEFT: [&str; 2] = ["may still work until", "may remain in"];
+
+/// Waits for `cmd`, and kills it once `stop` is set or its time is over. `None` if it was stopped.
+#[cfg(unix)]
+fn ends(
+    mut cmd: Command,
+    stop: &AtomicBool,
+    most: Duration,
+) -> Result<Option<std::process::ExitStatus>> {
     let end = std::time::Instant::now() + most;
     let mut child = cmd.spawn()?;
-    let why = loop {
+    let late = loop {
         if let Some(status) = child.try_wait()? {
-            ensure!(
-                status.success(),
-                "Claude Code could not sign you in. To see why, run `claude auth login` in a terminal"
-            );
-            return Ok(());
+            return Ok(Some(status));
         }
         if stop.load(std::sync::atomic::Ordering::SeqCst) {
-            break "The sign-in was cancelled";
+            break false;
         }
         if std::time::Instant::now() > end {
-            break "The sign-in took longer than ten minutes. Try again";
+            break true;
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(100));
     };
     let _ = child.kill();
     let _ = child.wait();
-    anyhow::bail!("{why}")
+    ensure!(!late, TooLong);
+    Ok(None)
+}
+
+/// A program did not end in the time it had.
+#[derive(Debug)]
+struct TooLong;
+
+impl std::fmt::Display for TooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Claude Code took too long")
+    }
+}
+
+impl std::error::Error for TooLong {}
+
+/// Waits for a sign-in to end, and ends it once `stop` is set or its time is over.
+#[cfg(unix)]
+fn signed_in(cmd: Command, stop: &AtomicBool, most: Duration) -> Result<()> {
+    match ends(cmd, stop, most) {
+        Ok(Some(status)) => ensure!(
+            status.success(),
+            "Claude Code could not sign you in. To see why, run `claude auth login` in a terminal"
+        ),
+        Ok(None) => anyhow::bail!("The sign-in was cancelled"),
+        Err(err) if err.is::<TooLong>() => {
+            anyhow::bail!("The sign-in took longer than ten minutes. Try again")
+        }
+        Err(err) => return Err(err),
+    }
+    Ok(())
 }
 
 enum Source {
@@ -349,6 +387,47 @@ impl Team {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         signed_in(cmd, stop, SIGN_IN)
+    }
+
+    /// Runs Claude Code's own sign-out. The login is the one of the person's terminal too. Says what may
+    /// be left, if Claude Code does. Nothing that it prints is repeated.
+    #[cfg(unix)]
+    pub fn sign_out(&self) -> Result<Option<&'static str>> {
+        let most = Duration::from_secs(30);
+        let stop = AtomicBool::new(false);
+        let mut printed = tempfile::tempfile()?;
+        let mut cmd = self.cli(&env::temp_dir(), 0);
+        cmd.args(["auth", "logout"])
+            .stdin(std::process::Stdio::null())
+            .stdout(printed.try_clone()?)
+            .stderr(printed.try_clone()?);
+        let ended = ends(cmd, &stop, most);
+        let (status, ..) = process::run_to_end(
+            self.cli(&env::temp_dir(), 0).args([
+                "--safe-mode",
+                "--restricted",
+                "auth",
+                "status",
+                "--json",
+            ]),
+            &[],
+            &stop,
+            Duration::from_secs(10),
+        )?;
+        // It can have done its work and still fail, so what counts is how it stands now.
+        let out = unique_json(&status).is_ok_and(|status| status["loggedIn"] == false);
+        ensure!(
+            out,
+            "Claude Code is still signed in. To see why, run `claude auth logout` in a terminal"
+        );
+        let mut said = String::new();
+        printed.rewind()?;
+        let _ = printed.take(64 << 10).read_to_string(&mut said);
+        let whole = matches!(ended, Ok(Some(status)) if status.success())
+            && !LEFT.iter().any(|own| said.contains(own));
+        Ok((!whole).then_some(
+            "You are signed out here, but Claude Code could not confirm that every login has ended. Check your active sessions on claude.ai, and the accounts of your MCP servers",
+        ))
     }
 
     /// A checked command that serves a whole conversation from `project`. Its own

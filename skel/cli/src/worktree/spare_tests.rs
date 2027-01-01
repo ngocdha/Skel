@@ -43,6 +43,62 @@ fn a_worktree_with_something_to_lose_stays() {
 }
 
 #[test]
+fn a_worktree_with_something_that_no_status_tells_stays() {
+    let own = Repository::new();
+    std::fs::write(own.work().join(".git/info/exclude"), "built\n").unwrap();
+    let folder = own.open("fix").unwrap();
+    // A repository of its own in a folder that Git ignores, and a worktree of another one.
+    let inner = folder.join("built/deep/inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    assert!(look(&own.home(), &folder).is_ok());
+    std::fs::write(inner.join(".git"), "gitdir: /elsewhere").unwrap();
+    stays(&own, &folder, "at built/deep/inner");
+    std::fs::remove_file(inner.join(".git")).unwrap();
+    for name in ["objects", "refs"] {
+        std::fs::create_dir(inner.join(name)).unwrap();
+    }
+    std::fs::write(inner.join("HEAD"), "").unwrap();
+    stays(&own, &folder, "another repository");
+    std::fs::remove_dir_all(folder.join("built")).unwrap();
+
+    // A rebase that stopped has set the person's changes aside.
+    own.git_in(&folder, &["commit", "-q", "--allow-empty", "-m", "more"]);
+    std::fs::write(folder.join("a.txt"), "mine\n").unwrap();
+    let rebase = ["rebase", "-q", "--autostash", "-x", "false", "HEAD~1"];
+    let stopped = std::process::Command::new("git")
+        .args(rebase)
+        .current_dir(&folder)
+        .output()
+        .unwrap();
+    assert!(!stopped.status.success());
+    stays(&own, &folder, "in the middle of something");
+    own.git_in(&folder, &["rebase", "--abort"]);
+    stays(&own, &folder, "uncommitted changes");
+    own.git_in(&folder, &["checkout", "-q", "a.txt"]);
+
+    own.git(&["worktree", "lock", folder.to_str().unwrap()]);
+    stays(&own, &folder, "is locked");
+    own.git(&["worktree", "unlock", folder.to_str().unwrap()]);
+
+    // A Skel that waits for its first message there.
+    let spare = look(&own.home(), &folder).unwrap();
+    let inside = folder.join("deep");
+    std::fs::create_dir(&inside).unwrap();
+    let held = hold(&own.home(), &inside).unwrap();
+    assert!(held.is_some() && hold(&own.home(), &own.work()).unwrap().is_none());
+    stays(&own, &folder, HELD);
+    assert_eq!(spare.remove().unwrap_err().to_string(), HELD);
+    drop(held);
+    // Git sees a new file also where the person does not want to be told of those.
+    own.git(&["config", "status.showUntrackedFiles", "no"]);
+    std::fs::write(folder.join("late"), "").unwrap();
+    assert!(spare.remove().is_err() && folder.join("late").exists());
+    std::fs::remove_file(folder.join("late")).unwrap();
+    spare.remove().unwrap();
+    assert!(!folder.exists());
+}
+
+#[test]
 fn a_spare_worktree_goes_and_its_branch_only_when_merged() {
     let own = Repository::new();
     let work = own.work();

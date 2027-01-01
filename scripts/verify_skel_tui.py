@@ -1279,6 +1279,20 @@ def worktree(start):
     s.until("Made.", READY)
     s.leave()
     require("--cd" not in s.text.split("Resume: ")[-1], "a folder too many")
+    # Nothing is saved of a session where nothing was said, so only a lock keeps its worktree.
+    asked = ["git", "rev-parse", "--absolute-git-dir"]
+    own = subprocess.check_output(asked, cwd=place, env=s.env, text=True).strip()
+    s = start(["Unused."], cwd=place)
+    s.until(READY)
+    with open(f"{own}/skel.lock", "rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            raise AssertionError("the worktree could be removed")
+        s.leave()
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     subprocess.run(
         ["git", "config", "filter.x.smudge", "touch ran"],
         cwd=s.cwd,

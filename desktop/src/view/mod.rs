@@ -180,6 +180,9 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
     foot = foot.children(footer::reading(p, talk));
     foot = foot.children(footer::runs(app, p));
     foot = foot.children(footer::waiting(app, p, talk));
+    if app.stage == Stage::Live && talk.front().is_none() {
+        foot = foot.children(tidy::guessed(app, p));
+    }
     foot = foot.children(pasted::refused(app, p));
     foot = foot.children(answers::over_the_box(app, p, cx));
     if app.shows_keys() && app.stage == Stage::Live {
