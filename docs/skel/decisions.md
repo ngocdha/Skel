@@ -521,6 +521,11 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    Hold executable calls until the complete batch passes validation. For `stop`
    require a complete text answer with no pending tools. For `tool_calls` require
    a complete batch with unique IDs and a JSON object of arguments for each call.
+   Since 1 January 2027 arguments that are no object are mended first, where they can mean
+   only one thing: a bare control character in a string, a backslash that starts no escape
+   before a letter, a digit or a dot, or an object sent as a string. Beside an escape such
+   as `\t` nothing is mended. `C:\Work\temp` is a folder or has a tab, and a command with
+   the tab removes another folder.
    Send an unknown name, a schema mismatch or a bad patch to Core's group check,
    which runs none of the batch and tells the model why. Without a tool journal
    there is no such check, so a wrong call fails the answer.

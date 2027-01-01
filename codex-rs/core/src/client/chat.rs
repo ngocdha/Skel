@@ -803,7 +803,10 @@ impl ModelClientSession {
                         || Ok(None),
                     )
                 },
-                move |calls, group| {
+                move |mut calls, group| {
+                    for call in &mut calls {
+                        arguments::mend(&mut call.function.arguments);
+                    }
                     if !sampling.group_checked {
                         check_offered(&catalog, &calls)?;
                     }

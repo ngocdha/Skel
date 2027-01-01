@@ -101,6 +101,7 @@ HTTP_ERRORS = {
 }
 CASES = (
     "shell",
+    "mended",
     "batch",
     "wide-batch",
     "patch",
@@ -228,6 +229,9 @@ def calls_for(case):
         # Simulate a model going beyond an inspection, with identical tool arguments.
         command = DENIED.get(case, DENIED["inspect-read-only"])[0]
         calls = [("exec_command", {"cmd": command})]
+    elif case == "mended":
+        command = "printf 'café\nline 2\n' && printf %s '\\d'"
+        calls = [("exec_command", {"cmd": command})]
     elif case == "patch":
         calls = [("apply_patch", {"patch": PATCH_TEXT})]
     elif case == "picture":
@@ -283,6 +287,9 @@ def reply(case):
     for i, call in enumerate(calls_for(case)):
         function = call["function"]
         args = function["arguments"]
+        if case == "mended":
+            # The line breaks stand in the string as they are, and one backslash starts no escape.
+            args = args.replace("\\n", "\n").replace("\\\\", "\\")
         mid = len(args) // 2
         first.append(
             {
@@ -1369,6 +1376,16 @@ def check(cli, server, case, root):
         require("café\nline 2" in group[1]["content"], "unicode", str(group[1]))
     if case == "batch":
         require("second" in group[2]["content"], "interleaved result", case)
+    if case == "mended":
+        # What ran and what went back is what is saved too.
+        (path,) = (home / "sessions").rglob("*.jsonl")
+        saved = [own["payload"].get("arguments") for own in journal_records(path.read_text())]
+        require(
+            saved == [calls[0]["function"]["arguments"], None]
+            and "\\d" in group[1]["content"],
+            "mended arguments",
+            f"{saved} {group[1]}",
+        )
     check_trajectory(cli, env, thread, case, prompt, calls, group[1:])
     require(run(thread) == thread and len(server.requests) == 3, "resume", case)
     replay = server.requests[-1]["messages"]

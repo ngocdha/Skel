@@ -301,8 +301,9 @@ every request, summaries included. Without the setting it sends none, and `/effo
 
 **What the server has to do.** It streams a single answer as `text/event-stream`, finishes it with `stop` or
 `tool_calls`, and sends `[DONE]`. Every tool call has its own ID, an index, a name, and arguments that form a
-JSON object. Fields that Skel doesn't know are ignored. Token counts can come at any point, and the last
-report counts. If its numbers don't add up, Skel uses the larger total and compacts a little earlier.
+JSON object. If they don't and Skel can't [mend them](#slips-in-arguments), the turn ends. Fields that Skel
+doesn't know are ignored. Token counts can come at any point, and the last report counts. If its numbers don't
+add up, Skel uses the larger total and compacts a little earlier.
 
 **Thinking.** Skel shows and saves thoughts that arrive as `reasoning_content` or `reasoning`. It sends each
 one back with its answer, under the same name, also after you resume. DeepSeek [refuses requests with
@@ -397,6 +398,12 @@ Skel also handles some common mistakes of small models:
   to every provider.
 - **`<think>` tags.** If an answer starts with thoughts between these tags, Skel shows them as thoughts. This
   also applies to hosted services.
+- <a id="slips-in-arguments"></a>**Slips in a call's arguments.** Skel mends arguments that are no JSON object
+  if they can mean only one thing: a line break or a tab stands in a string as it is, a backslash comes before a
+  letter, a digit or a dot where JSON allows none, or the whole object was sent as a string. You are asked about
+  the mended call, and that is what runs, is saved and goes back to the model. Anything in doubt stays as it
+  came. `C:\Work\temp` is a folder to the model but has a tab for JSON, so Skel doesn't guess. This also applies
+  to hosted services, but not to `openai` or the plans.
 
 ### Sampling
 

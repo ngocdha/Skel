@@ -31,6 +31,7 @@ use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::sync::OnceLock;
 
+mod arguments;
 mod chat;
 pub(crate) use chat::check_chat_call;
 pub(crate) use chat::is_chat_group_message;
