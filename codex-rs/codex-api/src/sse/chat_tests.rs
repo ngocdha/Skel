@@ -1657,6 +1657,73 @@ fn usage_that_does_not_add_up_is_settled_toward_the_larger_total() {
     }
 }
 
+/// Each host has its own name for what its cache had, and some count what they wrote to it.
+#[test]
+fn cached_tokens_are_read_where_each_host_puts_them() {
+    for (report, cached, written) in [
+        (
+            json!({"prompt_cache_hit_tokens":60,"prompt_cache_miss_tokens":40}),
+            60,
+            0,
+        ),
+        (json!({"cached_tokens":60}), 60, 0),
+        (
+            json!({"cache_read_input_tokens":60,"cache_creation_input_tokens":30}),
+            60,
+            30,
+        ),
+        (
+            json!({"prompt_tokens_details":{"cached_tokens":60,"cache_write_tokens":30}}),
+            60,
+            30,
+        ),
+        // The usual place comes first, also where it says that nothing was cached.
+        (
+            json!({"prompt_tokens_details":{"cached_tokens":50},"prompt_cache_hit_tokens":60,
+                "cached_tokens":70,"cache_read_input_tokens":80}),
+            50,
+            0,
+        ),
+        (
+            json!({"prompt_tokens_details":{"cached_tokens":0},"prompt_cache_hit_tokens":60}),
+            0,
+            0,
+        ),
+        // Without a count there, the others stand.
+        (
+            json!({"prompt_tokens_details":null,"prompt_cache_hit_tokens":60}),
+            60,
+            0,
+        ),
+        (
+            json!({"prompt_tokens_details":{"cached_tokens":null},"cached_tokens":60}),
+            60,
+            0,
+        ),
+        (
+            json!({"prompt_cache_hit_tokens":"60","cached_tokens":60}),
+            60,
+            0,
+        ),
+        // More than the whole prompt is no part of it, and the prompt keeps its full price.
+        (json!({"cache_read_input_tokens":101}), 0, 0),
+        (json!({"cached_tokens":-1}), 0, 0),
+        // What was read from the cache was not written to it.
+        (
+            json!({"prompt_tokens_details":{"cached_tokens":80,"cache_write_tokens":30}}),
+            80,
+            20,
+        ),
+    ] {
+        let mut whole = json!({"prompt_tokens":100,"completion_tokens":5,"total_tokens":105});
+        let own = report.as_object().unwrap().clone();
+        whole.as_object_mut().unwrap().extend(own);
+        let usage = usage(&whole).unwrap();
+        assert_eq!(counts(&usage), (100, 5, 105, cached, 0), "{report}");
+        assert_eq!(usage.cache_write_input_tokens, written, "{report}");
+    }
+}
+
 #[test]
 fn the_latest_readable_usage_counts_wherever_it_comes() {
     let usage = |n: i64| json!({"prompt_tokens":10,"completion_tokens":n,"total_tokens":10 + n});

@@ -255,6 +255,14 @@ struct FunctionDelta {
     arguments: Option<String>,
 }
 
+/// Other names for the part of the prompt that came from the server's cache: DeepSeek's, Moonshot's,
+/// and the one that gateways pass on from Claude.
+const CACHED: [&str; 3] = [
+    "prompt_cache_hit_tokens",
+    "cached_tokens",
+    "cache_read_input_tokens",
+];
+
 /// Read a usage report as far as it goes. Servers count thinking and cached
 /// tokens in different places, so the counts may not add up. The larger total
 /// stands: compaction may then start earlier, never later. Without both the
@@ -264,15 +272,23 @@ fn usage(report: &Value) -> Option<TokenUsage> {
     let detail = |object: &str, key: &str| count(report.get(object)?, key);
     let input = count(report, "prompt_tokens")?;
     let output = count(report, "completion_tokens")?;
+    let cached = detail("prompt_tokens_details", "cached_tokens").or_else(|| {
+        let own = CACHED.iter().find_map(|key| count(report, key));
+        // A server with more of them than input counts them beside it, as Anthropic does. Then none
+        // counts: all of the input would pass for cached, at a price too low.
+        own.filter(|cached| *cached <= input)
+    });
+    let cached = cached.unwrap_or(0).min(input);
+    let written = detail("prompt_tokens_details", "cache_write_tokens")
+        .or_else(|| count(report, "cache_creation_input_tokens"));
     Some(TokenUsage {
         input_tokens: input,
         output_tokens: output,
         total_tokens: count(report, "total_tokens")
             .unwrap_or(0)
             .max(input.saturating_add(output)),
-        cached_input_tokens: detail("prompt_tokens_details", "cached_tokens")
-            .unwrap_or(0)
-            .min(input),
+        cached_input_tokens: cached,
+        cache_write_input_tokens: written.unwrap_or(0).min(input - cached),
         reasoning_output_tokens: detail("completion_tokens_details", "reasoning_tokens")
             .unwrap_or(0),
         ..Default::default()

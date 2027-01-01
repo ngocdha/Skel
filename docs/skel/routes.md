@@ -317,7 +317,9 @@ every request, summaries included. Without the setting it sends none, and `/effo
 `tool_calls`, and sends `[DONE]`. Every tool call has its own ID, an index, a name, and arguments that form a
 JSON object. If they don't and Skel can't [mend them](#slips-in-arguments), the turn ends. Fields that Skel
 doesn't know are ignored. Token counts can come at any point, and the last report counts. If its numbers don't
-add up, Skel uses the larger total and compacts a little earlier.
+add up, Skel uses the larger total and compacts a little earlier. It finds the cached tokens under
+`prompt_tokens_details.cached_tokens`, or else `prompt_cache_hit_tokens`, `cached_tokens` or
+`cache_read_input_tokens`.
 
 **Thinking.** Skel shows and saves thoughts that arrive as `reasoning_content` or `reasoning`. It sends each
 one back with its answer, under the same name, also after you resume. DeepSeek [refuses requests with

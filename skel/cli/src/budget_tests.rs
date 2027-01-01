@@ -227,6 +227,7 @@ fn cached_input_costs_as_input_where_the_profile_gives_no_price_for_it() {
         requests: 1,
         input: 1_000_000,
         cached: 900_000,
+        written: 0,
         output: 0,
     };
     assert_eq!(plain.cost(&used), 1_000_000);
@@ -238,6 +239,51 @@ fn cached_input_costs_as_input_where_the_profile_gives_no_price_for_it() {
         ..Used::default()
     };
     assert_eq!(Price::of(price()).unwrap().cost(&odd), 1);
+}
+
+/// Claude costs a quarter more for what it writes to its cache. A ceiling must not miss that.
+#[tokio::test]
+async fn input_that_is_written_to_the_cache_costs_a_quarter_more() {
+    let asked = Asked {
+        spend: Some(0.0125),
+        ..Asked::default()
+    };
+    let budget = budget(asked, Some(price()));
+    let first = TokenUsage {
+        cache_write_input_tokens: 8_000,
+        ..usage(10_000, 2_000, 0)
+    };
+    // 8,000 written at $1.25 and 2,000 cached at $0.10 a million: $0.0102.
+    assert!(send(&budget, Some(first.clone())).await);
+    assert_eq!(budget.used()["spend_usd"], json!(0.0102));
+    // 9,000 cached, 500 written and 500 fresh: $0.002025 more.
+    let second = TokenUsage {
+        cache_write_input_tokens: 500,
+        ..usage(10_000, 9_000, 0)
+    };
+    assert!(send(&budget, Some(second)).await);
+    assert_eq!(budget.used()["spend_usd"], json!(0.012_225));
+    assert_eq!(budget.hit(), None);
+    // What an earlier run wrote counts the same.
+    let resumed = super::Budget::new(asked, Some(price())).unwrap().unwrap();
+    resumed.began_with(&first);
+    assert_eq!(resumed.used()["spend_usd"], json!(0.0102));
+    // No more can be written than was sent, and a part of a millionth is rounded up.
+    let odd = Used {
+        input: 1,
+        written: 5,
+        ..Used::default()
+    };
+    assert_eq!(Price::of(price()).unwrap().cost(&odd), 2);
+}
+
+/// A server that reports more from its cache than it was sent makes no later request cheaper.
+#[tokio::test]
+async fn one_wrong_report_of_cached_input_is_no_discount_for_the_next_request() {
+    let budget = budget(Asked::default(), Some(price()));
+    assert!(send(&budget, Some(usage(1_000, 1_000_000, 0))).await);
+    assert!(send(&budget, Some(usage(1_000_000, 0, 0))).await);
+    assert_eq!(budget.used()["spend_usd"], json!(1.0001));
 }
 
 #[test]

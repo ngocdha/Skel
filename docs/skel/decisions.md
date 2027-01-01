@@ -552,8 +552,10 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    attempt ID for telemetry if the provider omits a response ID. Never fabricate
    a missing tool ID. Track input, output and total counts separately. Servers
    count cached and thinking tokens in different places. When the counts
-   disagree keep the larger total, so compaction starts earlier, never later. A
-   report without input and output counts stays unknown, as missing usage does.
+   disagree keep the larger total, so compaction starts earlier, never later.
+   Cached tokens make a spending limit last longer, so never count more of them
+   than were sent, and count what was written to a cache at 1.25 times the input
+   price. A report without input and output counts stays unknown, as missing usage does.
    Never expose incomplete deltas as a successful answer.
 4. Preserve native Responses event handling. Audit [delivery buffering](../../codex-rs/core/src/client/response_delivery.rs#L208)
    and [tool dispatch](../../codex-rs/core/src/session/turn.rs#L3772). For unproven
