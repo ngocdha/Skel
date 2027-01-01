@@ -33,6 +33,7 @@ use super::prompts;
 use super::providers;
 use super::shortcuts;
 use crate::app::App;
+use crate::app::Known;
 use crate::app::Tab;
 use crate::keys::shortcut;
 use crate::prefs::Look;
@@ -152,10 +153,7 @@ pub fn choice(app: &App, p: &Pal, name: &'static str, what: &str, own: El) -> El
         .role("group")
         .label(name)
         .w_full()
-        .px(12.0)
-        .py(10.0)
-        .radius(8.0)
-        .fill(p.layer1)
+        .py(12.0)
         .child(words)
         .child(own)
 }
@@ -263,18 +261,12 @@ fn general(app: &App, p: &Pal) -> El {
         })
         .build(k)
         .key("set-keys");
-    let prune = "skel sessions prune";
-    let copied = match session_view::copied::is_copied(app, "set-prune") {
-        true => "Copied",
-        false => "Copy the command",
-    };
-    let prune = button(copied, ButtonVariant::Neutral)
-        .on_press(move |app: &mut App, tx: &mut Tx| {
-            tx.copy(prune);
-            session_view::copied::mark_copied(app, "set-prune", tx);
-        })
+    let busy = app.tidies.clears || matches!(app.tidies.trees, Some(Known::Asked));
+    let find = button("Find unused", ButtonVariant::Neutral)
+        .disabled(busy)
+        .on_press(App::look_trees)
         .build(k)
-        .key("set-prune");
+        .key("trees-find");
     let all = [
         choice(
             app,
@@ -346,17 +338,19 @@ fn general(app: &App, p: &Pal) -> El {
              that several sessions can work on one project.",
             apart,
         ),
-        choice(
-            app,
-            p,
-            "Old worktrees",
-            "Worktrees stay until you remove them. skel sessions prune lists those that nothing \
-             needs, and deletes them only with --apply.",
-            prune,
-        ),
+        col()
+            .w_full()
+            .child(choice(
+                app,
+                p,
+                "Old worktrees",
+                "Worktrees stay until you remove them. Nothing is removed before you have seen it.",
+                find,
+            ))
+            .children(super::tidy::trees(app, p)),
         choice(app, p, "Keys", "Show the keyboard shortcuts.", keys),
     ];
-    col().w_full().gap(8.0).children(all)
+    parts::rows(p, all)
 }
 
 fn about(app: &App, p: &Pal) -> El {

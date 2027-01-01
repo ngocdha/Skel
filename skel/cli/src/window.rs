@@ -29,6 +29,9 @@ use anyhow::Context;
 use anyhow::ensure;
 use codex_config::ProfileV2Name;
 use codex_config::config_toml::ConfigToml;
+use codex_core::config::edit::ConfigEdit;
+use codex_core::config::edit::ConfigEditsBuilder;
+use codex_core::config::resolve_profile_v2_config_path;
 use codex_core_api::AbsolutePathBuf;
 use codex_core_api::Arg0DispatchPaths;
 use codex_core_api::ThreadId;
@@ -45,6 +48,8 @@ use skel_events::window::Open;
 use skel_events::window::Profile;
 use skel_events::window::Run;
 use skel_events::window::Standing;
+use skel_events::window::Tree;
+use skel_events::window::Trees;
 use skel_events::window::Up;
 use tokio::sync::mpsc;
 
@@ -61,6 +66,7 @@ use crate::key_file;
 use crate::models;
 use crate::panels;
 use crate::panels::Panels;
+use crate::prune;
 use crate::services;
 use crate::sessions;
 use crate::sessions::listed_as;
@@ -75,6 +81,8 @@ const WINDOW: &str = "--window";
 const MOST: usize = 500;
 /// How long the window may take to read the last words. A session is saved by then.
 const READS: Duration = Duration::from_secs(2);
+/// How long it may take to end a login at its service once the window is gone.
+const ENDS_LOGIN: Duration = Duration::from_secs(18);
 /// How long the engine may outlive the window. It is more than a session takes to end: Core gets
 /// ten seconds, and the turn before it three.
 const OUTLIVES: Duration = Duration::from_secs(20);
@@ -264,6 +272,8 @@ async fn greeted(ups: &mut Ups) -> anyhow::Result<bool> {
 /// Answers the window's questions, one after the other, until it opens a session or is gone.
 async fn desk(ups: &mut Ups, downs: &Downs) -> anyhow::Result<Option<Open>> {
     let home = find_codex_home()?;
+    // This process has the values of these from the file, also once they are gone from it.
+    let began = key_file::names(&home);
     let mut waiting = VecDeque::new();
     loop {
         let up = match waiting.pop_front() {
@@ -285,7 +295,7 @@ async fn desk(ups: &mut Ups, downs: &Downs) -> anyhow::Result<Option<Open>> {
                 }
                 Up::Check { profile } => Down::Standing {
                     profile: profile.clone(),
-                    standing: standing(&home, profile, Arc::clone(&gone)).await,
+                    standing: standing(&home, profile, &began, Arc::clone(&gone)).await,
                 },
                 Up::Models { profile } => Down::Models {
                     profile: profile.clone(),
@@ -293,6 +303,18 @@ async fn desk(ups: &mut Ups, downs: &Downs) -> anyhow::Result<Option<Open>> {
                         Ok(name) => models::of(&home, &name).await.unwrap_or_default(),
                         Err(_) => vec![],
                     },
+                },
+                Up::Trees => Down::Trees(trees(&home).await?),
+                Up::Clear { trees } => clear(&home, trees).await?,
+                Up::Size {
+                    profile,
+                    model,
+                    tokens,
+                } => Down::Sized {
+                    profile: profile.clone(),
+                    why: (save_size(&home, profile, model, *tokens).await)
+                        .err()
+                        .map(|why| format!("{why:#}")),
                 },
                 Up::Search => Down::Found(init::search().await?),
                 Up::Add(wanted) => Down::Added(init::add(&home, wanted).await),
@@ -309,6 +331,15 @@ async fn desk(ups: &mut Ups, downs: &Downs) -> anyhow::Result<Option<Open>> {
                 },
                 Up::Archived { most } => tidy::archived(&home, (*most).clamp(1, MOST)).await?,
                 Up::Key { profile, key } => told(profile, save_key(&home, profile, &key.0).await),
+                Up::SignOut {
+                    profile,
+                    login,
+                    label,
+                } => left(
+                    profile,
+                    sign_out(&home, profile, *login, label.as_deref()).await,
+                ),
+                Up::Forget { profile, key } => left(profile, forget_key(&home, profile, key).await),
                 Up::Find { words } => Down::Saying(sessions::saying(&home, words).await?),
                 Up::Spend { days } => Down::Spending(spending::of(&home, *days).await?),
                 Up::Export { session, file } => {
@@ -343,7 +374,12 @@ async fn desk(ups: &mut Ups, downs: &Downs) -> anyhow::Result<Option<Open>> {
                     Some(more) => waiting.push_back(more),
                     None => {
                         gone.store(true, Ordering::SeqCst);
-                        let _ = tokio::time::timeout(READS, &mut answer).await;
+                        // A login that is gone from here is still to be ended at its service.
+                        let most = match &up {
+                            Up::SignOut { .. } => ENDS_LOGIN,
+                            _ => READS,
+                        };
+                        let _ = tokio::time::timeout(most, &mut answer).await;
                         return Ok(None);
                     }
                 },
@@ -400,8 +436,13 @@ fn confirms(own: &ConfigToml) -> Confirms {
 }
 
 /// How the account of `profile` stands. The session's own checks come again when it opens, and
-/// this takes the place of none.
-async fn standing(home: &AbsolutePathBuf, profile: &str, gone: Arc<AtomicBool>) -> Standing {
+/// this takes the place of none. `began` are the variables that `.env` had as this process began.
+async fn standing(
+    home: &AbsolutePathBuf,
+    profile: &str,
+    began: &HashSet<String>,
+    gone: Arc<AtomicBool>,
+) -> Standing {
     let unknown = |why: String| Standing::Unknown { why };
     let Ok(name) = profile.parse::<ProfileV2Name>() else {
         return unknown("this is not a valid profile name".into());
@@ -422,8 +463,20 @@ async fn standing(home: &AbsolutePathBuf, profile: &str, gone: Arc<AtomicBool>) 
             .await
         }
         Confirms::Nothing => {
-            let missing = config::missing_key(&own);
-            return Standing::None { missing };
+            let key = config::own_provider(&own).and_then(|own| own.env_key.clone());
+            let Some(key) = key else {
+                return Standing::None {
+                    missing: None,
+                    saved: false,
+                };
+            };
+            let saved = key_file::names(home).contains(&key);
+            // The next engine has one that was saved since, and none that was removed.
+            let set = saved || !began.contains(&key) && config::missing_key(&own).is_none();
+            return Standing::None {
+                missing: (!set).then_some(key),
+                saved,
+            };
         }
     };
     asked.unwrap_or_else(|err| unknown(format!("the check failed: {err}")))
@@ -439,6 +492,55 @@ fn told(profile: &str, done: anyhow::Result<Standing>) -> Down {
             why: format!("{err:#}"),
         },
     }
+}
+
+/// What the window hears once a login or a key should be gone.
+fn left(profile: &str, done: anyhow::Result<Option<String>>) -> Down {
+    let profile = profile.to_string();
+    match done {
+        Ok(note) => Down::Left { profile, note },
+        Err(err) => Down::Refused {
+            profile,
+            why: format!("{err:#}"),
+        },
+    }
+}
+
+const CHANGED: &str = "The profile has changed since. Check it, and try again";
+
+/// Signs out of the account of `profile`, which others can share.
+async fn sign_out(
+    home: &AbsolutePathBuf,
+    profile: &str,
+    login: Confirms,
+    label: Option<&str>,
+) -> anyhow::Result<Option<String>> {
+    let own = config::peek(home, &named(profile)?).await?;
+    ensure!(confirms(&own) == login, CHANGED);
+    match login {
+        Confirms::ChatgptAccount => Ok(chatgpt::sign_out(home, label).await?.map(Into::into)),
+        Confirms::TeamCredits => {
+            let done = tokio::task::spawn_blocking(claude::sign_out).await;
+            Ok(done.context("the sign-out failed")??.map(Into::into))
+        }
+        Confirms::Nothing => anyhow::bail!("This profile has no login"),
+    }
+}
+
+/// Removes the key of `profile` from where [`save_key`] puts it.
+async fn forget_key(
+    home: &AbsolutePathBuf,
+    profile: &str,
+    key: &str,
+) -> anyhow::Result<Option<String>> {
+    let own = config::peek(home, &named(profile)?).await?;
+    let name = config::own_provider(&own).and_then(|own| own.env_key.as_deref());
+    ensure!(
+        name.context("This profile does not use an API key")? == key,
+        CHANGED
+    );
+    key_file::remove(home, key)?;
+    Ok(None)
 }
 
 /// Has the person sign in with their browser, for as long as the window is there.
@@ -457,7 +559,7 @@ async fn sign_in(
         }
         Confirms::Nothing => anyhow::bail!("This profile has no login"),
     }
-    Ok(standing(home, profile, gone).await)
+    Ok(standing(home, profile, &HashSet::new(), gone).await)
 }
 
 /// Saves the key of `profile`. Which variable it is for is in the profile, and not for the window to
@@ -471,7 +573,84 @@ async fn save_key(home: &AbsolutePathBuf, profile: &str, key: &str) -> anyhow::R
         key,
     )?;
     // The next engine reads it as it starts. This one has the variables that it began with.
-    Ok(Standing::None { missing: None })
+    Ok(Standing::None {
+        missing: None,
+        saved: true,
+    })
+}
+
+/// The worktrees that Skel made. Their sizes take a while, so the rest waits for them elsewhere.
+async fn trees(home: &AbsolutePathBuf) -> anyhow::Result<Trees> {
+    let mut all = Trees::default();
+    for (folder, spare) in prune::trees(home).await? {
+        // A name that cannot be told whole could stand for another folder.
+        let name = folder.to_str().map(str::to_owned);
+        match (name, spare) {
+            (Some(folder), Ok(own)) => all.spare.push(Tree {
+                size: prune::size(&own.folder),
+                of: own.repository().display().to_string(),
+                branch: own.branch,
+                commit: own.commit,
+                ignored: own.ignored,
+                folder,
+            }),
+            (None, Ok(_)) => all.kept.push((
+                folder.display().to_string(),
+                "its name is not plain text".into(),
+            )),
+            (_, Err(why)) => all
+                .kept
+                .push((folder.display().to_string(), format!("{why:#}"))),
+        }
+    }
+    Ok(all)
+}
+
+/// Removes those worktrees that can still go.
+async fn clear(home: &AbsolutePathBuf, trees: &[(String, String)]) -> anyhow::Result<Down> {
+    let wanted = trees
+        .iter()
+        .map(|(own, commit)| (own.into(), commit.clone()));
+    let wanted: Vec<_> = wanted.collect();
+    let (mut gone, mut freed, mut stayed) = (0, 0, vec![]);
+    for (folder, done) in prune::clear(home, &wanted).await? {
+        match done {
+            Ok(size) => (gone, freed) = (gone + 1, freed + size),
+            Err(why) => stayed.push((folder.display().to_string(), format!("{why:#}"))),
+        }
+    }
+    Ok(Down::Cleared {
+        gone,
+        freed,
+        stayed,
+    })
+}
+
+/// Writes the size of the context into the file of `profile`, and leaves the rest as it is.
+async fn save_size(
+    home: &AbsolutePathBuf,
+    profile: &str,
+    model: &str,
+    tokens: i64,
+) -> anyhow::Result<()> {
+    ensure!(
+        (1024..=100_000_000).contains(&tokens),
+        "Enter a number of tokens, such as 32768"
+    );
+    let name = named(profile)?;
+    let own = config::peek(home, &name).await?;
+    ensure!(
+        own.model.as_deref() == Some(model),
+        "The profile {profile} is for another model now"
+    );
+    let edit = ConfigEdit::SetPath {
+        segments: vec!["model_context_window".into()],
+        value: toml_edit::value(tokens),
+    };
+    ConfigEditsBuilder::for_config_path(&resolve_profile_v2_config_path(home, &name))
+        .with_edits([edit])
+        .apply()
+        .await
 }
 
 fn named(profile: &str) -> anyhow::Result<ProfileV2Name> {
@@ -744,11 +923,16 @@ fn wanted(up: Up, own: &Run) -> Wanted {
         Up::Hello(_)
         | Up::Look { .. }
         | Up::Check { .. }
+        | Up::Size { .. }
+        | Up::Trees
+        | Up::Clear { .. }
         | Up::Search
         | Up::Models { .. }
         | Up::Add(_)
         | Up::SignIn { .. }
         | Up::Key { .. }
+        | Up::SignOut { .. }
+        | Up::Forget { .. }
         | Up::Tidy { .. }
         | Up::Archived { .. }
         | Up::Find { .. }

@@ -156,8 +156,8 @@ remembered for each profile.
 In a Git repository, a new session can work in a [worktree](sessions.md#work-in-a-worktree) of its own, on a
 branch named after your first words, such as `skel/fix-the-parser`. That way several sessions can work on one
 project. It starts from the last commit, so uncommitted changes aren't there. You can [apply the result to
-your checkout](#apply-to-my-checkout) with one click. The worktree stays until `skel sessions prune --apply`
-finds that nothing needs it. The settings choose whether new sessions start in a worktree.
+your checkout](#apply-to-my-checkout) with one click. The worktree stays until you remove it: **Find
+unused** under Settings → General lists those that no session needs, with their size, and asks before it removes them. The settings choose whether new sessions start in a worktree.
 
 ### Several sessions
 
@@ -179,9 +179,9 @@ project, folder and profile.
 
 - Right-click a session, or press the Menu key, to rename, pin, archive or delete it. While it is open you can
   only rename or pin it.
-- An archived session leaves the list. **Settings → Archived** brings it back.
-- Deleting asks first and is permanent. Your messages can still come up with ↑, and a worktree stays until
-  `skel sessions prune --apply` removes it.
+- An archived session leaves the list. **Undo** brings it back right away, and **Settings → Archived** later.
+- Deleting asks first and is permanent. Your messages can still come up with ↑, and its worktree
+  stays.
 - Ctrl+K also searches what was said in your saved sessions: write three letters or more and choose the last
   row. It leaves out archived sessions, returns at most 50 and stops after ten seconds.
 - `/export` writes the conversation as Markdown to a new file that you name.
@@ -218,6 +218,9 @@ link in an answer shows its whole address and asks before it opens. Long lines o
 wrap: the settings decide, and a button on each block switches it.
 
 ### Context and usage
+
+If Skel has to guess the size of a model's context, it says so over the message box. **Set size** saves the right
+one in the profile, for new sessions.
 
 Click the context figure at the end of the row under the message box to see what fills the context and how
 much is left before older conversation is compacted. It also shows what the last turn and the session used,
@@ -376,6 +379,11 @@ which also says [what commands may do](README.md#profiles).
 - **Sign-in.** The login goes from your browser to Claude Code or to `skel`. The window never sees it. For
   each session you confirm that paid usage is off, and Skel still makes its [own
   checks](claude-code.md#never-spend-claude-credits).
+- **Sign out** and **Remove key** ask first, and name the other profiles that lose the login or key too.
+  Signing out of Claude runs Claude Code's own sign-out, which affects every account on this machine, in your
+  terminal too. It also deletes the MCP server logins and plugin secrets that Claude Code saved.
+- Removing a key only deletes Skel's copy: end the key itself on the provider's website. If your environment
+  has the same variable, Skel uses that one from then on. It isn't Skel's to remove.
 
 ## Panels
 

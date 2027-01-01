@@ -11021,6 +11021,7 @@ dependencies = [
  "tempfile",
  "tiny_http",
  "tokio",
+ "toml_edit 0.24.0+spec-1.1.0",
  "unicode-normalization",
  "url",
  "uuid",

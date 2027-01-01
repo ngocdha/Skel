@@ -2,6 +2,8 @@
 //! back, or gone for good. The engine does it, and the list is read anew then. How it is drawn is in
 //! `view/tidy.rs`.
 
+use std::collections::BTreeSet;
+
 use opencode_ui::popup;
 use opencode_ui::popup::Item;
 use opencode_ui::popup::Menu;
@@ -10,6 +12,7 @@ use rune::PopupAnchor;
 use skel_events::attention::short;
 use skel_events::one_row;
 use skel_events::window::Tidy;
+use skel_events::window::Trees;
 
 use super::*;
 
@@ -22,6 +25,14 @@ pub struct Tidies {
     /// The archived sessions and whether there are older ones, once somebody wants to see them.
     pub archived: Option<Known<(Vec<Listed>, bool)>>,
     pub name: TextEdit,
+    /// What says that one was archived, with the button that brings it back.
+    pub undo: Option<u64>,
+    /// The worktrees that Skel made, once the person wants to remove those that nobody needs.
+    pub trees: Option<Known<Trees>>,
+    /// The engine is removing some.
+    pub clears: bool,
+    /// The profiles whose context has a size now, or whose person does not want to be asked.
+    sized: BTreeSet<String>,
 }
 
 impl Default for Tidies {
@@ -30,6 +41,10 @@ impl Default for Tidies {
             asked: vec![],
             archived: None,
             name: TextEdit::new(""),
+            undo: None,
+            trees: None,
+            clears: false,
+            sized: BTreeSet::new(),
         }
     }
 }
@@ -132,9 +147,7 @@ impl App {
         } else {
             match &what {
                 Tidy::Rename(name) => self.renamed(id, name),
-                Tidy::Archive => {
-                    self.mention("Archived. See Settings → Archived", tx);
-                }
+                Tidy::Archive => self.mention_archived(id, tx),
                 Tidy::Restore => self.mention("Unarchived", tx),
                 Tidy::Delete => {
                     // What was written there and not sent goes with it.
@@ -155,6 +168,10 @@ impl App {
         self.tidies.asked.clear();
         if let Some(own @ Known::Asked) = &mut self.tidies.archived {
             *own = Known::Failed(why.into());
+        }
+        let waits = matches!(self.tidies.trees, Some(Known::Asked));
+        if waits || std::mem::take(&mut self.tidies.clears) {
+            self.tidies.trees = Some(Known::Failed(why.into()));
         }
     }
 
@@ -178,16 +195,148 @@ impl App {
         let Some(saved) = self.listed(id) else {
             return self.mention("This session isn't in the list of saved ones", tx);
         };
-        self.tidies.name = TextEdit::new(asked(saved));
+        let name = asked(saved).to_owned();
+        self.ask_words(&name, Dialog::Rename(id.into()), NAME, tx);
+    }
+
+    /// Opens a dialog in which the person writes something short, in the place of `now`.
+    fn ask_words(&mut self, now: &str, dialog: Dialog, field: &'static str, tx: &mut Tx) {
+        self.tidies.name = TextEdit::new(now);
         // What is written takes its place.
         let whole = self.tidies.name.text.len();
         self.tidies.name.set_selection(0, whole);
         self.tidies.name.focused = true;
         self.edit.focused = false;
         self.filter.focused = false;
-        self.dialog = Some(Dialog::Rename(id.into()));
-        tx.focus_when_shown(NAME, false);
+        self.dialog = Some(dialog);
+        tx.focus_when_shown(field, false);
         tx.instant();
+    }
+
+    // ---- worktrees that nobody needs -------------------------------------------------------
+
+    /// Looks which of the worktrees can go. Nothing is removed by that.
+    pub fn look_trees(&mut self, tx: &mut Tx) {
+        self.tidies.trees = Some(match self.question(Up::Trees) {
+            Ok(()) => Known::Asked,
+            Err(why) => Known::Failed(why),
+        });
+        tx.scroll_into_view("trees");
+        tx.focus_when_shown("trees-cancel", tx.by_keys());
+        tx.instant();
+    }
+
+    /// What is being removed goes on, and is told at its end.
+    pub fn leave_trees(&mut self, tx: &mut Tx) {
+        if !self.tidies.clears {
+            self.tidies.trees = None;
+        }
+        tx.instant();
+    }
+
+    /// The person said yes to those that they were shown.
+    pub fn clear_trees(&mut self, tx: &mut Tx) {
+        tx.instant();
+        let Some(Known::Is(own)) = &self.tidies.trees else {
+            return;
+        };
+        let trees = own.spare.iter();
+        let trees: Vec<_> = trees
+            .map(|own| (own.folder.clone(), own.commit.clone()))
+            .collect();
+        if trees.is_empty() || self.tidies.clears {
+            return;
+        }
+        match self.question(Up::Clear { trees }) {
+            Ok(()) => self.tidies.clears = true,
+            Err(why) => self.tidies.trees = Some(Known::Failed(why)),
+        }
+    }
+
+    pub(super) fn hear_cleared(
+        &mut self,
+        gone: usize,
+        freed: u64,
+        stayed: &[(String, String)],
+        tx: &mut Tx,
+    ) {
+        self.tidies.clears = false;
+        self.tidies.trees = None;
+        let did = match gone {
+            1 => format!("Removed 1 worktree, {}", words::bytes(freed)),
+            _ => format!("Removed {gone} worktrees, {}", words::bytes(freed)),
+        };
+        let Some((folder, why)) = stayed.first() else {
+            return self.mention(&did, tx);
+        };
+        let name = words::name(Path::new(folder));
+        let why = match stayed.len() {
+            1 => format!("Couldn't remove {name}: {}", one_row(why)),
+            count => format!("Couldn't remove {count}, such as {name}: {}", one_row(why)),
+        };
+        toast::fail(self, did.clone(), why.clone());
+        tx.announce(format!("{did}. {why}"), LiveRegion::Assertive);
+    }
+
+    // ---- the size of the context -----------------------------------------------------------
+
+    /// The size that the session in front guesses its context to have, until the person set it or
+    /// closed the offer. And whether it can be set: only for the model that the profile is for.
+    pub fn guessed(&self) -> Option<(u64, bool)> {
+        let session = &self.talk.as_ref()?.session;
+        let window = session.window.filter(|_| session.assumed)?;
+        let mut all = self.profiles().iter();
+        let own = all.find(|own| own.name == session.profile);
+        let fits = own.is_some_and(|own| own.model.as_ref() == Some(&session.model));
+        (!self.tidies.sized.contains(&session.profile)).then_some((window, fits))
+    }
+
+    pub fn ask_size(&mut self, tx: &mut Tx) {
+        if let Some(talk) = &self.talk {
+            let dialog = Dialog::Size(talk.session.profile.clone());
+            self.ask_words("", dialog, "size-field/input", tx);
+        }
+    }
+
+    pub fn leave_size(&mut self, tx: &mut Tx) {
+        if let Some(talk) = &self.talk {
+            self.tidies.sized.insert(talk.session.profile.clone());
+        }
+        tx.instant();
+    }
+
+    pub fn save_size(&mut self, tx: &mut Tx) {
+        let Some(Dialog::Size(profile)) = self.dialog.clone() else {
+            return;
+        };
+        let Some(tokens) = words::many(&self.tidies.name.text) else {
+            return;
+        };
+        let model = self.talk.as_ref().map(|own| own.session.model.clone());
+        self.leave_question(tx);
+        let up = Up::Size {
+            profile: profile.clone(),
+            model: model.unwrap_or_default(),
+            tokens,
+        };
+        if let Err(why) = self.question(up) {
+            self.hear_sized(profile, Some(why), tx);
+        }
+    }
+
+    pub(super) fn hear_sized(&mut self, profile: String, why: Option<String>, tx: &mut Tx) {
+        match why {
+            Some(why) => {
+                let did = "Couldn't save the context size";
+                let why = one_row(&why);
+                toast::fail(self, did, why.clone());
+                tx.announce(format!("{did}. {why}"), LiveRegion::Assertive);
+            }
+            None => {
+                self.tidies.sized.insert(profile);
+                self.mention("Saved. New sessions use this context size", tx);
+            }
+        }
     }
 
     /// The same for the session in front.

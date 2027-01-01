@@ -614,6 +614,60 @@ fn left_at_chatgpt(revoked: Option<bool>) -> Option<&'static str> {
     }
 }
 
+/// Takes the login `label` out of the store. It is gone from this machine then, whatever becomes of
+/// [`end`]. `None` if there was none.
+fn take(store: &mut Store, label: &str) -> Result<Option<(String, Credentials)>> {
+    let Some(account) = store.data.accounts.get_mut(label) else {
+        return Ok(None);
+    };
+    let Some(creds) = account.credentials.take() else {
+        return Ok(None);
+    };
+    let client = account.client_id.clone();
+    store.save()?;
+    Ok(Some((client, creds)))
+}
+
+/// Asks OpenAI to end a login that was taken. Says what the person still has to do there, if anything.
+async fn end(
+    home: &codex_core_api::AbsolutePathBuf,
+    (client, creds): (String, Credentials),
+) -> Option<&'static str> {
+    let revoked = match creds.refresh_token {
+        Some(refresh) => Some(match api(home).await {
+            Ok(api) => api.revoke(&client, &refresh).await,
+            Err(_) => false,
+        }),
+        None => None,
+    };
+    left_at_chatgpt(revoked)
+}
+
+/// Signs out of the account that sessions use, for the desktop window. `label` is the one that the
+/// person was asked about.
+#[cfg(unix)]
+pub async fn sign_out(
+    home: &codex_core_api::AbsolutePathBuf,
+    label: Option<&str>,
+) -> Result<Option<&'static str>> {
+    let folder = home.to_path_buf();
+    let store =
+        tokio::task::spawn_blocking(move || Store::open_waiting(&folder, Duration::from_secs(5)));
+    let mut store = store.await.context("the sign-out failed")??;
+    let now = store.data.active.clone();
+    ensure!(
+        now.as_deref() == label,
+        "Skel uses another ChatGPT account now. Check it, and try again"
+    );
+    let taken = now.map(|label| take(&mut store, &label)).transpose()?;
+    // A session that renews its token can go on meanwhile.
+    drop(store);
+    match taken.flatten() {
+        Some(taken) => Ok(end(home, taken).await),
+        None => Ok(None),
+    }
+}
+
 pub async fn run(command: Command) -> Result<()> {
     let home = find_codex_home()?;
     let selected = match &command {
@@ -632,28 +686,12 @@ pub async fn run(command: Command) -> Result<()> {
         action, consent, ..
     } = command
     else {
-        let Some(creds) = store
-            .data
-            .accounts
-            .get_mut(&label)
-            .and_then(|a| a.credentials.take())
-        else {
+        let Some(taken) = take(&mut store, &label)? else {
             eprintln!("Not signed in to ChatGPT as {label}");
             return Ok(());
         };
-        let revoked = match creds.refresh_token {
-            Some(refresh) => Some(match api(&home).await {
-                Ok(api) => {
-                    let client = &store.data.accounts[&label].client_id;
-                    api.revoke(client, &refresh).await
-                }
-                Err(_) => false,
-            }),
-            None => None,
-        };
-        store.save()?;
         eprintln!("Signed out: the ChatGPT login {label} is no longer on this machine");
-        if let Some(left) = left_at_chatgpt(revoked) {
+        if let Some(left) = end(&home, taken).await {
             eprintln!("{left}");
         }
         return Ok(());
