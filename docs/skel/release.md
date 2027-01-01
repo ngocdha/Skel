@@ -131,7 +131,7 @@ skel-VERSION-COMMIT-TARGET.tar.gz
 skel-VERSION-COMMIT-TARGET.tar.gz.sha256
 ```
 
-The archive holds `skel`, [LICENSE](../../LICENSE), [LICENSE-MITNC](../../LICENSE-MITNC),
+The archive holds `skel`, [LICENSE](../../LICENSE), [LICENSE-MIT](../../LICENSE-MIT),
 [NOTICE](../../NOTICE), the README and two files about third-party crates. `THIRD-PARTY.tsv` lists every crate
 from outside this repository that the build uses, with its version, license and repository, as Cargo reports
 them. `THIRD-PARTY-LICENSES.txt` has the license texts that come with them. A crate that comes without a text

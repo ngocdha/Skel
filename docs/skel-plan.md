@@ -13,7 +13,7 @@ What follows is from that code on 31 December 2026. The board's own guide for co
 
 | | What the board asks | Skel |
 | --- | --- | --- |
-| 1 | A license from its list of open source licenses | **Open.** MITNC-1.0 is not on it. Ask the maintainers, or change the license |
+| 1 | A license from its list of open source licenses | MIT, since 1 January 2027. Code from Codex stays under Apache-2.0. Both are on the list |
 | 2 | A released version without a hyphen, from a fixed address with its SHA-256 | **Open.** Nothing is released |
 | 3 | Chat Completions, Anthropic Messages or Gemini. There is no Responses | Chat [sends thinking back](skel/routes.md#chat-completions). **Open:** a live run against a hosted model |
 | 4 | A record of each run in ATIF, which Harbor's own check accepts | [`skel sessions export --atif`](skel/sessions.md#list-prune-and-export-sessions) |

@@ -4,7 +4,7 @@
   "display": "Skel",
   "vendor": "ngocdha",
   "homepage": "https://github.com/ngocdha/Skel",
-  "license": "Apache-2.0 AND LicenseRef-MITNC-1.0",
+  "license": "MIT",
   "logo": "logo.svg",
   "version": "0.1.0",
   "install": {
@@ -53,6 +53,7 @@
   ],
   "trajectory": "atif",
   "notes": [
+    "License: Skel's own code is under MIT. It is derived from OpenAI Codex, whose code stays under Apache-2.0. The archive has both texts and the NOTICE.",
     "The Linux binary is static, so it runs on any task image's libc.",
     "Skel writes ATIF 1.7 itself, also for a run that was cut off by the time limit."
   ],

@@ -144,10 +144,9 @@ report a vulnerability, see the [security policy](SECURITY.md).
 
 ## License
 
-Skel's own additions and modifications are licensed under the [MIT + NO CLAUDE License
-(MITNC-1.0)](LICENSE-MITNC). It grants no rights to Anthropic, its affiliates or anyone acting for them, and
-derived works must keep that exclusion. Code from OpenAI Codex remains under the [Apache License
-2.0](LICENSE). A file containing both is subject to both licenses. See [NOTICE](NOTICE).
+Skel's own additions and modifications are licensed under the [MIT License](LICENSE-MIT). Code from OpenAI Codex
+remains under the [Apache License 2.0](LICENSE). A file containing both is subject to both licenses. If you pass
+Skel on, include both license texts and the [NOTICE](NOTICE).
 
 ## Origins
 

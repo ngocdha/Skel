@@ -36,6 +36,8 @@
 - **A packed Skel holds the license texts** of the crates it is built from, in `THIRD-PARTY-LICENSES.txt`.
 - **A subagent keeps its main session** when it reports just as that session ends and is resumed. Core forgot the
   session for good. Skel itself runs no subagents. Core edit: `agent/control.rs`.
+- **Skel's own code is now under the [MIT License](LICENSE-MIT)**, in place of the MIT + NO CLAUDE License. Code from
+  Codex stays under the Apache License 2.0.
 - **Commands no longer see the variables that an extension asks for**, such as `DOCS_KEY`, whose name does not
   tell of a secret. `commands_may_see` lets one go.
 - **Commands can [use your GitHub login without seeing it](docs/skel/sandbox.md#use-your-github-login)**, with

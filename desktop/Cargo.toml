@@ -4,7 +4,7 @@
 name = "skel-desktop"
 version = "0.0.0"
 edition = "2024"
-license = "LicenseRef-MITNC-1.0"
+license = "MIT"
 publish = false
 default-run = "skel-desktop"
 description = "Skel's desktop window. It draws a session and leaves everything else to the engine, `skel --window`."
