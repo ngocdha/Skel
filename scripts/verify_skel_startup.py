@@ -35,6 +35,7 @@ from probe_agent_profile import fixture_env, reply
 from verify_agent_routes import listener
 from verify_skel import loads_libraries, require
 from verify_skel_chat import ChatFixture, fixture_tls
+from verify_skel_tui import OVER, READY, Session
 
 TOKEN = "synthetic-deepseek-only"
 HOST = "api.deepseek.com"
@@ -88,6 +89,7 @@ class Startup(ChatFixture):
         server = self.server
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         server.requests.append(request)
+        server.came = time.time()
         index = len(server.requests)
         payload = reply(
             index == 1,
@@ -408,12 +410,51 @@ def check_limits(binary, server, root):
     print(f"startup limits passed: {took:.1f} s, {memory >> 20} MiB", flush=True)
 
 
-# It says nothing until there is a file `answer`.
+# It says nothing until there is a file `answer`. The time of `asked` is when Git was first asked.
 STUCK_GIT = """#!/bin/sh
+[ -e '{root}/asked' ] || touch '{root}/asked'
 echo "$@" >> '{root}/git.log'
 while [ ! -e '{root}/answer' ]; do sleep 0.05; done
 exec '{real}' "$@"
 """
+
+
+# Skel gives up on a Git command after five seconds. The record of a session waits two for it, and the
+# first request waits for the record. What waits for Git itself is later than this.
+WELL_BEFORE = 4
+
+
+def check_first_screen(binary, server, root, env, cwd):
+    """The interface is there while Git still says nothing, and the first request soon after."""
+    case = "a git that never answers, in the interface"
+    trust = f'[projects.{json.dumps(str(cwd))}]\ntrust_level = "trusted"\n'
+    (root / "home" / "config.toml").write_text(trust)
+    (root / "env.json").write_text(json.dumps(env))
+    (root / "answer").unlink(missing_ok=True)
+    asked = root / "asked"
+    # A busy machine can make one of them slow. A wait that Skel has is in each.
+    for _ in range(3):
+        for name in ("git.log", "asked"):
+            (root / name).unlink(missing_ok=True)
+        session = Session(
+            None, root, server, binary=binary, profile="deepseek", cwd=cwd
+        )
+        try:
+            session.until(READY)
+            drawn = time.time()
+            session.say("Say OK.")
+            session.until(OVER)
+            require(asked.exists(), case, "nothing asked Git")
+            began = asked.stat().st_mtime
+            screen, request = drawn - began, server.came - began
+            session.leave()
+        finally:
+            session.close()
+        if max(screen, request) < WELL_BEFORE:
+            break
+    took = f"the screen {screen:.1f} s after Git was asked, the request {request:.1f} s"
+    require(max(screen, request) < WELL_BEFORE, case, took)
+    print(f"startup {case} passed: {took}", flush=True)
 
 
 def check_slow_git(binary, server, root):
@@ -431,8 +472,8 @@ def check_slow_git(binary, server, root):
     command = [binary, "--profile", "deepseek", "--json", "exec", "Say OK."]
     for answers in (True, False):
         case = f"a git that {'is slow to answer' if answers else 'never answers'}"
-        (root / "git.log").unlink(missing_ok=True)
-        (root / "answer").unlink(missing_ok=True)
+        for name in ("git.log", "asked", "answer"):
+            (root / name).unlink(missing_ok=True)
         before = set((home / "sessions").rglob("*.jsonl"))
         proc = subprocess.Popen(
             command, cwd=cwd, env=env, stdout=subprocess.PIPE, text=True
@@ -461,6 +502,7 @@ def check_slow_git(binary, server, root):
         require(len(asked) == 2, case, f"Git ran for {asked}")
         require(took < SLOWEST, case, f"{took:.1f} s for a session of one answer")
         print(f"startup {case} passed: {took:.1f} s after the start", flush=True)
+    check_first_screen(binary, server, root, env, cwd)
 
 
 def check_unnamed(binary, server, root):

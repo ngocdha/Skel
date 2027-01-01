@@ -13,6 +13,7 @@ import os
 import subprocess
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
@@ -45,11 +46,13 @@ class Model(OwnServer):
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        came = time.monotonic()
         self.server.requests.append(request)
         said = "Done."
         if self.server.script:
             said = {"cmd": self.server.script.pop(0), "yield_time_ms": 20000}
         body = "".join(self.as_responses(said)).replace('"name": "apply_patch"', '"name": "exec_command"')
+        self.server.times.append((came, time.monotonic()))
         self.answer(200, body, "text/event-stream")
 
 
@@ -68,7 +71,7 @@ class Site(BaseHTTPRequestHandler):
 def at_home(binary, gh=f"echo {TOKEN}", startup=""):
     """A Skel home of its own. Gives a function that runs Skel there with a profile, and its files."""
     with listener(Model) as server, tempfile.TemporaryDirectory() as temp:
-        server.requests, server.context = [], 32768
+        server.requests, server.times, server.context = [], [], 32768
         root = Path(temp).resolve()
         env = fixture_env(root)
         tools = root / "tools"
@@ -85,6 +88,7 @@ def at_home(binary, gh=f"echo {TOKEN}", startup=""):
         def skel(more, script, *words):
             server.script = script
             server.requests.clear()
+            server.times.clear()
             (root / "home/own.config.toml").write_text(
                 'model = "small"\nmodel_provider = "own"\nmodel_context_window = 32768\n'
                 'sandbox_mode = "workspace-write"\napproval_policy = "never"\n'
@@ -216,7 +220,37 @@ def resumed(binary):
             require(run.returncode == 0, run.stderr)
 
 
-CASES = [lent, no_network, no_login, sites, all_sites, resumed]
+COMMANDS = 8
+# What `sites` may add to the quickest step, in seconds. The proxy waits up to 0.1 for a late refusal.
+ADDED = 0.06
+
+
+def no_fixed_wait(binary):
+    """A list of sites adds no wait to each command that asks for nothing.
+
+    The quickest step of each side counts, since a busy machine only makes steps slower, and a
+    fixed wait is in every one. The sides take turns, in one environment.
+    """
+    listed = '[skel]\nsites = ["site.example"]\n'
+    steps = {"": [], listed: []}
+    with at_home(binary) as (skel, server, _):
+        for _ in range(3):
+            for more, own in steps.items():
+                run = skel(NETWORK + more, [f"echo {n}" for n in range(COMMANDS)], "exec", "Go.")
+                # Nothing but the answers of the commands was sent, each with one request.
+                require(run.returncode == 0, run.stderr)
+                require(len(server.requests) == COMMANDS + 1, len(server.requests))
+                own += [
+                    came - answered
+                    for (_, answered), (came, _) in zip(server.times, server.times[1:])
+                ]
+            without, within = (min(own) for own in steps.values())
+            if within - without < ADDED:
+                return
+    raise AssertionError(f"{within:.3f} s for a step with `sites`, {without:.3f} s without")
+
+
+CASES = [lent, no_network, no_login, sites, all_sites, resumed, no_fixed_wait]
 
 
 def main():
