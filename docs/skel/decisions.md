@@ -109,7 +109,7 @@ both times.
   tool that nobody thought of is refused too. Core asks Skel right before a call starts, before it waits for a
   server and again before it sends one anything. So this also stops a call that the model made earlier.
 - **Commands are held as before:** nowhere to write, no network, and no approval or rule that lets them out. A
-  command that was still waiting when the mode was turned on doesn't run.
+  call that was still waiting when the mode was turned on doesn't run, and a yes to any question counts no more.
 - **The model is told once**, at the end of the conversation, when the mode is turned on and when it is turned
   off.
 - **A session that starts read-only doesn't offer these tools**, and starts no MCP server.

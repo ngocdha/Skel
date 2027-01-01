@@ -214,7 +214,7 @@ impl ToolOrchestrator {
                 || tool.sandbox_permissions(req).requests_sandbox_override())
         {
             return Err(ToolError::Rejected(
-                "read-only mode was turned on before this began, so it was not run".to_string(),
+                crate::tools::approvals::OVERTAKEN_BY_READ_ONLY.to_string(),
             ));
         }
 

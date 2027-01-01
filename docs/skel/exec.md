@@ -85,7 +85,8 @@ refused.
 
 In the terminal interface, Shift+Tab or `/read-only` turns it on and off between turns. It applies to commands
 that start from the next turn on. A command that is already running in the background keeps its permissions
-until it ends or you stop it with `/ps`. Skel still asks about a [skill](skills.md) that waits for your
+until it ends or you stop it with `/ps`, and the model can still act through one that waits for input, such as a
+watcher or an open terminal. Stop those first if nothing may change. Skel still asks about a [skill](skills.md) that waits for your
 approval, and about a [command that was cut off](sessions.md#after-an-interrupted-command).
 
 A session that you switch keeps offering the same tools, because its server would otherwise read the whole
