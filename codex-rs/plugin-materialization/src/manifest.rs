@@ -162,11 +162,6 @@ pub fn load_plugin_manifest(plugin_root: &Path) -> Option<PluginManifest> {
     load_plugin_manifest_with_format(plugin_root).map(|loaded| loaded.manifest)
 }
 
-pub fn is_agent_plugin_manifest(plugin_root: &Path) -> bool {
-    load_plugin_manifest_with_format(plugin_root)
-        .is_some_and(|loaded| loaded.format == PluginManifestFormat::AgentPlugin)
-}
-
 pub fn load_plugin_manifest_with_format(plugin_root: &Path) -> Option<LoadedPluginManifest> {
     // TODO: accept an owner-provided cache when these standalone loaders join a repeated workflow.
     ManifestCache::disabled().load(plugin_root)

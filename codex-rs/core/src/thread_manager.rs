@@ -24,8 +24,6 @@ use crate::agent::host::InheritedSessionId;
 use crate::agent::host::ServiceTierAcceptance;
 use crate::agents_md_manager::SessionInstructions;
 use crate::attestation::AttestationProvider;
-use crate::code_mode_host::LocalServerOutputProvider;
-use crate::code_mode_host::ProcessOwnedGrpcCodeModeSessionProvider;
 use crate::codex_thread::CodexThread;
 use crate::config::Config;
 use crate::current_time::TimeProvider;
@@ -74,12 +72,10 @@ use codex_history::HistoryInitialization;
 use codex_history::InitialHistory;
 use codex_history::ResumedHistory;
 use codex_history::RolloutItem;
-use codex_install_context::InstallContext;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
 use codex_login::default_client::CODEX_INTERNAL_ORIGINATOR_OVERRIDE_ENV_VAR;
 use codex_login::default_client::originator;
-use codex_mcp::ParentMcpBindings;
 use codex_model_provider::ModelCatalogFactory;
 use codex_model_provider::ProviderAuthContext;
 use codex_model_provider_info::ModelProviderInfo;
@@ -745,7 +741,6 @@ pub(crate) struct ThreadManagerState {
 }
 
 pub use model_catalog::StartupModels;
-pub use model_catalog::build_models_manager;
 pub use model_catalog::build_startup_models;
 pub use model_catalog::build_startup_models_with_runtime_auth;
 
@@ -807,16 +802,7 @@ impl ThreadManager {
             codex_apps_tools_cache,
         ));
         let code_mode_session_provider: Arc<dyn CodeModeSessionProvider> =
-            if config.features.enabled(Feature::CodeModeHost)
-                || config.code_mode.disable_in_process_fallback
-            {
-                Self::process_code_mode_session_provider(
-                    config,
-                    InstallContext::current().code_mode_host_program(),
-                )
-            } else {
-                Arc::new(DisabledCodeModeSessionProvider)
-            };
+            Arc::new(DisabledCodeModeSessionProvider);
         Self {
             state: Arc::new(ThreadManagerState {
                 settings_update: Semaphore::new(/*permits*/ 1),
@@ -921,27 +907,6 @@ impl ThreadManager {
         self
     }
 
-    /// Attach launcher endpoints before sharing the manager. Isolated sessions use their own manager.
-    pub fn with_parent_mcp_bindings(mut self, bindings: ParentMcpBindings) -> Self {
-        let Some(state) = Arc::get_mut(&mut self.state) else {
-            unreachable!("MCP bindings must be set before the thread manager is shared");
-        };
-        Arc::make_mut(&mut state.mcp_manager).parent_bindings = bindings;
-        self
-    }
-
-    /// Samples host metrics without creating a Codex thread or code-mode session.
-    /// Process-owned providers observe existing children; custom providers retain
-    /// their transport's connection policy.
-    pub async fn sample_code_mode_process_metrics(
-        &self,
-    ) -> Result<codex_code_mode::CodeModeProcessMetricsSample, String> {
-        self.state
-            .code_mode_session_provider
-            .sample_process_metrics()
-            .await
-    }
-
     /// Replaces the process-wide provider before this manager is shared with threads.
     pub fn with_code_mode_session_provider(
         mut self,
@@ -952,36 +917,6 @@ impl ThreadManager {
         };
         state.code_mode_session_provider = provider;
         self
-    }
-
-    pub(crate) fn with_code_mode_host_program_for_tests(
-        mut self,
-        host_program: PathBuf,
-        config: &Config,
-    ) -> Self {
-        let Some(state) = Arc::get_mut(&mut self.state) else {
-            unreachable!("new thread manager state should not be shared");
-        };
-        state.code_mode_session_provider =
-            Self::process_code_mode_session_provider(config, host_program);
-        self
-    }
-
-    fn process_code_mode_session_provider(
-        config: &Config,
-        host_program: PathBuf,
-    ) -> Arc<dyn CodeModeSessionProvider> {
-        let provider = Arc::new(ProcessOwnedGrpcCodeModeSessionProvider::with_host_program(
-            host_program,
-        ));
-        if config
-            .features
-            .enabled(Feature::CodeModeHostOutputTruncation)
-        {
-            Arc::new(LocalServerOutputProvider { inner: provider })
-        } else {
-            provider
-        }
     }
 
     /// Construct with a dummy AuthManager containing the provided CodexAuth.
@@ -1124,11 +1059,6 @@ impl ThreadManager {
         self.state.auth_manager.clone()
     }
 
-    /// Return the harness owner initialized at startup, if runtime auth was enabled.
-    pub fn runtime_auth_manager(&self) -> Option<Arc<RuntimeAuthManager>> {
-        self.state.runtime_auth.get().cloned()
-    }
-
     /// Share the harness runtime with an API client using this effective ChatGPT configuration.
     pub fn runtime_auth_for_config(
         &self,
@@ -1148,21 +1078,6 @@ impl ThreadManager {
             &self.state.runtime_auth,
             config,
             Arc::clone(&self.state.auth_manager),
-            &self.state.installation_id,
-        )
-        .map(|runtime| (runtime, config.runtime_auth_mode)))
-    }
-
-    /// Initialize the selected thread owner's runtime, including after a feature enablement.
-    pub fn runtime_auth_for_mcp_manager(
-        &self,
-        config: &Config,
-        mcp_manager: &McpManager,
-    ) -> std::io::Result<Option<(Arc<RuntimeAuthManager>, codex_features::RuntimeAuthMode)>> {
-        Ok(crate::runtime_auth::runtime_for_config(
-            &mcp_manager.plugins_manager().runtime_auth_slot(),
-            config,
-            mcp_manager.auth_manager(),
             &self.state.installation_id,
         )
         .map(|runtime| (runtime, config.runtime_auth_mode)))
@@ -1192,27 +1107,6 @@ impl ThreadManager {
         Arc::clone(&self.state.thread_store)
     }
 
-    /// Starts the local rollout migration path after a runtime feature enablement.
-    ///
-    /// Startup config handles the initial launch in [`crate::ThreadStoreBuilder::build`]. This covers
-    /// clients that decide to enable background migration after constructing the app-server.
-    pub fn start_background_rollout_migration(&self) {
-        let Some(store) = self
-            .state
-            .thread_store
-            .as_any()
-            .downcast_ref::<LocalThreadStore>()
-        else {
-            return;
-        };
-        let store = store.clone();
-        tokio::spawn(async move {
-            if let Err(err) = store.migrate_rollouts_on_startup().await {
-                warn!("failed to migrate legacy rollouts on startup: {err}");
-            }
-        });
-    }
-
     /// Refreshes every loaded thread and marks threads that are still being created.
     pub async fn invalidate_mcp_runtimes(&self) {
         self.invalidate_mcp_runtimes_for(McpRefreshReason::ExplicitInvalidation)
@@ -1231,22 +1125,6 @@ impl ThreadManager {
             .collect::<Vec<_>>();
         for thread in threads {
             thread.session.request_mcp_runtime_refresh(reason);
-        }
-    }
-
-    /// Rebuilds loaded hook runtimes without reloading their session configurations.
-    pub async fn refresh_hook_runtimes(&self) {
-        let threads = self
-            .state
-            .threads
-            .read()
-            .await
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
-        for thread in threads {
-            let config = thread.session.get_config().await;
-            thread.session.refresh_hooks(config).await;
         }
     }
 
@@ -1284,26 +1162,10 @@ impl ThreadManager {
         Arc::clone(&self.state.git_root_discovery)
     }
 
-    /// Finds the Git root using the shared, bounded background discovery service.
-    pub async fn discover_git_root(&self, cwd: AbsolutePathBuf) -> Option<PathBuf> {
-        self.state.git_root_discovery.discover(cwd).await
-    }
-
     /// Returns the startup catalog. Use [`CodexThread::model_info`] for a live chat or
     /// [`Self::models_manager_for_config`] for a new destination.
     pub fn get_models_manager(&self) -> SharedModelsManager {
         self.state.model_catalog.manager.clone()
-    }
-
-    /// Select the app-server catalog using the same owner as thread requests.
-    pub fn models_manager_for_config(&self, config: &Config) -> SharedModelsManager {
-        self.state.model_catalog.for_config(
-            &config.model_provider,
-            config.model_catalog.as_ref(),
-            config.features.enabled(Feature::ApiKeyModelDiscovery),
-            self.catalog_auth_context(config),
-            /*same_owner*/ true,
-        )
     }
 
     /// Build a separate catalog with the harness's runtime identity and the caller's cache policy.
@@ -1416,19 +1278,6 @@ impl ThreadManager {
 
     pub async fn get_thread(&self, thread_id: ThreadId) -> CodexResult<Arc<CodexThread>> {
         self.state.get_thread(thread_id).await
-    }
-
-    /// Checks the full registry without exposing any replacement runtime.
-    pub async fn thread_registration(
-        &self,
-        thread_id: ThreadId,
-        expected: &Arc<CodexThread>,
-    ) -> ThreadRegistration {
-        match self.state.threads.read().await.get(&thread_id) {
-            Some(current) if Arc::ptr_eq(current, expected) => ThreadRegistration::Current,
-            Some(_) => ThreadRegistration::Replaced,
-            None => ThreadRegistration::Absent,
-        }
     }
 
     /// Updates metadata for loaded and cold threads through one entrypoint.

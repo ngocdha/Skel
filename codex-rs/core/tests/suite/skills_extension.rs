@@ -109,7 +109,6 @@ use core_test_support::responses::start_websocket_server;
 use core_test_support::skip_if_no_network;
 use core_test_support::skip_if_remote;
 use core_test_support::skip_if_target_windows;
-use core_test_support::skip_if_wine_exec;
 use core_test_support::test_codex::TestCodexHarness;
 use core_test_support::test_codex::environment_config_for_selection;
 use core_test_support::test_codex::test_codex;
@@ -603,10 +602,6 @@ enum RepositoryReadAccess {
 async fn capability_sections_render_in_order_with_host_repo_and_plugin_skills(
     repository_read_access: RepositoryReadAccess,
 ) -> Result<()> {
-    skip_if_wine_exec!(
-        Ok(()),
-        "executor-backed repo skills require matching host and executor path conventions"
-    );
     skip_if_no_network!(Ok(()));
     if !matches!(repository_read_access, RepositoryReadAccess::Full) {
         skip_if_target_windows!(
@@ -868,10 +863,6 @@ enum CachedRepositorySkillChange {
 async fn repository_skill_cache_cannot_read_inaccessible_files(
     change: CachedRepositorySkillChange,
 ) -> Result<()> {
-    skip_if_wine_exec!(
-        Ok(()),
-        "executor-backed repo skills require matching host and executor path conventions"
-    );
     skip_if_target_windows!(
         Ok(()),
         "restricted reads require the elevated Windows sandbox backend, unavailable in this fixture"
@@ -1568,10 +1559,6 @@ async fn production_turn_aliases_executor_skill_roots() -> Result<()> {
 async fn opted_in_executor_provider_skips_host_discovery_but_injects_discovered_skill() -> Result<()>
 {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(
-        Ok(()),
-        "executor-backed repo skills require matching host and executor path conventions"
-    );
 
     const AMBIENT_SKILL_NAME: &str = "ambient-repo";
     const AMBIENT_SKILL_BODY: &str = "AMBIENT_REPO_SKILL_SHOULD_NOT_BE_LOADED";
@@ -1821,11 +1808,6 @@ async fn opted_in_executor_provider_skips_host_discovery_but_injects_discovered_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn executor_only_provider_preserves_structured_repo_skill_without_discovery_opt_out()
 -> Result<()> {
-    skip_if_wine_exec!(
-        Ok(()),
-        "structured host skill inputs require matching host and executor path conventions"
-    );
-
     const AMBIENT_SKILL_NAME: &str = "ambient-repo";
     const AMBIENT_SKILL_BODY: &str = "AMBIENT_REPO_SKILL_REMAINS_AVAILABLE";
 

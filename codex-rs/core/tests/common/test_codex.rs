@@ -75,7 +75,6 @@ use codex_protocol::protocol::TurnEnvironmentSelections;
 use codex_protocol::user_input::UserInput;
 use codex_thread_store::ThreadStore;
 use codex_utils_absolute_path::AbsolutePathBuf;
-use codex_utils_path_uri::LegacyAppPathString;
 use codex_utils_path_uri::PathConvention;
 use codex_utils_path_uri::PathUri;
 use futures::future::BoxFuture;
@@ -178,19 +177,9 @@ pub fn environment_config_for_selection(
     }
 }
 
-/// Converts the host-shaped /C:/... cwd projection used by Wine tests back
-/// into the selected executor's Windows URI.
+/// Converts a host path into the URI that the selected executor uses for it.
 pub fn executor_path_uri(path: impl AsRef<Path>) -> Result<PathUri> {
-    let path = path.as_ref();
-    if matches!(test_environment(), TestEnvironment::WineExec)
-        && let Some(path) = path.to_str()
-        && matches!(path.as_bytes(), [b'/', drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
-    {
-        return LegacyAppPathString::from_string(path[1..].to_string())
-            .to_path_uri(PathConvention::Windows)
-            .map_err(Into::into);
-    }
-    Ok(PathUri::from_host_native_path(path)?)
+    Ok(PathUri::from_host_native_path(path.as_ref())?)
 }
 
 pub fn local_selections(cwd: AbsolutePathBuf) -> TurnEnvironmentSelections {
@@ -287,7 +276,7 @@ impl Drop for TestEnv {
 
 pub async fn test_env() -> Result<TestEnv> {
     match test_environment() {
-        remote_env @ (TestEnvironment::Docker { .. } | TestEnvironment::WineExec) => {
+        remote_env @ TestEnvironment::Docker { .. } => {
             let websocket_url = remote_exec_server_url()?;
             let environment =
                 codex_exec_server::Environment::create_for_tests(Some(websocket_url.clone()))?;
@@ -313,20 +302,7 @@ pub async fn test_env() -> Result<TestEnv> {
                 workspace_roots: vec![cwd_uri.clone()],
                 config: EnvironmentConfigState::FromThread,
             };
-            let cwd = if remote_env == TestEnvironment::WineExec {
-                // TODO(anp): Convert `Config::cwd` to `LegacyAppPathString` and remove this
-                // compatibility projection.
-                // `Config::cwd` still requires `AbsolutePathBuf`. Preserve the test harness's
-                // Linux-absolute `/C:/...` compatibility spelling so converting it back to a
-                // `PathUri` recovers the remote Windows convention. Production conversions stay
-                // strict: `PathUri::to_abs_path` intentionally rejects foreign paths.
-                let path = cwd_uri.to_url().to_file_path().map_err(|()| {
-                    anyhow!("remote test cwd URI cannot be projected onto the host: {cwd_uri}")
-                })?;
-                AbsolutePathBuf::try_from(path)?
-            } else {
-                cwd_uri.to_abs_path()?
-            };
+            let cwd = cwd_uri.to_abs_path()?;
             Ok(TestEnv {
                 environment,
                 exec_server_url: Some(websocket_url),
@@ -426,7 +402,6 @@ pub struct TestCodexBuilder {
     user_instructions_provider: Option<Arc<dyn UserInstructionsProvider>>,
     supports_openai_form_elicitation: bool,
     external_time_provider: Option<Arc<dyn TimeProvider>>,
-    code_mode_host_program: Option<PathBuf>,
     history_mode: Option<ThreadHistoryMode>,
     models_manager: Option<SharedModelsManager>,
     model_catalog_settings: Option<ModelCatalogSettings>,
@@ -616,11 +591,6 @@ impl TestCodexBuilder {
         self
     }
 
-    pub fn with_code_mode_host_program(mut self, host_program: PathBuf) -> Self {
-        self.code_mode_host_program = Some(host_program);
-        self
-    }
-
     pub fn with_windows_cmd_shell(self) -> Self {
         if cfg!(windows) {
             self.with_user_shell(get_shell_by_model_provided_path(&PathBuf::from("cmd.exe")))
@@ -646,8 +616,8 @@ impl TestCodexBuilder {
     /// Builds a test runtime using the execution environment selected by the test process.
     ///
     /// With no remote test configuration, or with `CODEX_TEST_ENVIRONMENT=local`, this uses a
-    /// temporary local environment just like [`Self::build`]. `CODEX_TEST_ENVIRONMENT=docker` or
-    /// `CODEX_TEST_ENVIRONMENT=wine-exec` selects the remote exec server configured by
+    /// temporary local environment just like [`Self::build`]. `CODEX_TEST_ENVIRONMENT=docker`
+    /// selects the remote exec server configured by
     /// `CODEX_TEST_REMOTE_EXEC_SERVER_URL`; the legacy `CODEX_TEST_REMOTE_ENV` Docker-container
     /// configuration does the same. Only the automatically selected environment is registered.
     /// Use [`Self::build_with_remote_and_local_env`] when a remote test also needs the local
@@ -881,10 +851,6 @@ impl TestCodexBuilder {
                 ))
             });
         let auth_manager = self.auth.manager_for_home(config.codex_home.as_path());
-        let code_mode_host_program = self
-            .code_mode_host_program
-            .take()
-            .or_else(|| codex_utils_cargo_bin::cargo_bin("codex-code-mode-host").ok());
         let factory =
             match &self.models_manager {
                 Some(models) => codex_core::test_support::fixed_model_catalog(Arc::clone(models)),
@@ -916,20 +882,9 @@ impl TestCodexBuilder {
                 /*attestation_provider*/ None,
                 /*external_time_provider*/ self.external_time_provider.clone(),
             );
-            let thread_manager = match self.thread_manager_configurer.take() {
+            match self.thread_manager_configurer.take() {
                 Some(configure) => configure(thread_manager),
                 None => thread_manager,
-            };
-            if config.features.enabled(Feature::CodeModeHost)
-                && let Some(code_mode_host_program) = code_mode_host_program
-            {
-                codex_core::test_support::with_code_mode_host_program(
-                    thread_manager,
-                    code_mode_host_program,
-                    &config,
-                )
-            } else {
-                thread_manager
             }
         });
         let user_shell_override = self.user_shell_override.clone();
@@ -1600,7 +1555,6 @@ pub fn test_codex() -> TestCodexBuilder {
         user_instructions_provider: None,
         supports_openai_form_elicitation: false,
         external_time_provider: None,
-        code_mode_host_program: None,
         // These fixtures exercise legacy-only resume/fork helpers; store-default tests opt out.
         history_mode: Some(ThreadHistoryMode::Legacy),
         models_manager: None,

@@ -46,9 +46,6 @@ pub type CompactionId = String;
 pub type CompactionRequestId = String;
 /// Reducer-owned ID for one information-flow edge.
 pub type EdgeId = String;
-/// Reducer-owned ID for request/log correlation metadata.
-pub type CorrelationId = String;
-
 // Ordinals identify nodes in the reduced transcript. Responses item IDs come from the wire.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

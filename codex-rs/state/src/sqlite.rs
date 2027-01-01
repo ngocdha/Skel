@@ -118,16 +118,6 @@ impl PartialEq for SqliteConfig {
 impl Eq for SqliteConfig {}
 
 impl SqliteConfig {
-    #[deprecated(
-        note = "Use SqliteConfig::from_sqlite_home_with_nfs_enforcement with the managed unsafe_enforce_sqlite_journal_mode requirement, or SqliteConfig::new_for_testing in tests"
-    )]
-    pub fn from_sqlite_home(sqlite_home: AbsolutePathBuf) -> Self {
-        Self::from_sqlite_home_with_nfs_enforcement(
-            sqlite_home,
-            /*enforce_delete_on_nfs*/ false,
-        )
-    }
-
     /// Construct the configuration with the resolved `unsafe_enforce_sqlite_journal_mode` requirement.
     pub fn from_sqlite_home_with_nfs_enforcement(
         sqlite_home: AbsolutePathBuf,

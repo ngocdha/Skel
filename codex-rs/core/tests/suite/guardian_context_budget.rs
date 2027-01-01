@@ -30,12 +30,10 @@ use core_test_support::ThreadIdle;
 use core_test_support::responses;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
-use core_test_support::responses::ev_custom_tool_call;
 use core_test_support::responses::ev_function_call;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::sse;
 use core_test_support::skip_if_no_network;
-use core_test_support::skip_if_wine_exec;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
@@ -43,15 +41,9 @@ use serde_json::json;
 use std::sync::Arc;
 use test_case::test_case;
 
-use super::image_rollout::RecordingFileAttachmentStore;
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn independent_review_preserves_oversized_instruction_order() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(
-        Ok(()),
-        "Guardian approval actions require host-native paths"
-    );
     let server = responses::start_mock_server().await;
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
@@ -218,48 +210,26 @@ async fn independent_review_preserves_oversized_instruction_order() -> Result<()
 #[derive(Clone, Copy)]
 enum ReviewerResponse {
     Decision,
-    ToolContinuation,
-    CachedCompactionContinuation,
-    FileImageContinuation,
-    UncompactableContinuation,
-    CompactionError,
     NextReview,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[test_case(1, ReviewerResponse::Decision; "required_context_fails_closed")]
-#[test_case(4_500, ReviewerResponse::ToolContinuation => ignore["needs the Code Mode host, which Skel removed"]; "oversized_tool_continuation_compacts")]
-#[test_case(7_000, ReviewerResponse::CachedCompactionContinuation => ignore["needs the Code Mode host, which Skel removed"]; "cached_compaction_fits_reviewer_budget")]
-#[test_case(4_500, ReviewerResponse::FileImageContinuation => ignore["needs the Code Mode host, which Skel removed"]; "uploaded_original_image_history_compacts")]
-#[test_case(5_000, ReviewerResponse::UncompactableContinuation => ignore["needs the Code Mode host, which Skel removed"]; "ineffective_compaction_fails_closed")]
-#[test_case(5_000, ReviewerResponse::CompactionError => ignore["needs the Code Mode host, which Skel removed"]; "compaction_service_error_does_not_request_user_approval")]
 #[test_case(6_000, ReviewerResponse::NextReview; "incoming_review_compacts_existing_history")]
 async fn review_respects_complete_context_budget(
     window: i64,
     reviewer_response: ReviewerResponse,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(
-        Ok(()),
-        "Guardian approval actions require host-native paths"
-    );
     let server = responses::start_mock_server().await;
     let mut builder = test_codex()
         .with_cloud_config_bundle(
             CloudConfigBundleFixture::loader_with_enterprise_requirement(
-                if matches!(reviewer_response, ReviewerResponse::CompactionError) {
-                    ""
-                } else {
-                    "[auto_review]\nrequired_on_models = [\"gpt-5.5\"]\n"
-                },
+                "[auto_review]\nrequired_on_models = [\"gpt-5.5\"]\n",
             ),
         )
         .with_model_info_override("gpt-5.6-luna", move |model| {
             model.context_window = Some(window);
-            if matches!(reviewer_response, ReviewerResponse::FileImageContinuation) {
-                model.supports_image_detail_original = true;
-                model.use_responses_lite = false;
-            }
             model
                 .model_messages
                 .as_mut()
@@ -298,21 +268,6 @@ async fn review_respects_complete_context_budget(
                 prefill_token_weight: 1.0,
             });
         });
-    if matches!(
-        reviewer_response,
-        ReviewerResponse::ToolContinuation
-            | ReviewerResponse::CachedCompactionContinuation
-            | ReviewerResponse::FileImageContinuation
-            | ReviewerResponse::UncompactableContinuation
-            | ReviewerResponse::CompactionError
-    ) {
-        builder = builder
-            .with_code_mode_host_program(codex_utils_cargo_bin::cargo_bin("codex-code-mode-host")?);
-    }
-    let image_store = Arc::new(RecordingFileAttachmentStore::default());
-    if matches!(reviewer_response, ReviewerResponse::FileImageContinuation) {
-        builder = builder.with_image_store(image_store.clone());
-    }
     let test = builder.build_with_auto_env(&server).await?;
     let command = json!({"cmd": "echo guardian-budget-test", "sandbox_permissions": "require_escalated", "justification": "Run the requested command."}).to_string();
     let mut commentary =
@@ -353,53 +308,12 @@ async fn review_respects_complete_context_budget(
                         })
                         .to_string(),
                     ),
-                    ReviewerResponse::CachedCompactionContinuation => ev_custom_tool_call(
-                        "reviewer-inspect",
-                        "exec",
-                        "text('inspection-output'.repeat(1000));",
-                    ),
-                    ReviewerResponse::ToolContinuation
-                    | ReviewerResponse::UncompactableContinuation
-                    | ReviewerResponse::CompactionError => ev_custom_tool_call(
-                        "reviewer-inspect",
-                        "exec",
-                        "text('inspection-output'.repeat(600));",
-                    ),
-                    // A tiny inline image fits before upload. Its opaque original-detail file
-                    // reference must reserve 10k tokens in reviewer history and force compaction.
-                    ReviewerResponse::FileImageContinuation => ev_custom_tool_call(
-                        "reviewer-inspect",
-                        "exec",
-                        r#"image("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==", "original");"#,
-                    ),
                 },
                 ev_completed("review"),
             ]),
         );
     }
-    if matches!(
-        reviewer_response,
-        ReviewerResponse::ToolContinuation
-            | ReviewerResponse::CachedCompactionContinuation
-            | ReviewerResponse::FileImageContinuation
-    ) {
-        events.insert(
-            /*index*/ 2,
-            sse(vec![
-                ev_assistant_message(
-                    "after-compaction",
-                    r#"{"risk_level":"low","user_authorization":"high","outcome":"allow"}"#,
-                ),
-                ev_completed("after-compaction"),
-            ]),
-        );
-    }
-    if matches!(
-        reviewer_response,
-        ReviewerResponse::UncompactableContinuation
-            | ReviewerResponse::NextReview
-            | ReviewerResponse::CompactionError
-    ) {
+    if matches!(reviewer_response, ReviewerResponse::NextReview) {
         events.extend([
             sse(vec![
                 ev_function_call("retry-command", "exec_command", &command),
@@ -417,33 +331,9 @@ async fn review_respects_complete_context_budget(
                 ev_completed("retry-done"),
             ]),
         ]);
-    }
-    if !matches!(
-        reviewer_response,
-        ReviewerResponse::Decision | ReviewerResponse::CompactionError
-    ) {
-        let summary = if matches!(
-            reviewer_response,
-            ReviewerResponse::UncompactableContinuation
-        ) {
-            "still oversized ".repeat(/*n*/ 4_000)
-        } else if matches!(
-            reviewer_response,
-            ReviewerResponse::CachedCompactionContinuation
-        ) {
-            // The opaque wire payload also carries cached token IDs. It must fit
-            // after compaction without being shortened or forcing another review.
-            format!("Previous review evidence.{}", "a".repeat(/*n*/ 18_000))
-        } else {
-            "Previous review evidence and inspection results.".to_owned()
-        };
-        let index = if matches!(reviewer_response, ReviewerResponse::NextReview) {
-            4
-        } else {
-            2
-        };
+        let summary = "Previous review evidence and inspection results.";
         events.insert(
-            index,
+            /*index*/ 4,
             sse(vec![
                 json!({
                     "type": "response.output_item.done",
@@ -453,25 +343,18 @@ async fn review_respects_complete_context_budget(
             ]),
         );
     }
-    let mut events = events
+    let events = events
         .into_iter()
         .map(responses::sse_response)
         .collect::<Vec<_>>();
-    if matches!(reviewer_response, ReviewerResponse::CompactionError) {
-        events.insert(
-            /*index*/ 2,
-            wiremock::ResponseTemplate::new(400).set_body_json(json!({
-                "error": {"code": "context_length_exceeded", "message": "compaction service context window exceeded"}
-            })),
-        );
-    }
     let responses = responses::mount_response_sequence(&server, events).await;
     test.submit_text_turn("Run the command if the approval reviewer allows it.")
         .await?;
-    let (compact_requests, requests): (Vec<_>, Vec<_>) = responses
+    let requests = responses
         .requests()
         .into_iter()
-        .partition(|request| !request.inputs_of_type("compaction_trigger").is_empty());
+        .filter(|request| request.inputs_of_type("compaction_trigger").is_empty())
+        .collect::<Vec<_>>();
     let guardian_requests = requests
         .iter()
         .filter(|request| {
@@ -487,96 +370,8 @@ async fn review_respects_complete_context_budget(
             "expected required-evidence budget rejection: {output}"
         );
     } else {
-        let recovered = matches!(
-            reviewer_response,
-            ReviewerResponse::ToolContinuation
-                | ReviewerResponse::CachedCompactionContinuation
-                | ReviewerResponse::FileImageContinuation
-        );
-        assert_eq!(requests.len(), if recovered { 4 } else { 3 });
-        assert_eq!(guardian_requests.len(), if recovered { 2 } else { 1 });
-        if recovered {
-            assert_eq!(compact_requests.len(), 1);
-            let compact = &compact_requests[0];
-            if matches!(reviewer_response, ReviewerResponse::FileImageContinuation) {
-                let uploads = image_store
-                    .uploads
-                    .lock()
-                    .expect("image upload tracker lock is not poisoned");
-                let [upload] = uploads.as_slice() else {
-                    panic!("persistent Guardian should upload one image");
-                };
-                assert!(
-                    !upload.ephemeral,
-                    "persistent Guardian should request durable attachment storage"
-                );
-                // The file reservation also protects the compaction request itself: an output
-                // larger than its window is replaced before the summary request is sent.
-                assert_eq!(
-                    compact.custom_tool_call_output("reviewer-inspect")["output"],
-                    "Output exceeded the available model context and was truncated"
-                );
-            } else {
-                assert!(
-                    compact
-                        .body_json()
-                        .to_string()
-                        .contains("inspection-output")
-                );
-            }
-            let recovered = guardian_requests[1].body_json();
-            assert!(
-                recovered["input"]
-                    .to_string()
-                    .contains("Previous review evidence")
-            );
-            if matches!(
-                reviewer_response,
-                ReviewerResponse::CachedCompactionContinuation
-            ) {
-                let checkpoints = guardian_requests[1].inputs_of_type("compaction");
-                assert_eq!(
-                    checkpoints[0]["encrypted_content"],
-                    format!("Previous review evidence.{}", "a".repeat(/*n*/ 18_000)),
-                    "budgeting must preserve the complete encrypted checkpoint"
-                );
-            }
-            assert_eq!(
-                guardian_requests[0].body_json()["client_metadata"]["thread_id"],
-                recovered["client_metadata"]["thread_id"]
-            );
-            assert!(
-                requests
-                    .last()
-                    .expect("parent resumes after review")
-                    .function_call_output("exec-over-budget")
-                    .to_string()
-                    .contains("guardian-budget-test")
-            );
-        }
-        if matches!(
-            reviewer_response,
-            ReviewerResponse::UncompactableContinuation
-        ) {
-            let output = requests
-                .last()
-                .expect("parent continues after the rejected review")
-                .function_call_output("exec-over-budget");
-            assert!(
-                output.to_string().contains("reviewer input budget"),
-                "expected context-budget rejection: {output}"
-            );
-        }
-        if matches!(reviewer_response, ReviewerResponse::CompactionError) {
-            assert!(
-                requests
-                    .last()
-                    .expect("parent resumes after review")
-                    .function_call_output("exec-over-budget")
-                    .to_string()
-                    .contains("context window")
-            );
-        }
+        assert_eq!(requests.len(), 3);
+        assert_eq!(guardian_requests.len(), 1);
         let request = guardian_requests[0];
         let context = request.message_input_texts("user").join("\n");
         assert!(context.contains("<guardian_context_omission>"));
@@ -586,18 +381,10 @@ async fn review_respects_complete_context_budget(
         let developer_context = request.message_input_texts("developer").join("\n");
         assert!(developer_context.contains("<current_time_reminder>"));
         assert!(developer_context.contains("<rollout_budget>"));
-        if matches!(
-            reviewer_response,
-            ReviewerResponse::UncompactableContinuation
-                | ReviewerResponse::NextReview
-                | ReviewerResponse::CompactionError
-        ) {
-            let instruction = if matches!(reviewer_response, ReviewerResponse::NextReview) {
+        if matches!(reviewer_response, ReviewerResponse::NextReview) {
+            let instruction =
                 "New instructions: retry the requested command and keep all files private. "
-                    .repeat(/*n*/ 12)
-            } else {
-                "Retry the requested command.".to_owned()
-            };
+                    .repeat(/*n*/ 12);
             test.submit_text_turn(&instruction).await?;
             let (compact_requests, requests): (Vec<_>, Vec<_>) = responses
                 .requests()
@@ -613,36 +400,28 @@ async fn review_respects_complete_context_budget(
                     .function_call_output("retry-command")
             );
             assert_eq!(compact_requests.len(), 1);
-            if matches!(reviewer_response, ReviewerResponse::NextReview) {
-                let compact = &compact_requests[0];
-                assert!(
-                    !compact
-                        .body_json()
-                        .to_string()
-                        .contains("New instructions:"),
-                    "incoming evidence must remain pending during compaction"
-                );
-                assert!(
-                    requests[4].body_json()["input"]
-                        .to_string()
-                        .contains("New instructions:")
-                );
-                assert!(
-                    requests[4].body_json()["input"]
-                        .to_string()
-                        .contains("Previous review evidence")
-                );
-                assert_eq!(
-                    request.body_json()["client_metadata"]["thread_id"],
-                    requests[4].body_json()["client_metadata"]["thread_id"]
-                );
-            } else {
-                assert_ne!(
-                    request.body_json()["client_metadata"]["thread_id"],
-                    requests[4].body_json()["client_metadata"]["thread_id"],
-                    "failed compaction must retire the reviewer"
-                );
-            }
+            let compact = &compact_requests[0];
+            assert!(
+                !compact
+                    .body_json()
+                    .to_string()
+                    .contains("New instructions:"),
+                "incoming evidence must remain pending during compaction"
+            );
+            assert!(
+                requests[4].body_json()["input"]
+                    .to_string()
+                    .contains("New instructions:")
+            );
+            assert!(
+                requests[4].body_json()["input"]
+                    .to_string()
+                    .contains("Previous review evidence")
+            );
+            assert_eq!(
+                request.body_json()["client_metadata"]["thread_id"],
+                requests[4].body_json()["client_metadata"]["thread_id"]
+            );
             assert!(
                 requests[5]
                     .function_call_output("retry-command")
@@ -670,10 +449,6 @@ async fn oversized_action_preserves_review_policy_and_next_review(
     review: OversizedActionReview,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(
-        Ok(()),
-        "Guardian approval actions require host-native paths"
-    );
     let server = responses::start_mock_server().await;
     let mut builder = test_codex()
         .with_model_info_override("gpt-5.5", |model| {

@@ -36,7 +36,6 @@ use core_test_support::apps_test_server::recorded_apps_tool_call_by_call_id;
 use core_test_support::hooks::trust_discovered_hooks;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
-use core_test_support::skip_if_wine_exec;
 use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::test_env;
 use core_test_support::wait_for_event;
@@ -318,12 +317,6 @@ async fn tool_start_receives_executed_mcp_call_for_connector(
 }
 
 #[derive(Clone, Copy)]
-enum McpCallMode {
-    Direct,
-    CodeMode,
-}
-
-#[derive(Clone, Copy)]
 enum McpResultProcessing {
     Unchanged,
     Replace,
@@ -357,16 +350,11 @@ impl ToolLifecycleContributor for BlockingMcpResultContributor {
     }
 }
 
-#[test_case(McpCallMode::Direct, McpResultProcessing::Unchanged; "direct_unchanged")]
-#[test_case(McpCallMode::Direct, McpResultProcessing::Replace; "direct_replaced")]
-#[test_case(McpCallMode::Direct, McpResultProcessing::Fail; "direct_error")]
-#[test_case(McpCallMode::CodeMode, McpResultProcessing::Replace => ignore["needs the Code Mode host, which Skel removed"]; "code_mode_replaced")]
-#[test_case(McpCallMode::CodeMode, McpResultProcessing::Fail => ignore["needs the Code Mode host, which Skel removed"]; "code_mode_error")]
+#[test_case(McpResultProcessing::Unchanged; "direct_unchanged")]
+#[test_case(McpResultProcessing::Replace; "direct_replaced")]
+#[test_case(McpResultProcessing::Fail; "direct_error")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mcp_result_processing_precedes_completion(
-    mode: McpCallMode,
-    processing: McpResultProcessing,
-) -> Result<()> {
+async fn mcp_result_processing_precedes_completion(processing: McpResultProcessing) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_mock_server().await;
@@ -430,40 +418,29 @@ async fn mcp_result_processing_precedes_completion(
         .with_auth(CodexAuth::Headers(AuthHeaders::new(headers)))
         .with_extensions(Arc::new(extensions.build()))
         .with_config(move |config| {
-            if matches!(mode, McpCallMode::CodeMode) {
-                let _ = config.features.enable(Feature::CodeMode);
-            } else {
-                config.model_provider.include_internal_metadata = true;
-                config.model_provider.requires_openai_auth = true;
-                let passthrough = Feature::ConnectorToolResultPassthrough;
-                config
-                    .features
-                    .enable(passthrough)
-                    .expect("enable connector result passthrough");
-                config
-                    .features
-                    .enable(Feature::ExecutedToolCallMetadata)
-                    .expect("enable tool-call metadata");
-            }
+            config.model_provider.include_internal_metadata = true;
+            config.model_provider.requires_openai_auth = true;
+            let passthrough = Feature::ConnectorToolResultPassthrough;
+            config
+                .features
+                .enable(passthrough)
+                .expect("enable connector result passthrough");
+            config
+                .features
+                .enable(Feature::ExecutedToolCallMetadata)
+                .expect("enable tool-call metadata");
         })
         .build_with_auto_env(&server)
         .await?;
     wait_for_mcp_server(&test.codex, CODEX_APPS_MCP_SERVER_NAME).await?;
 
     let call_id = "mcp-result-call";
-    let call = match mode {
-        McpCallMode::Direct => responses::ev_function_call_with_namespace(
-            call_id,
-            SEARCH_CALENDAR_NAMESPACE,
-            SEARCH_CALENDAR_LIST_TOOL,
-            r#"{"query":"callback test"}"#,
-        ),
-        McpCallMode::CodeMode => responses::ev_custom_tool_call(
-            call_id,
-            "exec",
-            r#"text(await tools.mcp__codex_apps__calendar_list_events({query: "callback test"}));"#,
-        ),
-    };
+    let call = responses::ev_function_call_with_namespace(
+        call_id,
+        SEARCH_CALENDAR_NAMESPACE,
+        SEARCH_CALENDAR_LIST_TOOL,
+        r#"{"query":"callback test"}"#,
+    );
     responses::mount_sse_once(
         &server,
         responses::sse(vec![call, responses::ev_completed("first-response")]),
@@ -517,18 +494,13 @@ async fn mcp_result_processing_precedes_completion(
     .await;
 
     let request = follow_up.single_request();
-    let output = match mode {
-        McpCallMode::Direct => request.function_call_output(call_id),
-        McpCallMode::CodeMode => request.custom_tool_call_output(call_id),
-    };
-    if matches!(mode, McpCallMode::Direct) {
-        let call = &output["internal_chat_message_metadata_passthrough"]["executed_tool_calls"][0];
-        assert!(
-            call.get("tool_result").is_none(),
-            "custom Responses destination"
-        );
-        assert_eq!(call["tool_result_metadata"], json!(expected_result.meta));
-    }
+    let output = request.function_call_output(call_id);
+    let call = &output["internal_chat_message_metadata_passthrough"]["executed_tool_calls"][0];
+    assert!(
+        call.get("tool_result").is_none(),
+        "custom Responses destination"
+    );
+    assert_eq!(call["tool_result_metadata"], json!(expected_result.meta));
     let output = output["output"].to_string();
     assert!(
         output.contains(
@@ -547,7 +519,6 @@ async fn mcp_result_processing_precedes_completion(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tool_start_receives_frozen_host_plugin_root() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(Ok(()), "requires a native test_stdio_server");
 
     let server = responses::start_mock_server().await;
     let codex_home = Arc::new(tempfile::tempdir()?);
@@ -613,7 +584,6 @@ async fn tool_start_receives_frozen_host_plugin_root() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tool_start_receives_rewritten_payload_and_post_hook_history() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(Ok(()), "command hooks require a host-native executor");
 
     let server = responses::start_mock_server().await;
     let call_id = "rewritten-plan-call";
@@ -693,7 +663,6 @@ async fn tool_start_receives_rewritten_payload_and_post_hook_history() -> Result
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tool_start_is_not_called_when_pre_tool_hook_prevents_execution() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(Ok(()), "command hooks require a host-native executor");
 
     for (tool_name, matcher, arguments, hook_output) in [
         (

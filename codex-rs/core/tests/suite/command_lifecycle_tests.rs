@@ -12,7 +12,6 @@ use codex_extension_api::CommandStartInput;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::ToolLifecycleContributor;
 use codex_extension_api::ToolLifecycleFuture;
-use codex_features::Feature;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
@@ -23,7 +22,6 @@ use core_test_support::TestTargetOs;
 use core_test_support::hooks::trust_discovered_hooks;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
-use core_test_support::skip_if_wine_exec;
 use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::TestCodexHarness;
 use core_test_support::test_codex::test_codex;
@@ -32,7 +30,6 @@ use core_test_support::wait_for_event;
 use core_test_support::wait_for_event_with_timeout;
 use pretty_assertions::assert_eq;
 use serde_json::json;
-use test_case::test_case;
 use tokio::sync::Notify;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
@@ -86,25 +83,8 @@ impl ToolLifecycleContributor for CommandRecorder {
     }
 }
 
-#[derive(Clone, Copy)]
-enum CommandCallMode {
-    Direct,
-    CodeMode,
-}
-
-impl CommandCallMode {
-    fn call(self, call_id: &str, arguments: serde_json::Value) -> serde_json::Value {
-        match self {
-            Self::Direct => {
-                responses::ev_function_call(call_id, "exec_command", &arguments.to_string())
-            }
-            Self::CodeMode => responses::ev_custom_tool_call(
-                call_id,
-                "exec",
-                &format!("text(await tools.exec_command({arguments}));"),
-            ),
-        }
-    }
+fn exec_command_call(call_id: &str, arguments: serde_json::Value) -> serde_json::Value {
+    responses::ev_function_call(call_id, "exec_command", &arguments.to_string())
 }
 
 fn configure_command_test_permissions(config: &mut Config) {
@@ -127,14 +107,9 @@ async fn start_command_turn(test: &TestCodex) -> Result<()> {
     Ok(())
 }
 
-#[test_case(CommandCallMode::Direct; "direct")]
-#[test_case(CommandCallMode::CodeMode => ignore["needs the Code Mode host, which Skel removed"]; "code_mode")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn command_start_receives_rewritten_command_and_executor_workdir(
-    mode: CommandCallMode,
-) -> Result<()> {
+async fn command_start_receives_rewritten_command_and_executor_workdir() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(Ok(()), "command hooks require a host-native executor");
 
     let rewritten_command = match test_target_os() {
         TestTargetOs::Linux | TestTargetOs::MacOs => "cat prepared.txt",
@@ -157,12 +132,7 @@ async fn command_start_receives_rewritten_command_and_executor_workdir(
             super::write_pre_tool_hook(home, "^Bash$", &hook_output)
                 .expect("write command-rewriting hook");
         })
-        .with_config(trust_discovered_hooks)
-        .with_config(move |config| {
-            if matches!(mode, CommandCallMode::CodeMode) {
-                let _ = config.features.enable(Feature::CodeMode);
-            }
-        });
+        .with_config(trust_discovered_hooks);
     let harness = TestCodexHarness::with_auto_env_builder(builder).await?;
     let (test, server) = (harness.test(), harness.server());
 
@@ -178,7 +148,7 @@ async fn command_start_receives_rewritten_command_and_executor_workdir(
         "workdir": "command-workdir",
         "yield_time_ms": 5_000,
     });
-    let call = mode.call(call_id, arguments);
+    let call = exec_command_call(call_id, arguments);
     responses::mount_sse_once(
         server,
         responses::sse(vec![call, responses::ev_completed("first-response")]),
@@ -208,10 +178,7 @@ async fn command_start_receives_rewritten_command_and_executor_workdir(
     )
     .await;
     let request = follow_up.single_request();
-    let output = match mode {
-        CommandCallMode::Direct => request.function_call_output(call_id),
-        CommandCallMode::CodeMode => request.custom_tool_call_output(call_id),
-    };
+    let output = request.function_call_output(call_id);
     let begin = begin.unwrap_or_else(|| panic!("command did not start: {output}"));
 
     assert_eq!(begin.cwd, cwd);
@@ -258,17 +225,9 @@ impl ToolLifecycleContributor for BlockingCommandContributor {
     }
 }
 
-#[test_case(CommandCallMode::Direct; "direct")]
-#[test_case(CommandCallMode::CodeMode => ignore["needs the Code Mode host, which Skel removed"]; "code_mode")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn interrupting_command_preparation_does_not_start_the_command(
-    mode: CommandCallMode,
-) -> Result<()> {
+async fn interrupting_command_preparation_does_not_start_the_command() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(
-        Ok(()),
-        "basic PowerShell execution through Wine is not passing yet"
-    );
 
     let (entered_tx, entered_rx) = oneshot::channel();
     let (completed_tx, completed_rx) = oneshot::channel();
@@ -281,13 +240,7 @@ async fn interrupting_command_preparation_does_not_start_the_command(
     extensions.tool_lifecycle_contributor(contributor.clone());
     let builder = test_codex()
         .with_extensions(Arc::new(extensions.build()))
-        .with_config(configure_command_test_permissions)
-        .with_config(move |config| {
-            if matches!(mode, CommandCallMode::CodeMode) {
-                let _ = config.features.enable(Feature::CodeMode);
-                let _ = config.features.enable(Feature::CodeModeInterrupt);
-            }
-        });
+        .with_config(configure_command_test_permissions);
     let harness = TestCodexHarness::with_auto_env_builder(builder).await?;
     let (test, server) = (harness.test(), harness.server());
     let command = match test_target_os() {
@@ -297,7 +250,7 @@ async fn interrupting_command_preparation_does_not_start_the_command(
     responses::mount_sse_once(
         server,
         responses::sse(vec![
-            mode.call("interrupted-command", json!({ "cmd": command })),
+            exec_command_call("interrupted-command", json!({ "cmd": command })),
             responses::ev_completed("first-response"),
         ]),
     )
@@ -327,7 +280,7 @@ async fn interrupting_command_preparation_does_not_start_the_command(
     responses::mount_sse_once(
         server,
         responses::sse(vec![
-            mode.call(call_id, json!({ "cmd": "echo command-after-interruption" })),
+            exec_command_call(call_id, json!({ "cmd": "echo command-after-interruption" })),
             responses::ev_completed("second-response"),
         ]),
     )
@@ -364,10 +317,7 @@ async fn interrupting_command_preparation_does_not_start_the_command(
     assert_eq!(process_id.as_deref(), Some("1000"));
     assert_eq!(exit_code, Some(0));
     let request = follow_up.single_request();
-    let output = match mode {
-        CommandCallMode::Direct => request.function_call_output(call_id),
-        CommandCallMode::CodeMode => request.custom_tool_call_output(call_id),
-    };
+    let output = request.function_call_output(call_id);
     assert!(
         output["output"]
             .to_string()

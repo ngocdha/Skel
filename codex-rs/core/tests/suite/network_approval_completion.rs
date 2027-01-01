@@ -566,7 +566,6 @@ impl TurnLifecycleContributor for HistoryGate {
 
 #[test_case(false; "direct")]
 // Skel removed the Code Mode host in Phase 6, so the nested call never runs.
-#[test_case(true => ignore["needs the Code Mode host, which Skel removed"]; "code_mode")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancel_during_stdin_review_preserves_the_terminal(code_mode: bool) -> Result<()> {
     use codex_features::Feature;

@@ -5,7 +5,6 @@ use codex_config::CONFIG_TOML_FILE;
 use codex_config::is_structured_feature_path;
 use codex_config::structured_feature_toggle_field;
 use codex_config::types::McpServerConfig;
-use codex_config::types::ResumeCwdMode;
 use codex_config::types::SessionPickerViewMode;
 use codex_features::FEATURES;
 use codex_protocol::config_types::ServiceTier;
@@ -26,7 +25,6 @@ use toml_edit::value;
 
 const NOTICE_TABLE_KEY: &str = "notice";
 
-mod bedrock;
 mod document_helpers;
 
 /// Discrete config mutations supported by the persistence engine.
@@ -90,61 +88,11 @@ enum SkillConfigSelector {
     Path(PathBuf),
 }
 
-/// Produces a config edit that sets `[tui].theme = "<name>"`.
-pub fn syntax_theme_edit(name: &str) -> ConfigEdit {
-    ConfigEdit::SetPath {
-        segments: vec!["tui".to_string(), "theme".to_string()],
-        value: value(name.to_string()),
-    }
-}
-
-/// Produces a config edit that sets [tui].pet = "<name>".
-pub fn tui_pet_edit(name: &str) -> ConfigEdit {
-    ConfigEdit::SetPath {
-        segments: vec!["tui".to_string(), "pet".to_string()],
-        value: value(name.to_string()),
-    }
-}
-
 /// Produces a config edit that sets `[tui].session_picker_view = "<mode>"`.
 pub fn session_picker_view_edit(mode: SessionPickerViewMode) -> ConfigEdit {
     ConfigEdit::SetPath {
         segments: vec!["tui".to_string(), "session_picker_view".to_string()],
         value: value(mode.to_string()),
-    }
-}
-
-/// Produces a config edit that sets `[tui].status_line` to an explicit ordered list.
-///
-/// The array is written even when it is empty so "hide the status line" stays
-/// distinct from "unset, so use defaults".
-pub fn status_line_items_edit(items: &[String]) -> ConfigEdit {
-    let array = items.iter().cloned().collect::<toml_edit::Array>();
-
-    ConfigEdit::SetPath {
-        segments: vec!["tui".to_string(), "status_line".to_string()],
-        value: TomlItem::Value(array.into()),
-    }
-}
-
-/// Produces a config edit that sets `[tui].status_line_use_colors`.
-pub fn status_line_use_colors_edit(enabled: bool) -> ConfigEdit {
-    ConfigEdit::SetPath {
-        segments: vec!["tui".to_string(), "status_line_use_colors".to_string()],
-        value: value(enabled),
-    }
-}
-
-/// Produces a config edit that sets `[tui].terminal_title` to an explicit ordered list.
-///
-/// The array is written even when it is empty so "disabled title updates" stays
-/// distinct from "unset, so use defaults".
-pub fn terminal_title_items_edit(items: &[String]) -> ConfigEdit {
-    let array = items.iter().cloned().collect::<toml_edit::Array>();
-
-    ConfigEdit::SetPath {
-        segments: vec!["tui".to_string(), "terminal_title".to_string()],
-        value: TomlItem::Value(array.into()),
     }
 }
 
@@ -866,39 +814,9 @@ impl ConfigEditsBuilder {
         self
     }
 
-    pub fn set_hide_rate_limit_model_nudge(mut self, acknowledged: bool) -> Self {
-        self.edits
-            .push(ConfigEdit::SetNoticeHideRateLimitModelNudge(acknowledged));
-        self
-    }
-
-    pub fn record_model_migration_seen(mut self, from: &str, to: &str) -> Self {
-        self.edits.push(ConfigEdit::RecordModelMigrationSeen {
-            from: from.to_string(),
-            to: to.to_string(),
-        });
-        self
-    }
-
     pub fn set_model_availability_nux_count(mut self, shown_count: &HashMap<String, u32>) -> Self {
         self.edits
             .extend(model_availability_nux_count_edits(shown_count));
-        self
-    }
-
-    pub fn set_mcp_server(mut self, name: &str, server: &McpServerConfig) -> anyhow::Result<Self> {
-        self.edits.push(ConfigEdit::EditMcpServer {
-            name: name.to_string(),
-            entry: Some(document_helpers::serialize_mcp_server_table(server)?),
-        });
-        Ok(self)
-    }
-
-    pub fn remove_mcp_server(mut self, name: &str) -> Self {
-        self.edits.push(ConfigEdit::EditMcpServer {
-            name: name.to_string(),
-            entry: None,
-        });
         self
     }
 
@@ -970,22 +888,6 @@ impl ConfigEditsBuilder {
             let segments = vec!["features".to_string(), key.to_string()];
             self.edits.push(ConfigEdit::ClearPath { segments });
         }
-        self
-    }
-
-    pub fn set_session_picker_view(mut self, mode: SessionPickerViewMode) -> Self {
-        self.edits.push(ConfigEdit::SetPath {
-            segments: vec!["tui".to_string(), "session_picker_view".to_string()],
-            value: value(mode.to_string()),
-        });
-        self
-    }
-
-    pub fn set_resume_cwd(mut self, mode: ResumeCwdMode) -> Self {
-        self.edits.push(ConfigEdit::SetPath {
-            segments: vec!["tui".to_string(), "resume_cwd".to_string()],
-            value: value(mode.as_str()),
-        });
         self
     }
 

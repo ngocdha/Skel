@@ -37,7 +37,6 @@ pub use codex_plugin_archive_verification::PluginArchiveVerification;
 pub use codex_plugin_archive_verification::PluginInstallTelemetry;
 use codex_plugin_archive_verification::PluginReleaseId;
 use codex_plugin_archive_verification::RemotePluginArchiveDownload;
-pub use codex_plugin_archive_verification::with_archive_verification_telemetry;
 
 const REMOTE_PLUGIN_BUNDLE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 const REMOTE_PLUGIN_BUNDLE_MAX_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;

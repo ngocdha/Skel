@@ -103,32 +103,6 @@ ON CONFLICT(websocket_url, account_id, app_server_client_name) DO UPDATE SET
         Ok(())
     }
 
-    pub async fn set_remote_control_enabled(
-        &self,
-        websocket_url: &str,
-        account_id: &str,
-        app_server_client_name: Option<&str>,
-        remote_control_enabled: bool,
-    ) -> anyhow::Result<u64> {
-        let result = sqlx::query(
-            r#"
-UPDATE remote_control_enrollments
-SET remote_control_enabled = ?, updated_at = ?
-WHERE websocket_url = ? AND account_id = ? AND app_server_client_name = ?
-            "#,
-        )
-        .bind(remote_control_enabled)
-        .bind(Utc::now().timestamp())
-        .bind(websocket_url)
-        .bind(account_id)
-        .bind(remote_control_app_server_client_name_key(
-            app_server_client_name,
-        ))
-        .execute_with_busy_retry(self.pool.as_ref())
-        .await?;
-        Ok(result.rows_affected())
-    }
-
     pub async fn delete_remote_control_enrollment(
         &self,
         websocket_url: &str,

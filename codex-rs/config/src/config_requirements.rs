@@ -330,10 +330,6 @@ impl ConfigRequirements {
             }),
         }
     }
-
-    pub fn exec_policy_source(&self) -> Option<&RequirementSource> {
-        self.exec_policy.as_ref().map(|policy| &policy.source)
-    }
 }
 
 #[derive(Deserialize, Debug, Clone, Default, PartialEq, Eq)]
@@ -1896,12 +1892,6 @@ impl From<SandboxMode> for SandboxModeRequirement {
 }
 
 impl ConfigRequirementsToml {
-    /// Remove both representations of the command network policy.
-    pub fn clear_network(&mut self) {
-        self.network = None;
-        PermissionsRequirementsToml::take_network(&mut self.permissions);
-    }
-
     /// Apply the default only after the requirements layers have been merged.
     pub fn local_allowed(&self) -> bool {
         self.allow_local.unwrap_or(true)

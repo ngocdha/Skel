@@ -70,12 +70,6 @@ impl ExecServerRuntimeOptions {
         self
     }
 
-    /// Routes permitted private IPs through the executor's configured upstream proxy.
-    pub fn with_proxy_private_ips_via_upstream(mut self, enabled: bool) -> Self {
-        self.proxy_private_ips_via_upstream = enabled;
-        self
-    }
-
     /// Applies the symlink opt-in resolved by the execution host's config loader.
     #[cfg(target_os = "macos")]
     pub fn with_allowed_symlinked_codex_home(

@@ -36,7 +36,6 @@ use core_test_support::responses::sse;
 use core_test_support::responses::sse_completed;
 use core_test_support::responses::start_mock_server;
 use core_test_support::skip_if_target_windows;
-use core_test_support::skip_if_wine_exec;
 use core_test_support::test_codex::TestCodexHarness;
 use core_test_support::test_codex::local_requests;
 use core_test_support::test_codex::test_codex;
@@ -117,8 +116,6 @@ async fn git_status_requires_approval_under_unless_trusted(
     decision: ReviewDecision,
     workdir: Option<&str>,
 ) -> Result<()> {
-    skip_if_wine_exec!(Ok(()), "command approval requires host-native paths");
-
     let server = start_mock_server().await;
     let mut builder = test_codex().with_model("gpt-5.2").with_config(|config| {
         config

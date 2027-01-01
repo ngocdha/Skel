@@ -2,7 +2,6 @@
 
 use anyhow::Result;
 use codex_protocol::ThreadId;
-use sqlx::Row;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -16,37 +15,6 @@ pub struct ThreadStateAuditRow {
     pub archived: bool,
     pub source: String,
     pub model_provider: String,
-}
-
-/// Read persisted thread rows from a state DB without creating, migrating, or repairing it.
-pub async fn read_thread_state_audit_rows(
-    sqlite: &SqliteConfig,
-) -> Result<Vec<ThreadStateAuditRow>> {
-    let pool = sqlite
-        .open_read_only_pool(&sqlite.state_db_path(), /*busy_timeout*/ None)
-        .await?;
-    let rows = sqlx::query(
-        r#"
-SELECT id, rollout_path, archived, source, model_provider
-FROM threads
-        "#,
-    )
-    .fetch_all(&pool)
-    .await?;
-    pool.close().await;
-
-    rows.into_iter()
-        .map(|row| {
-            let archived: i64 = row.try_get("archived")?;
-            Ok(ThreadStateAuditRow {
-                id: row.try_get("id")?,
-                rollout_path: PathBuf::from(row.try_get::<String, _>("rollout_path")?),
-                archived: archived != 0,
-                source: row.try_get("source")?,
-                model_provider: row.try_get("model_provider")?,
-            })
-        })
-        .collect()
 }
 
 /// Reads only the thread IDs and selected paths, without creating or migrating the state DB.

@@ -24,7 +24,6 @@ mod tool_dispatch;
 mod writer;
 
 /// Conventional file name for the consumer-facing reduced trace.
-pub use bundle::REDUCED_STATE_FILE_NAME;
 /// No-op-capable handle for recording one code-mode runtime cell.
 pub use code_cell::CodeCellTraceContext;
 /// Raw checkpoint payload for a remote compaction install event.

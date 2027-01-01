@@ -34,7 +34,6 @@ use core_test_support::responses::start_mock_server;
 use core_test_support::responses::strip_metadata_from_json;
 use core_test_support::responses::strip_response_item_ids_from_json;
 use core_test_support::skip_if_no_network;
-use core_test_support::skip_if_wine_exec;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event_match;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
@@ -369,10 +368,6 @@ async fn guardian_filters_additional_context_after_restart(
     format: TranscriptFormat,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(
-        Ok(()),
-        "Guardian approval actions require host-native paths"
-    );
 
     let server = start_mock_server().await;
     let captured = mount_sse_sequence(

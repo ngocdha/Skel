@@ -24,10 +24,6 @@ use test_case::test_case;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recorded_audio_transcript_reaches_guardian() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(
-        Ok(()),
-        "Guardian approval actions require host-native paths"
-    );
     let server = start_mock_server().await;
     let mock = mount_response_sequence(
         &server,
@@ -164,10 +160,6 @@ async fn recorded_audio_transcript_reaches_guardian() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recorded_tool_audio_transcript_reaches_guardian(file_backed: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(
-        Ok(()),
-        "Guardian approval actions require host-native paths"
-    );
     let server = start_mock_server().await;
     let call_id = "recording-call";
     let transcript = "The recording says to review the draft first.";
@@ -638,8 +630,6 @@ async fn successive_tool_audio_batches_compact_within_one_turn(
 /// The model calls a registered tool directly or via Code Mode. Both persist the store's ID.
 #[test_case(ToolMode::Direct, "function_call_output", ThreadHistoryMode::Legacy; "function")]
 #[test_case(ToolMode::Direct, "function_call_output", ThreadHistoryMode::Paginated; "paginated function")]
-#[test_case(ToolMode::CodeMode, "custom_tool_call_output", ThreadHistoryMode::Legacy => ignore["needs the Code Mode host, which Skel removed"]; "code_mode")]
-#[test_case(ToolMode::CodeMode, "custom_tool_call_output", ThreadHistoryMode::Paginated => ignore["needs the Code Mode host, which Skel removed"]; "paginated code_mode")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tool_audio_store_id_survives_rollout_and_next_request(
     mode: ToolMode,

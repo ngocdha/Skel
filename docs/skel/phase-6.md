@@ -99,9 +99,9 @@ the V8 version is also gone.
 
 ## Known limits
 
-- **Core's Code Mode tests cannot run.** They need a host that is now deleted.
-  They stay because [Code Mode stays in Core](decisions.md#keep-core-whole).
-  Since 18 December 2026 they are ignored, each naming the host.
+- **Core's Code Mode tests could not run.** They need a host that is deleted. They were
+  ignored from 18 December 2026, each naming the host, and were
+  [deleted](decisions.md#keep-core-whole) on 1 January 2027.
 - **Some tests were ignored by mistake until 23 December 2026.** The change of
   18 December also ignored the tests that start `test_stdio_server` or
   `codex-message-board-mcp`, as if Skel had removed them. Both were still

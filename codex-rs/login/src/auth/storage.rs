@@ -94,16 +94,6 @@ pub enum AgentIdentityStorage {
 }
 
 impl AgentIdentityStorage {
-    pub fn has_auth_material(&self) -> bool {
-        match self {
-            Self::Jwt(jwt) => !jwt.trim().is_empty(),
-            Self::Record(record) => {
-                !record.agent_runtime_id.trim().is_empty()
-                    && !record.agent_private_key.trim().is_empty()
-            }
-        }
-    }
-
     pub(crate) fn as_record(&self) -> Option<&AgentIdentityAuthRecord> {
         match self {
             Self::Jwt(_) => None,

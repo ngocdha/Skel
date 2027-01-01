@@ -10,21 +10,6 @@ use std::sync::OnceLock;
 // A later thread may enable runtime auth even when harness startup left it disabled.
 pub(crate) type RuntimeAuthSlot = Arc<OnceLock<Arc<RuntimeAuthManager>>>;
 
-/// Share this owner between thread sessions and first-party API clients.
-/// Construction does not register a runtime or generate its key.
-pub fn build_runtime_auth_manager(
-    config: &Config,
-    credentials: Arc<AuthManager>,
-    installation_id: &str,
-) -> Option<Arc<RuntimeAuthManager>> {
-    runtime_for_config(
-        &RuntimeAuthSlot::default(),
-        config,
-        credentials,
-        installation_id,
-    )
-}
-
 pub(crate) fn runtime_for_config(
     slot: &RuntimeAuthSlot,
     config: &Config,
