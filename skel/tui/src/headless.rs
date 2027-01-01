@@ -113,7 +113,7 @@ impl Headless {
 
     /// The terminal goes, and the session goes on.
     pub fn leave(&mut self) {
-        self.app.left();
+        self.app.left(self.now);
     }
 
     /// Another terminal shows the session; what it prints first, as text.

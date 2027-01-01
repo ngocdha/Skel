@@ -135,8 +135,9 @@ Skel hides the usual places of secrets from commands:
   [`skel doctor`](setup.md#skel-doctor) lists those in your terminal, except the providers' keys.
 - **Login files** in your home folder: `.ssh`, `.aws`, `.netrc`, `.kube`, `.azure`, `.pypirc`,
   `.git-credentials`, `.password-store`, `.docker/config.json`, `.gnupg/private-keys-v1.d`,
-  `.local/share/keyrings`, `.config/git/credentials`, `.config/gh/hosts.yml`, `.config/gcloud`, and Claude
-  Code's `.claude/.credentials.json` and `.claude.json`. Commands and MCP servers in the sandbox can't read
+  `.local/share/keyrings`, `.config/git/credentials`, `.config/gh/hosts.yml`, `.config/gcloud`, Claude
+  Code's `.claude/.credentials.json` and `.claude.json`, and the login files of Google's `gemini` and `agy` in
+  `.gemini`. Commands and MCP servers in the sandbox can't read
   them.
 - **The keyring of the Linux kernel.**
 
@@ -203,6 +204,7 @@ token, it warns you and continues without a login.
   command started. This doesn't protect your servers: a program can still ask the proxy for `localhost`, or
   for other machines on your network. To prevent that, use `sites`.
 - If you turn on read-only mode, running commands lose the login and the network, but can still change files.
+  Skel [asks whether to stop them](exec.md#read-only).
 
 ## Sites
 

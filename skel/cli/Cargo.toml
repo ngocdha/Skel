@@ -17,6 +17,7 @@ workspace = true
 claude-fixtures = []
 
 [dependencies]
+codex-antigravity = { workspace = true }
 codex-claude-code = { workspace = true }
 anyhow = { workspace = true }
 codex-apply-patch = { workspace = true }

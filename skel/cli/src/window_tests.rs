@@ -348,6 +348,7 @@ async fn a_look_lists_profiles_and_what_is_wrong_with_them() -> anyhow::Result<(
     );
     // What there is a profile for is offered no more.
     let offers = [
+        window::Service::Antigravity,
         window::Service::Deepseek,
         window::Service::Openrouter,
         window::Service::Other,

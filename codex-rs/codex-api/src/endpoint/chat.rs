@@ -6,16 +6,17 @@ use crate::ChatRequest;
 use crate::Provider;
 use crate::ResponseStream;
 use crate::SharedAuthProvider;
+use crate::sse::Silence;
 use crate::sse::chat::spawn_stream;
 use codex_client::EncodedJsonBody;
 use codex_client::HttpTransport;
 use codex_client::RequestTelemetry;
-use codex_client::TransportError;
 use codex_protocol::models::ResponseItem;
 use http::HeaderMap;
 use http::HeaderValue;
 use http::Method;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub const CHAT_PATH: &str = "/chat/completions";
 /// Of everything but the pictures.
@@ -27,6 +28,7 @@ const PICTURE_IN_CONTEXT: usize = 7373;
 
 pub struct ChatClient<T: HttpTransport> {
     session: EndpointSession<T>,
+    first_answer: Option<Duration>,
 }
 
 impl<T: HttpTransport> ChatClient<T> {
@@ -41,6 +43,15 @@ impl<T: HttpTransport> ChatClient<T> {
         Self {
             session: EndpointSession::new(transport, provider, auth)
                 .with_request_telemetry(Some(telemetry)),
+            first_answer: None,
+        }
+    }
+
+    /// How long an answer may take to begin, where that is not the provider's idle limit.
+    pub fn with_first_answer(self, first_answer: Option<Duration>) -> Self {
+        Self {
+            first_answer,
+            ..self
         }
     }
 
@@ -83,6 +94,7 @@ impl<T: HttpTransport> ChatClient<T> {
         }
         on_encoded(body.shared_bytes());
         let idle = self.session.provider().stream_idle_timeout;
+        let silence = Silence::new(idle, self.first_answer);
         let opening = self.session.stream_encoded_json_with(
             Method::POST,
             CHAT_PATH,
@@ -96,9 +108,7 @@ impl<T: HttpTransport> ChatClient<T> {
             },
         );
         // The stream reader's idle timer only starts once headers arrive.
-        let stream = tokio::time::timeout(idle, opening)
-            .await
-            .map_err(|_| ApiError::Transport(TransportError::Timeout))??;
+        let stream = silence.opens(opening).await?;
         let is_sse = stream
             .headers
             .get(http::header::CONTENT_TYPE)
@@ -110,6 +120,6 @@ impl<T: HttpTransport> ChatClient<T> {
                 message: "Chat Completions requires a text/event-stream response".into(),
             });
         }
-        Ok(spawn_stream(stream, idle, validate_batch))
+        Ok(spawn_stream(stream, silence, validate_batch))
     }
 }

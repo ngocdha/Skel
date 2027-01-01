@@ -2,6 +2,31 @@
 
 ## [v0.1.0](https://github.com/ngocdha/Skel/tree/v0.1.0)
 
+- **Ctrl+O opens at once after you resize the window**, also in a session with a lot of output. Skel drew every finished
+  command twice, folded and whole, to learn whether the fold hides something, and did so again for up to 100 of them after
+  a resize. With 40 outputs of 1 MiB that took 440 ms, and now takes 11 ms. The end of such a command takes 0.5 ms of the
+  interface's time, not 12 ms.
+- **Your Google AI plan, through [Antigravity](docs/skel/antigravity.md).** With `agy` installed and signed in, the
+  profile `antigravity` uses Gemini's models with Skel's prompt, tools, sandbox and approvals. Nothing of your own or the
+  project's Antigravity settings is used, AI credits stay off, and the quota is shown. An experiment: Google's terms
+  don't say whether it is allowed. Core edits: `client/chat.rs`, `client/proposal.rs` and `model-provider-info`.
+- **Turning on read-only asks about commands that still run.** Both interfaces name those that can still change files or
+  use the network, and ask whether to stop them. Your next message waits for the answer.
+- **In read-only mode the model can no longer type into a terminal that was opened with more access**, even with
+  `write_stdin_approval = false`. It can still wait for it or stop it.
+- **A server of your own has 30 minutes to begin its answer**, not five, and is no longer sent the same conversation again
+  when that is over. The error says what to set. Until now a server that was silent while it read a long prompt could start
+  over up to four times. A `stream_idle_timeout_ms` of your own is not followed by another request either.
+- **On macOS Skel no longer misses a refused connection** of a command that ends right after it connects.
+- **Cached tokens are counted with more Chat services**, such as DeepSeek and Moonshot. Costs and spending limits count what
+  Claude and newer OpenAI models write to their cache at 1.25 times the input price.
+- **Claude through OpenRouter is asked to cache the conversation.** What a request repeats then costs about a tenth. With
+  a real account, the second of two equal requests read 14,283 of its 14,287 tokens from the cache, over Chat Completions
+  on Claude Haiku 5.5. `scripts/check_openrouter_cache.py` checks it with yours.
+- A release build fails if its binary or its memory use grows past a [limit](scripts/report_skel_build.py), and the fixtures
+  fail if a silent Git holds the start or `sites` adds a fixed wait to each command.
+- Core edits: `client.rs`, `client/chat.rs`, `codex_thread.rs` and `unified_exec/`. Edits beside Core: `codex-api`,
+  `model-provider-info` and `protocol`.
 - **Skel is faster and wastes fewer requests.**
   - **Chat Completions keeps its connection** from one request to the next. Until now each request made a new one.
   - **A slow or stuck Git no longer holds the start.** The session's record waits for it for two seconds at most, and

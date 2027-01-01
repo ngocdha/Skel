@@ -61,6 +61,7 @@ python3 scripts/verify_skel_tui.py --binary "$agent"
 | `verify_skel_chatgpt.py` | The ChatGPT sign-in and requests |
 | `verify_skel_recovery.py` | Compaction, broken connections, crashes and resuming |
 | `verify_skel_saved_output.py` | [Saved output](tools.md#saved-output) |
+| `verify_skel_antigravity.py` | [Antigravity](antigravity.md#what-was-tried). It needs the same build as the next one |
 | `verify_skel_claude.py` | [Claude Code](claude-code.md#check-it-offline). It needs a build of its own |
 
 These scripts check themselves with `--self-check --binary "$agent"`, and measure a real model only if you ask

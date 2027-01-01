@@ -676,6 +676,56 @@ def background(p):
     p.keys("Escape")
 
 
+def read_only(p):
+    """As read-only goes on, the window asks about a command that runs on with more than that."""
+    def serve(name, call_id):
+        return run("echo up; " + WAIT.format(name), call_id, yield_time_ms=300)
+
+    p.server.script = [
+        serve("one", "call_1"), "It runs.", "Looked.", serve("two", "call_2"), "It runs again.", "Looked twice.",
+    ]
+    p.open()
+    p.start()
+    # With nothing running there is nothing to ask.
+    p.keys("cmd+shift+r")
+    p.sees("Read-only is on")
+    p.gone(key="ask-card")
+    p.keys("cmd+shift+r")
+    p.sees("Read-only is off")
+    p.say("serve")
+    p.sees("It runs.")
+    pid = p.pid_in("one")
+    p.keys("cmd+shift+r")
+    p.there("ask-card")
+    p.sees("Stop this background command?")
+    # A message waits for the answer.
+    p.say("look")
+    p.sees("queued")
+    p.pictures("read-only-running")
+    require(len(p.server.requests) == 2 and alive(pid), "it went on without an answer")
+    # The keys are still where the message was written, so none of them is an answer by accident.
+    p.tap("prompt")
+    p.sees("click an answer, or tab to this request")
+    p.tap("answer-1")
+    p.sees("Looked.")
+    p.until(lambda: not alive(pid), "the command to stop")
+
+    p.keys("cmd+shift+r")
+    p.gone(text="read-only · ")
+    p.say("serve again")
+    p.sees("It runs again.")
+    pid = p.pid_in("two")
+    p.keys("cmd+shift+r")
+    p.there("ask-card")
+    p.asked()
+    p.keys("Enter")
+    p.gone(key="ask-card")
+    p.sees("keeps running. It can still change files")
+    p.say("look twice")
+    p.sees("Looked twice.")
+    require(alive(pid), "Enter alone stopped it")
+
+
 def lost(p):
     """The engine dies, or the window does."""
     p.server.script = ["Hello.", run("echo x > never.txt", "call_1", **ESCALATED), "Never."]
@@ -2129,6 +2179,7 @@ CASES = {
     "early_keys": early_keys,
     "interrupt": interrupt,
     "background": background,
+    "read_only": read_only,
     "lost": lost,
     "outlived": outlived,
     "frozen": frozen,

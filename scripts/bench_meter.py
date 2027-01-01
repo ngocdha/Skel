@@ -10,7 +10,8 @@ the model's output cap priced as output. A request whose reserve does not
 fit is answered here with 402 and never forwarded, and so is every request
 after it. When the reply's last event reports its usage, that replaces the
 reserve. A reply that is cut off, or that reports no usage, keeps its whole
-reserve. A reply with an error status costs nothing.
+reserve. A reply with an error status costs nothing. Where the reply also names
+its price, as OpenRouter's do, the higher of the two counts.
 
 Money is counted in whole nano-dollars, so sums are exact. Only sizes,
 times, statuses and token counts are kept: never a header or a body. For a
@@ -19,6 +20,7 @@ instruction's marker.
 """
 
 import json
+import math
 import select
 import socket
 import ssl
@@ -120,6 +122,13 @@ def price(usage, prices):
     )
 
 
+def billed(cost):
+    """The price that a reply names, in nano-dollars rounded up, or 0 if it names none."""
+    if type(cost) not in (int, float) or not 0 < cost < float("inf"):
+        return 0
+    return math.ceil(Decimal(str(cost)) * NANO)
+
+
 def reserve(size, prices, requested_cap=None):
     """The most a request of `size` bytes can cost.
 
@@ -136,8 +145,11 @@ def reserve(size, prices, requested_cap=None):
 class Meter:
     """The account. Every request is one record, and `spent` is their sum."""
 
-    def __init__(self, prices, ceiling_usd):
+    def __init__(self, prices, ceiling_usd, journal=None):
         self.prices = prices
+        # Called with what is held for a request before it leaves, and with its charge once it has
+        # ended, so that a runner that dies leaves what it may have spent.
+        self.journal = journal or (lambda number, held, charge: None)
         self.ceiling = nano(ceiling_usd)
         self.records = []
         self.stopped = False
@@ -174,14 +186,17 @@ class Meter:
             if self.stopped or spent + held > self.ceiling:
                 self.stopped = True
                 return self.record("refused-ceiling", size, held=held)
-            return self.record("open", size, charge=held, held=held)
+            entry = self.record("open", size, charge=held, held=held)
+            entry["number"] = len(self.records)
+            self.journal(entry["number"], held, None)
+            return entry
 
     def note(self, outcome):
         """A request that costs nothing: one not metered or not forwarded."""
         with self.lock:
             return self.record(outcome)
 
-    def close(self, entry, outcome, usage=None):
+    def close(self, entry, outcome, usage=None, cost=None):
         """End an open request. Only the first ending counts."""
         with self.lock:
             if entry["outcome"] != "open":
@@ -190,10 +205,11 @@ class Meter:
             entry["end"] = time.monotonic()
             if outcome == "settled":
                 entry["usage"] = usage
-                entry["charge"] = price(usage, self.prices)
+                entry["charge"] = max(price(usage, self.prices), billed(cost))
             elif outcome in ("rejected", "unreachable"):
                 entry["charge"] = 0
             # "cut" and "no-usage" keep the reserve.
+            self.journal(entry["number"], entry["reserve"], entry["charge"])
 
     def close_open(self):
         """Charge every request still in flight its reserve, for good."""
@@ -218,6 +234,7 @@ class Scanner:
         self.rest = b""
         self.ended = False
         self.usage = None
+        self.cost = None
 
     def feed(self, chunk):
         *lines, self.rest = (self.rest + chunk).split(b"\n")
@@ -234,7 +251,9 @@ class Scanner:
                 self.ended = True
                 response = event.get("response")
                 if isinstance(response, dict):
-                    self.usage = usage_of(response.get("usage"))
+                    usage = response.get("usage")
+                    self.usage = usage_of(usage)
+                    self.cost = usage.get("cost") if self.usage else None
 
 
 @dataclass(frozen=True)
@@ -247,6 +266,18 @@ class Upstream:
     # Only a self-check sets this, to trust its own stand-in.
     context: ssl.SSLContext | None = None
     timeout: float = 600
+
+    def prepare(self, path, body):
+        """The body that leaves in place of `body`, or None if nothing may leave for `path`."""
+        return body
+
+    def knows(self, headers):
+        """Whether the request is the agent's, and not one of another program on this machine."""
+        return True
+
+    def header(self, name, value):
+        """The value that leaves in a header of the agent's."""
+        return value
 
     def connect(self):
         if self.scheme == "https":
@@ -303,20 +334,25 @@ class Proxy(Tunnel):
 
     def do_GET(self):
         # Listings and the like cost nothing, so they pass unmetered.
-        if not self.inside():
+        if not self.inside() or not self.server.upstream.knows(self.headers):
             return self.send_error(403)
+        if self.server.upstream.prepare(self.path, b"") is None:
+            return self.answer(403, "bench_path_refused")
         self.forward(self.server.meter.note("unmetered"), b"")
 
     def do_POST(self):
         meter = self.server.meter
-        if not self.inside():
+        if not self.inside() or not self.server.upstream.knows(self.headers):
             return self.send_error(403)
         length = self.headers.get("Content-Length", "")
         if not length.isdigit() or self.headers.get("Content-Encoding"):
             # Without a plain body of known size there is no upper bound.
             meter.note("refused-unmeasured")
             return self.answer(411, "bench_unmeasured_request")
-        body = self.rfile.read(int(length))
+        body = self.server.upstream.prepare(self.path, self.rfile.read(int(length)))
+        if body is None:
+            meter.note("refused-unmeasured")
+            return self.answer(403, "bench_path_refused")
         try:
             cap = json.loads(body).get("max_output_tokens")
         except (ValueError, AttributeError):
@@ -344,7 +380,7 @@ class Proxy(Tunnel):
                 )
                 for name, value in self.headers.items():
                     if name.lower() not in SKIPPED:
-                        conn.putheader(name, value)
+                        conn.putheader(name, self.server.upstream.header(name, value))
                 if self.command == "POST":
                     conn.putheader("Content-Length", str(len(body)))
                 conn.endheaders(body or None)
@@ -370,7 +406,7 @@ class Proxy(Tunnel):
                         # Settled before the agent can act on this event, so
                         # its next request does not meet the old reserve. It
                         # is the provider's bill even if the agent has left.
-                        meter.close(entry, "settled", scanner.usage)
+                        meter.close(entry, "settled", scanner.usage, scanner.cost)
                     self.wfile.write(chunk)
                     self.wfile.flush()
                 whole = True
@@ -440,9 +476,9 @@ def listen(handler, host):
 
 
 @contextmanager
-def serve(prices, ceiling_usd, upstream, host):
+def serve(prices, ceiling_usd, upstream, host, journal=None):
     """Run the metering proxy for `host`. `server.meter` is its account."""
     with listen(Proxy, host) as server:
         server.upstream = upstream
-        server.meter = Meter(prices, ceiling_usd)
+        server.meter = Meter(prices, ceiling_usd, journal)
         yield server

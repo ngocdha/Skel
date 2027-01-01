@@ -110,6 +110,15 @@ both times.
   server and again before it sends one anything. So this also stops a call that the model made earlier.
 - **Commands are held as before:** nowhere to write, no network, and no approval or rule that lets them out. A
   call that was still waiting when the mode was turned on doesn't run, and a yes to any question counts no more.
+- **Skel asks about what already runs.** Nobody can take access away from a running command, and the model can
+  act through one that only reads a pipe. So the mode is turned on first, and then the terminal interface names
+  the commands that were started with more access and asks whether to stop them. One can be your server:
+  the question opens with "No", and no answer means no. A command whose access Skel can't tell is named too.
+- **No turn begins before the answer.** A message sent earlier waits in the queue. After a yes it also waits
+  until the commands have ended, or were killed after two seconds. A turn that began under the question could
+  use a command before you answer.
+- **The model can't type into such a terminal**, whatever `write_stdin_approval` or an earlier approval says.
+  When the model stops such a command, Skel ends it and sends no Ctrl+C, which a program could take as a key.
 - **The model is told once**, at the end of the conversation, when the mode is turned on and when it is turned
   off.
 - **A session that starts read-only doesn't offer these tools**, and starts no MCP server.
@@ -499,6 +508,14 @@ refuse a field that they do not know. Never send two competing output limits. Re
 incompatible required option visibly. A server rejecting one field must not trigger a retry
 against a different endpoint or a retry with tools silently stripped.
 
+**Claude's cache through OpenRouter.** Since 1 January 2027 `cache_control` goes out at the top of a
+request, on either API, if the host is `openrouter.ai` and the model's ID starts with `anthropic/`.
+[OpenRouter caches](https://openrouter.ai/docs/guides/best-practices/prompt-caching) Claude's prompts
+only then. One function decides by host and model, and nothing is asked again without the field. A
+[live check](../../scripts/check_openrouter_cache.py) confirmed it on 1 January 2027, over Chat on Claude Haiku 5.5. Without a `session_id`, which
+Skel doesn't send, OpenRouter keeps a conversation at one host only once a request has read the cache.
+Until then each can go to another host and write the prompt there anew.
+
 **Patching needs an explicit conversion.** The [native handler](../../codex-rs/core/src/tools/handlers/apply_patch.rs#L320)
 expects a custom payload. For Chat, expose `apply_patch` as a function accepting
 one required string `patch` and no extra properties. Decode a complete object
@@ -552,8 +569,10 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    attempt ID for telemetry if the provider omits a response ID. Never fabricate
    a missing tool ID. Track input, output and total counts separately. Servers
    count cached and thinking tokens in different places. When the counts
-   disagree keep the larger total, so compaction starts earlier, never later. A
-   report without input and output counts stays unknown, as missing usage does.
+   disagree keep the larger total, so compaction starts earlier, never later.
+   Cached tokens make a spending limit last longer, so never count more of them
+   than were sent, and count what was written to a cache at 1.25 times the input
+   price. A report without input and output counts stays unknown, as missing usage does.
    Never expose incomplete deltas as a successful answer.
 4. Preserve native Responses event handling. Audit [delivery buffering](../../codex-rs/core/src/client/response_delivery.rs#L208)
    and [tool dispatch](../../codex-rs/core/src/session/turn.rs#L3772). For unproven
@@ -588,6 +607,22 @@ asked for again, each within a bound.
 | A Chat answer whose stream broke or fell silent | It sends the request again, as it always did on Responses. Core gets an answer only once it is whole, so no call of this one has started and nothing of it is saved. The interfaces take away what they showed of it. It is paid for all the same: what it reported until then counts, and without a report its tokens stay unknown. | At three for a step, within the step's one budget. Never where the server would do the same again: it was done and left out `[DONE]`, sent only keep-alive bytes for six idle limits, or sent an error or something unreadable after output. |
 | An answer with no words and no call, or with only thought, on Responses too | It tells the model why and asks once more. The usage counts. Nothing of the answer is sent back, since a server can refuse a thought that led to nothing. | At the second in a row. Never on a ChatGPT or Claude plan. |
 | A 429, 503, 529 or overload in an unattended run, on Responses too | It asks again for about two minutes, up to eight times, never sooner than the server says. These retries are counted apart from the step's other ones, so that an answer which breaks off right after an outage still has those. Each request counts toward `--max-requests`. | At once if the balance or quota is used up, or if the server asks for more than five minutes. After two minutes of waiting only the usual four retries are left. A number that the person set replaces all this, and a signal ends any wait. |
+
+### A server that reads in silence
+
+**Decided on 1 January 2027.** Every route had five minutes until the first byte. A server of the user's own that
+says nothing while it reads was cut off then and sent the same prompt again, up to four times, each from the
+start. At 100 tokens a second five minutes are 30,000 tokens. A stand-in showed it on both APIs: silent before the
+response's head, after it, and after the events that only announce a response.
+
+| Question | Answer |
+| --- | --- |
+| How long, and for whom | 30 minutes from the request to the first sign of an answer, on Device and Network. Hosted services stay at five minutes, and so does the wait between two parts of an answer everywhere. |
+| What is a sign | Words, a thought, a call or a finish reason. Not the response's head, an empty chunk, `response.created`, `response.in_progress` or a keep-alive comment: servers send those before they read. |
+| A server that reports progress | It is as before: from its first report on it has five minutes until the next. |
+| What comes after | The turn ends, and the error names the setting. Another request would have the server start over, and only the person knows whether it is slow or stuck. |
+| A number of the person's own | It counts for both waits, and the prompt is not sent again after it either. Otherwise an hour would become five. |
+| A dead machine | It is not waited for. The system's keep-alive probes find it within a minute, and a closed connection ends at once. Both are retried as before. |
 
 ### Qualification matrix
 

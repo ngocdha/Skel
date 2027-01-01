@@ -159,6 +159,8 @@ pub(crate) struct Line {
     /// The terminal wraps it when it is printed, so that a copy of it has no break in it: code, and
     /// a command.
     pub(crate) whole: bool,
+    /// It stands for rows that are left out, which a key shows.
+    pub(crate) folds: bool,
 }
 
 impl Line {
@@ -170,6 +172,13 @@ impl Line {
     #[must_use]
     pub(crate) fn whole(mut self) -> Self {
         self.whole = true;
+        self
+    }
+
+    /// In place of rows that are left out.
+    #[must_use]
+    pub(crate) fn folding(mut self) -> Self {
+        self.folds = true;
         self
     }
 
@@ -195,7 +204,7 @@ impl From<Span> for Line {
     fn from(span: Span) -> Self {
         Self {
             spans: vec![span],
-            whole: false,
+            ..Self::default()
         }
     }
 }
@@ -204,7 +213,7 @@ impl From<Vec<Span>> for Line {
     fn from(spans: Vec<Span>) -> Self {
         Self {
             spans,
-            whole: false,
+            ..Self::default()
         }
     }
 }

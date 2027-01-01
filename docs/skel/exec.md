@@ -84,10 +84,24 @@ with or without `--read-only`. It needs a sandbox that Skel makes itself: if `th
 refused.
 
 In the terminal interface, Shift+Tab or `/read-only` turns it on and off between turns. It applies to commands
-that start from the next turn on. A command that is already running in the background keeps its permissions
-until it ends or you stop it with `/ps`, and the model can still act through one that waits for input, such as a
-watcher or an open terminal. Stop those first if nothing may change. Skel still asks about a [skill](skills.md) that waits for your
-approval, and about a [command that was cut off](sessions.md#after-an-interrupted-command).
+that start from the next turn on. Skel still asks about a [skill](skills.md) that waits for your approval, and
+about a [command that was cut off](sessions.md#after-an-interrupted-command).
+
+A command that is already running in the background keeps the access it was started with. If that is more than
+read-only allows, Skel turns read-only on, names the command and asks whether to stop it:
+
+- **Yes** stops it, as Ctrl+X in `/ps` does. Your next message waits until it has ended. Outside the Linux
+  sandbox, a process that left the command's group [keeps running](#background-servers) all the same.
+- **No** or Esc leaves it running, as may suit your development server. It can then still change files or use
+  the network, and the model can act through it, for example by writing to a pipe that it reads. If nothing may
+  change, stop it. If you leave a [detachable session](sessions.md#leave-a-session-running) without an answer,
+  that is a no.
+
+No message reaches the model before you answer. While read-only is on, the model can't type into a terminal
+that was opened with more access. It can wait for the command, read its output and stop it.
+
+Skel doesn't know of a process that [left its command's group](#background-servers), so it can't name that one.
+The [desktop window](desktop.md) asks in the same way.
 
 A session that you switch keeps offering the same tools, because its server would otherwise read the whole
 conversation again. Skel refuses each call of a tool that read-only rules out, and tells the model once when
@@ -127,8 +141,9 @@ output = 0.00         # reasoning tokens count as output
 
 Copy the figures from your provider's price list. The limit follows Skel's own count at these prices, not the
 provider's bill. A wrong or outdated price makes the limit wrong, and a request that failed before the server
-reported its usage isn't counted. `--max-requests` needs no price, and it also stops a loop of failing
-requests.
+reported its usage isn't counted. Claude and OpenAI's newer models charge 1.25 times the input price for tokens
+that they write to their cache. Skel counts these at that price if the server reports them. `--max-requests`
+needs no price, and it also stops a loop of failing requests.
 
 ## Background servers
 

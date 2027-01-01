@@ -5,6 +5,12 @@ use codex_tools::ResponsesApiTool;
 use futures::stream;
 use pretty_assertions::assert_eq;
 
+const CLAUDE: Program = Program {
+    name: "Claude Code",
+    plan: "a Claude plan",
+    transport: "claude_code_session",
+};
+
 fn request(history: Vec<ChatMessage>) -> (ChatRequest, Catalog) {
     let schema = JsonSchema::object(
         BTreeMap::from([("path".into(), JsonSchema::string(None))]),
@@ -47,7 +53,7 @@ async fn play(
         tool_call_id: "old".into(),
         content: "x".into(),
     }]);
-    events(Box::pin(stream::iter(steps)), &request, catalog)
+    events(CLAUDE, Box::pin(stream::iter(steps)), &request, catalog)
         .collect()
         .await
 }
@@ -206,9 +212,9 @@ fn only_the_models_window_limits_a_request() {
     ];
     let (request, _) = request(said);
     // More than the 256 KiB that every request was held to.
-    assert!(encode(&request, None, Some(700 * 1024)).is_ok());
-    assert!(encode(&request, None, None).is_ok());
-    let over = encode(&request, None, Some(500 * 1024)).unwrap_err();
+    assert!(encode(CLAUDE, &request, None, Some(700 * 1024)).is_ok());
+    assert!(encode(CLAUDE, &request, None, None).is_ok());
+    let over = encode(CLAUDE, &request, None, Some(500 * 1024)).unwrap_err();
     assert!(matches!(
         over.details(),
         CodexErrorDetails::ContextWindowExceeded
@@ -219,7 +225,7 @@ fn only_the_models_window_limits_a_request() {
 fn the_effort_goes_with_the_request_when_there_is_one() {
     let (request, _) = request(vec![]);
     let sent = |effort: Option<ReasoningEffortConfig>| -> Value {
-        serde_json::from_slice(&encode(&request, effort.as_ref(), None).unwrap()).unwrap()
+        serde_json::from_slice(&encode(CLAUDE, &request, effort.as_ref(), None).unwrap()).unwrap()
     };
     assert_eq!(sent(Some(ReasoningEffortConfig::High))["effort"], "high");
     assert_eq!(sent(None)["effort"], Value::Null);
@@ -305,7 +311,7 @@ async fn dropping_the_response_drops_the_steps() {
         Some((text("never"), dropped))
     });
     let (request, catalog) = request(vec![]);
-    let response = events(Box::pin(steps), &request, catalog);
+    let response = events(CLAUDE, Box::pin(steps), &request, catalog);
     tokio::task::yield_now().await;
     drop(response);
     let ended = tokio::time::timeout(std::time::Duration::from_secs(5), stopped).await;

@@ -94,6 +94,12 @@ fn listed(id: &str, base: Option<&str>) -> Vec<Model> {
     if id == config::CLAUDE {
         return called(&|own| codex_claude_code::protocol::is_model(own));
     }
+    if id == config::ANTIGRAVITY {
+        let all = codex_antigravity::MODELS.iter();
+        return all
+            .map(|(own, name)| model(own, name, Some(codex_antigravity::window(own))))
+            .collect();
+    }
     if id == config::CHATGPT {
         let all = catalog
             .iter()
@@ -132,10 +138,10 @@ fn efforts(
     model: &str,
     own: Option<&ReasoningEffort>,
 ) -> (Vec<(String, String)>, Option<String>) {
-    if id == config::CLAUDE {
+    if [config::CLAUDE, config::ANTIGRAVITY].contains(&id) {
         let first = own.map(ToString::to_string);
         let first = first.unwrap_or_else(|| codex_claude_code::protocol::EFFORT.into());
-        return (tui::claude_efforts(), Some(first));
+        return (tui::plan_efforts(), Some(first));
     }
     // Over Chat Completions a server may refuse the field, so there the profile has to name one.
     let provider = config::own_provider(settings);

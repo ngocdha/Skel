@@ -33,13 +33,13 @@ pub struct Timing {
 
 // Keep the leader unreaped until stdout closes. A descendant can hold the pipe
 // open even after the leader exits. On cancellation kill the whole group.
-pub(crate) struct Group {
-    pub(crate) child: Child,
+pub struct Group {
+    pub child: Child,
     reaped: bool,
 }
 
 impl Group {
-    pub(crate) fn spawn(cmd: &mut Command) -> Result<Self> {
+    pub fn spawn(cmd: &mut Command) -> Result<Self> {
         Ok(Self {
             child: cmd.process_group(0).spawn()?,
             reaped: false,
@@ -69,7 +69,7 @@ pub fn run(
 }
 
 /// The same, for a command whose words count when it fails too. Whether it went well comes last.
-pub(crate) fn run_to_end(
+pub fn run_to_end(
     cmd: &mut Command,
     input: &[u8],
     interrupted: &AtomicBool,

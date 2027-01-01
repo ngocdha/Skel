@@ -69,25 +69,31 @@ impl Asked {
 pub(crate) struct Price {
     input: u64,
     cached: u64,
+    /// For input that the server also writes to its cache.
+    written: u64,
     output: u64,
 }
 
 impl Price {
     pub(crate) fn of(own: SkelPrice) -> anyhow::Result<Self> {
         let cached = own.cached_input.unwrap_or(own.input);
+        let input = micros(own.input).context("[skel.price] input")?;
         Ok(Self {
-            input: micros(own.input).context("[skel.price] input")?,
+            input,
             cached: micros(cached).context("[skel.price] cached_input")?,
+            // Claude and OpenAI's newer models ask a quarter more for it, and they report it.
+            written: input.saturating_add(input.div_ceil(4)),
             output: micros(own.output).context("[skel.price] output")?,
         })
     }
 
     /// What so many tokens cost, in dollars, to be shown and not to be counted on with.
     #[allow(clippy::cast_precision_loss)]
-    pub(crate) fn dollars(&self, input: u64, cached: u64, output: u64) -> f64 {
+    pub(crate) fn dollars(&self, input: u64, cached: u64, written: u64, output: u64) -> f64 {
         let used = Used {
             input,
             cached,
+            written,
             output,
             ..Used::default()
         };
@@ -97,9 +103,11 @@ impl Price {
     /// What `used` costs. A server that reports more cached input than input is not believed.
     fn cost(&self, used: &Used) -> Micros {
         let cached = used.cached.min(used.input);
-        let fresh = used.input - cached;
+        let written = used.written.min(used.input - cached);
+        let fresh = used.input - cached - written;
         let cost = u128::from(fresh) * u128::from(self.input)
             + u128::from(cached) * u128::from(self.cached)
+            + u128::from(written) * u128::from(self.written)
             + u128::from(used.output) * u128::from(self.output);
         // Rounded up: a ceiling is no place to lose a part of a cent.
         Micros::try_from(cost.div_ceil(MILLION)).unwrap_or(Micros::MAX)
@@ -132,6 +140,7 @@ struct Used {
     requests: u64,
     input: u64,
     cached: u64,
+    written: u64,
     output: u64,
 }
 
@@ -142,8 +151,13 @@ impl Used {
 
     fn add(&mut self, usage: &TokenUsage) {
         let count = |tokens: i64| u64::try_from(tokens).unwrap_or(0);
-        self.input = self.input.saturating_add(count(usage.input_tokens));
-        self.cached = self.cached.saturating_add(count(usage.cached_input_tokens));
+        let input = count(usage.input_tokens);
+        // No more than this request had, or the rest would make the next one cheaper.
+        let cached = count(usage.cached_input_tokens).min(input);
+        let written = count(usage.cache_write_input_tokens).min(input - cached);
+        self.input = self.input.saturating_add(input);
+        self.cached = self.cached.saturating_add(cached);
+        self.written = self.written.saturating_add(written);
         self.output = self.output.saturating_add(count(usage.output_tokens));
     }
 }

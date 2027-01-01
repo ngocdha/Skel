@@ -15,6 +15,7 @@ fn validated_routes_cannot_be_granted_by_provider_config() {
         ValidatedRoute::CustomResponses,
         ValidatedRoute::ChatGptSubscription,
         ValidatedRoute::ClaudeCode,
+        ValidatedRoute::Antigravity,
     ] {
         let caps = ModelProviderCapabilities {
             validated_route: Some(route),
@@ -55,6 +56,7 @@ fn only_a_loopback_server_is_on_the_device() {
             [false, false, true, false, true],
         ),
         (ValidatedRoute::ClaudeCode, [false; 5]),
+        (ValidatedRoute::Antigravity, [false; 5]),
     ] {
         let provider = on(route);
         let got = [
@@ -68,6 +70,118 @@ fn only_a_loopback_server_is_on_the_device() {
     }
     // Stock Codex, which has no such routes, is as it was.
     assert!(ModelProviderInfo::default().takes_git_metadata());
+}
+
+/// Claude through OpenRouter, and nothing else: another host could refuse the field.
+#[test]
+fn only_openrouter_is_asked_to_cache_and_only_for_claude() {
+    use ValidatedRoute::CustomResponses;
+    use ValidatedRoute::HostedChat;
+    const ROUTER: &str = "https://openrouter.ai/api/v1";
+    const CLAUDE: &str = "anthropic/claude-haiku-5.5";
+    for (route, url, model, expected) in [
+        (Some(HostedChat), ROUTER, CLAUDE, true),
+        (Some(CustomResponses), ROUTER, CLAUDE, true),
+        (
+            Some(HostedChat),
+            "https://OpenRouter.ai:443/api/v1/",
+            CLAUDE,
+            true,
+        ),
+        (
+            Some(HostedChat),
+            ROUTER,
+            "deepseek/deepseek-v4.1-flash",
+            false,
+        ),
+        (Some(HostedChat), ROUTER, "claude-haiku-5.5", false),
+        (Some(HostedChat), ROUTER, "other/anthropic/claude", false),
+        (
+            Some(HostedChat),
+            "https://api.anthropic.com/v1",
+            CLAUDE,
+            false,
+        ),
+        (
+            Some(HostedChat),
+            "https://openrouter.ai.example.com/v1",
+            CLAUDE,
+            false,
+        ),
+        (
+            Some(HostedChat),
+            "https://openrouter.ai@example.com/v1",
+            CLAUDE,
+            false,
+        ),
+        (
+            Some(HostedChat),
+            "https://example.com/openrouter.ai/v1",
+            CLAUDE,
+            false,
+        ),
+        (Some(HostedChat), "no address", CLAUDE, false),
+        (
+            Some(ValidatedRoute::Device),
+            "http://127.0.0.1:8080/v1",
+            CLAUDE,
+            false,
+        ),
+        // Stock Codex stays as it is.
+        (None, ROUTER, CLAUDE, false),
+    ] {
+        let mut provider = ModelProviderInfo {
+            base_url: Some(url.into()),
+            ..Default::default()
+        };
+        provider
+            .capabilities
+            .get_or_insert_default()
+            .validated_route = route;
+        assert_eq!(
+            provider.caches_on_request(model),
+            expected,
+            "{route:?} {url} {model}"
+        );
+    }
+    assert!(!ModelProviderInfo::default().caches_on_request(CLAUDE));
+}
+
+/// Only a server of the user's own gets long to begin its answer, unless they set a number. Between two
+/// parts of an answer every route has five minutes.
+#[test]
+fn a_server_of_ones_own_may_read_for_half_an_hour() {
+    let minutes = |count: u64| Duration::from_secs(60 * count);
+    for (route, own) in [
+        (Some(ValidatedRoute::Device), true),
+        (Some(ValidatedRoute::Network), true),
+        (Some(ValidatedRoute::HostedChat), false),
+        (Some(ValidatedRoute::CustomResponses), false),
+        (Some(ValidatedRoute::HostedResponses), false),
+        (Some(ValidatedRoute::ChatGptSubscription), false),
+        (Some(ValidatedRoute::ClaudeCode), false),
+        (Some(ValidatedRoute::Antigravity), false),
+        (None, false),
+    ] {
+        let mut provider = ModelProviderInfo::default();
+        provider
+            .capabilities
+            .get_or_insert_default()
+            .validated_route = route;
+        assert_eq!(
+            provider.first_answer_timeout(),
+            own.then_some(minutes(30)),
+            "{route:?}"
+        );
+        assert_eq!(provider.stream_idle_timeout(), minutes(5));
+        provider.stream_idle_timeout_ms = Some(60_000);
+        assert_eq!(
+            provider.first_answer_timeout(),
+            own.then_some(minutes(1)),
+            "{route:?}"
+        );
+        assert_eq!(provider.stream_idle_timeout(), minutes(1));
+    }
 }
 
 #[test]
@@ -1205,5 +1319,20 @@ fn cyber_access_program_capability_uses_provider_identity_and_explicit_overrides
                 toml::from_str(&toml::to_string(&provider).unwrap()).unwrap();
             assert_eq!(round_trip, provider);
         }
+    }
+}
+
+#[test]
+fn a_plan_is_never_asked_a_second_time() {
+    for (route, plan) in [
+        (ValidatedRoute::ChatGptSubscription, true),
+        (ValidatedRoute::ClaudeCode, true),
+        (ValidatedRoute::Antigravity, true),
+        (ValidatedRoute::HostedChat, false),
+    ] {
+        let mut provider = ModelProviderInfo::default();
+        let own = provider.capabilities.get_or_insert_default();
+        own.validated_route = Some(route);
+        assert_eq!(provider.uses_plan(), plan, "{route:?}");
     }
 }

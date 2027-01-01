@@ -1197,9 +1197,12 @@ def check(cli, server, case, root):
             or case in HTTP_ERRORS
             or case in ("no-headers", "failed-once")
         ):
+            # A silent server of one's own most likely reads, and would begin again.
+            reads = case == "no-headers" and not server.hosted
+            retried = case in RETRIED and not reads
             require(
                 proc.returncode != 0
-                and len(server.requests) == (2 if case in RETRIED else 1)
+                and len(server.requests) == (2 if retried else 1)
                 and all(r == server.requests[0] for r in server.requests)
                 and "turn.failed" in kinds
                 and not set(kinds).intersection(
@@ -1213,9 +1216,14 @@ def check(cli, server, case, root):
                 require(failed["cause"] == CAUSES[case], "cause", detail)
             waits = [e["data"] for e in events if e["type"] == "request.retrying"]
             require(
-                len(waits) == int(case in RETRIED)
+                len(waits) == int(retried)
                 and all((w["attempt"], w["limit"]) == (1, 1) for w in waits),
                 "retry record",
+                detail,
+            )
+            require(
+                ("set `stream_idle_timeout_ms = " in failed["message"]) == reads,
+                "what to set for a slow server",
                 detail,
             )
             if case in FAILURES:

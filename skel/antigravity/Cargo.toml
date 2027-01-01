@@ -1,0 +1,20 @@
+[package]
+name = "codex-antigravity"
+workspace = "../../codex-rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[target.'cfg(unix)'.dependencies]
+anyhow.workspace = true
+codex-claude-code.workspace = true
+nix = { version = "0.31", features = ["user"] }
+serde_json.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+
+[lints]
+workspace = true

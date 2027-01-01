@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import verify_skel_tui as tui
 from verify_skel_tui import ESCALATED, alive, call, require, run
 
-HELLO = {"hello": {"window": 13, "version": "test"}}
+HELLO = {"hello": {"window": 14, "version": "test"}}
 DEEPSEEK = {"service": "deepseek", "name": None, "url": None, "model": None, "chat": True, "key": False}
 # The window takes these on a thread of its own, and what it starts inherits that they are blocked.
 BLOCKED = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
@@ -1103,6 +1103,29 @@ def stuck(start):
     require(time.monotonic() - begun > 10, "it ended by itself, so this shows nothing")
 
 
+def still_wider(start):
+    """What runs on as read-only goes on is named once, and a stop by that name ends it."""
+    e = start([run(WAIT.format("server"), "call_1", yield_time_ms=300), "It runs."])
+    e.open()
+    e.do({"read_only": True})
+    require(e.until("permissions")["wider"] == [], "there is nothing to ask about")
+    e.do({"read_only": False})
+    e.until("permissions")
+    e.do({"say": "serve"})
+    e.until("turn_ended")
+    pid = e.pid_in("server")
+    e.do({"read_only": True})
+    told = e.until("permissions")
+    [[name, command]] = told["wider"]
+    require(told["read_only"] and "server" in command and alive(pid), told)
+    e.do({"stop": name})
+    gone(pid, "the command")
+    e.do({"read_only": True})
+    require(e.until("permissions")["wider"] == [], "it was named again")
+    e.do("quit")
+    e.ends(0)
+
+
 def killed(start):
     """The engine itself is killed, and has no word in what becomes of its commands."""
     e = start([
@@ -1241,6 +1264,7 @@ CASES = {
     "early": early,
     "hung": hung,
     "stuck": stuck,
+    "still_wider": still_wider,
     "killed": killed,
     "crashed": crashed,
     "crashed_behind": crashed_behind,

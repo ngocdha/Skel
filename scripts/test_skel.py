@@ -36,6 +36,7 @@ CRATES = [
     "codex-arg0",
     "codex-backend-client",
     "codex-build-info",
+    "codex-antigravity",
     "codex-claude-code",
     "codex-app-server-protocol",
     "codex-code-mode",
@@ -196,6 +197,7 @@ MODELS = {
 }
 CLAUDE_VERIFIERS = [
     ("verify_skel_claude.py",),
+    ("verify_skel_antigravity.py",),
     ("verify_skel_window.py", "--claude"),
     ("verify_skel_mcp.py", "--claude"),
 ]

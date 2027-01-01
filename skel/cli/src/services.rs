@@ -22,6 +22,7 @@ pub fn offers(profiles: &[ConfigToml]) -> Vec<Service> {
     let mut all = vec![
         Service::ClaudeCode,
         Service::Chatgpt,
+        Service::Antigravity,
         Service::Deepseek,
         Service::Openrouter,
         Service::Other,
@@ -34,6 +35,7 @@ fn service(own: &ConfigToml) -> Option<Service> {
     match own.model_provider.as_deref()? {
         config::CLAUDE => return Some(Service::ClaudeCode),
         config::CHATGPT => return Some(Service::Chatgpt),
+        config::ANTIGRAVITY => return Some(Service::Antigravity),
         _ => {}
     }
     let url = config::own_provider(own)?.base_url.as_deref()?;
@@ -56,6 +58,10 @@ pub async fn add(home: &AbsolutePathBuf, wanted: &NewProfile) -> Result<Added> {
         Service::Chatgpt => (
             known("chatgpt")?,
             include_str!("../../../docs/skel/chatgpt.config.toml").to_string(),
+        ),
+        Service::Antigravity => (
+            known("antigravity")?,
+            include_str!("../../../docs/skel/antigravity.config.toml").to_string(),
         ),
         Service::Deepseek => (
             known("deepseek")?,
@@ -187,9 +193,10 @@ mod tests {
     {
         let folder = tempfile::tempdir()?;
         let home = AbsolutePathBuf::from_absolute_path(folder.path())?;
-        assert_eq!(offers(&[]).len(), 5);
+        assert_eq!(offers(&[]).len(), 6);
         for (service, name, key) in [
             (Service::ClaudeCode, "claude", None),
+            (Service::Antigravity, "antigravity", None),
             (Service::Chatgpt, "chatgpt", None),
             (Service::Deepseek, "deepseek", Some("DEEPSEEK_API_KEY")),
             (

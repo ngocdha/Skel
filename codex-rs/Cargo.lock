@@ -1339,6 +1339,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "codex-antigravity"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "codex-claude-code",
+ "nix 0.31.3",
+ "pretty_assertions",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "codex-api"
 version = "0.1.0"
 dependencies = [
@@ -10971,6 +10983,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "clap",
+ "codex-antigravity",
  "codex-api",
  "codex-apply-patch",
  "codex-attachment-store",

@@ -1383,6 +1383,9 @@ def check_journal(cli, server, root, env, cwd):
         # the server would leave out again.
         if server.chat and case == "disconnect-results":
             retries = 0
+        elif case == "no-headers" and not server.hosted:
+            # A silent server of one's own most likely reads, and would begin again.
+            retries = 0
         elif server.remote and case != "retry-results":
             # This provider's settings name no number, so the 503 counts apart.
             retries = 4 + (case == "mixed-results")
@@ -1432,7 +1435,7 @@ def check_journal(cli, server, root, env, cwd):
                 else "stream closed before response.completed"
             )
             if case == "no-headers":
-                reason = "timed out"
+                reason = "timed out" if server.hosted else "did not begin to answer"
             require(reason in events[-1]["data"]["message"], "wrong failure", detail)
     else:
         require(proc.returncode == 86, "journal exit", detail)

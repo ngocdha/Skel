@@ -881,6 +881,32 @@ def pid_in_host(session, name):
 
 
 @detachable
+def unanswered(begin, start):
+    """The terminal goes while the person is asked what becomes of a server, now that read-only is on.
+    That is no yes: the server goes on, and the next terminal says what that means."""
+    s = begin(
+        [run(WAIT.format("server"), yield_time_ms=300), "It is up.", "Looked."],
+        owned=True,
+    )
+    s.say("serve")
+    s.until("It is up.", "1 running", OVER)
+    server = pid_in_host(s, "server")
+    s.key("\x1b[Z")
+    s.until("Stop this background command?")
+    s.hang_up()
+    s.proc.wait(timeout=5)
+    b = back(start, s)
+    b.until("Read-only is on", "keeps running. It can still", "read-only · no edits", "1 running")
+    require("Stop this" not in b.text, "the question is still there")
+    require(alive(server), "the server was stopped without a yes")
+    b.say("look")
+    b.until("Looked.", OVER)
+    b.leave()
+    gone(s)
+    stopped(server)
+
+
+@detachable
 def slow(begin, start):
     """A terminal that reads slowly still hears how the session ended."""
     s = begin(["long " * 40000])
@@ -1047,6 +1073,7 @@ CASES = {
         sandbox,
         alert,
         editor,
+        unanswered,
         slow,
         no_answer,
         ending,

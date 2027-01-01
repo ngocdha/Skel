@@ -12,7 +12,7 @@ has its own pages:
 | [Setup](setup.md) | `skel init` and `skel doctor` |
 | [Sandbox and secrets](sandbox.md) | What commands can change, read and reach, what a project can set, and how that is tested |
 | [Model providers](routes.md) | Local servers, servers on your network, hosted services such as [DeepSeek](routes.md#use-deepseek), keys and retries |
-| [ChatGPT](chatgpt.md), [Claude Code](claude-code.md), [Unsloth Studio](studio.md) | Setting up each of these |
+| [ChatGPT](chatgpt.md), [Claude Code](claude-code.md), [Antigravity](antigravity.md), [Unsloth Studio](studio.md) | Setting up each of these |
 | [Sessions](sessions.md) | Notifications, worktrees, background sessions, SSH, exporting and deleting, and what happens after a crash |
 | [Scripts](exec.md) | `skel exec`, its JSON output, limits and exit codes, and the plain prompt |
 | [Context](context.md) | What happens when the context window fills up |
@@ -125,7 +125,7 @@ message box also has the usual editing keys of a shell, such as Ctrl+W, Ctrl+K a
 | `/help` | Shows all keys and commands |
 | `/status` | Shows what Skel may do, what it used, what it is running and how to resume |
 | `/effort` | Sets the reasoning effort from the next message on, from a list or directly, as in `/effort low`. It works with Responses providers, if Skel knows the model's levels or the profile sets one, with Chat Completions if the profile sets one, and with [Claude](claude-code.md). A resumed session keeps your choice until the profile's own value changes. `exec`, `--json` and `--plain` always use the profile's |
-| `/read-only` | Turns read-only on or off, like Shift+Tab. Stop Skel first if it is working, because a turn keeps the permissions it started with. `--read-only` starts a session this way |
+| `/read-only` | Turns read-only on or off, like Shift+Tab. Stop Skel first if it is working, because a turn keeps the permissions it started with. If background commands can still do more, Skel asks whether to stop them. `--read-only` starts a session this way |
 | `/ps` | Lists the commands in the background. Enter shows the latest output, and Ctrl+X stops one |
 | `/open` | Lists what was folded, newest first. Enter prints it in full |
 | `/copy` | Copies the last answer as the model wrote it. If no clipboard tool works (`wl-copy`, `xclip` or `xsel` on Linux), or over SSH, Skel asks your terminal to copy it, up to 100,000 bytes. Some terminals refuse, so paste to check |

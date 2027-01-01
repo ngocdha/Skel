@@ -462,6 +462,10 @@ async fn standing(
             })
             .await
         }
+        // Skel turns its credits off itself, so there is nothing to confirm.
+        Confirms::Nothing if own.model_provider.as_deref() == Some(config::ANTIGRAVITY) => {
+            tokio::task::spawn_blocking(move || crate::antigravity::standing(&gone)).await
+        }
         Confirms::Nothing => {
             let key = config::own_provider(&own).and_then(|own| own.env_key.clone());
             let Some(key) = key else {

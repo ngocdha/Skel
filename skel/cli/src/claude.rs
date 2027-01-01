@@ -304,7 +304,7 @@ impl Seat {
 
 /// Core runs no patch that does not parse. Told while its call is still open,
 /// Claude can send another.
-fn check(name: &str, arguments: &Value) -> Result<(), String> {
+pub(crate) fn check(name: &str, arguments: &Value) -> Result<(), String> {
     if name != "apply_patch" {
         return Ok(());
     }
@@ -434,10 +434,34 @@ fn explain(error: &anyhow::Error) -> String {
 }
 
 // Dropping a spawn_blocking handle does not cancel the OS process.
-struct Cancel(Arc<AtomicBool>);
+pub(crate) struct Cancel(Arc<AtomicBool>);
+
 impl Drop for Cancel {
     fn drop(&mut self) {
         self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+type Events = mpsc::UnboundedSender<Result<ModelProposalEvent, ModelProposalError>>;
+
+impl Cancel {
+    /// Runs `step` on a thread of its own. It is told to stop once nobody reads the stream.
+    pub(crate) fn stream(
+        step: impl FnOnce(&AtomicBool, &Events) -> Result<ModelProposal, ModelProposalError>
+        + Send
+        + 'static,
+    ) -> ModelProposalStream {
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel = Self(Arc::clone(&stop));
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::task::spawn_blocking(move || {
+            let done = step(&stop, &tx);
+            let _ = tx.send(done.map(ModelProposalEvent::Done));
+        });
+        Box::pin(futures::stream::unfold(
+            (rx, cancel),
+            |(mut rx, cancel)| async move { Some((rx.recv().await?, (rx, cancel))) },
+        ))
     }
 }
 
@@ -449,32 +473,22 @@ impl ModelRequestContributor for Adapter {
     fn proposal(&self, input: &[u8]) -> Option<ModelProposalStream> {
         let input = input.to_vec();
         let seat = Arc::clone(&self.0);
-        let stop = Arc::new(AtomicBool::new(false));
-        let cancel = Cancel(Arc::clone(&stop));
-        let (tx, rx) = mpsc::unbounded_channel();
-        tokio::task::spawn_blocking(move || {
-            let result = match seat.lock() {
-                Ok(mut seat) => seat
-                    .step(&input, &stop, &mut |piece| {
-                        let _ = tx.send(Ok(match piece {
-                            Piece::Thought(text) => ModelProposalEvent::Thought(text.to_owned()),
-                            Piece::Text(text) => ModelProposalEvent::Text(text.to_owned()),
-                        }));
-                    })
-                    .map_err(|error| match error.to_string().as_str() {
-                        TOO_LONG => ModelProposalError::TooLong,
-                        _ => ModelProposalError::Failed(explain(&error)),
-                    }),
-                Err(_) => Err(ModelProposalError::Failed(
-                    "The connection to Claude Code failed. Leave and resume the session".into(),
-                )),
-            };
-            let _ = tx.send(result.map(ModelProposalEvent::Done));
-        });
-        Some(Box::pin(futures::stream::unfold(
-            (rx, cancel),
-            |(mut rx, cancel)| async move { Some((rx.recv().await?, (rx, cancel))) },
-        )))
+        Some(Cancel::stream(move |stop, tx| match seat.lock() {
+            Ok(mut seat) => seat
+                .step(&input, stop, &mut |piece| {
+                    let _ = tx.send(Ok(match piece {
+                        Piece::Thought(text) => ModelProposalEvent::Thought(text.to_owned()),
+                        Piece::Text(text) => ModelProposalEvent::Text(text.to_owned()),
+                    }));
+                })
+                .map_err(|error| match error.to_string().as_str() {
+                    TOO_LONG => ModelProposalError::TooLong,
+                    _ => ModelProposalError::Failed(explain(&error)),
+                }),
+            Err(_) => Err(ModelProposalError::Failed(
+                "The connection to Claude Code failed. Leave and resume the session".into(),
+            )),
+        }))
     }
 }
 

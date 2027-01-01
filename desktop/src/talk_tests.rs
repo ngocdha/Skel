@@ -125,7 +125,7 @@ fn questions_wait_in_their_order_and_go_with_the_turn() {
     assert_eq!(after(&mut talk, [ask(3), Event::Withdrawn { id: 2 }]), []);
     assert_eq!(after(&mut talk, [Event::Withdrawn { id: 1 }]), [Act::Asked]);
     assert_eq!(talk.front(), Some(3));
-    talk.answered();
+    talk.answered(false, 2);
     assert_eq!(talk.front(), None);
     after(&mut talk, [ask(4)]);
     assert_eq!(after(&mut talk, [ends(End::Stopped, &[])]), [Act::Asked]);
@@ -470,4 +470,98 @@ fn a_full_context_says_which_part_filled_it() {
     assert!(said.contains("Start a new session"), "{said}");
     assert!(said.contains("Command output") && said.contains("90%"));
     assert!(!full(None).contains("estimate"));
+}
+
+/// Read-only is on or off, and these commands still run with more than that, each named as its call.
+fn may(read_only: bool, wider: &[&str]) -> Event {
+    let own = |name: &&str| (format!("call {name}"), name.to_string());
+    Event::Permissions(skel_events::Permissions {
+        read_only,
+        wider: wider.iter().map(own).collect(),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn what_may_still_change_things_is_asked_about_and_holds_the_next_message() {
+    for stops in [true, false] {
+        let mut talk = talk();
+        assert_eq!(talk.read_only(), Request::ReadOnly(true));
+        // The engine has yet to say what still runs.
+        assert_eq!(talk.say("go".into(), false), []);
+        let acts = after(&mut talk, [may(true, &["serve", "watch"])]);
+        assert_eq!(acts, [Act::Asked]);
+        assert_eq!(talk.attention(), Attention::Asked);
+        assert!(!talk.held_up() && talk.cards[0].at == 1);
+        assert_eq!(talk.say("and".into(), true), []);
+        assert_eq!(talk.held, ["go", "and"]);
+        // Nor can one be sent by hand, or by the end of a summary.
+        assert!(!talk.reads() && talk.send_held(0, "go").is_empty());
+        talk.compact();
+        assert_eq!(
+            after(&mut talk, [Event::CompactStarted, ends(End::Done, &[])]),
+            []
+        );
+        assert_eq!(talk.held, ["go", "and"]);
+
+        let left = talk.cards[0].left_running();
+        assert!(
+            left.starts_with("2 commands keep running. They can still"),
+            "{left}"
+        );
+        let rev = talk.feed.rev();
+        assert_eq!(talk.answered(stops, 2), [says("go"), says("and")]);
+        assert_eq!(talk.stopping.len(), if stops { 2 } else { 0 });
+        // Only a no says what it means.
+        assert_eq!(talk.feed.rev() > rev, !stops);
+    }
+}
+
+#[test]
+fn nothing_is_asked_where_nothing_runs_or_the_mode_did_not_change() {
+    let mut talk = talk();
+    talk.read_only();
+    talk.say("go".into(), false);
+    assert_eq!(after(&mut talk, [may(true, &[])]), [says("go")]);
+    after(&mut talk, [Event::TurnStarted, ends(End::Done, &[])]);
+    // It was on already, and then it goes off.
+    assert_eq!(after(&mut talk, [may(true, &["serve"])]), []);
+    assert_eq!(talk.read_only(), Request::ReadOnly(false));
+    assert_eq!(after(&mut talk, [may(false, &[])]), []);
+    assert!(talk.cards.is_empty());
+
+    // The engine could not turn it on. What was sent was meant for a session that changes nothing.
+    talk.read_only();
+    talk.say("look".into(), false);
+    assert_eq!(after(&mut talk, [may(false, &[])]), [back(&["look"])]);
+}
+
+#[test]
+fn a_command_that_ends_is_asked_about_no_more() {
+    let over = |name: &str| Event::Finished {
+        id: format!("call {name}"),
+        finish: Finish::Ended,
+    };
+    let mut talk = talk();
+    talk.read_only();
+    after(&mut talk, [may(true, &["serve", "watch"])]);
+    talk.say("go".into(), false);
+    assert_eq!(after(&mut talk, [over("serve"), over("other")]), []);
+    let card = &talk.cards[0];
+    assert_eq!(card.ask.title, "Stop this background command?");
+    assert_eq!(card.stops().collect::<Vec<_>>(), ["call watch"]);
+    assert_eq!(after(&mut talk, [over("watch")]), [Act::Asked, says("go")]);
+
+    // With the engine gone there is nobody to stop anything.
+    talk.read_only();
+    after(&mut talk, [may(false, &[])]);
+    talk.read_only();
+    after(&mut talk, [may(true, &["serve"])]);
+    talk.say("more".into(), false);
+    let acts = talk.lost(3);
+    assert!(
+        acts.contains(&Act::Asked) && talk.cards.is_empty(),
+        "{acts:?}"
+    );
+    assert!(matches!(acts.last(), Some(Act::GiveBack(own)) if own.contains(&"more".to_string())));
 }

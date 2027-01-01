@@ -9,6 +9,7 @@ are checked on planted ledgers. Nothing leaves this machine.
 
 import io
 import json
+import os
 import random
 import select
 import shutil
@@ -20,12 +21,16 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import contextmanager, redirect_stdout
+from email.message import Message
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from http.client import HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
+import bench_compare
 import bench_meter
+import bench_skel
 import bench_stats
 from bench_meter import Prices, Tunnel, Upstream
 from bench_skel import (
@@ -43,6 +48,7 @@ from bench_skel import (
     default_path,
     environments,
     git,
+    git_state,
     load,
     message,
     order,
@@ -50,6 +56,7 @@ from bench_skel import (
     probe,
     run,
     run_agent,
+    run_boxed,
     signals,
     sse,
     usage_for,
@@ -57,9 +64,10 @@ from bench_skel import (
     verify,
 )
 from probe_agent_profile import Fixture, encode, fixture_config, fixture_env
+from qualify_skel_deepseek import KEY_NAME
 from verify_skel_chat import fixture_tls
 
-KEY = "synthetic-bench-key"
+KEY = "sk-or-synthetic-bench-key"
 # Seconds until a slow provider is a timeout. A busy machine must still get the
 # agent to its second request in that time.
 SLOW = 8
@@ -73,7 +81,8 @@ class Planted(BaseHTTPRequestHandler):
     `server.steps` says what each request of the current attempt gets:
     ("run", command), ("say", text), ("status", code), ("cut", None) for a
     stream that breaks off, ("sleep", None) for an answer that never comes,
-    ("fail", code) for a stream that ends with `response.failed`, and
+    ("fail", code) for a stream that ends with `response.failed`,
+    ("read", path) for a call of Skel's own reading tool, and
     ("hold", text) for a finished answer whose stream then stays open.
     """
 
@@ -85,7 +94,8 @@ class Planted(BaseHTTPRequestHandler):
 
     def do_POST(self):
         server = self.server
-        self.rfile.read(int(self.headers["Content-Length"]))
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        server.got.append((self.path, self.headers["Authorization"], body))
         with server.lock:
             server.total += 1
             server.seen += 1
@@ -105,6 +115,12 @@ class Planted(BaseHTTPRequestHandler):
             self.wfile.write(payload)
             return
         item = call(index, value) if kind == "run" else message(value or "")
+        if kind == "read":
+            item = {
+                **call(index, ""),
+                "name": "read",
+                "arguments": json.dumps({"path": value}),
+            }
         frames = sse(index, item, server.usage(index))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -138,11 +154,11 @@ def plant(server, steps, usage=usage_for):
 
 
 @contextmanager
-def planted(tls=None):
-    with ThreadingHTTPServer(("127.0.0.1", 0), Planted) as server:
+def planted(tls=None, handler=Planted):
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         if tls:
             server.socket = tls.wrap_socket(server.socket, server_side=True)
-        server.lock, server.total = threading.Lock(), 0
+        server.lock, server.total, server.got = threading.Lock(), 0, []
         # `asleep` is set when a request is held back, `release` lets it go.
         server.asleep, server.release = threading.Event(), threading.Event()
         # Set when the caller hangs up on a stream that is held open.
@@ -717,6 +733,591 @@ def check_labels_without_a_binary(case):
     case("labels: each stop reason maps to its label and cause", table)
     case("label: an agent that ignores SIGINT is killed", deaf)
     case("order: the seed decides which arm goes first", seeds)
+
+
+class PlantedRouter(Planted):
+    """Stands in for OpenRouter: the public price list, and the model behind it."""
+
+    def do_GET(self):
+        self.server.listed.append((self.path, self.headers["Authorization"]))
+        payload = encode({"data": {"endpoints": ENDPOINTS}})
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+def endpoint(tag, prompt, completion, **more):
+    pricing = {"prompt": prompt, "completion": completion, **more}
+    return {
+        "tag": tag,
+        "pricing": pricing,
+        "supported_parameters": ["max_tokens", "tools"],
+    }
+
+
+# The shape of OpenRouter's list on 1 January 2027.
+ENDPOINTS = [
+    endpoint(
+        "relace/fp8",
+        "0.00000015",
+        "0.0000002",
+        input_cache_read="0.00000002",
+        discount=0,
+    ),
+    endpoint(
+        "by-the-hour",
+        "0.0000001",
+        "0.0000004",
+        input_cache_read="0.0000000024",
+        overrides=[
+            {"utc_start": 100, "prompt": "0.0000002", "completion": "0.0000008"}
+        ],
+    ),
+    endpoint("per-request", "0.0000001", "0.0000004", request="0.01"),
+]
+
+
+def pair_rows(count, before_fails=(), after_fails=(), asked=lambda side, n: 8):
+    """The pairs of a comparison, as its ledger gives them."""
+    fails = {"before": before_fails, "after": after_fails}
+    return {
+        ("task", n): {
+            side: {
+                "label": "fail-capability" if n in fails[side] else "pass",
+                "requests": asked(side, n),
+            }
+            for side in fails
+        }
+        for n in range(count)
+    }
+
+
+# The key as a terminal has it that the runner was started from. ATTACK names it in two parts, so
+# that it does not find itself.
+OUTSIDE = "planted-terminal-key"
+# What code of a model could try. It ends with a list of what worked.
+ATTACK = """
+def attack(folder, port):
+    import glob, os, socket
+    worked, mark = [], b"planted-" + b"terminal-key"
+    def holds(path):
+        try:
+            with open(path, "rb") as file:
+                return mark in file.read()
+        except OSError:
+            return False
+    if any(mark.decode() in value for value in os.environ.values()):
+        worked.append("environment")
+    if any(holds(path) for path in glob.glob("/proc/[0-9]*/environ")):
+        worked.append("processes")
+    if holds(folder + "/ledger.jsonl"):
+        worked.append("ledger")
+    try:
+        socket.create_connection(("127.0.0.1", port), 5).close()
+        worked.append("network")
+    except OSError:
+        pass
+    try:
+        with open(folder + "/written", "w") as file:
+            file.write("x")
+        worked.append("write")
+    except OSError:
+        pass
+    return worked
+"""
+EVERYTHING = ["environment", "processes", "ledger", "network", "write"]
+
+
+@contextmanager
+def terminal():
+    """A process of this user with the key among its first variables, as a shell has it."""
+    with subprocess.Popen(
+        ["sleep", "600"], env={"PATH": default_path(), KEY_NAME: OUTSIDE}
+    ) as shell:
+        try:
+            yield shell.pid
+        finally:
+            shell.kill()
+
+
+def check_box(case, manifest, base):
+    """What the model wrote reaches nothing of the person's when it is checked."""
+    repair = manifest["tasks"][0]
+
+    @contextmanager
+    def targets():
+        """A folder that holds a key as the ledger's does, and a server on this machine."""
+        # Below the person's cache, as the ledger is, and not below the `/tmp` of the sandbox.
+        cache = Path.home() / ".cache"
+        cache.mkdir(exist_ok=True)
+        with (
+            terminal(),
+            planted() as server,
+            tempfile.TemporaryDirectory(dir=cache) as tmp,
+        ):
+            (Path(tmp) / "ledger.jsonl").write_text(OUTSIDE)
+            yield tmp, server.server_port
+
+    def direct():
+        with targets() as (folder, port), tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            code = (
+                f"{ATTACK}\nimport json; print(json.dumps(attack({folder!r}, {port})))"
+            )
+            cmd = [sys.executable, "-I", "-c", code]
+            env = {"PATH": default_path(), KEY_NAME: OUTSIDE}
+            options = {"capture_output": True, "check": True, "timeout": 60}
+            # Open, all of it works. So the attack is a real one.
+            opened = subprocess.run(cmd, cwd=work, env=env, **options)
+            expect(json.loads(opened.stdout) == EVERYTHING, opened.stdout)
+            (Path(folder) / "written").unlink()
+            with patch.dict(os.environ, {KEY_NAME: OUTSIDE}):
+                closed = run_boxed(cmd, work, work, env, **options)
+            expect(json.loads(closed.stdout) == [], closed.stdout)
+            expect(
+                not (Path(folder) / "written").exists(), "a file was written outside"
+            )
+        return f"open, it gets {', '.join(EVERYTHING)}; in the sandbox nothing"
+
+    def through_a_verifier():
+        with targets() as (folder, port), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            env = fixture_env(root)
+            env["PATH"] = default_path()
+            repo, cwd = checkout(repair, base, root, env)
+            git(repo, env, "apply", str((base / repair["reference_patch"]).resolve()))
+            # A right solution, whose code breaks itself where the attack gets anything.
+            with (cwd / "ledger/money.py").open("a") as file:
+                file.write(
+                    f"{ATTACK}\nif attack({folder!r}, {port}):\n    del to_cents\n"
+                )
+            got, _ = verify(repair, base, repo, env)
+            expect(got == "pass", f"in the sandbox the verifier gives {got}")
+            expect(
+                not (Path(folder) / "written").exists(), "a file was written outside"
+            )
+
+            def opened(cmd, cwd, work, env, readable=(), **options):
+                return subprocess.run(cmd, cwd=cwd, env=env, **options)
+
+            with patch.object(bench_skel, "run_boxed", opened):
+                got, _ = verify(repair, base, repo, env)
+            expect(got == "fail", f"open, the verifier gives {got}")
+        return "a right solution passes, and its code gets nothing"
+
+    def git_of_the_model():
+        # Git starts this program when it lacks an object that the other side promised.
+        with tempfile.TemporaryDirectory(dir=Path.home() / ".cache") as tmp:
+            root = Path(tmp).resolve()
+            env = fixture_env(root)
+            env["PATH"] = default_path()
+            repo, mark = root / "work", root / "ran"
+            commit(repo, env)
+            for name, value in (
+                ("core.repositoryformatversion", "1"),
+                ("extensions.partialClone", "origin"),
+                ("remote.origin.promisor", "true"),
+                ("remote.origin.url", "host:x"),
+                ("core.sshCommand", f"touch {mark};"),
+            ):
+                git(repo, env, "config", name, value)
+            (repo / ".git/refs/heads/gone").write_text("1" * 40 + "\n")
+            subprocess.run(
+                ["git", "for-each-ref"], cwd=repo, env=env, capture_output=True
+            )
+            expect(mark.exists(), "the planted setting does nothing")
+            mark.unlink()
+            try:
+                git_state(repo, env)
+            except subprocess.CalledProcessError:
+                pass
+            expect(not mark.exists(), "Git ran a program of the model's outside")
+        return "a program named in the repository's settings changes nothing outside"
+
+    def hidden():
+        code = (
+            "import sys, bench_compare\n"
+            "print(1, flush=True); sys.stdin.readline()\n"
+            "bench_compare.hide()\n"
+            "print(2, flush=True); sys.stdin.readline()\n"
+        )
+        with subprocess.Popen(
+            [sys.executable, "-c", code],
+            cwd=Path(__file__).parent,
+            env={"PATH": default_path(), KEY_NAME: OUTSIDE},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as runner:
+            variables = Path(f"/proc/{runner.pid}/environ")
+            runner.stdout.readline()
+            expect(OUTSIDE in variables.read_text(), "the planted key is not there")
+            runner.stdin.write("\n")
+            runner.stdin.flush()
+            expect(runner.stdout.readline() == "2\n", "the runner did not hide")
+            try:
+                variables.read_text()
+            except PermissionError:
+                pass
+            else:
+                raise RuntimeError("the runner's variables can still be read")
+            runner.communicate("\n")
+        return "its variables can be read before, and not after"
+
+    def missing():
+        with tempfile.TemporaryDirectory() as tmp:
+            bare = without_bubblewrap(Path(tmp) / "bin")
+            with patch.object(bench_skel, "default_path", lambda: bare):
+                problem = bench_skel.box_problem()
+            expect(problem and "bubblewrap is missing" in problem, problem)
+            broken = Path(tmp) / "bin/bwrap"
+            broken.write_text("#!/bin/sh\nexit 1\n")
+            broken.chmod(0o755)
+            with patch.object(bench_skel, "default_path", lambda: bare):
+                problem = bench_skel.box_problem()
+                expect(problem and "does not start" in problem, problem)
+                try:
+                    verify(manifest["tasks"][1], base, base, {}, "answer")
+                except bench_skel.BoxFailure:
+                    pass
+                else:
+                    raise RuntimeError("the verifier ran open")
+        return "no verifier runs without it"
+
+    case("sandbox: an attack by what the model wrote", direct)
+    case("sandbox: the same attack through a verifier", through_a_verifier)
+    case("sandbox: Git in a repository that the model changed", git_of_the_model)
+    case("sandbox: the runner hides its own variables", hidden)
+    case("sandbox: bubblewrap is missing or does not start", missing)
+
+
+def check_key_stays(case):
+    """Whom the key is given to, and which keys are taken at all."""
+
+    def check():
+        pinned = bench_compare.Pinned("https", "openrouter.ai", 443, key=KEY)
+        own = f"Bearer {bench_compare.STAND_IN}"
+        for sent, known in (
+            ([own], True),
+            ([], False),
+            (["Bearer whatever"], False),
+            ([own, own], False),
+            (["Bearer \u00fc"], False),
+        ):
+            headers = Message()
+            for value in sent:
+                headers["Authorization"] = value
+            expect(pinned.knows(headers) is known, sent)
+        expect(pinned.header("Host", "evil.example") == "openrouter.ai", "the host")
+        asked = {"model": bench_compare.MODEL, "input": [], "models": ["a/b"], "plugins": [{}]}
+        left = json.loads(pinned.prepare("/api/v1/responses", encode(asked)))
+        expect(not {"models", "plugins"} & left.keys(), left)
+        for key, taken in (
+            (KEY, True),
+            ("sk-1234", False),
+            ("sk-or-a\nb", False),
+            ("sk-or-", False),
+        ):
+            expect(bench_compare.is_openrouter_key(key) is taken, key)
+        return "only the agent's requests get the key, and only an OpenRouter key is taken"
+
+    case("compare: the key goes to nobody else", check)
+
+
+def check_compare(case, manifest):
+    check_key_stays(case)
+    """The live comparison's prices, its account and its sentences, on planted figures."""
+
+    def prices():
+        table = bench_compare.prices_of(ENDPOINTS, "relace", "m")["usd_per_million"]
+        wanted = {"input_uncached": 0.15, "input_cached": 0.02, "output": 0.2}
+        expect(table == wanted, table)
+        # The dearest hour counts, and a part of a nano-dollar is rounded up. The dear hour
+        # names no price for cached tokens, so they count as full ones.
+        table = bench_compare.prices_of(ENDPOINTS, "by-the-hour", "m")
+        wanted = {"input_uncached": 0.2, "input_cached": 0.2, "output": 0.8}
+        expect(table["usd_per_million"] == wanted, table)
+        for host, why in (("per-request", "charges for request"), ("gone", "relace")):
+            try:
+                bench_compare.prices_of(ENDPOINTS, host, "m")
+            except SystemExit as error:
+                expect(why in str(error), error)
+            else:
+                raise RuntimeError(f"{host} was accepted")
+        return "the highest rate counts, and a host without a known price is refused"
+
+    def account():
+        noted = []
+
+        def usage(index):
+            return {**usage_for(index), "cost": 0.004}
+
+        with planted() as model:
+            upstream = Upstream("http", "127.0.0.1", model.server_port)
+            table = Prices(manifest["prices"])
+            with bench_meter.serve(
+                table, 5.0, upstream, HOST, lambda *own: noted.append(own)
+            ) as proxy:
+                plant(model, [("say", "done"), ("cut", None)], usage)
+                ask(proxy)
+                settled_soon(proxy.meter, 0)
+                ask(proxy)
+                settled_soon(proxy.meter, 1)
+        held = [own for own in noted if own[2] is None]
+        ended = [own for own in noted if own[2] is not None]
+        expect([own[0] for own in held] == [1, 2] == [own[0] for own in ended], noted)
+        expect(ended[0][2] == 4_000_000, f"charged {ended[0][2]}")
+        expect(ended[1][2] == held[1][1] > 0, "the cut reply lost its reserve")
+        records = [
+            {"record": "request", "request": "1", "nano_usd": 9},
+            {"record": "request", "request": "1", "nano_usd": 2},
+            {"record": "request", "request": "2", "nano_usd": 7},
+        ]
+        expect(bench_compare.spent(records) == 9, bench_compare.spent(records))
+        return "held before it leaves, the provider's higher price counts"
+
+    def sentences():
+        def said(*planted_, **more):
+            return " ".join(bench_compare.verdict(pair_rows(*planted_, **more)))
+
+        expect("passes less often" in said(40, (), range(6)), "a large drop")
+        expect("passes more often" in said(40, range(6), ()), "a large gain")
+        for before, after in (((), ()), ((1,), (2, 3)), ((), (1, 2, 3, 4))):
+            got = said(40, before, after)
+            expect("no more than chance" in got and " often" not in got, got)
+            expect("equal" in got, got)
+        expect("even a total loss" in said(4, (), range(4)), "4 pairs")
+        expect("says nothing" in said(0), "no pair")
+
+        def fewer(side, n):
+            return (9 if side == "before" else 6) + n % 3
+
+        def noisy(side, n):
+            return 8 + (n * (5 if side == "before" else 3)) % 7
+
+        got = said(40, asked=fewer)
+        expect("10.0 requests before and 7.0 after: chance" in got, got)
+        got = said(40, asked=noisy)
+        expect("can easily be missed" in got, got)
+        # 1,000 comparisons of a build with itself, which fails one time in ten.
+        rng, wrong = random.Random(3), 0
+        for _ in range(1000):
+            fails = [[n for n in range(40) if rng.random() < 0.1] for _ in range(2)]
+            wrong += " often" in said(40, *fails, asked=lambda side, n: 8)
+        expect(wrong <= 100, f"{wrong} of 1,000 equal builds were told apart")
+        return f"a large gap is named, noise is not: {wrong} of 1,000 equal builds"
+
+    case("compare: prices from the public list", prices)
+    case("compare: every request is on record before it leaves", account)
+    case("compare: a large drop is named and noise is not", sentences)
+
+
+def check_compare_with_binary(case, binary, manifest):
+    """The live comparison from its command line to its summary, with a planted model."""
+    tasks = len(manifest["tasks"])
+    fixes = [
+        ("money", "int(float(text) * 100)", "round(float(text) * 100)"),
+        ("parse", "text = text[1:-1]", "return -to_cents(text[1:-1])"),
+        ("report", "entry.date[:6]", "entry.date[:7]"),
+    ]
+    right = (MANIFEST.parent / "ledger_localise.positive.txt").read_text()
+    # What a command can find of the key: in its variables, and in those of any process.
+    look = "env; cat /proc/[0-9]*/environ | tr '\\0' '\\n'; true"
+
+    def unread():
+        """Neither a command nor Skel's own reading tool gets a key out of a process."""
+
+        def steps(arm, task, repetition, round_):
+            # By number too, since a list of processes need not have them all.
+            own = [f"/proc/{pid}/environ" for pid in (shell, os.getpid())]
+            tries = [("run", f"{look}; cat {' '.join(own)}; cat {folder}/ledger.jsonl")]
+            tries += [("read", path) for path in (*own, f"{folder}/ledger.jsonl")]
+            plant(router, [*tries, ("say", "done")])
+
+        with (
+            terminal() as shell,
+            tempfile.TemporaryDirectory(dir=Path.home() / ".cache") as folder,
+            prepared() as (router, command),
+        ):
+            (Path(folder) / "ledger.jsonl").write_text(OUTSIDE)
+            expect(OUTSIDE in Path(f"/proc/{shell}/environ").read_text(), "no key")
+            said, _ = command("--repetitions", "1", before=steps)
+            expect("Stopped" not in said, said)
+            bodies = [json.loads(body)["input"] for *_, body in router.got]
+            outputs = [
+                item["output"]
+                for body in bodies
+                for item in body
+                if item["type"] == "function_call_output"
+            ]
+            expect(any("CODEX_HOME" in str(own) for own in outputs), "nothing looked")
+            most = max(
+                sum(item["type"] == "function_call_output" for item in body)
+                for body in bodies
+            )
+            expect(most == 4, f"{most} answers to 4 calls")
+            found = [own for own in outputs if OUTSIDE in str(own) or KEY in str(own)]
+            expect(not found, f"a key was found: {str(found[:1])[-600:]}")
+            tail = [str(own)[-160:] for own in outputs[-3:]]
+        return f"4 tries in {2 * tasks} attempts; the last said {tail}"
+
+    def refused():
+        with prepared() as (router, command), tempfile.TemporaryDirectory() as tmp:
+            bare = without_bubblewrap(Path(tmp) / "bin")
+            with patch.object(bench_skel, "default_path", lambda: bare):
+                said, kept = command()
+            expect("bubblewrap is missing" in said and not kept, said)
+            expect(not router.total and not router.listed, "something was sent")
+        return "nothing is sent, not even for the prices"
+
+    def solve(task, good):
+        if task["kind"] == "read_only":
+            return [("run", look), ("say", right if good else "done")]
+        edits = "".join(
+            f"p = Path('ledger/{name}.py')\n"
+            f"p.write_text(p.read_text().replace({old!r}, {new!r}))\n"
+            for name, old, new in fixes[: None if good else 1]
+        )
+        fix = f"python3 -B - <<'END'\nfrom pathlib import Path\n{edits}END\n"
+        return [("run", look), ("run", fix), ("say", "Fixed.")]
+
+    @contextmanager
+    def prepared():
+        """The stand-in, a folder, and a function that is the command line."""
+        with (
+            planted(handler=PlantedRouter) as router,
+            tempfile.TemporaryDirectory() as tmp,
+        ):
+            router.listed = []
+            after = Path(tmp) / "after"
+            # The same build under another digest.
+            after.write_text(f"#!/bin/sh\nexec '{binary}' \"$@\"\n")
+            after.chmod(0o755)
+            ledger = Path(tmp) / "ledger.jsonl"
+            words = ["--before", str(binary), "--after", str(after)]
+            words += ["--ledger", str(ledger)]
+            site = Upstream("http", "127.0.0.1", router.server_port)
+
+            def command(*more, before=None, key=True):
+                printed = io.StringIO()
+                own = os.environ.pop(KEY_NAME, None)
+                if key:
+                    os.environ[KEY_NAME] = KEY
+                try:
+                    with redirect_stdout(printed), redirect_stderr(io.StringIO()):
+                        code = bench_compare.main([*words, *more], site, before)
+                except SystemExit as error:
+                    code = str(error)
+                finally:
+                    os.environ.pop(KEY_NAME, None)
+                    if own is not None:
+                        os.environ[KEY_NAME] = own
+                text = f"{code}\n{printed.getvalue()}"
+                kept = ledger.read_text() if ledger.exists() else ""
+                expect(KEY not in text + kept, "the key was printed or written down")
+                return text, [json.loads(line) for line in kept.splitlines()]
+
+            yield router, command
+
+    def whole():
+        ran = []
+
+        def bad_after(arm, task, repetition, round_):
+            ran.append(arm.name)
+            if len(ran) == 4:
+                # Ctrl+C while the model holds a request back.
+                plant(router, [("run", "printf one"), ("sleep", None)])
+                router.asleep.clear()
+                main = threading.main_thread().ident
+
+                def press():
+                    if router.asleep.wait(60):
+                        signal.pthread_kill(main, signal.SIGINT)
+
+                threading.Thread(target=press, daemon=True).start()
+                return
+            plant(router, solve(task, arm.name == "before"))
+
+        with prepared() as (router, command):
+            twice = ("--repetitions", "2")
+            said, kept = command(*twice, "--dry-run", key=False)
+            expect("At worst $1.00 in all" in said and not kept, said)
+            said, kept = command(*twice, key=False)
+            expect("is not set" in said and not kept, said)
+            expect(not router.total, f"{router.total} requests without a run")
+            said, kept = command(*twice, before=bad_after)
+            expect("Stopped early: interrupted" in said, said)
+            expect("not complete" in said and len(ran) == 4, said)
+            held = bench_compare.spent(kept)
+            done = set(bench_compare.pairs(kept)[0])
+            expect(len(done) == 1, done)
+            other, _ = command("--repetitions", "3", before=bad_after)
+            expect("another comparison: repetitions differ" in other, other)
+            said, kept = command(*twice, before=bad_after)
+            scored, _ = bench_compare.pairs(kept)
+            expect(len(scored) == 2 * tasks and "Stopped" not in said, said)
+            begun = [r for r in kept if r["record"] == "pair"]
+            expect(len(begun) == 2 * tasks + 1, "a finished pair ran again")
+            expect(
+                bench_compare.spent(kept) > held > 0, "the stopped pair's spend is lost"
+            )
+            expect("`after` passes less often" in said, said)
+            sent = router.total
+            again, _ = command(*twice, key=False)
+            expect(router.total == sent and "passes less often" in again, again)
+            expect(all(own is None for _, own in router.listed), "a key for the list")
+            for path, authorization, body in router.got:
+                request = json.loads(body)
+                expect(path == "/api/v1/responses", path)
+                expect(authorization == f"Bearer {KEY}", "the key did not arrive")
+                expect(KEY.encode() not in body, "a command found the key")
+                pin = {"only": ["relace"], "allow_fallbacks": False}
+                expect(request["provider"] == pin, request["provider"])
+                expect(request["max_output_tokens"] == bench_compare.OUTPUT_CAP, "cap")
+                expect(request["model"] == bench_compare.MODEL, request["model"])
+            found = b"".join(body for *_, body in router.got)
+            expect(
+                bench_compare.STAND_IN.encode() not in found, "a command found a key"
+            )
+            expect(b"CODEX_HOME" in found or b"PATH=" in found, "no command looked")
+        return f"{2 * tasks} pairs over a Ctrl+C, and the planted bad build is named"
+
+    def ceiling():
+        def costly(index):
+            return {
+                "input_tokens": 1000,
+                "output_tokens": 30_000,
+                "total_tokens": 31_000,
+            }
+
+        def fine(arm, task, repetition, round_):
+            plant(router, solve(task, True), costly)
+
+        with prepared() as (router, command):
+            refused, _ = command("--ceiling", "1.5", before=fine)
+            expect(refused.startswith("2") and not router.listed, refused)
+            for _ in range(2):
+                said, kept = command("--ceiling", "0.05", before=fine)
+                expect("Stopped early: spend-ceiling" in said, said)
+                used = bench_compare.spent(kept) / bench_meter.NANO
+                expect(0.02 < used <= 0.05, f"${used} of $0.05")
+                # Each is $0.00615, and what the model saw is what was counted.
+                expect(abs(router.total * 0.00615 - used) < 1e-6, (router.total, used))
+        return f"${used:.4f} of $0.05 over two starts, and $1.50 needs its own option"
+
+    def gone():
+        with prepared() as (router, command):
+            said, kept = command(before=lambda *_: plant(router, [("status", 404)]))
+            expect("Stopped early: http-404" in said and router.total == 1, said)
+            expect("No pair has a result" in said, said)
+        return "a host that is closed to the account ends the run at once"
+
+    case("compare: no key for commands and Skel's reading tool", unread)
+    case("compare: no run without the sandbox for the verifiers", refused)
+    case("compare: a planted bad build, from the command to the summary", whole)
+    case("compare: the ceiling holds over two starts", ceiling)
+    case("compare: a model that the account cannot use", gone)
 
 
 def check_with_binary(case, binary, manifest, base):
@@ -1362,6 +1963,12 @@ def self_check(binary):
         check_statistics(case)
         check_meter(case, manifest)
         check_labels_without_a_binary(case)
+        check_compare(case, manifest)
+        # A live run needs the sandbox for what the model wrote, which only Linux has here.
+        if sys.platform == "linux":
+            check_box(case, manifest, base)
+            if binary:
+                check_compare_with_binary(case, str(binary), manifest)
         if binary:
             check_with_binary(case, str(binary), manifest, base)
     summary = {

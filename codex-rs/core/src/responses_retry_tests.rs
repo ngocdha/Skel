@@ -209,6 +209,7 @@ async fn a_busy_server_without_advice_still_ends_a_stock_turn() {
 async fn a_route_without_retries_left_ends_the_turn() {
     for (route, limit, retries) in [
         (ValidatedRoute::ClaudeCode, 0, 0),
+        (ValidatedRoute::Antigravity, 0, 0),
         (ValidatedRoute::ChatGptSubscription, 0, 0),
         (ValidatedRoute::HostedChat, 4, 4),
     ] {
@@ -653,7 +654,13 @@ async fn a_chat_answer_that_broke_off_is_asked_for_again_within_the_budget() {
 #[tokio::test]
 async fn an_answer_is_not_asked_for_again_if_that_cannot_help_or_some_of_it_was_used() {
     let route = Some(ValidatedRoute::HostedChat);
-    for kind in [IncompleteKind::Final, IncompleteKind::Empty] {
+    for (route, kind) in [
+        (route, IncompleteKind::Final),
+        (route, IncompleteKind::Empty),
+        // A server of the user's own would read the whole prompt again, on either wire.
+        (Some(ValidatedRoute::Device), IncompleteKind::Silent),
+        (Some(ValidatedRoute::Network), IncompleteKind::Silent),
+    ] {
         let ended = tried(
             route,
             /*limit*/ 4,

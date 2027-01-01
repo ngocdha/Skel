@@ -728,7 +728,7 @@ impl ModelClientSession {
             true => project(&folded_prompt(prompt), &model.slug, own)?,
             false => project(prompt, &model.slug, own)?,
         };
-        request.server = client.server_options();
+        request.server = client.server_options(&model.slug);
         if info.capabilities.and_then(|caps| caps.stream_usage) == Some(false) {
             request = request.without_usage();
         }
@@ -748,13 +748,16 @@ impl ModelClientSession {
             &mut None,
         );
         let trace = inference.start_attempt();
-        if route == codex_model_provider_info::ValidatedRoute::ClaudeCode {
+        if let Some(program) = proposal::Program::of(route) {
             if request.pictures().0 > 0 {
-                return Err(invalid("pictures are not supported with a Claude plan"));
+                return Err(invalid(&format!(
+                    "pictures are not supported with {}",
+                    program.plan
+                )));
             }
-            // Claude Code takes the effort as an argument.
+            // The program is told the effort when it starts.
             let effort = sampling.reasoning_effort.as_ref();
-            let input = proposal::encode(&request, effort, budget)?;
+            let input = proposal::encode(program, &request, effort, budget)?;
             trace.record_started(
                 input.clone(),
                 client.prepared_prompt_for_trace(&trace, prompt),
@@ -765,10 +768,10 @@ impl ModelClientSession {
                 .request_contributors
                 .iter()
                 .find_map(|contributor| contributor.proposal(&input))
-                .ok_or_else(|| CodexErr::Fatal("Claude Code transport missing".into()))
+                .ok_or_else(|| CodexErr::Fatal(format!("{} transport missing", program.name)))
                 .inspect_err(|err| trace.record_failed(err, None, &[]))?;
             return Ok(OpenedModelResponse {
-                stream: proposal::events(steps, &request, catalog),
+                stream: proposal::events(program, steps, &request, catalog),
                 wait_for_output: false,
                 telemetry: telemetry.clone().with_inference_request(None, None),
                 trace,
@@ -811,7 +814,8 @@ impl ModelClientSession {
             setup.api_provider,
             setup.api_auth,
             request_telemetry,
-        );
+        )
+        .with_first_answer(info.first_answer_timeout());
         let http_completed = http.start_request();
         let stream = api
             .stream_request(

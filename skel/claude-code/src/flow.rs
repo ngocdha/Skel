@@ -130,17 +130,28 @@ impl TryFrom<WireCall> for Call {
 /// One model step as Core projects it: the whole history and the tools on offer.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Request {
-    pub(crate) model: String,
+    pub model: String,
     /// How hard the model is to think. A process has one for all its answers.
-    pub(crate) effort: String,
-    pub(crate) system: String,
-    pub(crate) messages: Vec<Message>,
-    tools: Vec<Value>,
+    pub effort: String,
+    pub system: String,
+    pub messages: Vec<Message>,
+    pub tools: Vec<Value>,
     names: Vec<String>,
 }
 
 impl Request {
     pub fn parse(input: &[u8]) -> Result<Self> {
+        let request = Self::read(input)?;
+        ensure!(is_model(&request.model), "unexpected model");
+        ensure!(
+            EFFORTS.contains(&request.effort.as_str()),
+            "unexpected effort"
+        );
+        Ok(request)
+    }
+
+    /// The same for a subprocess that has models and efforts of its own.
+    pub fn read(input: &[u8]) -> Result<Self> {
         #[derive(Deserialize)]
         struct Wire {
             model: String,
@@ -159,9 +170,7 @@ impl Request {
             parameters: Value,
         }
         let wire: Wire = serde_json::from_slice(input).context("invalid model request")?;
-        ensure!(is_model(&wire.model), "unexpected model");
         let effort = wire.effort.unwrap_or_else(|| EFFORT.into());
-        ensure!(EFFORTS.contains(&effort.as_str()), "unexpected effort");
         let mut messages = wire.messages;
         let first = messages
             .iter()
@@ -853,7 +862,7 @@ fn failure(event: &Value) -> &'static str {
 }
 
 /// A new process has no history, so what came before goes in as data.
-pub(crate) fn blocks(messages: &[Message]) -> Vec<Value> {
+pub fn blocks(messages: &[Message]) -> Vec<Value> {
     let past = messages
         .iter()
         .rposition(|m| matches!(m, Message::Assistant { .. } | Message::Tool { .. }))

@@ -19,13 +19,14 @@ Leaderboard.
 | DeepSeek V4.1 Flash through OpenRouter, over [Chat Completions](routes.md#chat-completions) | Linux | One small repair, then a resume that read a picture, on 1 January 2027 |
 | Claude Haiku 5.5 through [Claude Code](claude-code.md) | macOS | Two repairs, before that connection was rebuilt on 25 December 2026 |
 | Claude Sonnet 5.6 through Claude Code | Linux | One repair and resume since then |
+| Gemini Hydrogen through [Antigravity](antigravity.md) | Linux | One repair and resume, on 2 January 2027 |
 | `gpt-5.6-luna` with a [ChatGPT plan](chatgpt.md) | macOS | [One suite](phase-4.md#phase-4-qualification) with two repairs, a resume, a denial and an interruption. That subscription has ended |
 
 These were small tasks, mostly a one-line fix, and many ran before Skel had its present prompt and tools. No
 run wrote anywhere its permissions didn't allow. Nanbeige sometimes edited files when it was asked only to
 read them, in 3 of 15 control runs. Use [`--read-only`](exec.md#read-only) when nothing should change.
 
-The Claude and ChatGPT connections are experiments. Skel is tuned and measured on one hosted model, DeepSeek
+The Claude, ChatGPT and Antigravity connections are experiments. Skel is tuned and measured on one hosted model, DeepSeek
 V4.1 Flash, and doesn't claim the same results for others.
 
 ## Not tested

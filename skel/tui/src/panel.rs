@@ -105,6 +105,11 @@ pub(crate) struct Fold {
     pub(crate) here: bool,
 }
 
+/// Whether the folded `rows` of a block say that they leave something out.
+pub(crate) fn leaves_out(rows: &[Line]) -> bool {
+    rows.iter().any(|row| row.folds)
+}
+
 /// The blocks remembered to be shown whole.
 const FOLDS: usize = 100;
 
@@ -205,7 +210,8 @@ impl App {
     }
 
     /// Remembers a block of which the transcript can show only a part: `whole` draws all of it, and
-    /// `hides` says whether it leaves something out at a width.
+    /// `hides` says whether it leaves something out at a width. That is asked at the end of each call,
+    /// and of every block when the window changed, so it must not take the drawing of the whole.
     pub(crate) fn remember_fold(
         &mut self,
         name: String,

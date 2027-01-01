@@ -178,6 +178,11 @@ fn about(service: Service) -> (&'static str, &'static str, &'static str) {
             "ChatGPT",
             "Uses your ChatGPT plan. You sign in with your browser.",
         ),
+        Service::Antigravity => (
+            "antigravity",
+            "Antigravity",
+            "Uses your Google AI plan through Antigravity's own program, agy. You sign in there.",
+        ),
         Service::Deepseek => ("deepseek", "DeepSeek", "Costs money. Needs an API key."),
         Service::Openrouter => (
             "openrouter",
@@ -217,7 +222,7 @@ fn state(app: &App, p: &Pal, profile: &Profile) -> (Color, String) {
                 return (p.success, who.unwrap_or_else(|| "Signed in".into()));
             }
             Standing::SignedOut { .. } => (p.warning, "Signed out"),
-            Standing::NotInstalled { .. } => (p.warning, "Claude Code isn't ready"),
+            Standing::NotInstalled { .. } => (p.warning, "The program it needs isn't ready"),
             Standing::WrongAccount { .. } => (p.warning, "This account can't be used as it is"),
             Standing::CreditsOn { .. } => (p.danger, "Usage credits are on"),
             Standing::Unknown { .. } => (p.danger, "Couldn't check it"),
@@ -267,6 +272,8 @@ fn provider(app: &App, p: &Pal, profile: &Profile) -> El {
     };
     let leave = match standing {
         _ if profile.fault.is_some() || busy => None,
+        // Antigravity has nothing to confirm. Its login is for its own program to end.
+        Some(Standing::Ready { .. }) if profile.confirms == Confirms::Nothing => None,
         Some(Standing::Ready { .. } | Standing::CreditsOn { .. }) => Some("Sign out"),
         Some(Standing::None { saved: true, .. }) => Some("Remove key"),
         _ => None,
@@ -419,7 +426,12 @@ fn ask_to_let_go(app: &App, p: &Pal, profile: &Profile) -> El {
 }
 
 fn not_installed(app: &App, p: &Pal, profile: &Profile, why: &str, words: &str) -> El {
-    let own = notice(p, p.warning, "Claude Code isn't ready", &one_row(why));
+    let own = notice(
+        p,
+        p.warning,
+        "The program it needs isn't ready",
+        &one_row(why),
+    );
     install(app, p, profile, own, words)
 }
 

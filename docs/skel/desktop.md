@@ -110,7 +110,7 @@ On a Mac, use Command where the table says Ctrl (⌘N, ⌘⇧R), except with Tab
 | Ctrl+/ | Comment on the last answer, or on what you selected in one |
 | Ctrl+F, Ctrl+G | Find in the session, next match |
 | Ctrl+O | Show all steps and thoughts, or fold them |
-| Ctrl+Shift+R | Turn [read-only](exec.md#read-only) on or off, between turns |
+| Ctrl+Shift+R | Turn [read-only](exec.md#read-only) on or off, between turns. If commands still run that can change files or use the network, you are asked whether to stop them |
 | Ctrl+L, Ctrl+Q | Go to the message box, quit |
 | Ctrl+=, Ctrl+-, Ctrl+0 | Larger, smaller, normal size |
 
@@ -366,6 +366,7 @@ needs. Below them it offers the services that you have no profile for:
 | --- | --- |
 | Claude | You sign in to Claude in your browser. It needs the [version of Claude Code that Skel works with](claude-code.md). If you have another version, the window shows the command that installs it |
 | ChatGPT | You sign in to ChatGPT in your browser |
+| Antigravity | Google's program [`agy`](antigravity.md), signed in. The window shows the commands that install it and sign you in |
 | DeepSeek | An API key |
 | OpenRouter | The ID of a model that can use tools, and an API key |
 | Other service | A name, an address, a model and its API: any service with Chat Completions or the Responses API, or a server of your own. A service on the internet needs `https://` and a key |

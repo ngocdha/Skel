@@ -44,6 +44,7 @@ use crate::markdown;
 use crate::panel::Fold;
 use crate::panel::List;
 use crate::panel::Panel;
+use crate::panel::leaves_out;
 use crate::preview;
 use crate::preview::Preview;
 use crate::screen::Block;
@@ -147,6 +148,8 @@ pub(crate) struct App {
     pub(crate) asked_efforts: VecDeque<String>,
     /// `/compact` was asked for, and its turn has yet to begin.
     pub(crate) compact_asked: bool,
+    /// Read-only was asked for, and the engine has yet to say what still runs with more than that.
+    pub(crate) asked_read_only: bool,
     /// What the person said beside a no, until the call it was for says that it was refused.
     refused: Option<String>,
     /// The changes they allowed that stand whole in the transcript, until they are made.
@@ -247,6 +250,7 @@ impl App {
             folds: VecDeque::new(),
             asked_efforts: VecDeque::new(),
             compact_asked: false,
+            asked_read_only: false,
             refused: None,
             allowed_whole: None,
             allowed: vec![],
@@ -419,7 +423,7 @@ impl App {
         if let Some(note) = note {
             let own = drawn.clone();
             let whole = Block::new(move |width| own(width, true));
-            let hides = move |width| drawn(width, false) != drawn(width, true);
+            let hides = move |width| leaves_out(&drawn(width, false));
             self.remember_fold("Diagram".into(), whole.draw, note, hides);
         }
     }
@@ -510,7 +514,7 @@ impl App {
 
     /// The person sends `text`: the next prompt, or words for the turn running.
     pub(crate) fn say(&mut self, text: String, now: Instant) {
-        if self.makes_room() {
+        if self.makes_room() || self.holds() {
             self.later.push_back(text);
             return;
         }
@@ -538,6 +542,24 @@ impl App {
     /// Whether the turn that runs, or the one about to, only makes room and so reads nothing.
     pub(crate) fn makes_room(&self) -> bool {
         self.compact_asked || self.turn.as_ref().is_some_and(|turn| turn.compacts)
+    }
+
+    /// Whether the next turn waits: read-only was asked for, and there is no answer yet to what becomes
+    /// of the commands that may do more.
+    fn holds(&self) -> bool {
+        self.turn.is_none() && (self.asked_read_only || self.approvals.iter().any(Approval::is_own))
+    }
+
+    /// Sends the first message that was kept until now, unless something is to come before it.
+    fn go_on(&mut self, now: Instant) {
+        let waits = self.turn.is_some() || self.makes_room() || self.holds();
+        if !waits
+            && self.told.is_empty()
+            && self.opening.is_empty()
+            && let Some(next) = self.later.pop_front()
+        {
+            self.say(next, now);
+        }
     }
 
     fn begin(&mut self, now: Instant) {
@@ -594,6 +616,7 @@ impl App {
         {
             self.push_compared(told, now);
         }
+        self.go_on(now);
     }
 
     /// How long cards have waited for the person, in all.
@@ -741,7 +764,13 @@ impl App {
                     self.push(block.call());
                 }
             }
-            Event::Finished { id, finish } => self.finished(&id, finish, now),
+            Event::Finished { id, finish } => {
+                self.finished(&id, finish, now);
+                // What it left behind has the same name, and still runs.
+                if !self.calls.iter().any(|call| call.id == id) {
+                    self.approvals.retain_mut(|card| !card.ended(&id));
+                }
+            }
             Event::LeftBehind { id, tool } => {
                 match self.calls.iter_mut().find(|call| call.id == id) {
                     Some(call) => call.left = Some(tool),
@@ -807,16 +836,7 @@ impl App {
                 if !beside {
                     self.words_over();
                 }
-                // The card says there what its keys do.
-                self.notice = None;
-                let at = ask.place(self.approvals.iter().map(|card| &card.ask));
-                if at == 0 {
-                    // It takes the place of another one, which is shown anew after it.
-                    self.approvals.iter_mut().for_each(Approval::unseen);
-                }
-                let mut card = Approval::new(ask);
-                card.joining(self.composer.joins);
-                self.approvals.insert(at, card);
+                self.put_up(Approval::new(ask));
             }
             Event::Withdrawn { id } => {
                 let unsent = self.unsent(|ask| ask.id == id);
@@ -841,18 +861,29 @@ impl App {
                 self.effort = Some(effort).filter(|effort| !effort.is_empty());
             }
             // The rule over the composer says what the session may do. What changed is said once.
-            Event::Permissions(now) => {
-                let (was, on) = (self.session.read_only, now.read_only);
-                Arc::make_mut(&mut self.session).may(now);
+            Event::Permissions(mut may) => {
+                let asked = std::mem::take(&mut self.asked_read_only);
+                let (was, on) = (self.session.read_only, may.read_only);
+                let wider = std::mem::take(&mut may.wider);
+                Arc::make_mut(&mut self.session).may(may);
+                if asked && !on {
+                    // What was sent meanwhile was meant for a session that changes nothing.
+                    let kept: Vec<String> = self.later.drain(..).collect();
+                    self.give_back(&kept);
+                }
                 match (was, on) {
-                    (false, true) => self.note(
-                        "Read-only is on: from now on, commands cannot change files or use the network, \
-                         and Skel asks for no approvals. Background commands keep the access they \
-                         started with. shift+tab turns it off."
-                            .into(),
-                    ),
+                    (false, true) => {
+                        self.note(
+                            "Read-only is on: from now on, commands cannot change files or use the network, \
+                             and Skel asks for no approvals. Background commands keep the access they \
+                             started with. shift+tab turns it off."
+                                .into(),
+                        );
+                        self.ask_to_stop(wider);
+                    }
                     (true, false) => self.note(
-                        "Read-only is off: the session has the permissions of its profile again.".into(),
+                        "Read-only is off: the session has the permissions of its profile again."
+                            .into(),
                     ),
                     _ => {}
                 }
@@ -879,6 +910,31 @@ impl App {
             Event::Quit => return Some(Action::Quit),
         }
         None
+    }
+
+    /// Shows `card`, or keeps it behind those that come first.
+    fn put_up(&mut self, mut card: Approval) {
+        // The card says there what its keys do.
+        self.notice = None;
+        let at = card.ask.place(self.approvals.iter().map(|card| &card.ask));
+        if at == 0 {
+            // It takes the place of another one, which is shown anew after it.
+            self.approvals.iter_mut().for_each(Approval::unseen);
+        }
+        card.joining(self.composer.joins);
+        self.approvals.insert(at, card);
+    }
+
+    /// Asks what becomes of the `wider` commands, which may do more than read-only allows.
+    fn ask_to_stop(&mut self, wider: Vec<(String, String)>) {
+        if wider.is_empty() {
+            return;
+        }
+        let card = Approval::to_stop(wider);
+        match self.away {
+            true => self.note(card.left_running()),
+            false => self.put_up(card),
+        }
     }
 
     /// How many commands run in the background.
@@ -1004,7 +1060,7 @@ impl App {
             own(width, open.load(Ordering::Relaxed))
         }));
         let whole = Block::new(move |width| whole(width, true));
-        let hides = move |width| drawn(width, false) != drawn(width, true);
+        let hides = move |width| leaves_out(&drawn(width, false));
         self.remember_fold("Changes".into(), whole.draw, files, hides);
     }
 
@@ -1027,7 +1083,7 @@ impl App {
             })
             .call(),
         );
-        let hides = move |width| drawn(width, false) != drawn(width, true);
+        let hides = move |width| leaves_out(&drawn(width, false));
         self.remember_fold(name, whole.draw, note, hides);
     }
 
@@ -1112,7 +1168,8 @@ impl App {
         self.notice = None;
         self.compacting = false;
         let unsent = self.unsent(|ask| !ask.of_extension());
-        self.approvals.retain(|card| card.ask.of_extension());
+        self.approvals
+            .retain(|card| card.ask.of_extension() || card.is_own());
         // A call the turn's end cut off never says how it ended.
         let (background, cut): (Vec<_>, Vec<_>) = std::mem::take(&mut self.calls)
             .into_iter()
@@ -1157,12 +1214,7 @@ impl App {
             }
         }
         if end == End::Done {
-            if self.told.is_empty()
-                && self.opening.is_empty()
-                && let Some(next) = self.later.pop_front()
-            {
-                self.say(next, now);
-            }
+            self.go_on(now);
             self.give_back(&unread);
             self.give_back_unsent(&unsent);
             return;
@@ -1208,6 +1260,19 @@ impl App {
         let Some(mut approval) = self.approvals.pop_front() else {
             return;
         };
+        // No call waits for this one, and no turn.
+        if approval.is_own() {
+            if picked != Picked::Yes {
+                return self.note(approval.left_running());
+            }
+            for id in approval.stops() {
+                if let Some(call) = self.calls.iter_mut().find(|call| call.id == *id) {
+                    call.stopping = true;
+                }
+                self.outbox.push(Request::Stop(id.clone()));
+            }
+            return;
+        }
         // Something they had begun to say, and did not send with this answer.
         let unsent: Vec<String> = approval.unsent().into_iter().collect();
         if picked != Picked::Stop {
@@ -1370,7 +1435,7 @@ impl App {
 
     /// No terminal shows the session any more, so nobody looks at it. The draft that its editor
     /// had, if it had one, which is here again.
-    pub(crate) fn left(&mut self) -> Option<String> {
+    pub(crate) fn left(&mut self, now: Instant) -> Option<String> {
         let lent = self.lent.take();
         if let Some(text) = &lent {
             self.edited(text);
@@ -1384,6 +1449,13 @@ impl App {
         for card in &mut self.approvals {
             card.unseen();
         }
+        // Nobody said that anything is to stop.
+        if let Some(at) = self.approvals.iter().position(Approval::is_own)
+            && let Some(card) = self.approvals.remove(at)
+        {
+            self.note(card.left_running());
+        }
+        self.asks_changed(now);
         lent
     }
 

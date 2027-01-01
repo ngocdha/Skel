@@ -21,6 +21,9 @@ Copyright (c) 2025 opencode
 Skel's Claude Code session (skel/claude-code/src/session.rs and flow.rs) is adapted from the Claude adapter in [T3 Code](https://github.com/pingdotgg/t3code) at revision a04b1b1975, licensed under the MIT license. Skel is not affiliated with or endorsed by T3 Tools, Inc.
 Copyright (c) 2026 T3 Tools Inc.
 
+Skel's Antigravity session (skel/antigravity/src/session.rs and flow.rs) follows the Antigravity adapter in [T3 Code](https://github.com/pingdotgg/t3code) at revision 74e989c5 in how it speaks to the program, licensed under the MIT license. Skel is not affiliated with or endorsed by T3 Tools, Inc. or Google.
+Copyright (c) 2026 T3 Tools Inc.
+
 The guard against repeated calls (codex-rs/core/src/session/repeat_guard.rs) is adapted from [Plank](https://github.com/aovestdipaperino/plank) at revision 5b9497790f, licensed under the MIT license.
 Copyright (c) 2026 Enzo Lombardi
 
