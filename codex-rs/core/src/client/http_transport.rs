@@ -150,12 +150,14 @@ impl ResponsesTransportCache {
         let url = setup.api_provider.url_for_path(endpoint);
         let settings = settings.map(Arc::new);
         let build_settings = settings.clone();
+        let connect_timeout = setup.connect_timeout;
         let client = tokio::task::spawn_blocking(move || {
             create_client_for_route_with_settings(
                 &factory,
                 &url,
                 ClientRouteClass::Api,
                 key.redirects,
+                connect_timeout,
                 build_settings,
             )
         })

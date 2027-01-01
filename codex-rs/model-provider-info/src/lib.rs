@@ -79,6 +79,9 @@ const DEFAULT_REQUEST_MAX_RETRIES: u64 = 4;
 const DEFAULT_CREDENTIAL_EXPORT_TIMEOUT_MS: u64 = 30_000;
 const DEFAULT_AWS_AUTH_REFRESH_TIMEOUT_MS: u64 = 300_000;
 pub const DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS: u64 = 15_000;
+/// Without it the system decides when to give up on an address that never answers, on Linux after
+/// about two minutes.
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Hard cap for user-configured `stream_max_retries`.
 const MAX_STREAM_MAX_RETRIES: u64 = 100;
 /// Hard cap for user-configured `request_max_retries`.
@@ -620,6 +623,13 @@ other non-default provider fields are not supported"
         self.stream_idle_timeout_ms
             .map(Duration::from_millis)
             .unwrap_or(Duration::from_millis(DEFAULT_STREAM_IDLE_TIMEOUT_MS))
+    }
+
+    /// How long connecting over HTTP may take, TLS included, on the routes that Skel validated. It
+    /// says nothing of how long the server may then take to answer: one of the user's own can be
+    /// silent for minutes while it reads a prompt.
+    pub fn http_connect_timeout(&self) -> Option<Duration> {
+        self.has_validated_route().then_some(HTTP_CONNECT_TIMEOUT)
     }
 
     /// Effective timeout for websocket connect attempts.

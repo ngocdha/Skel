@@ -472,6 +472,7 @@ review the diff.
 
 | What | Limit | Beyond it |
 | --- | --- | --- |
+| Connecting to the server | 15 seconds | [Retried](#when-a-server-is-busy) |
 | Silence | 5 minutes, or `stream_idle_timeout_ms` | [Retried, or the turn ends](#when-a-server-is-busy) |
 | Text of one response | 64 MiB, and 65,535 other events | The turn ends |
 | Chat Completions: the stream of one response | 64 MiB including its JSON, about 240,000 tokens. One event: 1 MiB | The turn ends |
@@ -480,5 +481,5 @@ review the diff.
 | Repetition in a thought | 32 KB in one exact cycle, or one character 1,024 times | The turn ends |
 | Repetition in an answer or a tool call | 256 KB in one exact cycle, or one character 32,768 times | The turn ends |
 
-Skel doesn't retry a response that went over one of these, except after silence. Spaces and line breaks don't
-count as a repeated character.
+Skel doesn't retry a response that went over one of the others. Spaces and line breaks don't count as a
+repeated character.

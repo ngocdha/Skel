@@ -1329,6 +1329,112 @@ fn websocket_continuation_reports_unavailable_response_state() {
     );
 }
 
+/// Sends one request to `address` on `route`, over the API that the route is for.
+async fn ask_once(
+    route: Option<ValidatedRoute>,
+    address: std::net::SocketAddr,
+) -> Option<CodexErr> {
+    let wire = match route {
+        Some(ValidatedRoute::Device | ValidatedRoute::HostedChat) => WireApi::Chat,
+        _ => WireApi::Responses,
+    };
+    let mut provider = create_oss_provider_with_base_url(&format!("http://{address}/v1"), wire);
+    // As Skel has it: only Core sends a request again.
+    provider.request_max_retries = Some(0);
+    provider
+        .capabilities
+        .get_or_insert_default()
+        .validated_route = route;
+    let mut client = test_model_client(SessionSource::Cli);
+    Arc::get_mut(&mut client.state).unwrap().provider =
+        create_model_provider(provider, /*auth_manager*/ None);
+    let metadata = test_responses_metadata_for_client(
+        &client,
+        /*turn_id*/ None,
+        format!("{}:0", client.state.thread_id),
+        /*parent_thread_id*/ None,
+        TestCodexResponsesRequestKind::Turn,
+    );
+    client
+        .new_session()
+        .stream(
+            &Arc::new(Prompt::default()),
+            &test_model_info(),
+            &test_session_telemetry(),
+            /*effort*/ None,
+            codex_protocol::config_types::ReasoningSummary::None,
+            /*service_tier*/ None,
+            &metadata,
+            &InferenceTraceContext::disabled(),
+        )
+        .await
+        .err()
+}
+
+const MODEL_ROUTES: [ValidatedRoute; 6] = [
+    ValidatedRoute::Device,
+    ValidatedRoute::Network,
+    ValidatedRoute::HostedChat,
+    ValidatedRoute::HostedResponses,
+    ValidatedRoute::CustomResponses,
+    ValidatedRoute::ChatGptSubscription,
+];
+
+/// An address that never answers is given up after 15 seconds, and not when the system says so.
+/// The clock is paused, so that nothing waits for real. Linux drops what comes to a full queue.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn connecting_to_a_model_takes_at_most_fifteen_seconds_on_skel_routes() {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(/*backlog*/ 1).unwrap();
+    let address = listener.local_addr().unwrap();
+    let wait = Duration::from_millis(200);
+    let mut waiting = vec![];
+    while let Ok(own) = std::net::TcpStream::connect_timeout(&address, wait) {
+        waiting.push(own);
+        assert!(waiting.len() < 100, "the queue never fills");
+    }
+    tokio::time::pause();
+    for route in MODEL_ROUTES {
+        let start = tokio::time::Instant::now();
+        let err = ask_once(Some(route), address).await.expect("no connection");
+        assert!(
+            matches!(err.details(), CodexErrorDetails::ConnectionFailed(_)),
+            "{route:?}: {err}"
+        );
+        let took = start.elapsed().as_secs_f64();
+        assert!((15.0..15.1).contains(&took), "{route:?} took {took} s");
+    }
+    // Stock Codex leaves it to the system.
+    let asked = tokio::time::timeout(Duration::from_secs(60), ask_once(None, address));
+    assert!(asked.await.is_err());
+}
+
+/// That limit is over once the server took the connection, however long it reads the prompt.
+#[tokio::test]
+async fn a_server_that_reads_for_minutes_is_waited_for() {
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            stream.read_exact(&mut [0; 4]).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(240)).await;
+            let head = b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
+            stream.write_all(head).await.unwrap();
+        }
+    });
+    tokio::time::pause();
+    for route in MODEL_ROUTES {
+        let start = tokio::time::Instant::now();
+        assert!(ask_once(Some(route), address).await.is_none(), "{route:?}");
+        assert!(start.elapsed() >= Duration::from_secs(240), "{route:?}");
+    }
+}
+
 #[test_case::test_case(Some(ValidatedRoute::Device); "device")]
 #[test_case::test_case(Some(ValidatedRoute::HostedResponses); "hosted")]
 #[test_case::test_case(None; "stock")]
