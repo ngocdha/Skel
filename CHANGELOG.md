@@ -17,6 +17,7 @@
 - **A server of your own has 30 minutes to begin its answer**, not five, and is no longer sent the same conversation again
   when that is over. The error says what to set. Until now a server that was silent while it read a long prompt could start
   over up to four times. A `stream_idle_timeout_ms` of your own is not followed by another request either.
+- **On macOS Skel no longer misses a refused connection** of a command that ends right after it connects.
 - **Cached tokens are counted with more Chat services**, such as DeepSeek and Moonshot. Costs and spending limits count what
   Claude and newer OpenAI models write to their cache at 1.25 times the input price.
 - **Claude through OpenRouter is asked to cache the conversation.** What a request repeats then costs about a tenth. With

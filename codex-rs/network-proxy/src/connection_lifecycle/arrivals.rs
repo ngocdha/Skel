@@ -115,6 +115,11 @@ impl Arrivals {
         let mut listeners = self.listeners();
         listeners.retain(|listener| listener.strong_count() > 0);
         listeners.iter().filter_map(Weak::upgrade).any(|listener| {
+            // Before the queue, as that is where one goes from there.
+            #[cfg(target_os = "macos")]
+            if any_half_open(listener.as_raw_fd()) {
+                return true;
+            }
             let mut queue = libc::pollfd {
                 fd: listener.as_raw_fd(),
                 events: libc::POLLIN,
@@ -138,6 +143,34 @@ impl Arrivals {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Whether a connection to the `listener` is not in its queue yet. On macOS a program can have connected, and
+/// even have ended, before the kernel puts its connection there. Linux does that first.
+#[cfg(target_os = "macos")]
+fn any_half_open(listener: std::os::fd::RawFd) -> bool {
+    // From <sys/proc_info.h>, as the libc crate has neither: the number of the question, the size of
+    // `struct socket_fdinfo`, and where `psi.soi_incqlen`, a short, is in it.
+    const PROC_PIDFDSOCKETINFO: libc::c_int = 3;
+    const SIZE: usize = 792;
+    const INCOMPLETE: usize = 196;
+
+    #[repr(C, align(8))]
+    struct Info([u8; SIZE]);
+
+    let mut info = Info([0; SIZE]);
+    // SAFETY: the kernel writes at most `SIZE` bytes to `info`, which has as many.
+    let written = unsafe {
+        libc::proc_pidfdinfo(
+            libc::getpid(),
+            listener,
+            PROC_PIDFDSOCKETINFO,
+            (&raw mut info).cast(),
+            SIZE as libc::c_int,
+        )
+    };
+    // Without an answer the queue alone has to do.
+    written == SIZE as libc::c_int && info.0[INCOMPLETE..INCOMPLETE + 2] != [0, 0]
 }
 
 /// Takes what counts `stream` among the connections whose command is not known.
