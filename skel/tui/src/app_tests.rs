@@ -2566,6 +2566,41 @@ fn the_clock_stands_while_a_card_waits_for_the_person() {
 }
 
 #[test]
+fn nothing_moves_while_a_card_holds_the_turn_up() {
+    let mut person = Person::new();
+    person.wait(60_000);
+    person.enter("one");
+    person.tell(Event::TurnStarted);
+    person.tell(run("1", "make install"));
+    person.ask(1, "make install");
+    person.draw();
+    // Until it takes a key it says so, and then what its keys do.
+    person.wait(400);
+    assert!(person.app.moving(person.now));
+    assert!(person.draw().contains("wait a moment to answer"));
+    person.wait(200);
+    assert!(!person.app.moving(person.now));
+    let live = person.draw();
+    person.wait(3_600_000);
+    assert!(!person.app.moving(person.now));
+    assert_eq!(person.draw(), live);
+    // Words that come under it all the same are written out.
+    person.tell(Event::Text("It goes on.".into()));
+    assert!(person.app.moving(person.now));
+    person.tell(Event::Answer("It goes on.".into()));
+    assert!(!person.app.moving(person.now));
+    // The turn goes on with the answer, and beside a question about an extension.
+    person.hit(KeyCode::Char('1'));
+    assert!(person.app.moving(person.now));
+    person.tell(loads(9));
+    person.draw();
+    person.wait(600);
+    assert!(person.app.moving(person.now));
+    person.tell(ended(End::Done));
+    assert!(!person.app.moving(person.now));
+}
+
+#[test]
 fn a_failure_without_advice_says_that_the_message_is_kept() {
     let failed = |started: bool| {
         let mut person = Person::new();

@@ -1392,7 +1392,10 @@ impl App {
             && self.session.motion
             && now.saturating_duration_since(self.began) < logo::DRAWN_IN;
         let settling = self.approvals.front().is_some_and(|a| a.settling(now));
-        drawing || settling || self.turn.is_some()
+        // Nothing on a card that holds the turn up moves, and it can wait for hours. Words can
+        // still come under it, and are written out a frame at a time.
+        let words = self.preview.is_some() || self.answer.is_some();
+        drawing || settling || words || (self.turn.is_some() && !self.held_up())
     }
 
     /// Whether there is a session to come back to: Core saves it with its first message.
