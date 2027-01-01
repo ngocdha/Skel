@@ -106,6 +106,7 @@ pub use crate::requests::chat::ChatPart;
 pub use crate::requests::chat::ChatRequest;
 pub use crate::requests::chat::ChatThought;
 pub use crate::requests::chat::ChatTool;
+pub use crate::requests::server_options::CacheControl;
 pub use crate::requests::server_options::ServerOptions;
 pub use crate::requests::server_options::TemplateOptions;
 pub use crate::search::AllowedCaller;

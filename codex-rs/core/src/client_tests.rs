@@ -1133,6 +1133,81 @@ fn responses_request_preserves_result_metadata_above_previous_aggregate_budget()
     Ok(())
 }
 
+/// OpenRouter caches Claude's prompts only if each request asks for it, at its top. Every request of a
+/// route is built here, summaries included.
+#[test]
+fn only_claude_through_openrouter_is_asked_to_cache_a_prompt() -> anyhow::Result<()> {
+    for (route, url, model, asks) in [
+        (
+            ValidatedRoute::CustomResponses,
+            "https://openrouter.ai/api/v1",
+            "anthropic/claude",
+            true,
+        ),
+        (
+            ValidatedRoute::CustomResponses,
+            "https://openrouter.ai/api/v1",
+            "openai/gpt",
+            false,
+        ),
+        (
+            ValidatedRoute::CustomResponses,
+            "https://api.example.com/v1",
+            "anthropic/claude",
+            false,
+        ),
+        (
+            ValidatedRoute::Device,
+            "http://127.0.0.1:8080/v1",
+            "anthropic/claude",
+            false,
+        ),
+    ] {
+        let mut provider = create_oss_provider_with_base_url(url, WireApi::Responses);
+        provider
+            .capabilities
+            .get_or_insert_default()
+            .validated_route = Some(route);
+        let mut client = test_model_client(SessionSource::Cli);
+        Arc::get_mut(&mut client.state).unwrap().provider =
+            create_model_provider(provider, /*auth_manager*/ None);
+        let metadata = test_responses_metadata_for_client(
+            &client,
+            /*turn_id*/ None,
+            format!("{}:0", client.state.thread_id),
+            /*parent_thread_id*/ None,
+            TestCodexResponsesRequestKind::Turn,
+        );
+        let request = client.build_responses_request(
+            &Prompt::default(),
+            &ModelInfo {
+                slug: model.into(),
+                ..test_model_info()
+            },
+            /*effort*/ None,
+            codex_protocol::config_types::ReasoningSummary::None,
+            /*service_tier*/ None,
+            &metadata,
+            /*include_internal*/ false,
+        )?;
+        let expected = asks.then(|| json!({"type": "ephemeral"}));
+        let body = serde_json::to_value(&request)?;
+        assert_eq!(
+            body.get("cache_control"),
+            expected.as_ref(),
+            "{url} {model}"
+        );
+        // Chat takes the same options as they are.
+        let options = serde_json::to_value(client.server_options(model))?;
+        assert_eq!(
+            options.get("cache_control"),
+            expected.as_ref(),
+            "{url} {model}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn websocket_incremental_reuse_tracks_raw_result_metadata() -> anyhow::Result<()> {
     let provider = ModelProviderInfo {

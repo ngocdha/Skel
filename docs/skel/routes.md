@@ -146,6 +146,16 @@ that doesn't know the field may refuse every request. Skel itself refuses `model
 Requests go through `HTTPS_PROXY` if it is set. Skel refuses redirects. Only DeepSeek has been tested with a
 real key. Nobody has tried another company's API, or any hosted service over Chat Completions.
 
+**Claude through OpenRouter.** OpenRouter [caches Claude's
+prompts](https://openrouter.ai/docs/guides/best-practices/prompt-caching) only if a request asks for it. So Skel
+sends `cache_control` to `openrouter.ai` if the model's ID starts with `anthropic/`, with either API. No other
+service or model gets this field. Reading from the cache costs a tenth of the input price, and writing to it a
+quarter more than input. A [spending limit](exec.md#limits) counts both. So far this has only been tested with a
+stand-in. To see whether it works, run
+[`scripts/check_openrouter_cache.py`](../../scripts/check_openrouter_cache.py) with your key in
+`HOSTED_RESPONSES_API_KEY`. It sends two small requests, which can cost at most $0.10 together. With `--dry-run`
+it sends nothing.
+
 Profiles from before 27 December 2026 may call the provider `hosted_responses` or `hosted_chat`, with the
 variable `HOSTED_RESPONSES_API_KEY` or `HOSTED_CHAT_API_KEY`. They still work. Don't rename the provider or
 the variable in them, because their saved sessions can only be resumed under the same names.

@@ -452,7 +452,7 @@ pub struct ResponsesApiRequest {
     pub access_programs: Option<AccessPrograms>,
     #[serde(skip_serializing_if = "codex_protocol::RequestCountry::is_omitted")]
     pub request_country: codex_protocol::RequestCountry,
-    /// Only for a server of the user's own.
+    /// Nearly all only for a server of the user's own.
     #[serde(flatten)]
     pub server: crate::ServerOptions,
 }

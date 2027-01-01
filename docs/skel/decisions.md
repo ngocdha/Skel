@@ -499,6 +499,14 @@ refuse a field that they do not know. Never send two competing output limits. Re
 incompatible required option visibly. A server rejecting one field must not trigger a retry
 against a different endpoint or a retry with tools silently stripped.
 
+**Claude's cache through OpenRouter.** Since 1 January 2027 `cache_control` goes out at the top of a
+request, on either API, if the host is `openrouter.ai` and the model's ID starts with `anthropic/`.
+[OpenRouter caches](https://openrouter.ai/docs/guides/best-practices/prompt-caching) Claude's prompts
+only then. One function decides by host and model, and nothing is asked again without the field. A
+[live check](../../scripts/check_openrouter_cache.py) has yet to confirm it. Without a `session_id`, which
+Skel doesn't send, OpenRouter keeps a conversation at one host only once a request has read the cache.
+Until then each can go to another host and write the prompt there anew.
+
 **Patching needs an explicit conversion.** The [native handler](../../codex-rs/core/src/tools/handlers/apply_patch.rs#L320)
 expects a custom payload. For Chat, expose `apply_patch` as a function accepting
 one required string `patch` and no extra properties. Decode a complete object

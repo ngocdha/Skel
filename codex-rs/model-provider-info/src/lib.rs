@@ -339,6 +339,17 @@ impl ModelProviderInfo {
         )
     }
 
+    /// Whether this host caches the prompts of `model` only if a request asks for it. OpenRouter does so
+    /// for Claude, and one field at the top of a request is enough on either wire. Other hosts are never
+    /// sent it, as many refuse a field that they do not know.
+    pub fn caches_on_request(&self, model: &str) -> bool {
+        let url = self.base_url.as_deref().and_then(|url| url.parse().ok());
+        let host = url.as_ref().and_then(http::Uri::host);
+        self.is_hosted_custom()
+            && model.starts_with("anthropic/")
+            && host.is_some_and(|host| host.eq_ignore_ascii_case("openrouter.ai"))
+    }
+
     /// A ChatGPT or Claude plan, where Skel sends no request a second time.
     pub fn uses_plan(&self) -> bool {
         matches!(

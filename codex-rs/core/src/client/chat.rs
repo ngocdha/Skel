@@ -728,7 +728,7 @@ impl ModelClientSession {
             true => project(&folded_prompt(prompt), &model.slug, own)?,
             false => project(prompt, &model.slug, own)?,
         };
-        request.server = client.server_options();
+        request.server = client.server_options(&model.slug);
         if info.capabilities.and_then(|caps| caps.stream_usage) == Some(false) {
             request = request.without_usage();
         }

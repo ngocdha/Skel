@@ -785,11 +785,16 @@ impl ModelClient {
         self
     }
 
-    /// What a request to this provider asks of the server beside the answer: nothing, unless it is
-    /// the user's own.
-    fn server_options(&self) -> codex_api::ServerOptions {
-        if !self.state.provider.info().is_self_hosted() {
-            return codex_api::ServerOptions::default();
+    /// What a request to this provider asks of the server beside the answer. Another company's is
+    /// asked nothing, or to cache the prompts of a `model` where it does that only on request.
+    fn server_options(&self, model: &str) -> codex_api::ServerOptions {
+        let provider = self.state.provider.info();
+        if !provider.is_self_hosted() {
+            let cached = provider.caches_on_request(model);
+            return codex_api::ServerOptions {
+                cache_control: cached.then_some(codex_api::CacheControl::Ephemeral),
+                ..Default::default()
+            };
         }
         codex_api::ServerOptions {
             return_progress: !self.state.refused.progress(),
@@ -1365,7 +1370,7 @@ impl ModelClient {
             request_country: Default::default(),
             server: codex_api::ServerOptions {
                 temperature: None,
-                ..self.server_options()
+                ..self.server_options(&model_info.slug)
             },
         };
         Ok(request)

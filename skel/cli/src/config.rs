@@ -1822,6 +1822,7 @@ fn sampling(
             .thinking
             .map(|enable_thinking| codex_api::TemplateOptions { enable_thinking }),
         return_progress: false,
+        cache_control: None,
     };
     if wire != WireApi::Responses {
         return Ok((options, temperature));
