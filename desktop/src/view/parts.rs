@@ -36,24 +36,40 @@ pub fn top_row(app: &App, p: &Pal, first: bool) -> El {
         .window_drag()
 }
 
-/// Skel's logo, by the numbers of its own drawing: a ring with a gap at its upper right, and an
-/// axis through it.
-static RING: Icon = Icon {
-    name: "skel-ring",
+/// Skel's logo, by the numbers of its own drawing: a ring cut in two by an axis, its halves slid
+/// apart along it.
+static HALVES: Icon = Icon {
+    name: "skel-halves",
     view: 128.0,
-    body: r#"<path d="M90.24 33.81A40 40 0 1 1 64 24" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round"/>"#,
+    body: r#"<path d="M91.53 44.08A40 40 0 0 1 66.72 110.22M36.47 83.92A40 40 0 0 1 61.28 17.78" fill="none" stroke="currentColor" stroke-width="12" stroke-linecap="round"/>"#,
 };
 static AXIS: Icon = Icon {
     name: "skel-axis",
     view: 128.0,
-    body: r#"<path d="M82 16L46 112" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round"/>"#,
+    body: r#"<path d="M82 16L46 112" fill="none" stroke="currentColor" stroke-width="12" stroke-linecap="round"/>"#,
+};
+/// The same for small sizes, as in `skel-desktop-small.svg`: a thicker pen and wider gaps.
+static SMALL_HALVES: Icon = Icon {
+    name: "skel-small-halves",
+    view: 108.0,
+    body: r#"<path d="M83.78 38.29A40 40 0 0 1 60.49 100.39M24.22 69.71A40 40 0 0 1 47.51 7.61" fill="none" stroke="currentColor" stroke-width="14" stroke-linecap="round"/>"#,
+};
+static SMALL_AXIS: Icon = Icon {
+    name: "skel-small-axis",
+    view: 108.0,
+    body: r#"<path d="M70.15 10.93L37.85 97.07" fill="none" stroke="currentColor" stroke-width="14" stroke-linecap="round"/>"#,
 };
 
 pub fn logo(p: &Pal, size: f32) -> El {
-    let over = icon(&AXIS, size).color(p.accent);
+    let (halves, axis) = if size <= 32.0 {
+        (&SMALL_HALVES, &SMALL_AXIS)
+    } else {
+        (&HALVES, &AXIS)
+    };
+    let over = icon(axis, size).color(p.accent);
     el().size(size, size)
         .a11y_hidden()
-        .child(icon(&RING, size).color(p.text))
+        .child(icon(halves, size).color(p.text))
         .child(over.pin(Some(0.0), Some(0.0), None, None))
 }
 
