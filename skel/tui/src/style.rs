@@ -220,6 +220,15 @@ impl Paint {
         }
     }
 
+    /// The same on the band, which is a step lighter than a dark ground.
+    fn quiet_on_band(self) -> Option<String> {
+        match (self.depth, self.light?) {
+            (Depth::True, false) => Some(format!("38;2;{}", rgb(palette::QUIET_ON_BAND))),
+            (Depth::Indexed, false) => Some("38;5;250".into()),
+            _ => self.quiet(),
+        }
+    }
+
     /// `line` as the terminal draws it, onto `out`; with `links`, a click opens what it leads to.
     pub(crate) fn put(self, out: &mut String, line: &Line, links: bool) {
         let mut filled = false;
@@ -278,7 +287,11 @@ impl Paint {
             (text::REVERSED, "7"),
             (text::STRUCK, "9"),
         ];
-        let quiet = self.quiet().filter(|_| style.marks & text::DIM != 0);
+        let quiet = match style.bg {
+            Some(Hue::Panel) => self.quiet_on_band(),
+            _ => self.quiet(),
+        };
+        let quiet = quiet.filter(|_| style.marks & text::DIM != 0);
         let mut codes: Vec<String> = marks
             .iter()
             .filter(|(mark, _)| style.marks & mark != 0)
@@ -480,7 +493,19 @@ mod tests {
                     light: Some(light),
                     ground: None,
                 };
-                // Nothing coloured or quiet stands on the band but the sign.
+                // Nothing coloured stands on the band but the sign and names. What is quiet there has
+                // a shade of its own.
+                if depth == Depth::True {
+                    let quiet = colour(&paint.quiet_on_band().unwrap());
+                    for ground in common {
+                        let on = Paint {
+                            ground: Some(*ground),
+                            ..paint
+                        };
+                        let found = contrast(quiet, colour(&on.band().unwrap()));
+                        assert!(found >= 4.5, "quiet on the band of {ground:?}: {found:.2}");
+                    }
+                }
                 let own = [Hue::Added, Hue::Removed];
                 let own = own.into_iter().filter_map(|hue| paint.ground(hue));
                 let own: Vec<_> = own.map(|codes| colour(&codes)).collect();

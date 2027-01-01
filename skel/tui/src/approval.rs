@@ -302,7 +302,11 @@ fn choices(ask: &Ask, at: usize, width: usize) -> Vec<(usize, Line)> {
         let choice = Line::styled(choice, weight);
         let under = Line::from("    ");
         let rows = wrap(&choice, width, &row, &under).into_iter();
-        rows.map(move |row| (own, row))
+        // On a band too, as the marked row of a list: this is what Enter answers.
+        rows.map(move |row| match own == at {
+            true => (own, row.under(style::panel())),
+            false => (own, row),
+        })
     });
     rows.collect()
 }
@@ -551,7 +555,7 @@ impl Approval {
                 "enter choose · esc no",
             ]
         };
-        let hints = hints.iter().map(|text| quiet((*text).to_string()));
+        let hints = hints.iter().map(|text| crate::cells::keyed(text));
         let right = notice.unwrap_or_else(|| hints.collect());
         // Under the choices, since a rule has one label, and that one says what is asked. How many
         // more wait is said in words as long as the shortest hint fits beside them: the last of

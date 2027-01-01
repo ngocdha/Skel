@@ -54,6 +54,8 @@ fn main() -> io::Result<()> {
         thread_id: "demo".into(),
         limit: Some(100_000),
         cue: Some(85),
+        renews: true,
+        compares: true,
         notes: vec![format!("this is a demo. Scenes: {names}")],
         motion: std::env::var_os("DEMO_STILL").is_none(),
         theme: match std::env::var("DEMO_THEME").as_deref() {
@@ -88,7 +90,9 @@ fn next(play: &mut Play<Live>) -> Result<(), Over> {
     match play.stage.asked.recv() {
         Ok(Request::Say(text)) => play.turn(&text),
         Ok(Request::Compact) => play.compact(),
-        Ok(Request::Quit | Request::Anew | Request::Lost) | Err(_) => Err(Over::Left),
+        Ok(Request::Quit | Request::Anew | Request::Instead(_) | Request::Lost) | Err(_) => {
+            Err(Over::Left)
+        }
         // The turn an answer was for is over.
         Ok(request) => play.stage.meanwhile(request).or(Ok(())),
     }
@@ -143,7 +147,11 @@ impl Live {
                 self.show(Event::Finished { id, finish });
             }
             Request::Extension { .. } | Request::Alert(_) | Request::Resting(_) => {}
-            Request::Quit | Request::Anew | Request::Lost => return Err(Over::Left),
+            Request::Compare => self.show(scenes::compared()),
+            Request::Sessions => self.show(scenes::sessions()),
+            Request::Quit | Request::Anew | Request::Instead(_) | Request::Lost => {
+                return Err(Over::Left);
+            }
         }
         Ok(())
     }

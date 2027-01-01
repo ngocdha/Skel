@@ -54,8 +54,10 @@ use crate::tool;
 use crate::tool::Running;
 use crate::tool::Told;
 use crate::wire::Look;
+use skel_events::Kept;
 use skel_events::files::Files;
 use skel_events::past::Limits;
+use skel_events::window::Compared;
 use skel_events::window::GitState;
 
 /// How long a first Ctrl+C at the prompt waits for a second.
@@ -203,6 +205,13 @@ pub(crate) struct App {
     pub(crate) quitting: Option<(Instant, &'static str)>,
     /// Another session is to begin once this one is over.
     pub(crate) anew: bool,
+    /// What `/diff` came to while a card was up, which it must not come between.
+    compared: Option<Compared>,
+    /// Another session is to take the place of this one, and is looked at.
+    pub(crate) switches: bool,
+    /// The other sessions of the folder, once they were looked up, and whether that was asked.
+    pub(crate) kept: Option<Vec<Kept>>,
+    seeks: bool,
     /// A word for the person in the row under the composer, and since when.
     pub(crate) notice: Option<(Tone, String, Instant)>,
     pub(crate) outbox: Vec<Request>,
@@ -272,6 +281,10 @@ impl App {
             to_file: VecDeque::new(),
             quitting: None,
             anew: false,
+            compared: None,
+            switches: false,
+            kept: None,
+            seeks: false,
             notice: None,
             outbox: vec![],
             session: Arc::new(session),
@@ -322,6 +335,11 @@ impl App {
             self.composer.remember(prompt);
             self.say(prompt.clone(), now);
         }
+    }
+
+    /// Whether the terminal can draw a panel behind text.
+    pub(crate) fn panels(&self) -> bool {
+        self.panels.load(Ordering::Relaxed)
     }
 
     /// Whether the window has room for the logo.
@@ -571,6 +589,11 @@ impl App {
             }
             _ => {}
         }
+        if self.approvals.is_empty()
+            && let Some(told) = self.compared.take()
+        {
+            self.push_compared(told, now);
+        }
     }
 
     /// How long cards have waited for the person, in all.
@@ -599,6 +622,17 @@ impl App {
         if self.composer.mention().is_some() {
             self.files.load();
         }
+        // Looked up each time, since others come and go.
+        let seeks = self.seeking().is_some();
+        if seeks != std::mem::replace(&mut self.seeks, seeks) {
+            self.kept = None;
+            self.outbox.extend(seeks.then_some(Request::Sessions));
+        }
+        // Who leaves the list stays in this session.
+        if !seeks && std::mem::take(&mut self.switches) {
+            self.notice = None;
+            self.outbox.push(Request::Instead(None));
+        }
     }
 
     /// What the session is at.
@@ -626,6 +660,8 @@ impl App {
                     | Event::Parts(_)
                     | Event::Limits(_)
                     | Event::Note(_)
+                    | Event::Compared(_)
+                    | Event::Sessions(_)
                     | Event::Preview(Piece::Sent | Piece::Over)
             )
         {
@@ -790,7 +826,15 @@ impl App {
             Event::Note(text) => self.note(text),
             // Only the window offers them by name.
             Event::Skills(_) => {}
-            Event::Warning(text) => self.warned(text),
+            Event::Compared(told) if !self.approvals.is_empty() => self.compared = Some(*told),
+            Event::Compared(told) => self.push_compared(*told, now),
+            Event::Sessions(kept) => self.kept = self.seeks.then_some(kept),
+            Event::Warning(text) => {
+                if self.switches {
+                    self.notice = None;
+                }
+                self.warned(text);
+            }
             // The rule over the composer says it, and from when on.
             Event::Effort(effort) => {
                 self.asked_efforts.pop_front();
@@ -930,6 +974,38 @@ impl App {
         if folds {
             self.remember_fold("Summary".into(), whole.draw, note, |_| true);
         }
+    }
+
+    /// What changed in the folder, as `/diff` asked.
+    fn push_compared(&mut self, told: Compared, now: Instant) {
+        self.notice = None;
+        if let Some(why) = told.fault {
+            self.warned(why);
+            return;
+        }
+        if told.changes.is_empty() && told.untold.is_empty() {
+            self.notice(
+                "nothing differs from the commit this session started at".into(),
+                now,
+            );
+            return;
+        }
+        let files = cells::count(told.changes.len() + told.untold.len(), "file");
+        let cwd = self.session.cwd.clone();
+        let drawn =
+            move |width, open| tool::compared(&told.changes, &told.untold, &cwd, width, open);
+        let drawn = Arc::new(drawn);
+        let (own, whole, open) = (
+            Arc::clone(&drawn),
+            Arc::clone(&drawn),
+            Arc::clone(&self.open),
+        );
+        self.push(Block::new(move |width| {
+            own(width, open.load(Ordering::Relaxed))
+        }));
+        let whole = Block::new(move |width| whole(width, true));
+        let hides = move |width| drawn(width, false) != drawn(width, true);
+        self.remember_fold("Changes".into(), whole.draw, files, hides);
     }
 
     /// A call that ended goes into the transcript.

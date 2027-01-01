@@ -173,7 +173,8 @@ pub(crate) fn commands(session: &Session) -> impl Iterator<Item = &'static Pair>
     let thinks = !session.efforts.is_empty();
     COMMANDS.iter().filter(move |(name, _)| match *name {
         "detach" => detaches,
-        "new" => renews,
+        "new" | "sessions" => renews,
+        "diff" => session.compares,
         "effort" => thinks,
         _ => true,
     })

@@ -339,6 +339,8 @@ impl Feed {
             | Event::Effort(_)
             | Event::Permissions(_)
             | Event::Skills(_)
+            | Event::Compared(_)
+            | Event::Sessions(_)
             | Event::Error { .. }
             | Event::Quit => {}
         }

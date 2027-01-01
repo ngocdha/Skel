@@ -117,7 +117,7 @@ pub const SHOTS: [Shot; 18] = [
         session: |session| session.resumed = true,
         play: composer,
     },
-    shot("help", "What /help and /status print.", help),
+    shot("help", "What /help, /status and /diff print.", help),
     shot("answer", "A thought, then every kind of Markdown.", |s| {
         scene(s, "answer");
     }),
@@ -343,6 +343,14 @@ fn composer(s: &mut Stills) {
     s.take("@ for a file");
     s.key(KeyCode::Esc);
     s.clear();
+    s.window.enter("/think");
+    s.take("another tool's name for a command");
+    s.key(KeyCode::Esc);
+    s.window.enter("/sessions");
+    s.key(KeyCode::Enter);
+    s.window.event(scenes::sessions());
+    s.take("/sessions");
+    s.key(KeyCode::Esc);
     s.window.enter("/nothing");
     s.key(KeyCode::Enter);
     s.take("a command there is none of");
@@ -368,6 +376,10 @@ fn help(s: &mut Stills) {
         s.key(KeyCode::Enter);
         s.take(what);
     }
+    s.window.enter("/diff");
+    s.key(KeyCode::Enter);
+    s.window.event(scenes::compared());
+    s.take("/diff");
 }
 
 fn asks(s: &mut Stills) {
@@ -609,6 +621,8 @@ pub fn stills(shot: &Shot, size: (u16, u16), palette: Palette) -> Vec<(&'static 
         limit: Some(100_000),
         cue: Some(85),
         motion: true,
+        renews: true,
+        compares: true,
         alerts: Alerts::default(),
         ..Session::default()
     };

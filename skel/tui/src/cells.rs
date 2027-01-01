@@ -86,6 +86,32 @@ pub(crate) fn shortened(spans: Vec<Span>, columns: usize) -> Vec<Span> {
     out
 }
 
+/// What the keys do, with the keys in the terminal's own colour and the rest quiet, so that an eye
+/// that looks for a key finds it. Only for words of Skel's own.
+pub(crate) fn keyed(hint: &str) -> Vec<Span> {
+    let key = |word: &str| {
+        let word = word.trim_end_matches(',');
+        matches!(
+            word,
+            "enter" | "esc" | "tab" | "↑" | "↓" | "?" | "/" | "@" | "#2-4"
+        ) || ["ctrl+", "shift+", "/ps", "/open"]
+            .iter()
+            .any(|own| word.starts_with(own))
+    };
+    let mut out: Vec<Span> = vec![];
+    for word in hint.split_inclusive(' ') {
+        let look = match key(word.trim_end()) {
+            true => Style::new(),
+            false => style::dim(),
+        };
+        match out.last_mut().filter(|last| last.style == look) {
+            Some(last) => last.content.push_str(word),
+            None => out.push(Span::styled(word, look)),
+        }
+    }
+    out
+}
+
 /// The ways to say a label, the longest first.
 pub(crate) type Forms = Vec<Vec<Span>>;
 
@@ -190,6 +216,19 @@ pub(crate) fn ruled(
 ) -> Vec<Line> {
     let mut out = vec![rule(width, look, top)];
     out.extend(rows);
+    out.push(beside(width, bottom));
+    out
+}
+
+/// The same on a panel, which says by itself where the person writes: no rule is needed then, and
+/// the label of the rule stands in the panel's first row.
+pub(crate) fn boxed(rows: Vec<Line>, width: usize, top: &Labels, bottom: &Labels) -> Vec<Line> {
+    let mut out = vec![beside(width, top)];
+    out.extend(rows);
+    let mut out: Vec<Line> = out
+        .into_iter()
+        .map(|row| row.under(style::panel()))
+        .collect();
     out.push(beside(width, bottom));
     out
 }
