@@ -357,8 +357,12 @@ row](sessions.md#when-a-model-repeats-itself) the turn ends. Over Chat Completio
 would otherwise ignore counts as invalid too. Missing files, denied permissions and failed commands don't stop
 the other calls.
 
-With `--ephemeral` there is no such check. Over the Responses API the valid calls then run even if another one
-is wrong. Over Chat Completions a wrong call ends the turn before any call runs.
+**Failed patches.** If a patch doesn't fit or is refused, Skel doesn't run the calls after it in the same
+response, because a check would then test the old files. The model is told so and can send them again.
+
+With `--ephemeral` there are no such checks, and the calls after a failed patch run too. Over the Responses API
+the valid calls run even if another one is wrong. Over Chat Completions a wrong call ends the turn before any
+call runs.
 
 **Order.** Skel saves the calls before it starts the first one. It runs them one after another, except that
 calls that can't change anything, such as `read`, can run together, up to eight at a time. Results are kept in

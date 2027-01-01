@@ -307,8 +307,15 @@ async fn stepped(
         crate::session::tests::attach_thread_persistence(session).await;
     }
     let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let tools = ["edit", "look", "count", "wait_command", "checkpoint"]
-        .map(|tool| Arc::new(Same(Arc::clone(&ran), tool)) as Arc<dyn codex_tools::ToolExecutor>);
+    let tools = [
+        "edit",
+        "look",
+        "count",
+        "wait_command",
+        "checkpoint",
+        "apply_patch",
+    ]
+    .map(|tool| Arc::new(Same(Arc::clone(&ran), tool)) as Arc<dyn codex_tools::ToolExecutor>);
     let step = StepContext::for_test(turn);
     let router = crate::tools::router::tests::test_tool_router(&step, Vec::new(), tools, &[]);
     let step = step.with_tool_router_for_test(Arc::new(router));
@@ -548,6 +555,139 @@ async fn a_model_that_makes_a_different_wrong_call_each_step_is_stopped() {
     // `skel_repeat_guard = false` turns this off too.
     let (answers, ended, ran) = stepped(true, false, &wrong).await;
     assert_eq!((answers.len(), ended, ran), (20, None, 0));
+}
+
+/// A check after a patch is for the patched files. Without them it is not run, and the model is told.
+#[tokio::test]
+async fn what_follows_a_failed_patch_in_the_same_answer_is_not_run() {
+    let (patch, bad) = (("apply_patch", "{}"), ("apply_patch", r#"{"bad":1}"#));
+    let (edit, count) = (("edit", "{}"), ("count", "{}"));
+    let (failed, skipped) = ("rejected", AFTER_FAILED_PATCH);
+    /// The calls of an answer, and what becomes of each.
+    type Step<'a> = (&'a [(&'static str, &'static str)], &'a [&'static str]);
+    let steps: [Step; 5] = [
+        (&[patch, count], &["apply_patch same", "count 1"]),
+        (&[bad, count, edit], &[failed, skipped, skipped]),
+        (&[edit, bad, count], &["edit same", failed, skipped]),
+        // The next answer of the model is another matter, and so is a call of any other tool.
+        (&[("edit", r#"{"bad":1}"#), count], &[failed, "count 3"]),
+        (&[bad, patch, count], &[failed, skipped, skipped]),
+    ];
+    let (calls, expected): (Vec<_>, Vec<_>) = steps.into_iter().unzip();
+    let (answers, ended, ran) = stepped(true, true, &calls).await;
+    let expected = expected.concat();
+    assert_eq!(answers.len(), expected.len());
+    for (answer, expected) in answers.iter().zip(expected) {
+        assert!(answer.contains(expected), "{expected}: {answer}");
+    }
+    assert_eq!((ended, ran), (None, 4));
+}
+
+/// The same with the real tools, as a resumed session reads it.
+#[tokio::test]
+async fn a_check_does_not_run_on_files_that_its_patch_did_not_change() {
+    let (mut session, turn, _events) =
+        crate::session::tests::make_session_and_context_with_auth_and_config_and_rx(
+            codex_login::CodexAuth::from_api_key("Test API Key"),
+            Vec::new(),
+            |config| config.declare_apply_patch = true,
+        )
+        .await;
+    let own = Arc::get_mut(&mut session).unwrap();
+    let rollout = crate::session::tests::open_thread_persistence(own).await;
+    let folder = tempfile::tempdir().unwrap();
+    let (file, mark) = (folder.path().join("a.txt"), folder.path().join("ran"));
+    std::fs::write(&file, "one\n").unwrap();
+    let step = StepContext::for_test(turn);
+    let router = crate::tools::router::tests::test_tool_router(&step, Vec::new(), [], &[]);
+    let step = step.with_tool_router_for_test(Arc::new(router));
+    let pending = PendingToolGroup::default();
+    let cancel = CancellationToken::new();
+    let patch = format!(
+        "*** Begin Patch\n*** Update File: {}\n@@\n-two\n+three\n*** End Patch",
+        file.display()
+    );
+    let check = serde_json::json!({"cmd": format!("touch {}", mark.display())}).to_string();
+    let items = [
+        serde_json::json!({
+            "type":"custom_tool_call", "name":"apply_patch", "call_id":"patch", "input":patch
+        }),
+        serde_json::json!({
+            "type":"function_call", "name":"exec_command", "call_id":"check", "arguments":check
+        }),
+    ]
+    .map(|item| {
+        let item: ResponseItem = serde_json::from_value(item).unwrap();
+        let call = step.tool_router.build_tool_call(&item).unwrap().unwrap();
+        let ctx = HandleOutputCtx {
+            sess: Arc::clone(&session),
+            step_context: Arc::clone(&step),
+            turn_store: Arc::new(ExtensionData::new(step.turn.sub_id.clone())),
+            tool_runtime: ToolCallRuntime::new(
+                Arc::clone(&session),
+                Arc::clone(&step),
+                Default::default(),
+            ),
+            cancellation_token: cancel.child_token(),
+        };
+        (ctx, DeferredItem::Call(item, call))
+    })
+    .into_iter()
+    .collect();
+    run_journaled_group(&session, &step, &pending, items, false, &cancel)
+        .await
+        .unwrap();
+    assert!(!mark.exists());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n");
+
+    session.flush_rollout().await.unwrap();
+    let (items, _, _) = codex_rollout::RolloutRecorder::load_rollout_items(&rollout)
+        .await
+        .unwrap();
+    let mut scan = codex_history::ToolJournalScan::default();
+    let mut answers = Vec::new();
+    for item in &items {
+        scan.observe(item).unwrap();
+        if let codex_history::RolloutItem::ResponseItem(envelope) = item
+            && let ResponseItem::FunctionCallOutput { output, .. }
+            | ResponseItem::CustomToolCallOutput { output, .. } = &envelope.item
+        {
+            let not_run = envelope.metadata.as_ref().is_some_and(|own| own.not_run);
+            answers.push((not_run, output.to_string()));
+        }
+    }
+    // Every call has its answer, and only the check is marked as one that did nothing.
+    scan.finish().unwrap();
+    let [(false, patch), (true, check)] = &answers[..] else {
+        panic!("{answers:?}");
+    };
+    assert!(patch.contains("Failed to find expected lines"), "{patch}");
+    assert!(check.contains(AFTER_FAILED_PATCH), "{check}");
+}
+
+/// The model did nothing wrong with them, so only the patch counts.
+#[tokio::test]
+async fn calls_after_a_failed_patch_are_neither_repeated_nor_wrong() {
+    // The same patch each time, with a check behind it, is the loop of that patch alone.
+    let step: &[(&str, &str)] = &[("apply_patch", r#"{"bad":1}"#), ("count", "{}")];
+    let (answers, ended, ran) = stepped(true, true, &[step; 20]).await;
+    let (patches, checks): (Vec<_>, Vec<_>) = answers
+        .chunks(2)
+        .map(|own| (own[0].clone(), &own[1]))
+        .unzip();
+    assert_eq!(told(&patches), "..wwwrrr");
+    assert!(checks.iter().all(|own| own.contains(AFTER_FAILED_PATCH)));
+    assert_eq!((ended.as_deref(), ran), (Some(repeat_guard::STOPPED), 0));
+
+    // Another patch each time is no loop, and no step without a call that ran.
+    let bad: Vec<_> = (0..20).map(|n| format!(r#"{{"bad":{n}}}"#)).collect();
+    let steps: Vec<_> = bad
+        .iter()
+        .map(|own| [("apply_patch", own.as_str()), ("edit", "{}")])
+        .collect();
+    let steps: Vec<&[_]> = steps.iter().map(|own| &own[..]).collect();
+    let (answers, ended, ran) = stepped(true, true, &steps).await;
+    assert_eq!((answers.len(), ended, ran), (40, None, 0));
 }
 
 /// Only until the disk has room again: the calls that could not be saved never ran.

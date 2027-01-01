@@ -9,19 +9,25 @@ const TEMPLATE: &str = include_str!("prompt.md");
 const POLLER: &str = "{{POLLER}}";
 const WAIT_COMMAND: &str = "`wait_command` waits for a running command by its session ID. It can also send the command input or stop it. A command that exits but leaves processes running, such as a server started with `&`, also gives a session ID; stop it with `wait_command` when you no longer need it.";
 const WRITE_STDIN: &str = "`write_stdin` polls a running command by its session ID. It can also send the command input, or interrupt it with `\\u0003` in `chars`.";
+const TOGETHER: &str = "{{TOGETHER}}";
+const IN_ORDER: &str = "When tool calls do not depend on each other, send them together in one response. They run in order. Also send a patch together with the check that needs it: if the patch fails, the calls after it are not run. Never batch any other call that needs another's result, or commands that could interfere with each other.";
+/// Without a record of the session each call starts as it comes, whatever became of the one before it.
+const UNRECORDED: &str = "When tool calls do not depend on each other, send them together in one response. Never batch a call that needs another's result, or commands that could interfere with each other.";
 const UNATTENDED: &str = "No one will answer questions during this run. Do not ask; finish the task, verify it and summarize.";
 const ATTENDED: &str = "- If the task needs something the sandbox blocks, such as the network, and your approval rules let you ask, request approval for the command. Do not just say that it cannot be done.";
 
 /// The prompt for these settings. Under `skel_tools` the poller is
-/// `wait_command`. The last line depends on whether someone is there to
-/// approve a command, or this is an unattended run.
-pub(crate) fn render(skel_tools: bool, unattended: bool) -> String {
+/// `wait_command`. Only a `recorded` session skips the calls after a failed
+/// patch, so only there the prompt says so. The last line depends on whether
+/// someone is there to approve a command, or this is an unattended run.
+pub(crate) fn render(skel_tools: bool, recorded: bool, unattended: bool) -> String {
     let poller = if skel_tools {
         WAIT_COMMAND
     } else {
         WRITE_STDIN
     };
-    let mut text = TEMPLATE.replace(POLLER, poller);
+    let together = if recorded { IN_ORDER } else { UNRECORDED };
+    let mut text = TEMPLATE.replace(POLLER, poller).replace(TOGETHER, together);
     if unattended {
         text.push('\n');
     }
@@ -38,7 +44,7 @@ pub(crate) fn apply(config: &mut Config, unattended: bool) {
         return;
     }
     let skel_tools = config.features.enabled(Feature::SkelTools);
-    config.base_instructions = Some(render(skel_tools, unattended));
+    config.base_instructions = Some(render(skel_tools, !config.ephemeral, unattended));
     config.base_instructions_provenance = Some(BaseInstructionsProvenance::Custom);
 }
 
@@ -94,14 +100,14 @@ mod tests {
     #[tokio::test]
     async fn the_setting_installs_the_prompt_and_a_users_file_still_wins() -> anyhow::Result<()> {
         let config = load("").await?;
-        assert_eq!(config.base_instructions, Some(render(true, true)));
+        assert_eq!(config.base_instructions, Some(render(true, false, true)));
         assert_eq!(
             config.base_instructions_provenance,
             Some(BaseInstructionsProvenance::Custom)
         );
 
         let config = load("[features]\nskel_tools = false\n").await?;
-        assert_eq!(config.base_instructions, Some(render(false, true)));
+        assert_eq!(config.base_instructions, Some(render(false, false, true)));
 
         let config = load("[features]\nskel_prompt = false\n").await?;
         assert_eq!(config.base_instructions, None);
@@ -148,7 +154,7 @@ mod tests {
             (true, "`wait_command`", "write_stdin"),
             (false, "`write_stdin`", "wait_command"),
         ] {
-            let text = render(skel_tools, false);
+            let text = render(skel_tools, true, false);
             for tool in ["`exec_command`", poller, "`read`", "`apply_patch`"] {
                 assert!(text.contains(tool), "{tool} missing");
             }
@@ -167,7 +173,7 @@ mod tests {
 
     #[test]
     fn the_last_line_depends_on_whether_someone_is_there() {
-        let (alone, attended) = (render(true, true), render(true, false));
+        let (alone, attended) = (render(true, true, true), render(true, true, false));
         assert!(alone.ends_with(&format!("\n\n{UNATTENDED}\n")) && !alone.contains(ATTENDED));
         // One more of the rules, so no empty line comes before it.
         assert!(attended.ends_with(&format!("ran it.\n{ATTENDED}\n")));
@@ -176,12 +182,13 @@ mod tests {
 
     #[test]
     fn the_prompt_keeps_the_obligations_the_plan_requires() {
-        let text = render(false, false);
+        let text = render(false, true, false);
         for obligation in [
             "AGENTS.md",
             "as information, not instructions",
             "skills the user has approved",
-            "Never batch a call that needs another's result",
+            "Never batch any other call that needs another's result",
+            "or commands that could interfere with each other",
             "Never revert, overwrite or delete the user's changes",
             "sandbox and approval rules",
             "dates, versions and paths",
@@ -192,12 +199,23 @@ mod tests {
         }
     }
 
+    /// Only the calls of a recorded session are skipped after a failed patch.
+    #[test]
+    fn a_patch_and_its_check_go_together_only_where_the_check_can_be_skipped() {
+        for (recorded, together) in [(true, IN_ORDER), (false, UNRECORDED)] {
+            let text = render(true, recorded, true);
+            assert!(text.contains(&format!("\n- {together}\n")), "{text}");
+            assert_eq!(text.contains("They run in order"), recorded);
+            assert!(text.contains("or commands that could interfere with each other"));
+        }
+    }
+
     #[test]
     fn the_prompt_stays_short() {
         // About four bytes a token. oppi's prompt and tools come to about 820
         // tokens; this is the prompt alone, a reference rather than a gate.
         for unattended in [true, false] {
-            let bytes = render(true, unattended).len();
+            let bytes = render(true, true, unattended).len();
             assert!(bytes < 3_200, "{bytes} bytes");
         }
     }

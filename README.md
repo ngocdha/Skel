@@ -28,7 +28,7 @@ your own machine or DeepSeek with your own API key. With a local model, Skel its
 model's server and nowhere else.
 
 It is built on the Rust engine of OpenAI Codex and keeps its sandbox, approvals and patch checks. The prompt
-is only about 450 words long, and the model gets five tools by default.
+is only about 480 words long, and the model gets five tools by default.
 
 Unless your settings say otherwise, commands run in a [sandbox](#security), and Skel asks before it runs one
 outside. Sessions are saved as you go, so you can resume after a crash. If the crash cut off a command, Skel
