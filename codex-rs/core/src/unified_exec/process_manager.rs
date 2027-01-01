@@ -1815,6 +1815,11 @@ impl UnifiedExecProcessManager {
                     }
                     _ => UnifiedExecError::create_process(format!("{err:?}")),
                 },
+                ToolError::Rejected(reason)
+                    if (context.step_context.turn.config.features).enabled(Feature::SkelTools) =>
+                {
+                    UnifiedExecError::Refused(reason)
+                }
                 other => UnifiedExecError::create_process(format!("{other:?}")),
             });
         if result.is_err() {

@@ -3,6 +3,7 @@ use codex_mcp::McpServerKey;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use codex_extension_api::ToolRestriction;
 use codex_features::Feature;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
@@ -19,6 +20,7 @@ use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ToolMode;
 use codex_protocol::openai_models::WebSearchToolType;
+use codex_protocol::protocol::AskForApproval;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ResponsesApiTool;
 use codex_tools::ToolCall as ExtensionToolCall;
@@ -31,6 +33,7 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 
 use crate::WaitForEnvironmentToolConfig;
+use crate::config::Constrained;
 use crate::config::CurrentTimeReminderConfig;
 use crate::environment_selection::EnvironmentAttachment;
 use crate::environment_selection::TurnEnvironmentState;
@@ -3576,3 +3579,114 @@ async fn hosted_web_search_and_standalone_image_generation_follow_runtime_gates(
 
 #[path = "spec_plan_strict_third_party_tests.rs"]
 mod strict_third_party;
+
+fn called(tool: &ToolName, arguments: serde_json::Value) -> crate::tools::router::ToolCall {
+    crate::tools::router::ToolCall {
+        tool_name: tool.clone().with_default_namespace(),
+        call_id: "call".into(),
+        payload: crate::tools::context::ToolPayload::Function {
+            arguments: arguments.to_string(),
+        },
+        encrypted_function_args: None,
+        native_call: None,
+    }
+}
+
+/// The router of a request, and the step that its calls belong to.
+fn requested(session: &super::Session, turn: &Arc<TurnContext>) -> (Arc<StepContext>, ToolRouter) {
+    let step = StepContext::for_test(Arc::clone(turn));
+    let router = super::build_tool_router(
+        session,
+        &step.turn,
+        &step.settings.model_info,
+        &step.environments,
+        &step.mcp,
+        /*apps_enabled*/ false,
+        &step.turn.extension_data,
+        &[],
+    );
+    (step, router.expect("a router"))
+}
+
+/// A session in which the host restricts the tools as `now` says at the moment.
+async fn restricted_session(
+    now: &Arc<std::sync::Mutex<codex_extension_api::ToolRestriction>>,
+) -> (super::Session, TurnContext) {
+    let (mut session, mut turn) = make_session_and_context().await;
+    update_config(&mut turn, |config| {
+        config.direct_tools = true;
+        config.update_plan_enabled = true;
+    });
+    set_features(
+        &mut turn,
+        &[
+            Feature::SkelTools,
+            Feature::ExecPermissionApprovals,
+            Feature::RequestPermissionsTool,
+        ],
+    );
+    let now = Arc::clone(now);
+    session.services.extensions = Arc::new(
+        codex_extension_api::ExtensionRegistryBuilder::new().build_with_tool_policy(Some(
+            Arc::new(move |_, _, _| Some(now.lock().unwrap().clone())),
+        )),
+    );
+    (session, turn)
+}
+
+fn allowing(
+    tools: &[&ToolName],
+    declared_approvals: Option<AskForApproval>,
+) -> Arc<codex_extension_api::ToolPolicy> {
+    Arc::new(codex_extension_api::ToolPolicy {
+        allowed_tools: Some(tools.iter().map(|tool| ToolName::clone(tool)).collect()),
+        declared_approvals,
+        ..Default::default()
+    })
+}
+
+/// In a run that nobody attends the command tool does not say how to ask for more. A model that does
+/// so all the same made a request like any other, which is then denied as one.
+#[tokio::test]
+async fn a_hidden_request_for_more_is_still_one_unless_the_policy_never_asks() {
+    let command = ToolName::plain("exec_command");
+    let now = ToolRestriction::Remove(allowing(&[&command], Some(AskForApproval::Never)));
+    let (session, turn) = restricted_session(&Arc::new(std::sync::Mutex::new(now))).await;
+    let mut turn = Arc::new(turn);
+    let asks = json!({
+        "cmd": "true",
+        "sandbox_permissions": "require_escalated",
+        "justification": "May I?",
+        "prefix_rule": ["true"],
+    });
+    let unknown = json!({"cmd": "true", "sandbox_permissions": "use_default", "shell": "sh"});
+    for (approvals, taken) in [
+        (AskForApproval::OnRequest, true),
+        (AskForApproval::UnlessTrusted, true),
+        (AskForApproval::Never, false),
+    ] {
+        update_config(
+            Arc::get_mut(&mut turn).expect("no step is left"),
+            |config| {
+                config.permissions.approval_policy = Constrained::allow_any(approvals);
+            },
+        );
+        let (step, router) = requested(&session, &turn);
+        let specs = json!(router.model_visible_specs().to_vec()).to_string();
+        for word in [
+            "sandbox_permissions",
+            "justification",
+            "prefix_rule",
+            "escalat",
+        ] {
+            assert!(!specs.contains(word), "{approvals:?}: {word} in {specs}");
+        }
+        let checked = router.check_call(&session, &step, &called(&command, asks.clone()));
+        assert_eq!(checked.is_ok(), taken, "{approvals:?}: {checked:?}");
+        // The rest of the arguments are judged as ever.
+        let checked = router.check_call(&session, &step, &called(&command, unknown.clone()));
+        let told = checked.unwrap_err().to_string();
+        assert!(told.contains("unknown parameter"), "{told}");
+        assert!(told.contains("`shell`"), "{told}");
+    }
+}

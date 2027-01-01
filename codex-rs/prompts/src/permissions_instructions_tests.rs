@@ -1287,3 +1287,60 @@ fn skel_says_less_of_approvals_and_leaves_out_no_rule() {
     let parts = approvals_told(context, ApprovalGuidance::Skel);
     assert!(parts.contains("with_additional_permissions"));
 }
+
+#[test]
+fn an_unattended_model_is_told_of_no_way_to_ask() {
+    let granular = AskForApproval::Granular(GranularApprovalConfig {
+        sandbox_approval: true,
+        rules: true,
+        skill_approval: true,
+        request_permissions: true,
+        mcp_elicitations: true,
+    });
+    let prefixes = [vec!["git".to_string(), "push".to_string()]];
+    for policy in [
+        AskForApproval::OnRequest,
+        AskForApproval::UnlessTrusted,
+        granular,
+    ] {
+        let context = PermissionsRenderContext {
+            approval_policy: policy,
+            approved_command_prefixes: &prefixes,
+            exec_permission_approvals_enabled: true,
+            request_permissions_tool_enabled: true,
+            ..WORKSPACE_CONTEXT
+        };
+        let told = approvals_told(context, ApprovalGuidance::Unattended);
+        for word in [
+            "sandbox_permissions",
+            "require_escalated",
+            "justification",
+            "prefix_rule",
+            "request_permissions",
+            "additional_permissions",
+        ] {
+            assert!(!told.contains(word), "{policy:?} tells of {word}: {told}");
+        }
+        for rule in [
+            "Nobody is here to approve anything",
+            "Do not ask for more access",
+            "go on without it",
+            "Never do anything destructive, such as `rm` or `git reset`",
+            // What a rule of the user's allows still runs.
+            r#"["git", "push"]"#,
+        ] {
+            assert!(told.contains(rule), "{policy:?}: {rule}");
+        }
+        let needs = told.contains("require user approval before running commands");
+        assert_eq!(needs, policy == AskForApproval::UnlessTrusted);
+    }
+
+    // Where nothing is asked in the first place the words stay as they are.
+    let context = PermissionsRenderContext {
+        approval_policy: AskForApproval::Never,
+        ..WORKSPACE_CONTEXT
+    };
+    let never = [ApprovalGuidance::Unattended, ApprovalGuidance::Stock]
+        .map(|guidance| approvals_told(context, guidance));
+    assert_eq!(never[0], never[1]);
+}

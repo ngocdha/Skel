@@ -2921,7 +2921,9 @@ def check(cli, server, case, root):
             "edited": ("counter.py",),
             "stale": ("failed",),
             "symlink": ("failed", "symlink", "symbolic link"),
-        }.get(case, ("reject", "denied"))
+            # Nobody was there.
+            "batch-deny": ("nobody can approve anything in this run",),
+        }.get(case, ("skel: denied",))
         require(
             len(results) == 1
             and results[0][0] == ("command" if case == "deny-command" else "patch")

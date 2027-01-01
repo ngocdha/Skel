@@ -1805,9 +1805,11 @@ async fn start(
     if guards.read_only {
         guards.mode.begin(&mut config)?;
     }
-    if config.features.enabled(Feature::SkelPrompt) {
-        config.approval_guidance = ApprovalGuidance::Skel;
-    }
+    config.approval_guidance = match guards.attended {
+        true if config.features.enabled(Feature::SkelPrompt) => ApprovalGuidance::Skel,
+        true => ApprovalGuidance::Stock,
+        false => ApprovalGuidance::Unattended,
+    };
     let db = init_state_db(&config).await;
     let mut store = ThreadStoreBuilder::from_config(&config, db.clone())
         .with_session_route(route, check, confirm_legacy_route)
@@ -1961,7 +1963,8 @@ async fn start(
         images,
         beside_others,
     }));
-    let policy = tools::policy(guards.mode.flag(), Arc::clone(&servers.offered));
+    let offered = Arc::clone(&servers.offered);
+    let policy = tools::policy(guards.mode.flag(), offered, guards.attended);
     // Also without skills: a session that goes on may have had some.
     let skills = Arc::new(skills::ReadSkill::new(guards.skills, page, held));
     extensions.tool_contributor(Arc::clone(&skills) as _);

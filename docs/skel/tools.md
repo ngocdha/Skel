@@ -13,9 +13,10 @@ By default the model gets five tools, a short prompt and a view of how full its 
 | `checkpoint` | Replaces older conversation with [the model's own summary](context.md#model-chosen-checkpoints) |
 
 It can get more only from you: `read_skill` if you use [skills](skills.md), `request_permissions` if a profile
-turns on the feature `request_permissions_tool`, and the tools of [MCP servers](mcp.md) that you approved, as
-`mcp__SERVER__TOOL`. Neither a model catalog nor a server can add to [this list](../../skel/cli/src/tools.rs).
-In [read-only mode](exec.md#read-only) `apply_patch`, `request_permissions` and all MCP tools are taken away.
+turns on the feature `request_permissions_tool` and you can be asked, and the tools of [MCP
+servers](mcp.md) that you approved, as `mcp__SERVER__TOOL`. Neither a model catalog nor a server can add to
+[this list](../../skel/cli/src/tools.rs). In [read-only mode](exec.md#read-only) `apply_patch`,
+`request_permissions` and all MCP tools are taken away.
 
 You can change this in a profile, or for one session with [`--codex-defaults`](#use-codexs-prompt-and-tools):
 
@@ -79,8 +80,8 @@ before 18 December 2026 can't be resumed.
 
 **Commands** run without a terminal and with no input, unless the model asks for a `tty`. `wait_command` can
 wait for any running command or stop it, but sends input only to one with a `tty`. If the approval policy
-never lets a command leave the sandbox, the model isn't offered that option. The time shown for a command
-includes starting it, but not the wait for your approval.
+never lets a command leave the sandbox, or nobody can be asked, the model isn't offered that option. The time
+shown for a command includes starting it, but not the wait for your approval.
 
 **`read`** opens a file with the session's own file permissions, without starting a shell.
 `{"path":"src/main.rs","offset":21,"limit":10}` gives lines 21 to 30. Paths are absolute or relative to the
@@ -168,7 +169,9 @@ unattended run it adds that nobody will answer questions.
 
 With it comes Skel's own text on [when to ask for your
 approval](../../codex-rs/prompts/templates/permissions/approval_policy/skel_on_request.md). It has the same
-rules as Codex's in less than a third of the length.
+rules as Codex's in less than a third of the length. In an unattended run [another
+text](../../codex-rs/prompts/templates/permissions/approval_policy/skel_unattended.md) says that nobody can
+approve anything, also with Codex's prompt.
 
 Your own `model_instructions_file` or `instructions` takes its place. A resumed session uses the instructions
 that your settings name at that time, and not the ones it started with.

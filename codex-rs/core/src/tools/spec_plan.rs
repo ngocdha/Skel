@@ -1403,6 +1403,10 @@ fn add_shell_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistr
         && context.tool_policy.expose_additional_permissions;
     let direct_tools = turn_context.config.direct_tools;
     let skel_tools = features.enabled(Feature::SkelTools);
+    let approvals = turn_context.approval_policy();
+    let declared_approvals = context.tool_policy.declared_approvals.unwrap_or(approvals);
+    let rejects_escalation =
+        |policy| prompt_is_rejected_by_policy(policy, /*prompt_is_rule*/ false).is_some();
     let options = ExecCommandHandlerOptions {
         allow_tty: features.enabled(Feature::UnifiedExecTty),
         exec_permission_approvals_enabled,
@@ -1415,12 +1419,8 @@ fn add_shell_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistr
                 .is_some_and(|shell| shell.shell_type == crate::shell::ShellType::PowerShell)
         }),
         direct_tools,
-        hide_escalation: direct_tools
-            && prompt_is_rejected_by_policy(
-                turn_context.approval_policy(),
-                /*prompt_is_rule*/ false,
-            )
-            .is_some(),
+        hide_escalation: direct_tools && rejects_escalation(declared_approvals),
+        takes_escalation: !rejects_escalation(approvals),
         skel_tools,
     };
     if features.enabled(Feature::UnifiedExec) {

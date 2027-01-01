@@ -5,8 +5,8 @@ Part of [Skel's guide](README.md).
 ## Unattended runs
 
 `skel exec`, `--json` and piped input each run a single turn without asking you anything. A request that needs
-your approval counts as denied. The only calls to an MCP server that run are those you [allowed in
-advance](mcp.md#each-call-asks-you).
+your approval counts as denied. The model knows that nobody can approve anything, and no tool tells it how to
+ask. The only calls to an MCP server that run are those you [allowed in advance](mcp.md#each-call-asks-you).
 
 ```sh
 skel exec "Why does the build fail?"            # the answer on stdout

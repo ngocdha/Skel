@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+use codex_core_api::AskForApproval;
 use codex_core_api::Config;
 use codex_core_api::Feature;
 use codex_extension_api::HostToolPolicy;
@@ -16,9 +17,12 @@ use crate::mcp::Offered;
 /// The policy for a session, with the tools of its MCP servers. While `read_only` is set the model is
 /// offered nothing that changes a file or asks for more than the sandbox gives, and none of those
 /// tools: nobody knows what they do.
+///
+/// Where the session is not `attended`, no tool says how to ask for more: nobody could give it.
 pub(crate) fn policy(
     read_only: Arc<AtomicBool>,
     servers: Arc<Offered>,
+    attended: bool,
 ) -> Arc<HostToolPolicy<Config>> {
     let allowing = |poller: &str, checkpoint: bool, read_only: bool| {
         let mut allowed_tools = vec![
@@ -30,6 +34,8 @@ pub(crate) fn policy(
         ];
         if !read_only {
             allowed_tools.push(ToolName::plain("apply_patch"));
+        }
+        if !read_only && attended {
             allowed_tools.push(ToolName::namespaced("permissions", "request_permissions"));
         }
         // The `skel_checkpoint` setting adds Core's `checkpoint`.
@@ -38,7 +44,8 @@ pub(crate) fn policy(
         }
         Arc::new(ToolPolicy {
             allowed_tools: Some(allowed_tools),
-            expose_additional_permissions: !read_only,
+            expose_additional_permissions: !read_only && attended,
+            declared_approvals: (!attended).then_some(AskForApproval::Never),
             ..Default::default()
         })
     };
@@ -77,6 +84,7 @@ mod tests {
     use super::Offered;
     use super::policy;
     use codex_core::config::ConfigBuilder;
+    use codex_core_api::AskForApproval;
     use codex_core_api::Feature;
     use codex_extension_api::ExtensionData;
     use codex_extension_api::ToolName;
@@ -101,7 +109,7 @@ mod tests {
             .build()
             .await?;
         let read_only = Arc::new(AtomicBool::new(false));
-        let policy = policy(Arc::clone(&read_only), servers());
+        let policy = policy(Arc::clone(&read_only), servers(), /*attended*/ true);
         let allowed = |config: &_| {
             let Some(ToolRestriction::Remove(policy)) =
                 policy(config, &SessionSource::Exec, &ExtensionData::new("test"))
@@ -146,7 +154,7 @@ mod tests {
             .build()
             .await?;
         let read_only = Arc::new(AtomicBool::new(false));
-        let policy = policy(Arc::clone(&read_only), servers());
+        let policy = policy(Arc::clone(&read_only), servers(), /*attended*/ true);
         let now = || {
             let Some(ToolRestriction::Remove(policy)) =
                 policy(&config, &SessionSource::Exec, &ExtensionData::new("test"))
@@ -181,6 +189,28 @@ mod tests {
 
         read_only.store(false, Ordering::Relaxed);
         assert!(writes.iter().all(|tool| now().allows(tool)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn no_tool_says_how_to_ask_where_nobody_could_say_yes() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let config = ConfigBuilder::default()
+            .codex_home(home.path().to_path_buf())
+            .without_project_context()
+            .build()
+            .await?;
+        let policy = policy(Arc::default(), servers(), /*attended*/ false);
+        let Some(ToolRestriction::Remove(alone)) =
+            policy(&config, &SessionSource::Exec, &ExtensionData::new("test"))
+        else {
+            panic!("Skel always restricts tools");
+        };
+        assert!(alone.allows(&ToolName::plain("apply_patch")));
+        assert!(alone.allows(&ToolName::plain("mcp__docs__search")));
+        assert!(!alone.allows(&ToolName::namespaced("permissions", "request_permissions")));
+        assert!(!alone.expose_additional_permissions);
+        assert_eq!(alone.declared_approvals, Some(AskForApproval::Never));
         Ok(())
     }
 }

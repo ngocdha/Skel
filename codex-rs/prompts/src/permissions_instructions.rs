@@ -41,6 +41,8 @@ const REQUEST_PERMISSION_RULE: &str =
     include_str!("../templates/permissions/approval_policy/on_request_rule_request_permission.md");
 const SKEL_ON_REQUEST: &str =
     include_str!("../templates/permissions/approval_policy/skel_on_request.md");
+const SKEL_UNATTENDED: &str =
+    include_str!("../templates/permissions/approval_policy/skel_unattended.md");
 const FULL_ACCESS_APPROVAL_POLICY_NEVER: &str =
     include_str!("../templates/permissions/approval_policy/never_full_access.md");
 const REQUEST_PERMISSIONS_TOOL: &str = "# request_permissions Tool\n\nThe built-in `request_permissions` tool is available in this session. Invoke it when you need to request additional `network` or `file_system` permissions before later shell-like commands need them. Request only the specific permissions required for the task.";
@@ -73,6 +75,9 @@ pub enum ApprovalGuidance {
     Stock,
     /// Skel's shorter one, with the same rules.
     Skel,
+    /// Nobody can approve anything, whatever the policy and the catalog say. So the model is told
+    /// of no way to ask.
+    Unattended,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -402,6 +407,18 @@ fn approval_text(
     let prefix_template = approval_context.permission_messages.approved_prefixes;
     let render_prefixes =
         || approved_command_prefixes_text(approved_command_prefixes, prefix_template.text());
+    if approval_context.guidance == ApprovalGuidance::Unattended
+        && approval_policy != AskForApproval::Never
+    {
+        // Which commands need approval is not plain from the sandbox alone under this one.
+        let needs = (approval_policy == AskForApproval::UnlessTrusted)
+            .then(|| messages.unless_trusted.text().trim().to_string());
+        let told = needs.into_iter().chain([SKEL_UNATTENDED.to_string()]);
+        return told
+            .chain(render_prefixes())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+    }
     let base = match selected {
         ResolvedMessage::Catalog(text) => {
             // Catalog approval prose replaces the bundled section, but not an explicit

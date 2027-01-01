@@ -266,7 +266,7 @@ fn build(turn: u8, said: Said, repeats: bool) -> EventMsg {
                     "Wall time: 1.0000 seconds\nProcess running with session ID {}\nOutput:\n",
                     process_id(on)
                 ),
-                Result::Denied => "exec_command failed: skel: denied".into(),
+                Result::Denied => "exec_command refused: skel: denied".into(),
                 Result::Aborted => "Wall time: 1.0 seconds\naborted by user".to_string(),
                 Result::NeverRan => "aborted before dispatch".into(),
             };

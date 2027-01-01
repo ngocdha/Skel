@@ -237,6 +237,51 @@ fn without_a_group_check_one_wrong_call_fails_the_answer() {
     }
 }
 
+/// Where nobody can approve anything the command tool does not say how to ask. A model that does so
+/// all the same gets the tool's own answer, and nothing else that was not offered passes.
+#[test]
+fn only_the_tool_judges_a_request_for_more_that_was_not_offered() {
+    let schema = |more: &[&str]| {
+        let properties = ["cmd"].iter().chain(more).map(|name| {
+            let own = JsonSchema::string(/*description*/ None);
+            ((*name).to_string(), own)
+        });
+        JsonSchema::object(
+            properties.collect(),
+            /*required*/ None,
+            Some(false.into()),
+        )
+    };
+    let asks =
+        json!({"cmd": "x", "sandbox_permissions": "require_escalated", "prefix_rule": ["x"]});
+    for (name, offered, arguments, fits) in [
+        ("exec_command", schema(&[]), asks.clone(), true),
+        (
+            "exec_command",
+            schema(&[]),
+            json!({"cmd": "x", "shell": "sh"}),
+            false,
+        ),
+        (
+            "exec_command",
+            schema(&[]),
+            json!({"cmd": 1, "justification": "x"}),
+            false,
+        ),
+        ("read", schema(&[]), asks, false),
+        // One that was offered has to fit.
+        (
+            "exec_command",
+            schema(&["sandbox_permissions"]),
+            json!({"cmd": "x", "sandbox_permissions": 1}),
+            false,
+        ),
+    ] {
+        let judged = judged(name, &offered, arguments.clone());
+        assert_eq!(accepts(&offered, &judged), fits, "{name} {arguments}");
+    }
+}
+
 #[test]
 fn a_refused_group_goes_back_as_a_server_takes_it() {
     let long = "x".repeat(65);
