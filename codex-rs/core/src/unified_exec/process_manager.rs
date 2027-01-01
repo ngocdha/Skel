@@ -1741,6 +1741,11 @@ impl UnifiedExecProcessManager {
             windows_sandbox,
             tty,
             stdin_open: tty,
+            // Nothing tells the two apart after this, and Skel's model reads them as one text.
+            one_output: tool_ctx.is_some_and(|ctx| {
+                let config = &ctx.step_context.turn.config;
+                config.features.enabled(Feature::SkelTools)
+            }),
             inherited_fds: codex_utils_pty::ChildFds::Attached(request.attachments()),
             linger: keep_background.then_some(codex_sandboxing::Linger {
                 leader_exe: leader_exe.as_deref(),

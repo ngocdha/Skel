@@ -80,7 +80,8 @@ before 18 December 2026 can't be resumed.
 **Commands** run without a terminal and with no input, unless the model asks for a `tty`. `wait_command` can
 wait for any running command or stop it, but sends input only to one with a `tty`. If the approval policy
 never lets a command leave the sandbox, the model isn't offered that option. The time shown for a command
-includes starting it, but not the wait for your approval.
+includes starting it, but not the wait for your approval. On Linux, output and errors stay in the order in
+which they were written, except on another machine or with the feature `shell_snapshot_v2`.
 
 A command that still runs after 30 seconds goes on in the background, and the model can wait for it with
 `wait_command`: for 30 seconds again, or for up to five minutes if it asks. The wait ends as soon as the

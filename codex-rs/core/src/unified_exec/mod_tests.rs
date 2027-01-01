@@ -775,6 +775,22 @@ async fn wait_until_message(
     (started.elapsed(), output.expect("result"))
 }
 
+/// An error stands under the step it belongs to, and not after what came later.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_model_reads_output_and_errors_in_the_order_they_were_written() {
+    skip_if_sandbox!();
+    let (session, turn) = session_with_tools_of(/*skel*/ true).await;
+    let command = "for i in $(seq 300); do echo out$i; echo err$i >&2; done";
+    let arguments = serde_json::json!({"cmd": command, "login": false}).to_string();
+    let no_message = std::future::pending();
+    let (_, output) = run_until_message(&session, &turn, &arguments, no_message).await;
+    let expected = (1..=300)
+        .map(|i| format!("out{i}\nerr{i}\n"))
+        .collect::<String>();
+    assert_eq!(output.raw_output.text, expected);
+}
+
 /// A call that names no time waits for Skel's or for Codex's, and both end with the command.
 #[tokio::test]
 async fn skel_waits_longer_for_a_command_that_runs() -> anyhow::Result<()> {
