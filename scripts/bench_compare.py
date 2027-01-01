@@ -27,6 +27,7 @@ import math
 import os
 import random
 import re
+import secrets
 import statistics
 import sys
 import threading
@@ -71,7 +72,10 @@ EARLIER_SECONDS = 70
 # A gap counts when chance alone would give it, or a larger one, at most this often.
 CHANCE = 0.05
 SIDES = ("before", "after")
-STAND_IN = "the-meter-has-the-key"
+# What the agent gets in place of the key, new in each run. The key is put in only where this was.
+STAND_IN = secrets.token_hex(24)
+# Fields that could add another model, a tool that costs or another way to choose a host.
+LEFT_OUT = ("models", "plugins", "route", "transforms", "preset")
 
 
 @dataclass(frozen=True)
@@ -91,6 +95,8 @@ class Pinned(Upstream):
             return None
         if request.get("model") != self.model:
             return None
+        for name in LEFT_OUT:
+            request.pop(name, None)
         request["provider"] = {"only": [self.provider], "allow_fallbacks": False}
         cap = request.get("max_output_tokens")
         own = type(cap) is int and 0 < cap < OUTPUT_CAP
@@ -99,8 +105,20 @@ class Pinned(Upstream):
         zone = rb"<timezone>[^<]*</timezone>"
         return re.sub(zone, b"<timezone>UTC</timezone>", encode(request))
 
+    def knows(self, headers):
+        sent = headers.get_all("Authorization") or []
+        own = f"Bearer {STAND_IN}".encode()
+        return len(sent) == 1 and secrets.compare_digest(sent[0].encode(), own)
+
     def header(self, name, value):
-        return f"Bearer {self.key}" if name.lower() == "authorization" else value
+        own = {"authorization": f"Bearer {self.key}", "host": self.host}
+        return own.get(name.lower(), value)
+
+
+def is_openrouter_key(key):
+    """The variable can hold the key of another service, which is none of OpenRouter's business. And
+    one with a line break in it would be told in the error of whoever refuses it."""
+    return re.fullmatch(r"sk-or-[A-Za-z0-9_-]+", key) is not None
 
 
 PR_GET_DUMPABLE, PR_SET_DUMPABLE = 3, 4
@@ -576,6 +594,8 @@ def main(argv=None, site=OPENROUTER, before_attempt=None):
     key = os.environ.pop(KEY_NAME, "").strip()
     if not key:
         sys.exit(f"{KEY_NAME} is not set. Nothing was asked of the model")
+    if not is_openrouter_key(key):
+        sys.exit(f"{KEY_NAME} holds no OpenRouter key. Nothing was asked of the model")
     if not records:
         head["seed"] = random.SystemRandom().randrange(1 << 32)
         ledger.write(head)

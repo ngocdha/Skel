@@ -13,6 +13,7 @@ import argparse
 import http.client
 import json
 import os
+import re
 import secrets
 import sys
 
@@ -120,7 +121,8 @@ def main(argv=None, connect=lambda: http.client.HTTPSConnection(HOST, timeout=12
             "Skel asks for the cache only if the model's ID begins with anthropic/"
         )
     key = os.environ.get(KEY, "").strip()
-    if not args.dry_run and not (key.isascii() and key.isprintable() and key):
+    # The variable can hold the key of another service, which is none of OpenRouter's business.
+    if not args.dry_run and not re.fullmatch(r"sk-or-[A-Za-z0-9_-]+", key):
         parser.error(f"put your OpenRouter key into the variable {KEY}")
 
     body = request(args.api, args.model)

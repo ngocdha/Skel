@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+from email.message import Message
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from http.client import HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -66,7 +67,7 @@ from probe_agent_profile import Fixture, encode, fixture_config, fixture_env
 from qualify_skel_deepseek import KEY_NAME
 from verify_skel_chat import fixture_tls
 
-KEY = "synthetic-bench-key"
+KEY = "sk-or-synthetic-bench-key"
 # Seconds until a slow provider is a timeout. A busy machine must still get the
 # agent to its second request in that time.
 SLOW = 8
@@ -991,7 +992,41 @@ def check_box(case, manifest, base):
     case("sandbox: bubblewrap is missing or does not start", missing)
 
 
+def check_key_stays(case):
+    """Whom the key is given to, and which keys are taken at all."""
+
+    def check():
+        pinned = bench_compare.Pinned("https", "openrouter.ai", 443, key=KEY)
+        own = f"Bearer {bench_compare.STAND_IN}"
+        for sent, known in (
+            ([own], True),
+            ([], False),
+            (["Bearer whatever"], False),
+            ([own, own], False),
+            (["Bearer \u00fc"], False),
+        ):
+            headers = Message()
+            for value in sent:
+                headers["Authorization"] = value
+            expect(pinned.knows(headers) is known, sent)
+        expect(pinned.header("Host", "evil.example") == "openrouter.ai", "the host")
+        asked = {"model": bench_compare.MODEL, "input": [], "models": ["a/b"], "plugins": [{}]}
+        left = json.loads(pinned.prepare("/api/v1/responses", encode(asked)))
+        expect(not {"models", "plugins"} & left.keys(), left)
+        for key, taken in (
+            (KEY, True),
+            ("sk-1234", False),
+            ("sk-or-a\nb", False),
+            ("sk-or-", False),
+        ):
+            expect(bench_compare.is_openrouter_key(key) is taken, key)
+        return "only the agent's requests get the key, and only an OpenRouter key is taken"
+
+    case("compare: the key goes to nobody else", check)
+
+
 def check_compare(case, manifest):
+    check_key_stays(case)
     """The live comparison's prices, its account and its sentences, on planted figures."""
 
     def prices():

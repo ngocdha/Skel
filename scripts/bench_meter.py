@@ -271,6 +271,10 @@ class Upstream:
         """The body that leaves in place of `body`, or None if nothing may leave for `path`."""
         return body
 
+    def knows(self, headers):
+        """Whether the request is the agent's, and not one of another program on this machine."""
+        return True
+
     def header(self, name, value):
         """The value that leaves in a header of the agent's."""
         return value
@@ -330,7 +334,7 @@ class Proxy(Tunnel):
 
     def do_GET(self):
         # Listings and the like cost nothing, so they pass unmetered.
-        if not self.inside():
+        if not self.inside() or not self.server.upstream.knows(self.headers):
             return self.send_error(403)
         if self.server.upstream.prepare(self.path, b"") is None:
             return self.answer(403, "bench_path_refused")
@@ -338,7 +342,7 @@ class Proxy(Tunnel):
 
     def do_POST(self):
         meter = self.server.meter
-        if not self.inside():
+        if not self.inside() or not self.server.upstream.knows(self.headers):
             return self.send_error(403)
         length = self.headers.get("Content-Length", "")
         if not length.isdigit() or self.headers.get("Content-Encoding"):

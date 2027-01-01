@@ -90,7 +90,8 @@ about a [command that was cut off](sessions.md#after-an-interrupted-command).
 A command that is already running in the background keeps the access it was started with. If that is more than
 read-only allows, Skel turns read-only on, names the command and asks whether to stop it:
 
-- **Yes** stops it, as Ctrl+X in `/ps` does. Your next message waits until it has ended.
+- **Yes** stops it, as Ctrl+X in `/ps` does. Your next message waits until it has ended. Outside the Linux
+  sandbox, a process that left the command's group [keeps running](#background-servers) all the same.
 - **No** or Esc leaves it running, as may suit your development server. It can then still change files or use
   the network, and the model can act through it, for example by writing to a pipe that it reads. If nothing may
   change, stop it. If you leave a [detachable session](sessions.md#leave-a-session-running) without an answer,
