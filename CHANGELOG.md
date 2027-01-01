@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Images over [Chat Completions](docs/skel/routes.md#chat-completions).** `read` shows a picture to a model that accepts
+  them, in a message after the tool results. `images` under `[skel]` says whether yours does, for a server of your own or
+  a model that Skel doesn't know, with either API. Core edits: `client/chat.rs`, `client/markers.rs`, `config/mod.rs`,
+  `session/step_settings.rs`, `codex-api` and `models-manager`.
 - **The documentation and the text of both interfaces are revised.** The guide is shorter, what commands may do has
   [a page of its own](docs/skel/sandbox.md), and [Settings](docs/config.md) lists what can be set. Buttons, hints and
   errors use the usual words, such as "Compact now" and "Rewind". Flags, settings, JSON records and exit codes are the

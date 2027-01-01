@@ -1,13 +1,17 @@
 """Exercise device and hosted Chat against loopback fixtures with synthetic keys."""
 
 import argparse
+import base64
 import json
+import random
 import re
 import ssl
+import struct
 import subprocess
 import tempfile
 import threading
 import time
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -136,6 +140,7 @@ DONE = b"data: [DONE]\n\n"
 LIMIT_ERROR = {"message": "Rate limit reached", "code": "rate_limit_exceeded"}
 STREAM_ERROR = b"data: " + encode({"error": LIMIT_ERROR}) + b"\n\n"
 PATCH_TEXT = PATCH.split("\n", 1)[1].removesuffix("PATCH")
+PICTURE = "shot 1.png"
 INSPECTIONS = ("inspect-read-only", "inspect-workspace-write")
 # Writes a workspace-write policy must refuse: above the working directory and
 # into repository metadata. Each maps to its command and a marker in the denial.
@@ -225,6 +230,8 @@ def calls_for(case):
         calls = [("exec_command", {"cmd": command})]
     elif case == "patch":
         calls = [("apply_patch", {"patch": PATCH_TEXT})]
+    elif case == "picture":
+        calls = [("read", {"path": PICTURE}), ("read", {"path": "notes.txt"})]
     elif case == "read":
         calls = [("read", {"path": "counter.py", "offset": 2, "limit": 1})]
     elif case in ("batch", "duplicate"):
@@ -668,6 +675,121 @@ def check_trajectory(cli, env, thread, case, prompt, calls, results):
         and "observation" not in said[1],
         "trajectory",
         f"{case}: {json.dumps(said)[:900]}",
+    )
+
+
+def png(width, height):
+    """A picture of noise, which no encoding makes small."""
+    rows = random.Random(1)
+    data = b"".join(b"\0" + rows.randbytes(width * 3) for _ in range(height))
+    chunks = (
+        (b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)),
+        (b"IDAT", zlib.compress(data)),
+        (b"IEND", b""),
+    )
+    return b"\x89PNG\r\n\x1a\n" + b"".join(
+        struct.pack(">I", len(own)) + kind + own + struct.pack(">I", zlib.crc32(kind + own))
+        for kind, own in chunks
+    )
+
+
+def check_picture(cli, server, root, model, said, shown):
+    """`read` shows a picture where the model takes them, in a message after the results.
+
+    `said` is what the profile says of it. The picture is larger than the context would be as
+    text, and still goes out. It goes out again after a resume, unless the settings then say that
+    the model takes none.
+    """
+    env = fixture_env(root)
+    env["HOSTED_CHAT_API_KEY"] = TOKEN
+    cwd = checkout(root, env)
+    (cwd / PICTURE).write_bytes(png(400, 300))
+    home = root / "home"
+    config = fixture_config(server, model, "workspace-write")
+    if server.hosted:
+        config = hosted_config(server, config, env)
+    config = "model_context_window = 40000\n" + config.replace('"responses"', '"chat"')
+    server.case, server.requests, server.attempts, server.arrivals = (
+        "picture",
+        [],
+        [],
+        [],
+    )
+
+    def run(own, resume=None):
+        (home / "config.toml").write_text(config + own)
+        (home / "freehand.config.toml").write_text("")
+        done = subprocess.run(
+            cli.args("Look at it.", resume=resume),
+            cwd=cwd,
+            env=env,
+            text=True,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+            check=False,
+        )
+        detail = f"{model} {own!r}: {done.stderr[-600:]} {done.stdout[-900:]}"
+        require(done.returncode == 0, "picture", detail)
+        return json.loads(done.stdout.splitlines()[0])["data"]["thread_id"], detail
+
+    def pictures(request):
+        parts = [
+            part
+            for message in request["messages"]
+            if isinstance(message["content"], list)
+            for part in message["content"]
+        ]
+        return [part["image_url"]["url"] for part in parts if part["type"] == "image_url"]
+
+    thread, detail = run(said)
+    first, second = server.requests
+    require(not pictures(first), "a picture before it was read", detail)
+    at = next(i for i, own in enumerate(second["messages"]) if own.get("tool_calls"))
+    results = second["messages"][at + 1 : at + 3]
+    require(
+        [own["role"] for own in results] == ["tool", "tool"]
+        and all(isinstance(own["content"], str) for own in results),
+        "a result that is not text",
+        detail,
+    )
+    sent = pictures(second)
+    if not shown:
+        require(
+            not sent and "images are not supported" in results[0]["content"],
+            "a picture for a model that takes none",
+            detail,
+        )
+        return
+    require(len(sent) == 1, "the picture was not sent", detail)
+    kind, _, data = sent[0].partition(";base64,")
+    require(
+        kind == "data:image/png" and base64.b64decode(data).startswith(b"\x89PNG"),
+        "not a picture",
+        kind,
+    )
+    require(len(sent[0]) > 4 * 40000, "the picture is too small to tell", len(sent[0]))
+    after = second["messages"][at + 3]
+    label = after["content"][0]
+    require(
+        after["role"] == "user"
+        and [part["type"] for part in after["content"]] == ["text", "image_url"]
+        and "picture 1 of the results above, from read" in label["text"]
+        # The name of a file is what a tool said, never what the person said.
+        and PICTURE not in label["text"]
+        and PICTURE in results[0]["content"]
+        and "[picture 1, in the message after the results]" in results[0]["content"],
+        "the place of the picture",
+        json.dumps(results)[:600],
+    )
+    _, detail = run(said, thread)
+    require(pictures(server.requests[-1]) == sent, "not sent after a resume", detail)
+    _, detail = run("[skel]\nimages = false\n", thread)
+    last = server.requests[-1]
+    require(
+        not pictures(last) and PICTURE in json.dumps(last["messages"]),
+        "sent although the settings say no",
+        detail,
     )
 
 
@@ -1283,6 +1405,7 @@ if __name__ == "__main__":
             "compact",
             "compact-thinking",
             "terminal",
+            "picture",
         ),
     )
     args = parser.parse_args()
@@ -1316,6 +1439,22 @@ if __name__ == "__main__":
                             f"device Chat {name} passed with {count} compactions"
                             f" and a peak of {peak} of {WINDOW} reported tokens"
                         )
+                if args.case in (None, "picture"):
+                    # A model that Skel knows is shown them by a hosted service. On a server of the
+                    # user's own the build may lack vision, so there the profile has to say so.
+                    known = "deepseek-ai/DeepSeek-V4.1-Flash"
+                    yes, no = (f"[skel]\nimages = {own}\n" for own in ("true", "false"))
+                    for model, said, shown in (
+                        (known, "", server.hosted),
+                        (known, yes, True),
+                        (known, no, False),
+                        ("fixture-model", "", False),
+                        ("fixture-model", yes, True),
+                    ):
+                        with tempfile.TemporaryDirectory() as tmp:
+                            place = Path(tmp).resolve()
+                            check_picture(cli, server, place, model, said, shown)
+                    print(f"{route} Chat picture passed")
                 if not server.hosted and args.case in (None, "terminal"):
                     with tempfile.TemporaryDirectory() as tmp:
                         check_terminal(cli, server, Path(tmp).resolve())

@@ -1581,6 +1581,8 @@ pub async fn load_with(
     }
     config.startup_warnings.extend(shared_key);
     sample(&mut config)?;
+    config.model_images = own_settings(&config)?.images;
+    shows(config.model_images, &config.model_provider_id)?;
     if config.model_provider.is_self_hosted()
         && let Some(window) = config.model_context_window
     {
@@ -1748,6 +1750,15 @@ pub async fn load_with(
         ));
     }
     Ok(config)
+}
+
+/// Refuses pictures where nothing would show them.
+fn shows(images: Option<bool>, provider: &str) -> anyhow::Result<()> {
+    ensure!(
+        images != Some(true) || provider != CLAUDE,
+        "[skel] images: Skel cannot show pictures with a Claude plan. Remove it from this profile"
+    );
+    Ok(())
 }
 
 /// Takes `[skel.sampling]` of the user's own files into the requests.
@@ -2253,6 +2264,10 @@ fn check_values(
         let wire = own_provider(settings).map_or(WireApi::Responses, |own| own.wire_api);
         sampling(sampled, self_hosted, wire, temperature)?;
     }
+    shows(
+        own.images,
+        settings.model_provider.as_deref().unwrap_or_default(),
+    )?;
     let (asked, price) = limits(own);
     crate::budget::Budget::new(asked, price)?;
     if let Some(sites) = &own.sites {
@@ -3461,6 +3476,47 @@ stream_max_retries = 4
             let error = format!("{:#}", load(text).await.unwrap_err());
             assert!(error.contains(why), "{error}");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_users_word_on_pictures_reaches_the_model() -> anyhow::Result<()> {
+        use codex_models_manager::manager::ModelsManager;
+        use codex_models_manager::manager::StaticModelsManager;
+        use codex_protocol::openai_models::InputModality;
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let cwd = tempfile::tempdir()?;
+        let load = async |text: String| {
+            std::fs::write(home.join("p.config.toml"), text)?;
+            let cwd = Some(cwd.path().to_path_buf());
+            let paths = Arg0DispatchPaths::default();
+            Box::pin(load(home.clone(), "p".parse()?, paths, true, cwd)).await
+        };
+        let models = StaticModelsManager::bundled();
+        for (said, own, shown) in [
+            ("", None, true),
+            ("[skel]\nimages = true\n", Some(true), true),
+            ("[skel]\nimages = false\n", Some(false), false),
+        ] {
+            let config = load(format!(
+                "model = 'm'\nmodel_provider = 'own'\nmodel_context_window = 32768\n\
+                 [model_providers.own]\nname = 'own'\nbase_url = 'http://127.0.0.1:1/v1'\n\
+                 wire_api = 'chat'\n{said}"
+            ))
+            .await?;
+            assert_eq!(config.model_images, own);
+            let info = models
+                .get_model_info("m", &config.to_models_manager_config())
+                .await;
+            // Fallback metadata lists them, and what the user says takes its place.
+            let lists = info.input_modalities.contains(&InputModality::Image);
+            assert_eq!(lists, shown, "{said}");
+        }
+        let claude = include_str!("../../../docs/skel/claude.config.toml");
+        let refused = load(format!("{claude}\n[skel]\nimages = true\n")).await;
+        let error = format!("{:#}", refused.unwrap_err());
+        assert!(error.contains("with a Claude plan"), "{error}");
         Ok(())
     }
 

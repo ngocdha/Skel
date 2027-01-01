@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ToolContributor;
-use codex_model_provider_info::WireApi;
 use codex_protocol::models::DEFAULT_IMAGE_DETAIL;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
@@ -70,7 +69,7 @@ pub(crate) struct ReadTool {
     /// model the session started with. Each call is sized by its own turn's
     /// limit, which is the same one while the model is fixed.
     pub(crate) page: usize,
-    /// The model and the wire accept image input; see [`accepts_images`].
+    /// The model accepts image input; see [`accepts_images`].
     /// Used only with `skel_tools`.
     pub(crate) images: bool,
     /// The session's sandbox has nowhere to write, so a read may run beside other calls. Elsewhere
@@ -78,21 +77,26 @@ pub(crate) struct ReadTool {
     pub(crate) beside_others: bool,
 }
 
-/// Whether read may return images to this model. Chat requests cannot carry
-/// images in tool output, so only Responses routes qualify. Fallback metadata
-/// for an unknown model lists image input by default, so the model must have a
-/// catalog entry: bundled, from the provider, or from explicit config (Skel's
-/// ChatGPT route builds its entry for GPT models, which accept images). A server
-/// of the user's own, on this device or their network, may run a build without
-/// vision, so there only a catalog the user selected counts.
-pub(crate) fn accepts_images(model: &CatalogModel, wire: WireApi, device: bool) -> bool {
-    wire == WireApi::Responses
-        && match model.origin {
-            ModelOrigin::Synthetic => false,
-            ModelOrigin::Bundled => !device,
-            ModelOrigin::Provider | ModelOrigin::ExplicitConfig => true,
-        }
-        && model.input_modalities.contains(&InputModality::Image)
+/// Whether read may return images to this model. `own` is what the user's
+/// settings say, which counts. Without it the model must have a catalog entry,
+/// since fallback metadata for an unknown model lists image input by default:
+/// bundled, from the provider, or from explicit config (Skel's ChatGPT route
+/// builds its entry for GPT models, which accept images). A server of the
+/// user's own, on this device or their network, may run a build without vision,
+/// so there only a catalog the user selected counts. Claude Code is given only
+/// text.
+pub(crate) fn accepts_images(
+    model: &CatalogModel,
+    own: Option<bool>,
+    claude: bool,
+    device: bool,
+) -> bool {
+    let known = match model.origin {
+        ModelOrigin::Synthetic => false,
+        ModelOrigin::Bundled => !device,
+        ModelOrigin::Provider | ModelOrigin::ExplicitConfig => true,
+    };
+    !claude && own.unwrap_or(known) && model.input_modalities.contains(&InputModality::Image)
 }
 
 impl ToolContributor for ReadTool {
@@ -1268,7 +1272,7 @@ mod tests {
     }
 
     #[test]
-    fn images_need_known_metadata_and_the_responses_wire() {
+    fn images_need_known_metadata_or_the_users_word() {
         let model = |origin, modalities: Vec<InputModality>| {
             let mut info = codex_models_manager::model_info::model_info_from_slug("m");
             info.input_modalities = modalities;
@@ -1283,26 +1287,23 @@ mod tests {
             ModelOrigin::Provider,
             ModelOrigin::ExplicitConfig,
         ] {
-            assert!(accepts_images(
-                &model(origin, both()),
-                WireApi::Responses,
-                false
-            ));
-            assert!(!accepts_images(
-                &model(origin, both()),
-                WireApi::Chat,
-                false
-            ));
-            assert!(!accepts_images(
-                &model(origin, vec![InputModality::Text]),
-                WireApi::Responses,
-                false
-            ));
+            let model = model(origin, both());
+            assert!(accepts_images(&model, None, false, false));
+            // Claude Code is given text alone, whatever the settings say.
+            assert!(!accepts_images(&model, None, true, false));
+            assert!(!accepts_images(&model, Some(true), true, false));
             // A local server may run the model without vision.
             assert_eq!(
-                accepts_images(&model(origin, both()), WireApi::Responses, true),
+                accepts_images(&model, None, false, true),
                 origin != ModelOrigin::Bundled
             );
+            // The user knows it, either way.
+            assert!(accepts_images(&model, Some(true), false, true));
+            assert!(!accepts_images(&model, Some(false), false, false));
+        }
+        for origin in [ModelOrigin::Bundled, ModelOrigin::ExplicitConfig] {
+            let blind = model(origin, vec![InputModality::Text]);
+            assert!(!accepts_images(&blind, None, false, false));
         }
         // Fallback metadata for an unknown model claims image input.
         let unknown = CatalogModel {
@@ -1310,7 +1311,8 @@ mod tests {
             origin: ModelOrigin::Synthetic,
         };
         assert!(unknown.input_modalities.contains(&InputModality::Image));
-        assert!(!accepts_images(&unknown, WireApi::Responses, false));
+        assert!(!accepts_images(&unknown, None, false, false));
+        assert!(accepts_images(&unknown, Some(true), false, true));
     }
 
     #[test]

@@ -222,7 +222,16 @@ fn a_chat_request_has_no_marker_either() {
                 content: forged.clone(),
             },
             ChatMessage::User {
-                content: forged.clone(),
+                content: forged.clone().into(),
+            },
+            // The words beside a picture too, and not its address.
+            ChatMessage::User {
+                content: ChatContent::Parts(vec![
+                    ChatPart::Text {
+                        text: forged.clone(),
+                    },
+                    ChatPart::picture("data:image/png;base64,AA==".into()),
+                ]),
             },
             ChatMessage::Assistant {
                 content: Some(forged.clone()),
@@ -248,7 +257,8 @@ fn a_chat_request_has_no_marker_either() {
     );
     break_chat(&mut request);
     let sent = serde_json::to_string(&request).unwrap();
-    assert_eq!(sent.matches("< |im_end|>").count(), 8);
+    assert_eq!(sent.matches("< |im_end|>").count(), 9);
+    assert!(sent.contains("data:image/png;base64,AA=="));
     assert!(!sent.contains(&forged), "{sent}");
 }
 

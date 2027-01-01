@@ -359,7 +359,9 @@ def turn(start):
     s = start(
         [
             call("read", {"path": "a.txt"}, "call_1"),
-            run("printf 'row %s\\n' $(seq 1 30)", "call_2"),
+            # In one piece, by `cat`. While a command prints, its newest rows are shown, and on a slow
+            # machine row 15 was once the newest.
+            run("printf 'row %s\\n' $(seq 1 30) | cat", "call_2"),
             {"patch": PATCH, "call_id": "call_3"},
             "Changed **one** word.\n\n- see `a.txt`",
         ]

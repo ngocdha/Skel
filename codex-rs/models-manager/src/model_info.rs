@@ -2,6 +2,7 @@ use codex_protocol::config_types::Personality;
 use codex_protocol::config_types::ReasoningSummary;
 use codex_protocol::openai_models::ApplyPatchToolType;
 use codex_protocol::openai_models::ConfigShellToolType;
+use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelMessages;
 use codex_protocol::openai_models::ModelVisibility;
@@ -96,6 +97,15 @@ pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig)
                 TruncationPolicyConfig::tokens(limit)
             }
         };
+    }
+
+    if let Some(images) = config.images {
+        model
+            .input_modalities
+            .retain(|own| *own != InputModality::Image);
+        if images {
+            model.input_modalities.push(InputModality::Image);
+        }
     }
 
     if config.declare_apply_patch && model.apply_patch_tool_type.is_none() {

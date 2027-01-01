@@ -8,14 +8,17 @@ use crate::tools::router::ToolCall;
 use codex_api::CHAT_PATH;
 use codex_api::ChatCall;
 use codex_api::ChatClient;
+use codex_api::ChatContent;
 use codex_api::ChatFunction;
 use codex_api::ChatMessage;
+use codex_api::ChatPart;
 use codex_api::ChatRequest;
 use codex_api::ChatThought;
 use codex_api::ChatTool;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
+use codex_protocol::models::ImageReference;
 use codex_protocol::models::ReasoningItemReasoningSummary;
 use codex_tools::AdditionalProperties;
 use codex_tools::JsonSchema;
@@ -316,18 +319,62 @@ fn sent_name(name: &str) -> String {
         .collect()
 }
 
-fn tool_text(output: &FunctionCallOutputPayload) -> Result<String> {
-    if output.content_items().is_some_and(|parts| {
-        parts
-            .iter()
-            .any(|p| !matches!(p, FunctionCallOutputContentItem::InputText { .. }))
-    }) {
-        return Err(invalid("non-text tool output"));
+/// The text of a tool's result, and the pictures in it.
+fn tool_result(output: &FunctionCallOutputPayload) -> Result<(String, Vec<String>)> {
+    let mut pictures = Vec::new();
+    for part in output.content_items().unwrap_or_default() {
+        match part {
+            FunctionCallOutputContentItem::InputText { .. } => {}
+            FunctionCallOutputContentItem::InputImage { image, .. } => {
+                pictures.push(picture_url(image)?.to_owned());
+            }
+            _ => return Err(invalid("a tool output that is neither text nor a picture")),
+        }
     }
-    output
-        .body
-        .to_text()
-        .ok_or_else(|| invalid("missing tool output"))
+    match output.body.to_text() {
+        Some(text) => Ok((text, pictures)),
+        None if !pictures.is_empty() => Ok((String::new(), pictures)),
+        None => Err(invalid("missing tool output")),
+    }
+}
+
+/// Only what the request can carry itself. An uploaded file is known to its own service alone.
+fn picture_url(image: &ImageReference) -> Result<&str> {
+    match image {
+        ImageReference::Inline { image_url } => Ok(image_url),
+        ImageReference::File { .. } => Err(invalid("a picture that was uploaded elsewhere")),
+    }
+}
+
+/// Many servers take only text as a tool's result. So a picture follows in a message after all the
+/// results of its step, and each result says which are its own. Nothing here repeats what a file or
+/// a tool said, since this message has the role of the person.
+fn show_pictures(
+    replies: &mut [ChatMessage],
+    pictures: Vec<(usize, String, String)>,
+) -> Option<ChatMessage> {
+    if pictures.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(pictures.len() * 2);
+    for (number, (reply, tool, url)) in pictures.into_iter().enumerate() {
+        let number = number + 1;
+        if let ChatMessage::Tool { content, .. } = &mut replies[reply] {
+            if !content.is_empty() {
+                content.push('\n');
+            }
+            content.push_str(&format!(
+                "[picture {number}, in the message after the results]"
+            ));
+        }
+        parts.push(ChatPart::Text {
+            text: format!("[picture {number} of the results above, from {tool}. Skel put it here]"),
+        });
+        parts.push(ChatPart::picture(url));
+    }
+    Some(ChatMessage::User {
+        content: ChatContent::Parts(parts),
+    })
 }
 
 fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
@@ -397,7 +444,7 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
                         | ResponseItem::CustomToolCallOutput {
                             call_id, output, ..
                         } => {
-                            if results.insert(call_id, tool_text(output)?).is_some() {
+                            if results.insert(call_id, tool_result(output)?).is_some() {
                                 return Err(invalid("duplicate tool reply"));
                             }
                             next = match results.len() == calls.len() {
@@ -431,18 +478,23 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
                 if results.len() != calls.len() {
                     return Err(invalid("incomplete tool group"));
                 }
-                let replies = calls
+                let mut pictures = Vec::new();
+                let mut replies = calls
                     .iter()
-                    .map(|call| {
-                        let content = results
+                    .enumerate()
+                    .map(|(at, call)| {
+                        let (content, shown) = results
                             .remove(&call.id)
                             .ok_or_else(|| invalid("unmatched tool call"))?;
+                        let tool = &call.function.name;
+                        pictures.extend(shown.into_iter().map(|url| (at, tool.clone(), url)));
                         Ok(ChatMessage::Tool {
                             tool_call_id: call.id.clone(),
                             content,
                         })
                     })
                     .collect::<Result<Vec<_>>>()?;
+                let shown = show_pictures(&mut replies, pictures);
                 let text_id = format!("msg_chat_{group}");
                 // Match the persisted model step, never just an adjacent message.
                 let (content, thought) = if let Some(ChatMessage::Assistant {
@@ -465,6 +517,7 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
                     tool_calls: calls,
                 });
                 messages.extend(replies);
+                messages.extend(shown);
                 messages.extend(held);
             }
             // It goes back with its answer, if the server that sent it takes it back.
@@ -497,19 +550,36 @@ fn thought_of(
 }
 
 fn chat_message(role: &str, content: &[ContentItem]) -> Result<ChatMessage> {
+    let is_picture = |part: &ContentItem| matches!(part, ContentItem::InputImage { .. });
+    if role == "user" && content.iter().any(is_picture) {
+        let parts = content.iter().map(|part| match part {
+            ContentItem::InputText { text } | ContentItem::OutputText { text, .. } => {
+                Ok(ChatPart::Text { text: text.clone() })
+            }
+            ContentItem::InputImage { image, .. } => {
+                Ok(ChatPart::picture(picture_url(image)?.to_owned()))
+            }
+            ContentItem::InputAudio { .. } => Err(invalid("sound is not supported")),
+        });
+        return Ok(ChatMessage::User {
+            content: ChatContent::Parts(parts.collect::<Result<_>>()?),
+        });
+    }
     let content = content
         .iter()
         .map(|part| match part {
             ContentItem::InputText { text } | ContentItem::OutputText { text, .. } => {
                 Ok(text.as_str())
             }
-            _ => Err(invalid("only text messages are supported")),
+            _ => Err(invalid("only a user's message can have a picture")),
         })
         .collect::<Result<Vec<_>>>()?
         .join("\n");
     Ok(match role {
         "developer" | "system" => ChatMessage::System { content },
-        "user" => ChatMessage::User { content },
+        "user" => ChatMessage::User {
+            content: content.into(),
+        },
         "assistant" => ChatMessage::Assistant {
             content: Some(content),
             thought: None,
@@ -657,6 +727,9 @@ impl ModelClientSession {
         );
         let trace = inference.start_attempt();
         if route == codex_model_provider_info::ValidatedRoute::ClaudeCode {
+            if request.pictures().0 > 0 {
+                return Err(invalid("pictures are not supported with a Claude plan"));
+            }
             // Claude Code takes the effort as an argument.
             let effort = sampling.reasoning_effort.as_ref();
             let input = proposal::encode(&request, effort, budget)?;

@@ -4,7 +4,7 @@ The manifest in docs/skel/leaderboard/skel is filled in the way the board does i
 commands run: the setup, the version, the run and what follows it. The stand-in streams as the
 router of Hugging Face does, with the thinking under `reasoning` and the finish reason given twice.
 
-- `repair`: the model deletes a folder with `rm -rf`, starts a server and repairs a file. The server
+- `repair`: the model looks at a picture, deletes a folder with `rm -rf`, starts a server and repairs a file. The server
   has to be there after the run, since a task is graded then.
 - `full`: the context fills, so Skel has to summarize it and finish the task.
 
@@ -13,6 +13,7 @@ Docker on Linux. Without it they run here, in a home and a folder of their own.
 """
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -28,7 +29,7 @@ from pathlib import Path
 
 from probe_agent_profile import asks_for_summary, encode
 from verify_skel import require
-from verify_skel_chat import DONE, frame
+from verify_skel_chat import DONE, frame, png
 
 ENTRY = Path(__file__).resolve().parents[1] / "docs/skel/leaderboard/skel"
 MODEL = "maker/Model-1.0:host"
@@ -41,6 +42,7 @@ SUMMARY = "Summary: the folder is gone and the server runs. counter.txt still sa
 TASK = "Remove the folder 'old', start the server\nand make counter.txt say 2."
 PATCH = "*** Begin Patch\n*** Update File: counter.txt\n@@\n-1\n+2\n*** End Patch\n"
 STEPS = (
+    ("read", {"path": "shot.png"}),
     ("exec_command", {"cmd": "rm -rf old && ls"}),
     ("exec_command", {"cmd": "sleep 600 & echo $! > server.pid"}),
     ("apply_patch", {"patch": PATCH}),
@@ -216,6 +218,7 @@ def check(place, manifest, server, case):
         "base_url": f"http://127.0.0.1:{server.server_port}/v1",
         "key_env": manifest["key_env"],
         "context_window": WINDOW,
+        "images": True,
         "install": str(place.install),
         "logs": str(place.logs),
         "version": manifest["version"],
@@ -223,6 +226,9 @@ def check(place, manifest, server, case):
     }
     done = place.sh("mkdir old && echo x > old/file && echo 1 > counter.txt")
     require(done.returncode == 0, "the task's files", done.stderr)
+    picture = base64.b64encode(png(8, 8)).decode()
+    done = place.sh('printf %s "$PICTURE" | base64 -d > shot.png', PICTURE=picture)
+    require(done.returncode == 0, "the task's picture", done.stderr)
     for file in fill(manifest["files"], values):
         text = file["content"]
         text = toml(text) if file["format"] == "toml" else text
@@ -257,6 +263,10 @@ def check(place, manifest, server, case):
         for message in request["messages"]:
             if message.get("tool_calls"):
                 require(message.get("reasoning") == THOUGHT, "the thinking", detail)
+    shown = [
+        str(own["messages"]).count("data:image/png") for _, _, own in server.requests
+    ]
+    require(shown[:3] == [0, 1, 1], "the picture", f"{shown} {detail}")
     summaries = sum(asks_for_summary(own) for _, _, own in server.requests)
     require(summaries == (case == "full"), "summaries", f"{summaries} {detail}")
     require(len(server.requests) == len(STEPS) + 1 + summaries, "requests", detail)

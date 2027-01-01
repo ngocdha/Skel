@@ -18,7 +18,12 @@ use http::Method;
 use std::sync::Arc;
 
 pub const CHAT_PATH: &str = "/chat/completions";
+/// Of everything but the pictures.
 const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+/// Of the pictures in one request. The oldest go first.
+const MAX_PICTURE_BYTES: usize = 16 * 1024 * 1024;
+/// What a picture counts for in the context, in bytes of text: what Core's history counts for one.
+const PICTURE_IN_CONTEXT: usize = 7373;
 
 pub struct ChatClient<T: HttpTransport> {
     session: EndpointSession<T>,
@@ -41,22 +46,27 @@ impl<T: HttpTransport> ChatClient<T> {
 
     pub async fn stream_request(
         &self,
-        request: ChatRequest,
+        mut request: ChatRequest,
         context_bytes: Option<usize>,
         on_encoded: impl FnOnce(&bytes::Bytes),
         validate_batch: impl FnOnce(Vec<ChatCall>, &str) -> Result<Vec<ResponseItem>, ApiError>
         + Send
         + 'static,
     ) -> Result<ResponseStream, ApiError> {
+        request.keep_pictures_within(MAX_PICTURE_BYTES);
+        let (pictures, picture_bytes) = request.pictures();
         let body = EncodedJsonBody::encode(&request).map_err(|e| ApiError::InvalidRequest {
             message: format!("cannot encode Chat request: {e}"),
         })?;
-        if body.as_bytes().len() > MAX_REQUEST_BYTES {
+        let text = body.as_bytes().len().saturating_sub(picture_bytes);
+        if text > MAX_REQUEST_BYTES {
             return Err(ApiError::InvalidRequest {
                 message: "Chat request exceeds the byte limit".into(),
             });
         }
-        if context_bytes.is_some_and(|limit| body.as_bytes().len() > limit) {
+        // A model does not read the encoding of a picture.
+        let read = text + pictures * PICTURE_IN_CONTEXT;
+        if context_bytes.is_some_and(|limit| read > limit) {
             // A fresh prompt or the tool-free compactor itself has no
             // smaller recovery request. Keep the local diagnostic explicit.
             if request.tools.is_empty()

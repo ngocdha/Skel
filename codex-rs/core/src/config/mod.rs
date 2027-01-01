@@ -1226,6 +1226,9 @@ pub struct Config {
     /// has no patch declaration, and adds the changed lines to every patch
     /// result. Skel sets it. Not read from config.toml.
     pub declare_apply_patch: bool,
+    /// Whether the model takes images, whatever its catalog entry says. Not read from config.toml here:
+    /// Skel takes it from the user's own `[skel]`.
+    pub model_images: Option<bool>,
 
     /// Host override that calls the tools of MCP servers and does nothing else
     /// with them. Every one is asked for the newest protocol first, whatever
@@ -2012,6 +2015,7 @@ impl Config {
             // Vertex clears the declaration because it rejects the patch tool;
             // an empty entry there means "forbidden", not "unknown".
             declare_apply_patch: self.declare_apply_patch && !self.model_provider.is_gcp(),
+            images: self.model_images,
         }
     }
 
@@ -5136,6 +5140,7 @@ impl Config {
             update_plan_enabled,
             direct_tools: false,
             declare_apply_patch: false,
+            model_images: None,
             mcp_tools_only: false,
             ignore_environment_mcp_servers: false,
             own_network: OwnNetwork::default(),
