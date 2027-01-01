@@ -49,6 +49,16 @@ const MAX_BROKEN_ANSWERS: u64 = 3;
 const BUSY_FIRST_WAIT: Duration = Duration::from_secs(1);
 /// The longest of those waits.
 const BUSY_MAX_WAIT: Duration = Duration::from_secs(30);
+/// How often a busy server is asked again where [`Config::outlasts_busy_server`] is set. With those
+/// waits this takes about two minutes, and the four retries of any other route take 15 seconds.
+///
+/// [`Config::outlasts_busy_server`]: crate::config::Config::outlasts_busy_server
+const OUTLASTING_RETRIES: u64 = 8;
+/// After so much waiting in a step only the usual number of retries is left, as where the server
+/// asks for a minute each time.
+const OUTLASTING_WAIT: Duration = Duration::from_secs(2 * 60);
+/// How much shorter or longer a wait is by chance.
+const BUSY_JITTER: std::ops::Range<f64> = 0.9..1.1;
 /// The longest wait a server may ask for on Skel's validated routes. A `Retry-After` beyond it
 /// is not slept: the turn ends at once and says when to try again. Five minutes still covers a
 /// rate-limit window that resets every minute, and an hour's wait should not look like work.
@@ -191,6 +201,10 @@ pub(crate) struct ResponsesStreamRetryState {
     retries: u64,
     /// Those of them that followed an answer on Chat which broke off.
     broken_answers: u64,
+    /// The retries after a busy server that is outlasted, and how long they waited. They have a limit
+    /// of their own, so that a connection that breaks once it answers again can still be mended.
+    busy_retries: u64,
+    busy_waited: Duration,
     connection_retries: u64,
     connection_retry_delay: Duration,
 }
@@ -200,6 +214,8 @@ impl Default for ResponsesStreamRetryState {
         Self {
             retries: 0,
             broken_answers: 0,
+            busy_retries: 0,
+            busy_waited: Duration::ZERO,
             connection_retries: 0,
             connection_retry_delay: INITIAL_CONNECTION_RETRY_DELAY,
         }
@@ -294,20 +310,28 @@ pub(crate) async fn handle_response_stream_error(
             (RetryOperation::RemoteCompactionV2, Some(phase))
         }
     };
-    let retry_count = retry_state.retries.saturating_add(1);
+    let outlasts = validated && turn_context.config.outlasts_busy_server && says_it_is_busy(&err);
+    let retries = match outlasts {
+        true => retry_state.busy_retries,
+        false => retry_state.retries,
+    };
+    let retry_count = retries.saturating_add(1);
     let mut retry_after = err.retry_after();
     let delay = if validated {
-        // `Retry-After: 0` or a date that has passed does not say when a server is ready again.
-        retry_after = retry_after.filter(|advice| !advice.remaining_delay().is_zero());
+        // `Retry-After: 0` or a date that has passed does not say when a server is ready again. Nor
+        // does one that is to be outlasted and names a second each time: Skel's own wait is longer.
+        let least = match outlasts {
+            true => busy_delay_with(retry_count, BUSY_JITTER.start),
+            false => Duration::ZERO,
+        };
+        retry_after = retry_after.filter(|advice| advice.remaining_delay() > least);
         validated_route_delay(&err, retry_after, retry_count)
     } else {
         err.retry_delay(retry_count)
     };
     let Some(delay) = delay else {
         if validated {
-            turn_context
-                .extension_data
-                .insert(Retried(retry_state.retries));
+            turn_context.extension_data.insert(Retried(retries));
         }
         return Err(err);
     };
@@ -347,15 +371,20 @@ pub(crate) async fn handle_response_stream_error(
     }
     if broken {
         let left = MAX_BROKEN_ANSWERS.saturating_sub(retry_state.broken_answers);
-        max_retries = max_retries.min(retry_state.retries.saturating_add(left));
+        max_retries = max_retries.min(retries.saturating_add(left));
+    }
+    // It may be the WebSocket that is refused, so that is left no later than without outlasting.
+    let websocket_retries = max_retries;
+    if outlasts && retry_state.busy_waited < OUTLASTING_WAIT {
+        max_retries = max_retries.max(OUTLASTING_RETRIES);
     }
     let requires_http_fallback = !chat && err.requires_http_fallback();
     let switched = !chat
-        && (requires_http_fallback || retry_state.retries >= max_retries)
+        && (requires_http_fallback || retries >= websocket_retries)
         && client_session.try_switch_fallback_transport(&turn_context.session_telemetry, &err);
     if switched {
-        // Changing transport must not bypass the server's retry deadline.
-        if let Some(retry_after) = retry_after {
+        // Changing transport must not bypass the server's retry deadline, a short one included.
+        if let Some(retry_after) = err.retry_after() {
             tokio::time::sleep_until(retry_after.deadline()).await;
         }
         sess.send_event(
@@ -372,8 +401,11 @@ pub(crate) async fn handle_response_stream_error(
         return Ok(());
     }
 
-    if retry_state.retries < max_retries {
-        retry_state.retries = retry_count;
+    if retries < max_retries {
+        match outlasts {
+            true => retry_state.busy_retries = retry_count,
+            false => retry_state.retries = retry_count,
+        }
         retry_state.broken_answers += u64::from(broken);
         log_retry(request, turn_context, &err, retry_count, max_retries, delay);
 
@@ -427,15 +459,16 @@ pub(crate) async fn handle_response_stream_error(
         let now = Instant::now();
         let retry_at = retry_after.map(RetryAfter::deadline).unwrap_or(now + delay);
         let delay = retry_at.saturating_duration_since(now);
+        if outlasts {
+            retry_state.busy_waited += delay;
+        }
         codex_client::record_retry!(retry_count, delay, operation);
         tokio::time::sleep_until(retry_at).await;
         return Ok(());
     }
 
     if validated {
-        turn_context
-            .extension_data
-            .insert(Retried(retry_state.retries));
+        turn_context.extension_data.insert(Retried(retries));
     }
     sess.services
         .thread_extension_data
@@ -482,7 +515,7 @@ fn is_refused(err: &CodexErr) -> bool {
 /// About 1, 2, 4, 8, 16 and then 30 seconds for the first and later retries, each up to a tenth
 /// shorter or longer, so that sessions that failed together do not all come back together.
 fn busy_delay(retry_count: u64) -> Duration {
-    busy_delay_with(retry_count, rand::rng().random_range(0.9..1.1))
+    busy_delay_with(retry_count, rand::rng().random_range(BUSY_JITTER))
 }
 
 fn busy_delay_with(retry_count: u64, jitter: f64) -> Duration {
@@ -505,6 +538,17 @@ fn is_busy(err: &CodexErr) -> bool {
         CodexErrorDetails::UnexpectedStatus(response) => busy(response.status),
         _ => false,
     }
+}
+
+/// A server that says itself that it has too much to do, which can take it minutes. Another 5xx may
+/// well mean that it fails at this very request.
+fn says_it_is_busy(err: &CodexErr) -> bool {
+    matches!(
+        err.details(),
+        CodexErrorDetails::ServerOverloaded
+            | CodexErrorDetails::PolicyCapacityUnavailable
+            | CodexErrorDetails::RateLimitExceeded(_)
+    ) || matches!(err.http_status_code_value(), Some(429 | 503 | 529))
 }
 
 fn should_report_first_websocket_retry(err: &CodexErr, delay: Duration) -> bool {

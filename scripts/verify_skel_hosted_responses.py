@@ -25,7 +25,8 @@ TOKEN = "synthetic-responses-only"
 OTHER = "synthetic-claude-only"
 
 
-STATUS = {"unauthorized": 401, "bad-request": 400, "outage": 503, "redirect": 307}
+# An unattended run asks for two minutes after a 503. Core's tests check that with a clock of their own.
+STATUS = {"unauthorized": 401, "bad-request": 400, "outage": 502, "redirect": 307}
 
 
 class HostedResponses(ChatFixture):

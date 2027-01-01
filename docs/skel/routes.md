@@ -241,6 +241,11 @@ To allow more retries, raise both `request_max_retries` and `stream_max_retries`
 smaller one counts, up to 100. With 6 for both, Skel waits about a minute in all. It never retries with a
 ChatGPT or Claude plan.
 
+**An unattended run is more patient,** because nobody is there to try again later. After a 429, a 503, a 529 or
+an overload, [`skel exec`](exec.md#unattended-runs) retries up to eight times, which takes about two minutes. It
+never comes back sooner than the server asks. If the server asks for less than the times in the table, Skel
+waits as long as they say. If you set either number of retries, that holds instead.
+
 **If an answer breaks off,** Skel asks for it again. It uses an answer only once all of it has arrived, so
 nothing has run and nothing is saved. What you saw of it goes, and the model writes it anew. You may pay for the
 lost part too. With Chat Completions, Skel does this at most three times for one answer, and it doesn't retry if

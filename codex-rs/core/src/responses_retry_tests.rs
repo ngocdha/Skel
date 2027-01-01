@@ -8,6 +8,7 @@ use super::handle_response_stream_error;
 use super::log_retry;
 use super::should_report_first_websocket_retry;
 use super::terminal_error_event;
+use crate::client::ModelClientSession;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::tests::fill_event_queue;
@@ -688,6 +689,236 @@ async fn an_answer_is_not_asked_for_again_if_that_cannot_help_or_some_of_it_was_
         );
         assert_eq!(handled.await.is_ok(), again, "{request:?}");
     }
+}
+
+/// A step of a run that nobody watches, against a server that is always busy.
+struct Unattended {
+    session: Arc<Session>,
+    step_context: Arc<StepContext>,
+    events: async_channel::Receiver<Event>,
+    client_session: ModelClientSession,
+    retry_state: ResponsesStreamRetryState,
+}
+
+impl Unattended {
+    async fn on(route: ValidatedRoute) -> Self {
+        let (session, turn_context, events) = session_on(Some(route), /*limit*/ 4).await;
+        let mut turn_context = Arc::into_inner(turn_context).expect("the only turn");
+        Arc::make_mut(&mut turn_context.config).outlasts_busy_server = true;
+        Self {
+            client_session: session.services.model_client.new_session(),
+            session,
+            step_context: StepContext::for_test(Arc::new(turn_context)),
+            events,
+            retry_state: ResponsesStreamRetryState::default(),
+        }
+    }
+
+    /// Fails a request. Returns how long it waited to send it again, and as which retry of how many, or
+    /// `None` at the end of the turn.
+    async fn fails(&mut self, err: CodexErr) -> Option<(Duration, u64, u64)> {
+        while self.events.try_recv().is_ok() {}
+        let start = Instant::now();
+        let again = handle_response_stream_error(
+            &mut self.retry_state,
+            err,
+            &mut self.client_session,
+            &self.session,
+            &self.step_context,
+            ResponsesStreamRequest::Sampling,
+        );
+        again.await.ok()?;
+        let waited = start.elapsed();
+        let Ok(Event {
+            msg: EventMsg::StreamError(notice),
+            ..
+        }) = self.events.try_recv()
+        else {
+            panic!("no notice");
+        };
+        let (attempt, limit) = (notice.retry_attempt, notice.retry_limit);
+        Some((waited, attempt.expect("attempt"), limit.expect("limit")))
+    }
+
+    /// How often and how long it waits for a server that always fails so, and the last limit it named.
+    async fn waits(&mut self, make: impl Fn() -> CodexErr) -> (u64, f64, u64) {
+        let mut all = (0, 0.0, 0);
+        while let Some((waited, attempt, limit)) = self.fails(make()).await {
+            assert_eq!(attempt, all.0 + 1);
+            all = (attempt, all.1 + waited.as_secs_f64(), limit);
+        }
+        all
+    }
+}
+
+/// Nobody is there to try again later, so it asks for about two minutes, and not for 15 seconds.
+#[tokio::test]
+async fn a_run_that_nobody_watches_outlasts_a_busy_server() {
+    let busy: Vec<fn() -> CodexErr> = vec![
+        too_many_requests,
+        || status(503, "unavailable"),
+        || status(529, "overloaded"),
+        || CodexErr::ServerOverloaded,
+        || CodexErrorDetails::RateLimitExceeded("slow down".into()).into(),
+    ];
+    for route in SKEL_ROUTES {
+        for make in &busy {
+            let mut step = Unattended::on(route).await;
+            tokio::time::pause();
+            let (times, waited, limit) = step.waits(make).await;
+            tokio::time::resume();
+            assert_eq!((times, limit), (8, 8), "{route:?} {}", make());
+            // 121 seconds, and a tenth more or less.
+            assert!((108.0..=134.0).contains(&waited), "{route:?} {waited}");
+        }
+    }
+    // These may fail at the request itself, or cannot be mended by waiting.
+    let others: Vec<(fn() -> CodexErr, u64)> = vec![
+        (|| CodexErr::InternalServerError, 4),
+        (|| status(502, "bad gateway"), 4),
+        (|| CodexErr::Stream("closed".into()), 4),
+        (|| incomplete(IncompleteKind::Broken), 3),
+        (|| CodexErr::QuotaExceeded, 0),
+        (
+            || too_many_requests().with_subreason(Some(CodexErrorSubreason::BalanceExhausted)),
+            0,
+        ),
+        (|| status(401, "bad key"), 0),
+    ];
+    for (make, expected) in others {
+        let mut step = Unattended::on(ValidatedRoute::HostedChat).await;
+        tokio::time::pause();
+        let (times, waited, _) = step.waits(make).await;
+        tokio::time::resume();
+        assert_eq!(times, expected, "{}", make());
+        assert!(waited < 17.0, "{waited}");
+    }
+}
+
+/// It never comes back before the time that the server gave. Nor does a server that names a second each
+/// time use the retries up within seconds, or one that names a minute keep the run for longer than
+/// the usual retries do.
+#[tokio::test]
+async fn outlasting_a_busy_server_keeps_to_its_advice() {
+    for (advised, times, waited) in [
+        (1, 8, 108.0..=134.0),
+        // Five times as it says. Then Skel's own wait is longer.
+        (20, 6, 126.0..=134.0),
+        (60, 4, 239.0..=241.0),
+        (301, 0, 0.0..=0.0),
+    ] {
+        let mut step = Unattended::on(ValidatedRoute::HostedResponses).await;
+        tokio::time::pause();
+        let advice = Duration::from_secs(advised);
+        let mut all = (0, 0.0);
+        loop {
+            let after = RetryAfter::from_delay(advice).expect("deadline");
+            let err = status(503, "unavailable").with_retry_after(after);
+            let Some((own, ..)) = step.fails(err).await else {
+                break;
+            };
+            assert!(
+                own >= advice,
+                "{own:?} is before the {advised} s it asked for"
+            );
+            all = (all.0 + 1, all.1 + own.as_secs_f64());
+        }
+        tokio::time::resume();
+        assert_eq!(all.0, times, "{advised} s");
+        assert!(waited.contains(&all.1), "{advised} s: {} s in all", all.1);
+    }
+}
+
+/// It may be the WebSocket that is refused, so that is left after the usual retries and not after two
+/// minutes. The rest of the time is for HTTP, and even the first request there waits as the server says.
+#[tokio::test]
+async fn outlasting_a_busy_server_leaves_the_websocket_as_soon_as_before() {
+    let (session, turn_context, events) = make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        |config| {
+            let provider = &mut config.model_provider;
+            *provider =
+                create_oss_provider_with_base_url("http://127.0.0.1:9/v1", WireApi::Responses);
+            provider
+                .capabilities
+                .get_or_insert_default()
+                .validated_route = Some(ValidatedRoute::HostedResponses);
+            provider.supports_websockets = true;
+            provider.stream_max_retries = Some(4);
+        },
+    )
+    .await;
+    let mut turn_context = Arc::into_inner(turn_context).expect("the only turn");
+    Arc::make_mut(&mut turn_context.config).outlasts_busy_server = true;
+    let mut step = Unattended {
+        client_session: session.services.model_client.new_session(),
+        session,
+        step_context: StepContext::for_test(Arc::new(turn_context)),
+        events,
+        retry_state: ResponsesStreamRetryState::default(),
+    };
+    let websocket = |step: &Unattended| {
+        let client = &step.session.services.model_client;
+        client.responses_websocket_enabled()
+    };
+    tokio::time::pause();
+    for attempt in 1..=4 {
+        assert!(websocket(&step));
+        let busy = step.fails(CodexErr::ServerOverloaded).await;
+        assert!(
+            matches!(busy, Some((_, own, 8)) if own == attempt),
+            "{busy:?}"
+        );
+    }
+    assert!(websocket(&step));
+    while step.events.try_recv().is_ok() {}
+    // Skel's own wait would be 16 seconds by now.
+    let advice = Duration::from_secs(5);
+    let after = RetryAfter::from_delay(advice).expect("deadline");
+    let start = Instant::now();
+    handle_response_stream_error(
+        &mut step.retry_state,
+        CodexErr::ServerOverloaded.with_retry_after(after),
+        &mut step.client_session,
+        &step.session,
+        &step.step_context,
+        ResponsesStreamRequest::Sampling,
+    )
+    .await
+    .expect("another request");
+    assert!(start.elapsed() >= advice, "{:?}", start.elapsed());
+    assert!(!websocket(&step));
+    let told = step.events.try_recv().expect("a warning").msg;
+    assert!(matches!(told, EventMsg::Warning(_)), "{told:?}");
+    for attempt in 5..=8 {
+        let busy = step.fails(CodexErr::ServerOverloaded).await;
+        assert!(
+            matches!(busy, Some((_, own, 8)) if own == attempt),
+            "{busy:?}"
+        );
+    }
+    assert!(step.fails(CodexErr::ServerOverloaded).await.is_none());
+    tokio::time::resume();
+}
+
+/// A server that answers again may well break off its first answer. That has the usual retries left.
+#[tokio::test]
+async fn outlasting_a_busy_server_uses_up_no_other_retry() {
+    let mut step = Unattended::on(ValidatedRoute::Device).await;
+    tokio::time::pause();
+    for attempt in 1..=6 {
+        let busy = step.fails(CodexErr::ServerOverloaded).await;
+        assert!(
+            matches!(busy, Some((_, own, 8)) if own == attempt),
+            "{busy:?}"
+        );
+    }
+    let (times, ..) = step.waits(|| incomplete(IncompleteKind::Broken)).await;
+    assert_eq!(times, 3);
+    let busy = step.fails(CodexErr::ServerOverloaded).await;
+    assert!(matches!(busy, Some((_, 7, 8))), "{busy:?}");
+    tokio::time::resume();
 }
 
 /// What the server asks for wins, a broken stream still reconnects fast, and stock Codex keeps

@@ -1384,7 +1384,8 @@ def check_journal(cli, server, root, env, cwd):
         if server.chat and case == "disconnect-results":
             retries = 0
         elif server.remote and case != "retry-results":
-            retries = 4
+            # This provider's settings name no number, so the 503 counts apart.
+            retries = 4 + (case == "mixed-results")
         else:
             retries = 1
         count, effects, posts = 4, b"12", 2 + retries

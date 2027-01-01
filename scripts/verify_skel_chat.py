@@ -5,6 +5,7 @@ import base64
 import json
 import random
 import re
+import signal
 import ssl
 import struct
 import subprocess
@@ -37,7 +38,7 @@ from verify_skel import (
     unmetered,
     verify,
 )
-from verify_skel_tui import OVER, READY, Session
+from verify_skel_tui import OVER, READY, STOPPED, Session
 from verify_skel_window import Engine
 
 # Groups with one wrong call: none of them runs, and the model is told why.
@@ -942,6 +943,56 @@ def check_broken(cli, server, root):
     )
 
 
+def check_outlasted(cli, server, root):
+    """A busy server is asked for longer where nobody is there, and a signal still ends the wait."""
+    env = fixture_env(root)
+    (root / "env.json").write_text(json.dumps(env))
+    config = fixture_config(server, "fixture-model", "workspace-write")
+    config = re.sub(r"(?m)^\w+_max_retries = 0\n", "", config.replace('"responses"', '"chat"'))
+    (root / "home/config.toml").write_text(config)
+    (root / "home/freehand.config.toml").write_text("")
+    subprocess.run(["git", "init", "-q"], cwd=root / "work", env=env, check=True)
+    server.case, server.requests, server.attempts, server.arrivals = "unavailable", [], [], []
+    with subprocess.Popen(
+        cli.args("Go."),
+        cwd=root / "work",
+        env=env,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as proc:
+        waits = []
+        while len(waits) < 3:
+            event = json.loads(proc.stdout.readline())
+            waits += [event["data"]] if event["type"] == "request.retrying" else []
+        # The third wait takes four seconds.
+        start = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        last = json.loads(proc.stdout.read().splitlines()[-1])
+        code, took = proc.wait(timeout=10), time.monotonic() - start
+    require(
+        [(own["attempt"], own["limit"]) for own in waits] == [(1, 8), (2, 8), (3, 8)]
+        and waits[2]["wait_ms"] > 3500
+        and (code, last["type"]) == (130, "turn.cancelled")
+        and took < 2.5
+        and len(server.requests) == 3,
+        "a busy server in an unattended run",
+        f"{waits} {code} {last} after {took:.1f} s",
+    )
+    server.requests = []
+    session = Session(cli, root, server)
+    try:
+        session.until(READY)
+        session.say("Go.")
+        session.until("is busy", "(1/4)")
+        session.key("\x1b")
+        session.until(STOPPED)
+        session.leave()
+    finally:
+        session.close()
+
+
 def journal_records(text):
     return [
         record
@@ -1541,6 +1592,7 @@ if __name__ == "__main__":
             "compact-thinking",
             "terminal",
             "breaks",
+            "outlasted",
             "picture",
         ),
     )
@@ -1599,5 +1651,9 @@ if __name__ == "__main__":
                     with tempfile.TemporaryDirectory() as tmp:
                         check_broken(cli, server, Path(tmp).resolve())
                         print("device Chat breaks passed in the terminal and the window")
+                if not server.hosted and args.case in (None, "outlasted"):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        check_outlasted(cli, server, Path(tmp).resolve())
+                        print("device Chat outlasted passed")
         finally:
             server.shutdown()

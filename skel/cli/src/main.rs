@@ -976,6 +976,8 @@ async fn session(
         codex_sandboxing::allow_unix_sockets();
     }
     prompt::apply(&mut config, batch);
+    // Whoever is there sees what is waited for, and can try again later.
+    config.outlasts_busy_server &= batch;
     let (skills, of_skills) = match settings.skills {
         true => skills::Skills::look(&config.codex_home),
         false => (skills::Skills::none(&config.codex_home), vec![]),

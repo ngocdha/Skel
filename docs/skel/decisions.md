@@ -562,14 +562,16 @@ following are the fork's conservative v1 rules for streaming Chat servers.
 
 ### A second chance for an answer
 
-**Decided on 1 January 2027.** On Chat one slip of a small model ended the turn, and with it a run that
-nobody watched. These are now mended or asked for again, each within a bound.
+**Decided on 1 January 2027.** On Chat one slip of a small model or one broken connection ended the turn, and
+with it a run that nobody watched. A busy server ended such a run after 15 seconds. These are now mended or
+asked for again, each within a bound.
 
 | What came | What Skel does | Where it stops |
 | --- | --- | --- |
 | Arguments that are no JSON object | It mends them if they can mean only one thing: a bare control character in a string, a backslash before a letter, a digit or a dot that starts no escape, or the object sent as a string. What is asked about, journaled, run and sent back is the mended text. | At any doubt, a truncated object above all. A slip puts every other escape in doubt: `C:\Work\temp` is a folder, or `C:\Work`, a tab and `emp`, and a command would remove another one. |
 | A Chat answer whose stream broke or fell silent | It sends the request again, as it always did on Responses. Core gets an answer only once it is whole, so no call of this one has started and nothing of it is saved. The interfaces take away what they showed of it. It is paid for all the same: what it reported until then counts, and without a report its tokens stay unknown. | At three for a step, within the step's one budget. Never where the server would do the same again: it was done and left out `[DONE]`, sent only keep-alive bytes for six idle limits, or sent an error or something unreadable after output. |
 | An answer with no words and no call, or with only thought, on Responses too | It tells the model why and asks once more. The usage counts. Nothing of the answer is sent back, since a server can refuse a thought that led to nothing. | At the second in a row. Never on a ChatGPT or Claude plan. |
+| A 429, 503, 529 or overload in an unattended run, on Responses too | It asks again for about two minutes, up to eight times, never sooner than the server says. These retries are counted apart from the step's other ones, so that an answer which breaks off right after an outage still has those. Each request counts toward `--max-requests`. | At once if the balance or quota is used up, or if the server asks for more than five minutes. After two minutes of waiting only the usual four retries are left. A number that the person set replaces all this, and a signal ends any wait. |
 
 ### Qualification matrix
 

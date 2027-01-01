@@ -6,7 +6,8 @@ Part of [Skel's guide](README.md).
 
 `skel exec`, `--json` and piped input each run a single turn without asking you anything. A request that needs
 your approval counts as denied. The only calls to an MCP server that run are those you [allowed in
-advance](mcp.md#each-call-asks-you).
+advance](mcp.md#each-call-asks-you). If the model's server is busy, the run [keeps asking for about two
+minutes](routes.md#when-a-server-is-busy).
 
 ```sh
 skel exec "Why does the build fail?"            # the answer on stdout
