@@ -1,6 +1,6 @@
 # Skel changelog
 
-## Unreleased
+## [v0.1.0](https://github.com/ngocdha/Skel/tree/v0.1.0)
 
 - **Skel is faster and wastes fewer requests.**
   - **Chat Completions keeps its connection** from one request to the next. Until now each request made a new one.
@@ -57,9 +57,6 @@
   page names the folder that Skel will work in.
 - **You can sign out and remove API keys in the window**, under [Providers](docs/skel/desktop.md#providers). It asks
   first and says what else is affected.
-
-## [v0.1.0](https://github.com/ngocdha/Skel/tree/v0.1.0)
-
 - **A release has the [desktop app](docs/skel/desktop.md#install) as a download of its own**, for Linux x86-64 and macOS
   arm64, with all license texts. On Linux the window now keeps its `skel` in `~/.local/lib/skel-desktop`, and leaves the
   one in `~/.local/bin` alone. If you installed the window before, delete `~/.local/bin/skel-panel`.
