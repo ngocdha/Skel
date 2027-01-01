@@ -14,6 +14,7 @@ use std::time::Instant;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use crate::toast::Unarchive;
 use opencode_code_view::diff::DiffDocState;
 use opencode_feature_find::Find;
 use opencode_kit::model::Transcript;
@@ -353,7 +354,7 @@ pub struct App {
     pub prefs: Prefs,
     /// The blocks of code whose lines the person wrapped, or did not, against the settings.
     wraps: HashMap<String, bool>,
-    pub toast: StatusToast,
+    pub toast: StatusToast<Unarchive>,
     prefs_file: Option<PathBuf>,
     /// What the file knows of them from this window.
     prefs_kept: RefCell<serde_json::Value>,

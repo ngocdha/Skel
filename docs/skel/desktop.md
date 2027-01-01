@@ -179,7 +179,7 @@ project, folder and profile.
 
 - Right-click a session, or press the Menu key, to rename, pin, archive or delete it. While it is open you can
   only rename or pin it.
-- An archived session leaves the list. **Settings → Archived** brings it back.
+- An archived session leaves the list. **Undo** brings it back right away, and **Settings → Archived** later.
 - Deleting asks first and is permanent. Your messages can still come up with ↑, and a worktree stays until
   `skel sessions prune --apply` removes it.
 - Ctrl+K also searches what was said in your saved sessions: write three letters or more and choose the last

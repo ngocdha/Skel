@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Undo after you archive a session** in the window brings it back.
 - **The window's settings are plain rows** with a thin line between them, in place of a grey box around each. The start
   page names the folder that Skel will work in.
 - **You can sign out and remove API keys in the window**, under [Providers](docs/skel/desktop.md#providers). It asks

@@ -22,6 +22,8 @@ pub struct Tidies {
     /// The archived sessions and whether there are older ones, once somebody wants to see them.
     pub archived: Option<Known<(Vec<Listed>, bool)>>,
     pub name: TextEdit,
+    /// What says that one was archived, with the button that brings it back.
+    pub undo: Option<u64>,
 }
 
 impl Default for Tidies {
@@ -30,6 +32,7 @@ impl Default for Tidies {
             asked: vec![],
             archived: None,
             name: TextEdit::new(""),
+            undo: None,
         }
     }
 }
@@ -132,9 +135,7 @@ impl App {
         } else {
             match &what {
                 Tidy::Rename(name) => self.renamed(id, name),
-                Tidy::Archive => {
-                    self.mention("Archived. See Settings → Archived", tx);
-                }
+                Tidy::Archive => self.mention_archived(id, tx),
                 Tidy::Restore => self.mention("Unarchived", tx),
                 Tidy::Delete => {
                     // What was written there and not sent goes with it.

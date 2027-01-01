@@ -217,6 +217,33 @@ fn pinned_sessions_stand_first_and_once() {
 }
 
 #[test]
+fn an_archived_session_is_brought_back_by_undo() {
+    let (mut w, asked, says) = window(&[("a", false, false), ("b", false, false)]);
+    for id in ["a", "b"] {
+        w.rt.update(move |app, tx| app.tidy(id, Tidy::Archive, tx));
+        answers(&mut w, &says, tidied(id, None));
+    }
+    assert_eq!(done(&asked).len(), 2);
+    w.waits(0.5);
+    assert!(w.reads("Archived") && w.has("toast-undo"));
+    let mut found = w.rt.a11y_audit();
+    found.retain(|own| own.key.as_ref().is_some_and(|key| key == "toast-undo"));
+    assert!(found.is_empty(), "{found:#?}");
+    // The button belongs to the one that was archived last.
+    w.click("toast-undo");
+    assert_eq!(done(&asked), [("b".into(), Tidy::Restore)]);
+    answers(&mut w, &says, tidied("b", None));
+    w.waits(0.5);
+    assert!(w.reads("Unarchived"));
+    // One that could not be archived offers nothing.
+    w.waits(12.0);
+    w.rt.update(|app, tx| app.tidy("b", Tidy::Archive, tx));
+    answers(&mut w, &says, tidied("b", Some("no")));
+    w.waits(0.5);
+    assert!(!w.has("toast-undo"));
+}
+
+#[test]
 fn an_archived_session_comes_back_or_goes_from_the_settings() {
     let (mut w, asked, says) = window(&[("a", false, false)]);
     w.click("archived-button");
