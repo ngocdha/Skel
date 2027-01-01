@@ -8,6 +8,7 @@ use crate::ApplyPatchError;
 use crate::IoError;
 use crate::UpdateFileChunk;
 use crate::mismatch;
+use crate::mismatch::Misses;
 use crate::seek_sequence;
 use crate::text_file::Replacement;
 use crate::text_file::SourceFile;
@@ -63,7 +64,7 @@ pub(crate) async fn derive_new_contents_from_chunks(
 /// Compute a list of replacements needed to transform `original_lines` into the
 /// new lines, given the patch `chunks`. Each replacement is returned as
 /// `(start_index, old_len, new_lines)`. Beside them is a note for each chunk that could have been
-/// meant for another place too.
+/// meant for another place too. The error names every chunk that does not fit.
 fn compute_replacements(
     original_lines: &[String],
     path: &str,
@@ -71,9 +72,13 @@ fn compute_replacements(
 ) -> std::result::Result<(Vec<Replacement>, Vec<String>), ApplyPatchError> {
     let mut replacements: Vec<Replacement> = Vec::new();
     let mut notes = Vec::new();
+    let mut misses = Misses::default();
     let mut line_index: usize = 0;
 
-    for chunk in chunks {
+    for (index, chunk) in chunks.iter().enumerate() {
+        // One that misses does not move `line_index`, so the chunks after it are found as if it were
+        // not there.
+        let name = || format!("hunk {} of {path}", index + 1);
         // If a chunk has a `change_context`, we use seek_sequence to find it, then
         // adjust our `line_index` to continue from there.
         if let Some(ctx_line) = &chunk.change_context {
@@ -90,15 +95,16 @@ fn compute_replacements(
                     idx + 1
                 };
             } else {
-                let hint = mismatch::hint(
-                    original_lines,
-                    std::slice::from_ref(ctx_line),
-                    line_index,
-                    /*eof*/ false,
+                misses.add(
+                    name(),
+                    format!("Failed to find context '{ctx_line}' in {path}"),
+                    /*wanted*/ &[],
+                    || {
+                        let header = std::slice::from_ref(ctx_line);
+                        mismatch::hint(original_lines, header, line_index, /*eof*/ false)
+                    },
                 );
-                return Err(ApplyPatchError::ComputeReplacements(format!(
-                    "Failed to find context '{ctx_line}' in {path}{hint}"
-                )));
+                continue;
             }
         }
 
@@ -203,18 +209,23 @@ fn compute_replacements(
                 ));
             }
         } else {
-            let hint = mismatch::hint(
-                original_lines,
+            misses.add(
+                name(),
+                format!("Failed to find expected lines in {path}:"),
                 &chunk.old_lines,
-                line_index,
-                chunk.is_end_of_file,
+                || {
+                    mismatch::hint(
+                        original_lines,
+                        &chunk.old_lines,
+                        line_index,
+                        chunk.is_end_of_file,
+                    )
+                },
             );
-            return Err(ApplyPatchError::ComputeReplacements(format!(
-                "Failed to find expected lines in {}:\n{}{hint}",
-                path,
-                chunk.old_lines.join("\n"),
-            )));
         }
+    }
+    if !misses.is_empty() {
+        return Err(ApplyPatchError::ComputeReplacements(misses));
     }
 
     replacements.sort_by_key(|(index, _, _)| *index);

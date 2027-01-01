@@ -41,6 +41,7 @@ pub use invocation::checked_patch_cwd;
 pub use invocation::maybe_parse_apply_patch;
 pub use invocation::maybe_parse_apply_patch_verified;
 pub use invocation::verify_apply_patch_args;
+pub use mismatch::Misses;
 pub use standalone_executable::main;
 
 use crate::invocation::ExtractHeredocError;
@@ -80,9 +81,9 @@ pub enum ApplyPatchError {
     ParseError(#[from] ParseError),
     #[error(transparent)]
     IoError(#[from] IoError),
-    /// Error that occurs while computing replacements when applying patch chunks
+    /// The patch chunks for which no replacement could be computed.
     #[error("{0}")]
-    ComputeReplacements(String),
+    ComputeReplacements(Misses),
     /// A patch path could not be resolved as a path URI.
     #[error(transparent)]
     PathUri(#[from] PathUriParseError),

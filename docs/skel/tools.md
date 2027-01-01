@@ -180,3 +180,7 @@ sometimes copies such numbers into its next patch by mistake: the final JSONL re
 `patches_with_line_numbers`.
 
 If a file starts with a byte-order mark, a patch can match line 1 without it, and the file keeps it.
+
+**If a patch doesn't fit**, Skel changes nothing, and the result names every hunk that misses, in all files. It
+shows the closest lines where the file has some, and is about 10,000 bytes long at most if several miss. Of a
+great many, the last are only counted.

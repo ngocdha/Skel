@@ -17,9 +17,9 @@ use crate::ApplyPatchAction;
 use crate::ApplyPatchArgs;
 use crate::ApplyPatchError;
 use crate::ApplyPatchFileChange;
-use crate::ApplyPatchFileUpdate;
 use crate::IoError;
 use crate::MaybeApplyPatchVerified;
+use crate::Misses;
 use crate::parser::Hunk;
 use crate::parser::ParseError;
 use crate::parser::parse_patch;
@@ -168,7 +168,7 @@ pub async fn maybe_parse_apply_patch_verified(
     }
 }
 
-/// Verify file changes in the selected patch directory.
+/// Verify file changes in the selected patch directory. The error names all that does not fit.
 pub async fn verify_apply_patch_args(
     args: ApplyPatchArgs,
     cwd: &PathUri,
@@ -178,47 +178,44 @@ pub async fn verify_apply_patch_args(
     let ApplyPatchArgs { patch, hunks, .. } = args;
     crate::check_distinct_targets(&hunks, /*across_hunks*/ true, cwd, fs, sandbox).await?;
     let mut changes = HashMap::new();
+    let mut errors = Vec::new();
     for hunk in hunks {
         let path = hunk.resolve_path(cwd)?;
-        match hunk {
-            Hunk::AddFile { contents, .. } => {
-                changes.insert(path, ApplyPatchFileChange::Add { content: contents });
-            }
-            Hunk::DeleteFile { .. } => {
-                let content = fs
-                    .read_file_text(&path, Default::default(), sandbox)
-                    .await
-                    .map_err(|source| {
-                        ApplyPatchError::IoError(IoError {
-                            context: format!(
-                                "Failed to read {}",
-                                path.inferred_native_path_string()
-                            ),
-                            source,
-                        })
-                    })?;
-                changes.insert(path, ApplyPatchFileChange::Delete { content });
-            }
+        let change = match hunk {
+            Hunk::AddFile { contents, .. } => Ok(ApplyPatchFileChange::Add { content: contents }),
+            Hunk::DeleteFile { .. } => fs
+                .read_file_text(&path, Default::default(), sandbox)
+                .await
+                .map(|content| ApplyPatchFileChange::Delete { content })
+                .map_err(|source| {
+                    ApplyPatchError::IoError(IoError {
+                        context: format!("Failed to read {}", path.inferred_native_path_string()),
+                        source,
+                    })
+                }),
             Hunk::UpdateFile {
                 move_path, chunks, ..
             } => {
-                let ApplyPatchFileUpdate {
-                    unified_diff,
-                    content: contents,
-                    ..
-                } = unified_diff_from_chunks(&path, &chunks, fs, sandbox).await?;
-                changes.insert(
-                    path,
-                    ApplyPatchFileChange::Update {
-                        unified_diff,
-                        move_path: move_path
-                            .map(|path| cwd.join(&path.to_string_lossy()))
-                            .transpose()?,
-                        new_content: contents,
-                    },
-                );
+                let move_path = move_path
+                    .map(|path| cwd.join(&path.to_string_lossy()))
+                    .transpose()?;
+                let update = unified_diff_from_chunks(&path, &chunks, fs, sandbox).await;
+                update.map(|update| ApplyPatchFileChange::Update {
+                    unified_diff: update.unified_diff,
+                    move_path,
+                    new_content: update.content,
+                })
             }
+        };
+        match change {
+            Ok(change) => {
+                changes.insert(path, change);
+            }
+            Err(error) => errors.push((path.inferred_native_path_string(), error)),
         }
+    }
+    if let Some(error) = Misses::of_files(errors) {
+        return Err(error);
     }
     Ok(ApplyPatchAction {
         changes,
@@ -994,6 +991,80 @@ PATCH"#,
 
             assert!(matches!(result, MaybeApplyPatchVerified::Body(_)));
         }
+    }
+
+    /// What the verification of a patch to files with these texts says, if it fails.
+    async fn told(files: &[(&str, &str)], body: &str) -> String {
+        let dir = tempdir().unwrap();
+        for (name, text) in files {
+            fs::write(dir.path().join(name), text).unwrap();
+        }
+        let args = parse_patch(&format!("*** Begin Patch\n{body}\n*** End Patch")).unwrap();
+        let cwd = PathUri::from_host_native_path(dir.path()).expect("absolute test path");
+        let error = verify_apply_patch_args(args, &cwd, LOCAL_FS.as_ref(), /*sandbox*/ None)
+            .await
+            .expect_err("the patch does not fit");
+        for (name, text) in files {
+            assert_eq!(fs::read_to_string(dir.path().join(name)).unwrap(), *text);
+        }
+        let root = format!("{}/", dir.path().display());
+        error.to_string().replace(&root, "")
+    }
+
+    #[tokio::test]
+    async fn every_hunk_that_does_not_fit_is_named_at_once() {
+        let missing = fs::metadata("no such file").expect_err("it is missing");
+        let files = [
+            ("a.txt", "one\ntwo\nthree\nfour\n"),
+            ("b.txt", "five\nsix\n"),
+        ];
+        let body = "*** Update File: a.txt\n@@\n-won\n+1\n@@\n-two\n+2\n@@ fn gone\n-three\n+3\n\
+             *** Update File: c.txt\n@@\n-x\n+y\n\
+             *** Update File: b.txt\n@@\n-sixteen!\n+6";
+        assert_eq!(
+            told(&files, body).await,
+            format!(
+                "4 hunks do not fit.\n\n\
+                 Failed to find expected lines in a.txt:\nwon\n\n\
+                 Failed to find context 'fn gone' in a.txt\n\n\
+                 Failed to read file to update c.txt: {missing}\n\n\
+                 Failed to find expected lines in b.txt:\nsixteen!"
+            )
+        );
+        // A hunk after one that misses is looked for as if that were not there, so it is no miss too.
+        let body = "*** Update File: a.txt\n@@\n-tow\n+2\n@@\n-three\n+3\n@@\n-four\n+4";
+        assert_eq!(
+            told(&files, body).await,
+            "Failed to find expected lines in a.txt:\ntow"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_answer_to_a_patch_with_many_misses_has_a_limit() {
+        let long = |word: &str, lines: usize| format!("-{word} {}\n", "x".repeat(60)).repeat(lines);
+        // One miss is told as a whole, however long.
+        let one = format!("*** Update File: a.txt\n@@\n{}+y", long("gone", 200));
+        assert!(told(&[("a.txt", "one\n")], &one).await.len() > 200 * 60);
+
+        let many: String = (0..300)
+            .map(|n| format!("@@\n{}+y\n", long(&format!("hunk{n}"), 30)))
+            .collect();
+        let said = told(
+            &[("a.txt", "one\n")],
+            &format!("*** Update File: a.txt\n{}", many.trim_end()),
+        )
+        .await;
+        assert!(said.len() < 12_000, "{}", said.len());
+        assert!(said.starts_with("300 hunks do not fit.\n\nFailed to find"));
+        // Of each that is shown only the first lines are.
+        assert_eq!(said.matches("[The rest is in your patch.]").count(), 5);
+        // Of the others at least the number.
+        assert!(said.contains("The others: hunk 6 of a.txt, hunk 7 of a.txt, "));
+        let names = said.matches(" of a.txt").count();
+        assert!(
+            said.ends_with(&format!(" and {} more.", 295 - names)),
+            "{said}"
+        );
     }
 
     #[cfg(unix)]
