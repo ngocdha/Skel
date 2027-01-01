@@ -241,9 +241,15 @@ To allow more retries, raise both `request_max_retries` and `stream_max_retries`
 smaller one counts, up to 100. With 6 for both, Skel waits about a minute in all. It never retries with a
 ChatGPT or Claude plan.
 
-With the Responses API, Skel can retry until the whole answer has arrived. With Chat Completions it can't once
-the server has started to respond: if the connection then breaks or goes silent, the turn ends. The one
-exception is a rate limit or an overload that the server reports before any output.
+**An unattended run is more patient,** because nobody is there to try again later. After a 429, a 503, a 529 or
+an overload, [`skel exec`](exec.md#unattended-runs) retries up to eight times, which takes about two minutes. It
+never comes back sooner than the server asks. If the server asks for less than the times in the table, Skel
+waits as long as they say. If you set either number of retries, that holds instead.
+
+**If an answer breaks off,** Skel asks for it again. It uses an answer only once all of it has arrived, so
+nothing has run and nothing is saved. What you saw of it goes, and the model writes it anew. You may pay for the
+lost part too. With Chat Completions, Skel does this at most three times for one answer, and it doesn't retry if
+the server reports an error after its first output.
 
 **If the server goes silent**, Skel waits five minutes for a response to start, and as long again between any
 two pieces of it. `stream_idle_timeout_ms` in the provider's table changes that time. A long answer is never
@@ -302,8 +308,9 @@ every request, summaries included. Without the setting it sends none, and `/effo
 
 **What the server has to do.** It streams a single answer as `text/event-stream`, finishes it with `stop` or
 `tool_calls`, and sends `[DONE]`. Every tool call has its own ID, an index, a name, and arguments that form a
-JSON object. Fields that Skel doesn't know are ignored. Token counts can come at any point, and the last
-report counts. If its numbers don't add up, Skel uses the larger total and compacts a little earlier.
+JSON object. If they don't and Skel can't [mend them](#slips-in-arguments), the turn ends. Fields that Skel
+doesn't know are ignored. Token counts can come at any point, and the last report counts. If its numbers don't
+add up, Skel uses the larger total and compacts a little earlier.
 
 **Thinking.** Skel shows and saves thoughts that arrive as `reasoning_content` or `reasoning`. It sends each
 one back with its answer, under the same name, also after you resume. DeepSeek [refuses requests with
@@ -316,11 +323,13 @@ their older thoughts aren't sent back. You can turn thinking off only on your ow
 **When a response is damaged,** the turn ends with `Incomplete response returned` and the reason, and none of
 its calls run. This happens if:
 
-- the stream ends without `[DONE]`, or a part of it can't be read
+- the stream ends after its finish reason but without `[DONE]`, or a part of it can't be read. If it breaks
+  off earlier, Skel [retries](#when-a-server-is-busy)
 - it holds more than one choice, a whole `message`, a refusal, an old-style `function_call`, or a role other
   than `assistant`
-- the finish reason doesn't fit, such as `stop` without any text or with a call still open, `tool_calls`
-  without a call, or one that Skel doesn't know
+- the finish reason doesn't fit, such as `stop` with a call still open, `tool_calls` without a call, or one
+  that Skel doesn't know
+- the answer is [empty](#empty-answers) for the second time in a row
 - a call has no index, ID, name or arguments, two calls share an ID, or the calls aren't numbered from 0
   without gaps
 - anything follows the finish reason, or the response's ID changes
@@ -396,8 +405,17 @@ Skel also handles some common mistakes of small models:
 - **Tool calls written as text.** Skel never runs them. The first time in a turn it warns you, tells the model
   and asks it again. If this keeps happening, the server may not know how the model calls tools. This applies
   to every provider.
+- <a id="empty-answers"></a>**Empty answers.** If the model stops without a word or a tool call, or only
+  thinks, Skel warns you, tells the model and asks it once more. If the next answer is empty too, the turn ends.
+  The tokens of both count. This applies to every provider except the ChatGPT and Claude plans.
 - **`<think>` tags.** If an answer starts with thoughts between these tags, Skel shows them as thoughts. This
   also applies to hosted services.
+- <a id="slips-in-arguments"></a>**Slips in a call's arguments.** Skel mends arguments that are no JSON object
+  if they can mean only one thing: a line break or a tab stands in a string as it is, the backslash of an
+  expression such as `\d`, `\.` or `\1` isn't doubled, or the whole object was sent as a string. You are asked
+  about the mended call, and that is what runs, is saved and goes back to the model. Anything in doubt stays as
+  it came. `C:\Work\temp` is a folder to the model but has a tab for JSON, and `\x03` can be four characters or
+  Ctrl+C, so Skel doesn't guess. This also applies to hosted services, but not to `openai` or the plans.
 
 ### Sampling
 
@@ -473,6 +491,7 @@ review the diff.
 
 | What | Limit | Beyond it |
 | --- | --- | --- |
+| Connecting to the server | 15 seconds | [Retried](#when-a-server-is-busy) |
 | Silence | 5 minutes, or `stream_idle_timeout_ms` | [Retried, or the turn ends](#when-a-server-is-busy) |
 | Text of one response | 64 MiB, and 65,535 other events | The turn ends |
 | Chat Completions: the stream of one response | 64 MiB including its JSON, about 240,000 tokens. One event: 1 MiB | The turn ends |
@@ -481,5 +500,5 @@ review the diff.
 | Repetition in a thought | 32 KB in one exact cycle, or one character 1,024 times | The turn ends |
 | Repetition in an answer or a tool call | 256 KB in one exact cycle, or one character 32,768 times | The turn ends |
 
-Skel doesn't retry a response that went over one of these, except after silence. Spaces and line breaks don't
-count as a repeated character.
+Skel doesn't retry a response that went over one of the others. Spaces and line breaks don't count as a
+repeated character.

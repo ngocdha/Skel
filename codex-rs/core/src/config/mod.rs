@@ -1241,6 +1241,11 @@ pub struct Config {
     /// Skel sets it. Not read from config.toml.
     pub background_lifetime: BackgroundLifetime,
 
+    /// Host override that keeps asking a busy model server for about two minutes,
+    /// as nobody is there to try again later. Skel sets it, unless the person set
+    /// a number of retries. Not read from config.toml.
+    pub outlasts_busy_server: bool,
+
     /// Configuration for the experimental code-mode tool surface.
     pub code_mode: CodeModeConfig,
 
@@ -5109,6 +5114,7 @@ impl Config {
             responses_temperature,
             server_options: codex_api::ServerOptions::default(),
             background_lifetime: BackgroundLifetime::Session,
+            outlasts_busy_server: false,
             code_mode,
             background_terminal_max_timeout,
             thread_unload_delay,

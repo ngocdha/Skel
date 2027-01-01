@@ -682,7 +682,7 @@ fn explain_refused_usage(err: CodexErr) -> CodexErr {
 
 impl ModelClientSession {
     pub(super) async fn open_chat_response(
-        &self,
+        &mut self,
         prompt: &Arc<Prompt>,
         model: &ModelInfo,
         telemetry: &SessionTelemetry,
@@ -764,7 +764,13 @@ impl ModelClientSession {
         let setup = client
             .current_client_setup(ClientRouting::ConfiguredProvider)
             .await?;
-        let transport = setup.http_transport(CHAT_PATH)?;
+        // As on the Responses routes: a connection is never lent to another account.
+        if self.turn_state.owner != setup.auth_owner {
+            self.turn_state =
+                ResponsesTurnState::new(setup.auth_owner.clone(), /*token*/ None);
+        }
+        let http = &mut self.turn_state.http;
+        let (transport, _) = http.for_request(&setup, CHAT_PATH).await?;
         let auth = AuthRequestTelemetryContext::new(
             setup.auth.as_ref().map(CodexAuth::auth_mode),
             setup.api_auth.as_ref(),
@@ -784,6 +790,7 @@ impl ModelClientSession {
             setup.api_auth,
             request_telemetry,
         );
+        let http_completed = http.start_request();
         let stream = api
             .stream_request(
                 request,
@@ -796,7 +803,10 @@ impl ModelClientSession {
                         || Ok(None),
                     )
                 },
-                move |calls, group| {
+                move |mut calls, group| {
+                    for call in &mut calls {
+                        arguments::mend(&mut call.function.arguments);
+                    }
                     if !sampling.group_checked {
                         check_offered(&catalog, &calls)?;
                     }
@@ -821,7 +831,7 @@ impl ModelClientSession {
             client: Arc::clone(&client.state),
             interceptors,
             continuation: None,
-            http_completed: None,
+            http_completed,
         })
     }
 }

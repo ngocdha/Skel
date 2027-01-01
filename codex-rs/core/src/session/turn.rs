@@ -8,6 +8,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use super::empty_answer::EmptyAnswers;
+use super::empty_answer::is_empty_answer;
 use super::inject::JournalError;
 use super::repeat_guard;
 use super::repeat_guard::TurnGuard;
@@ -598,6 +600,7 @@ pub(crate) async fn run_turn(
 
     let mut next_step_context = Some(first_step_context);
     let mut guardian_budget_compacted = false;
+    let mut empty_answers = EmptyAnswers::default();
     let mut unfinished_plan_id = None;
     loop {
         // Note that pending_input would be something like a message the user
@@ -813,6 +816,12 @@ pub(crate) async fn run_turn(
                 // Process async hooks only after sampling and its tools have finished.
                 drain_async_hook_results(&sess, &turn_context, /*before_user_prompt*/ false).await;
                 if next.should_retry(model_needs_follow_up) {
+                    continue;
+                }
+                if model_needs_follow_up || completion_hooks.last_assistant_message.is_some() {
+                    empty_answers.over();
+                } else if !next.is_finished() && empty_answers.ask_again(&sess, &turn_context).await
+                {
                     continue;
                 }
                 if !model_needs_follow_up
@@ -1190,6 +1199,10 @@ pub(crate) async fn run_turn(
                 break;
             }
             Err(e) => {
+                if is_empty_answer(&e) && empty_answers.ask_again(&sess, &turn_context).await {
+                    can_drain_pending_input = true;
+                    continue;
+                }
                 let e = match work.on_error(e)? {
                     ControlFlow::Break(next) => {
                         if next.is_finished() {
@@ -3540,6 +3553,7 @@ fn admit_group(
 fn malformed_call_ids() -> CodexErr {
     CodexErr::new(CodexErrorDetails::ResponseIncomplete(Box::new(
         codex_protocol::error::ResponseIncompleteError {
+            kind: Default::default(),
             reason: "the model step has a tool call with a missing or duplicate call ID; \
                      no tool call ran"
                 .to_owned(),

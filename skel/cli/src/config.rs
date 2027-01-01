@@ -1481,6 +1481,11 @@ pub async fn load_with(
         );
         // Only Core retries opening a stream, bounded by both configured limits.
         let provider = &mut config.model_provider;
+        // A number that the person set holds for a busy server too, and a plan is asked only once.
+        config.outlasts_busy_server = provider.request_max_retries.is_none()
+            && provider.stream_max_retries.is_none()
+            && !claude
+            && !chatgpt;
         if claude || chatgpt {
             provider.request_max_retries = Some(0);
         }
@@ -3016,6 +3021,8 @@ stream_max_retries = 4
         );
         assert_eq!(config.model_providers.get("hosted_chat"), Some(provider));
         assert_eq!(provider.stream_max_retries(), 1);
+        // The person said how often, so that holds for a busy server too.
+        assert!(!config.outlasts_busy_server);
         assert_eq!(
             config.response_process_mode,
             super::ResponseProcessMode::AfterCompleteResponse
@@ -3672,6 +3679,8 @@ stream_max_retries = 4
             if ["chatgpt", "plan"].contains(&profile) {
                 assert_eq!(config.model_provider.request_max_retries, Some(0));
             }
+            // Only a plan is never asked twice.
+            assert_eq!(config.outlasts_busy_server, profile == "device");
             if profile == "device" {
                 let shell = &config.permissions.shell_environment_policy;
                 assert!(shell.exclude.iter().any(|own| own.pattern() == "LLAMA_KEY"));

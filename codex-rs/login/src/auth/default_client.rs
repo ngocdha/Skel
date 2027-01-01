@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::RwLock;
+use std::time::Duration;
 
 use crate::outbound_proxy::AuthRouteConfig;
 
@@ -244,16 +245,19 @@ pub fn create_client_for_route(
         request_url,
         route_class,
         redirect_policy,
+        /*connect_timeout*/ None,
         /*settings*/ None,
     )
 }
 
-/// Optionally bind immediate and lazy client builds to the captured settings.
+/// Optionally bind immediate and lazy client builds to the captured settings, and limit how long
+/// connecting may take.
 pub fn create_client_for_route_with_settings(
     http_client_factory: &HttpClientFactory,
     request_url: &str,
     route_class: ClientRouteClass,
     redirect_policy: ClientRedirectPolicy,
+    connect_timeout: Option<Duration>,
     settings: Option<Arc<HttpClientReuseKey>>,
 ) -> Result<HttpClient, BuildRouteAwareHttpClientError> {
     let legacy_fallback = redirect_policy == ClientRedirectPolicy::Default
@@ -261,6 +265,10 @@ pub fn create_client_for_route_with_settings(
     let builder = match redirect_policy {
         ClientRedirectPolicy::Default => default_http_client_builder(),
         ClientRedirectPolicy::Reject => default_http_client_builder().without_redirects(),
+    };
+    let builder = match connect_timeout {
+        Some(timeout) => builder.connect_timeout(timeout),
+        None => builder,
     };
     let builder = match settings {
         Some(key) => builder.with_reuse_key(key),

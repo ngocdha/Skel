@@ -247,6 +247,7 @@ mod unified_exec_process_events;
 mod unified_exec_stdin_approval;
 mod unified_exec_stdin_review_size;
 mod unstable_features_warning;
+mod unusable_answers;
 mod user_notification;
 mod user_shell_cmd;
 mod view_image;

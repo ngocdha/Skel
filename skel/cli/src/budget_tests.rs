@@ -103,6 +103,7 @@ async fn an_answer_that_was_cut_off_counts_as_what_the_server_says_it_used() {
     let cut = |token_usage| {
         vec![Err(ModelResponseError::ResponseIncomplete(Box::new(
             ResponseIncompleteError {
+                kind: Default::default(),
                 partial_output: vec![],
                 reason: "max_output_tokens".into(),
                 response_id: None,

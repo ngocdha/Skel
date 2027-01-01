@@ -6,7 +6,8 @@ Part of [Skel's guide](README.md).
 
 `skel exec`, `--json` and piped input each run a single turn without asking you anything. A request that needs
 your approval counts as denied. The only calls to an MCP server that run are those you [allowed in
-advance](mcp.md#each-call-asks-you).
+advance](mcp.md#each-call-asks-you). If the model's server is busy, the run [keeps asking for about two
+minutes](routes.md#when-a-server-is-busy).
 
 ```sh
 skel exec "Why does the build fail?"            # the answer on stdout
@@ -176,7 +177,8 @@ argument names, and never messages, paths, commands or file contents.
 - `reads`: `read_tool` counts `read` calls, and `shell` counts files read by shell commands, as far as Codex's
   parser recognizes them. `reads_after_patch` counts the first read of a file after a patch changed it.
 - `model_requests` and `tokens` (`input`, `cached_input`, `output`, `reasoning`, `total`): the responses in
-  this turn and the usage they reported, including compaction requests.
+  this turn and the usage they reported, including compaction requests. An answer that was empty or broke off
+  counts too if it reported its usage.
 - `reconnects`: requests sent again after the stream broke or the server failed.
 - `prompt_tokens_upper_bound`: the input tokens of the turn's first request that wasn't a compaction, or null
   if it reported no usage. It limits the size of the prompt and tools from above, because it also includes the

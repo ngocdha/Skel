@@ -22,6 +22,7 @@ use crate::test_support::responses_metadata as test_responses_metadata;
 use base64::Engine;
 use codex_api::AgentIdentityTelemetry;
 use codex_api::ApiError;
+use codex_api::RESPONSES_PATH;
 use codex_api::ResponseEvent;
 use codex_api::TransportError;
 use codex_features::RuntimeAuthMode;
@@ -225,7 +226,7 @@ async fn responses_follow_proxy_and_network_policy_changes_within_a_turn() {
         setup.http_client_factory = factory;
         for (route, expected) in [(None, "direct"), (Some(proxy.uri()), "proxy")] {
             cache_system_proxy_route_for_test(&request.url, route);
-            let (transport, _) = cache.for_request(&setup).await.unwrap();
+            let (transport, _) = cache.for_request(&setup, RESPONSES_PATH).await.unwrap();
             let response = transport.execute(request.clone()).await.unwrap();
             assert_eq!(response.body.as_ref(), expected.as_bytes());
         }
@@ -235,7 +236,7 @@ async fn responses_follow_proxy_and_network_policy_changes_within_a_turn() {
     // would reject the restricted request even if the key ignored the policy.
     setup.http_client_factory = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault)
         .with_network_policy(policy.clone());
-    let (original, _) = cache.for_request(&setup).await.unwrap();
+    let (original, _) = cache.for_request(&setup, RESPONSES_PATH).await.unwrap();
     original.execute(request.clone()).await.unwrap();
     cache
         .start_request()
@@ -244,7 +245,7 @@ async fn responses_follow_proxy_and_network_policy_changes_within_a_turn() {
         .unwrap();
     let restricted = policy.clone().restrict_to_endpoints(Default::default());
     setup.http_client_factory = setup.http_client_factory.with_network_policy(restricted);
-    let (restricted, _) = cache.for_request(&setup).await.unwrap();
+    let (restricted, _) = cache.for_request(&setup, RESPONSES_PATH).await.unwrap();
     assert!(matches!(
         restricted.execute(request.clone()).await,
         Err(TransportError::Policy(NetworkPolicyDenied::Destination))
@@ -313,7 +314,7 @@ async fn check_kept_connection(device: bool) {
         .build_request(http::Method::GET, "/responses");
     let send = async |session: &mut super::ModelClientSession, completes: bool| {
         let http = &mut session.turn_state.http;
-        let (transport, _) = http.for_request(&setup).await.unwrap();
+        let (transport, _) = http.for_request(&setup, RESPONSES_PATH).await.unwrap();
         let completed = http.start_request().expect("the client is kept");
         transport.execute(request.clone()).await.unwrap();
         if completes {
@@ -336,6 +337,133 @@ async fn check_kept_connection(device: bool) {
     second.turn_state.owner = Some(other.auth_owner());
     drop(second);
     assert_eq!(send(&mut client.new_session(), true).await, 3);
+}
+
+/// A Chat server that keeps its connections, and counts them. It ends each body a moment after the
+/// answer. It closes the connection in the middle of its fifth answer, and before its seventh.
+async fn keep_alive_chat_server() -> (String, Arc<AtomicUsize>) {
+    use tokio::io::AsyncBufReadExt;
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let connections = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&connections);
+    let asked = Arc::new(AtomicUsize::new(0));
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            count.fetch_add(1, Ordering::AcqRel);
+            let asked = Arc::clone(&asked);
+            tokio::spawn(async move {
+                let mut stream = tokio::io::BufReader::new(stream);
+                let (mut line, mut length) = (String::new(), 0);
+                while stream.read_line(&mut line).await.is_ok_and(|read| read > 0) {
+                    let header = std::mem::take(&mut line).to_lowercase();
+                    if let Some(value) = header.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if header != "\r\n" {
+                        continue;
+                    }
+                    stream.read_exact(&mut vec![0; length]).await.unwrap();
+                    let number = asked.fetch_add(1, Ordering::AcqRel) + 1;
+                    if number == 7 {
+                        return;
+                    }
+                    let chunk = |delta: &str, finish: &str| {
+                        format!(
+                            r#"data: {{"choices":[{{"index":0,"delta":{{"content":"{delta}"}},"finish_reason":{finish}}}]}}"#
+                        ) + "\n\n"
+                    };
+                    let body = match number {
+                        5 => chunk("O", "null"),
+                        _ => chunk("OK", r#""stop""#) + "data: [DONE]\n\n",
+                    };
+                    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                                transfer-encoding: chunked\r\n\r\n";
+                    let answer = format!("{head}{:x}\r\n{body}\r\n", body.len());
+                    stream.write_all(answer.as_bytes()).await.unwrap();
+                    if number == 5 {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    stream.write_all(b"0\r\n\r\n").await.unwrap();
+                }
+            });
+        }
+    });
+    (url, connections)
+}
+
+#[tokio::test]
+async fn a_chat_connection_is_kept_for_the_next_step_and_the_next_turn() {
+    let test = "client::tests::a_chat_connection_is_kept_for_the_next_step_and_the_next_turn";
+    if !runs_with_plain_routes(test).await {
+        return;
+    }
+    for route in [ValidatedRoute::Device, ValidatedRoute::HostedChat] {
+        let (url, connections) = keep_alive_chat_server().await;
+        let mut provider = create_oss_provider_with_base_url(&url, WireApi::Chat);
+        provider
+            .capabilities
+            .get_or_insert_default()
+            .validated_route = Some(route);
+        let mut client = test_model_client(SessionSource::Cli);
+        Arc::get_mut(&mut client.state).unwrap().provider =
+            create_model_provider(provider, /*auth_manager*/ None);
+        let metadata = test_responses_metadata_for_client(
+            &client,
+            /*turn_id*/ None,
+            format!("{}:0", client.state.thread_id),
+            /*parent_thread_id*/ None,
+            TestCodexResponsesRequestKind::Turn,
+        );
+        // What came of a request, and how many connections there were by then.
+        let ask = async |session: &mut super::ModelClientSession| {
+            let opened = session
+                .stream(
+                    &Arc::new(Prompt::default()),
+                    &test_model_info(),
+                    &test_session_telemetry(),
+                    /*effort*/ None,
+                    codex_protocol::config_types::ReasoningSummary::None,
+                    /*service_tier*/ None,
+                    &metadata,
+                    &InferenceTraceContext::disabled(),
+                )
+                .await;
+            let end = match opened {
+                Ok(answer) => match answer.collect::<Vec<_>>().await.pop() {
+                    Some(Ok(ResponseEvent::Completed { .. })) => "whole",
+                    _ => "broken",
+                },
+                // What Core sends again.
+                Err(err) if matches!(err.details(), CodexErrorDetails::Stream(_)) => "lost",
+                Err(err) => panic!("{route:?}: {err}"),
+            };
+            // A step's calls take longer than the end of the body does.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            (end, connections.load(Ordering::Acquire))
+        };
+        let mut turn = client.new_session();
+        for _step in 0..3 {
+            assert_eq!(ask(&mut turn).await, ("whole", 1), "{route:?}");
+        }
+        drop(turn);
+        let mut turn = client.new_session();
+        for expected in [
+            ("whole", 1),
+            // The connection of an answer that broke off is not used again.
+            ("broken", 1),
+            ("whole", 2),
+            // Nor is one that the server closed when the request was on its way.
+            ("lost", 2),
+            ("whole", 3),
+        ] {
+            assert_eq!(ask(&mut turn).await, expected, "{route:?}");
+        }
+    }
 }
 
 #[test_case::test_case(None; "credential_auth")]
@@ -438,9 +566,9 @@ async fn workspace_routed_http_rejects_redirects_without_a_routing_header(
         let mut cache = super::http_transport::ResponsesTransportCache::default();
         let redirects = setup.redirect_policy;
         setup.redirect_policy = codex_login::default_client::ClientRedirectPolicy::Default;
-        cache.for_request(&setup).await.unwrap();
+        cache.for_request(&setup, RESPONSES_PATH).await.unwrap();
         setup.redirect_policy = redirects;
-        let (transport, _) = cache.for_request(&setup).await.unwrap();
+        let (transport, _) = cache.for_request(&setup, RESPONSES_PATH).await.unwrap();
         let request = setup
             .api_provider
             .build_request(http::Method::POST, "/responses")
@@ -1199,6 +1327,112 @@ fn websocket_continuation_reports_unavailable_response_state() {
         session.prepare_websocket_request(&request).err(),
         Some(NonIncrementalReason::NoPreviousResponseId),
     );
+}
+
+/// Sends one request to `address` on `route`, over the API that the route is for.
+async fn ask_once(
+    route: Option<ValidatedRoute>,
+    address: std::net::SocketAddr,
+) -> Option<CodexErr> {
+    let wire = match route {
+        Some(ValidatedRoute::Device | ValidatedRoute::HostedChat) => WireApi::Chat,
+        _ => WireApi::Responses,
+    };
+    let mut provider = create_oss_provider_with_base_url(&format!("http://{address}/v1"), wire);
+    // As Skel has it: only Core sends a request again.
+    provider.request_max_retries = Some(0);
+    provider
+        .capabilities
+        .get_or_insert_default()
+        .validated_route = route;
+    let mut client = test_model_client(SessionSource::Cli);
+    Arc::get_mut(&mut client.state).unwrap().provider =
+        create_model_provider(provider, /*auth_manager*/ None);
+    let metadata = test_responses_metadata_for_client(
+        &client,
+        /*turn_id*/ None,
+        format!("{}:0", client.state.thread_id),
+        /*parent_thread_id*/ None,
+        TestCodexResponsesRequestKind::Turn,
+    );
+    client
+        .new_session()
+        .stream(
+            &Arc::new(Prompt::default()),
+            &test_model_info(),
+            &test_session_telemetry(),
+            /*effort*/ None,
+            codex_protocol::config_types::ReasoningSummary::None,
+            /*service_tier*/ None,
+            &metadata,
+            &InferenceTraceContext::disabled(),
+        )
+        .await
+        .err()
+}
+
+const MODEL_ROUTES: [ValidatedRoute; 6] = [
+    ValidatedRoute::Device,
+    ValidatedRoute::Network,
+    ValidatedRoute::HostedChat,
+    ValidatedRoute::HostedResponses,
+    ValidatedRoute::CustomResponses,
+    ValidatedRoute::ChatGptSubscription,
+];
+
+/// An address that never answers is given up after 15 seconds, and not when the system says so.
+/// The clock is paused, so that nothing waits for real. Linux drops what comes to a full queue.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn connecting_to_a_model_takes_at_most_fifteen_seconds_on_skel_routes() {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(/*backlog*/ 1).unwrap();
+    let address = listener.local_addr().unwrap();
+    let wait = Duration::from_millis(200);
+    let mut waiting = vec![];
+    while let Ok(own) = std::net::TcpStream::connect_timeout(&address, wait) {
+        waiting.push(own);
+        assert!(waiting.len() < 100, "the queue never fills");
+    }
+    tokio::time::pause();
+    for route in MODEL_ROUTES {
+        let start = tokio::time::Instant::now();
+        let err = ask_once(Some(route), address).await.expect("no connection");
+        assert!(
+            matches!(err.details(), CodexErrorDetails::ConnectionFailed(_)),
+            "{route:?}: {err}"
+        );
+        let took = start.elapsed().as_secs_f64();
+        assert!((15.0..15.1).contains(&took), "{route:?} took {took} s");
+    }
+    // Stock Codex leaves it to the system.
+    let asked = tokio::time::timeout(Duration::from_secs(60), ask_once(None, address));
+    assert!(asked.await.is_err());
+}
+
+/// That limit is over once the server took the connection, however long it reads the prompt.
+#[tokio::test]
+async fn a_server_that_reads_for_minutes_is_waited_for() {
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            stream.read_exact(&mut [0; 4]).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(240)).await;
+            let head = b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
+            stream.write_all(head).await.unwrap();
+        }
+    });
+    tokio::time::pause();
+    for route in MODEL_ROUTES {
+        let start = tokio::time::Instant::now();
+        assert!(ask_once(Some(route), address).await.is_none(), "{route:?}");
+        assert!(start.elapsed() >= Duration::from_secs(240), "{route:?}");
+    }
 }
 
 #[test_case::test_case(Some(ValidatedRoute::Device); "device")]
@@ -2495,6 +2729,7 @@ async fn incomplete_response_traces_attempted_call_without_streaming_it() -> any
         let attempt = started_inference_attempt(&temp)?;
         let api_stream = futures::stream::iter([Err(codex_api::ApiError::ResponseIncomplete(
             Box::new(codex_protocol::error::ResponseIncompleteError {
+                kind: Default::default(),
                 reason: "invalid_recipient".to_string(),
                 response_id: Some("response".to_string()),
                 token_usage: None,

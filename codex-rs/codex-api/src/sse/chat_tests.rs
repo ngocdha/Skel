@@ -1,7 +1,9 @@
 use super::*;
 use bytes::Bytes;
 use futures::stream;
+use http::header::TRANSFER_ENCODING;
 use serde_json::json;
+use tokio::sync::oneshot;
 
 fn response(body: &[u8], width: usize) -> StreamResponse {
     let chunks = body
@@ -616,17 +618,23 @@ async fn thinking_alone_is_not_an_answer() {
         ("ignored", "stop", "empty answer"),
     ] {
         let body = format!(
-            "{}{}{}{DONE}",
+            "{}{}{}{}{DONE}",
             event(json!({"role":"assistant","content":null}), None),
             event(json!({field:"Thinking it over."}), None),
             event(json!({"content":""}), Some(finish)),
+            usage_chunk(None),
         );
         let events = final_error(&body).await;
-        assert!(
-            matches!(events.last(), Some(Err(ApiError::ResponseIncomplete(error)))
-                if error.reason == format!("Chat Completions: {reason}")),
-            "{field} {finish}: {events:?}"
-        );
+        let Some(Err(ApiError::ResponseIncomplete(error))) = events.last() else {
+            panic!("{field} {finish}: {events:?}");
+        };
+        assert_eq!(error.reason, format!("Chat Completions: {reason}"));
+        // Only a model that was done with nothing said is asked once more, and that answer is paid
+        // for like any other.
+        let empty = finish == "stop";
+        assert_eq!(error.kind == IncompleteKind::Empty, empty, "{reason}");
+        let counted = error.token_usage.as_ref().map(|usage| usage.total_tokens);
+        assert_eq!(counted, (finish != "tool_calls").then_some(13), "{reason}");
     }
 }
 
@@ -816,7 +824,6 @@ fn a_reason_names_what_was_wrong_and_stays_short() {
             chunk(json!({"content":"x"}), json!(long)),
             "unsupported finish reason `",
         ),
-        (chunk(json!({}), json!("stop")), "empty answer"),
         (
             chunk(json!({"tool_calls":[{"index":0,"id":"a"}]}), json!("stop")),
             "finish reason stop with a tool call pending",
@@ -1256,7 +1263,8 @@ async fn assert_silent(parts: Vec<(Duration, String)>, at: u128) {
     let (last, took) = end(timed(parts, stream::pending())).await;
     assert!(
         matches!(&last, Some(Err(ApiError::ResponseIncomplete(error)))
-            if error.reason == "Chat Completions: idle timeout"),
+            if error.reason == "Chat Completions: idle timeout"
+                && error.kind == IncompleteKind::Broken),
         "{last:?}"
     );
     assert_eq!(took, at);
@@ -1289,7 +1297,8 @@ async fn comments_alone_end_at_six_idle_limits() {
     let (last, took) = end(timed(vec![], forever())).await;
     assert!(
         matches!(&last, Some(Err(ApiError::ResponseIncomplete(error)))
-            if error.reason == "Chat Completions: no event for 6s, only keep-alive bytes"),
+            if error.reason == "Chat Completions: no event for 6s, only keep-alive bytes"
+                && error.kind == IncompleteKind::Final),
         "{last:?}"
     );
     assert_eq!(took, 6000);
@@ -1906,6 +1915,115 @@ async fn the_done_frame_ends_the_answer_at_every_split_point() {
             }
         }
     }
+}
+
+/// Another request can get the whole of an answer that broke off. Once the model was done only the end is
+/// missing. A connection that broke there may hold the next time, but a server that ends the body without
+/// `[DONE]` does so each time.
+#[tokio::test]
+async fn an_answer_that_breaks_off_can_be_asked_for_again() {
+    use IncompleteKind::Broken;
+    use IncompleteKind::Final;
+    let text = event(json!({"role":"assistant","content":"Hel"}), None);
+    let call = json!({"index":0,"id":"a","function":{"name":"one","arguments":"{"}});
+    let called = event(json!({"tool_calls":[call]}), None);
+    let counted = json!({"choices":[], "usage":{"prompt_tokens":8,"completion_tokens":5}});
+    let stop = event(json!({"content":"lo"}), Some("stop"));
+    let length = event(json!({}), Some("length"));
+    for (body, ended, broke, used) in [
+        (String::new(), Broken, Broken, None),
+        (text.clone(), Broken, Broken, None),
+        (format!("{text}{called}"), Broken, Broken, None),
+        // In the middle of a chunk.
+        (format!("{text}{}", &stop[..30]), Broken, Broken, None),
+        // What it reported until then counts. Without a report nothing is known.
+        (
+            format!("{text}data: {counted}\n\n"),
+            Broken,
+            Broken,
+            Some(13),
+        ),
+        (format!("{text}{stop}"), Final, Broken, None),
+        (
+            format!("{text}{stop}data: {counted}\n\n"),
+            Final,
+            Broken,
+            Some(13),
+        ),
+        // These are over, whatever the connection does then.
+        (format!("{text}{length}"), Final, Final, None),
+        (format!("{text}{DONE}"), Final, Final, None),
+        (format!("{text}data: bad\n\n"), Final, Final, None),
+    ] {
+        for (breaks, kind) in [(false, ended), (true, broke)] {
+            let mut answer = response(body.as_bytes(), 7);
+            if breaks {
+                let lost = codex_client::TransportError::Network("reset".into());
+                answer.bytes = Box::pin(answer.bytes.chain(stream::iter([Err(lost)])));
+            }
+            let idle = Duration::from_secs(2);
+            let events = spawn_stream(answer, idle, |_, _| panic!("a call of a broken answer"));
+            let last = events.collect::<Vec<_>>().await.pop();
+            let Some(Err(ApiError::ResponseIncomplete(error))) = last else {
+                panic!("{body}: {last:?}");
+            };
+            assert_eq!(error.kind, kind, "{body}: {}", error.reason);
+            let total = error.token_usage.as_ref().map(|usage| usage.total_tokens);
+            assert_eq!(total, used, "{body}");
+        }
+    }
+}
+
+/// The body of a whole answer whose end comes only once the sender is used. The receiver hears when
+/// the end was read.
+fn late_end(chunked: bool) -> (StreamResponse, oneshot::Sender<()>, oneshot::Receiver<()>) {
+    let (finish, finished) = oneshot::channel::<()>();
+    let (at_end, ended) = oneshot::channel();
+    let end = stream::unfold((finished, at_end), |(finished, at_end)| async move {
+        let _ = finished.await;
+        let _ = at_end.send(());
+        None
+    });
+    let answer = format!("{}{DONE}", event(json!({"content":"ok"}), Some("stop")));
+    let mut body = response(answer.as_bytes(), answer.len());
+    body.bytes = Box::pin(body.bytes.chain(end));
+    if chunked {
+        let chunks = http::HeaderValue::from_static("chunked");
+        body.headers.insert(TRANSFER_ENCODING, chunks);
+    }
+    (body, finish, ended)
+}
+
+/// Nobody waits for it, and a server that never ends the body holds nothing open for long.
+#[tokio::test(start_paused = true)]
+async fn the_end_of_the_body_is_read_after_the_answer_so_that_its_socket_is_free() {
+    let answer = async |body| {
+        let asked = spawn_stream(body, Duration::from_secs(60), |_, _| Ok(vec![]));
+        let (last, took) = end(asked).await;
+        assert!(
+            matches!(&last, Some(Ok(ResponseEvent::Completed { .. }))),
+            "{last:?}"
+        );
+        assert_eq!(took, 0, "the answer waited for the end of its body");
+    };
+    let (body, finish, ended) = late_end(/*chunked*/ true);
+    answer(body).await;
+    finish.send(()).unwrap();
+    ended.await.expect("the end was not read");
+
+    let (body, mut finish, _ended) = late_end(/*chunked*/ true);
+    answer(body).await;
+    assert!(!finish.is_closed());
+    tokio::time::timeout(Duration::from_secs(1), finish.closed())
+        .await
+        .expect("a body without an end was kept open");
+
+    // Where the length is known, nothing is left to read.
+    let (body, mut finish, _ended) = late_end(/*chunked*/ false);
+    answer(body).await;
+    let start = Instant::now();
+    finish.closed().await;
+    assert_eq!(start.elapsed(), Duration::ZERO);
 }
 
 #[test]
