@@ -13,7 +13,6 @@ use codex_protocol::protocol::ItemStartedEvent;
 use futures::FutureExt;
 use pretty_assertions::assert_eq;
 use std::sync::Arc;
-use tracing_subscriber::prelude::*;
 
 #[tokio::test]
 async fn journal_owner_drop_during_intent_recording_blocks_a_second_group() {
@@ -863,25 +862,6 @@ fn assistant_output_text(text: &str) -> ResponseItem {
         phase: None,
         internal_chat_message_metadata_passthrough: None,
     }
-}
-
-#[test]
-fn post_sampling_token_estimate_is_disabled_by_always_on_sinks() {
-    let feedback = codex_feedback::CodexFeedback::new();
-    let subscriber = tracing_subscriber::registry().with(feedback.logger_layer());
-
-    static METADATA: tracing::Metadata<'static> = tracing::metadata! {
-        name: "post sampling token estimate filter probe",
-        target: POST_SAMPLING_TOKEN_ESTIMATE_TARGET,
-        level: tracing::Level::TRACE,
-        fields: &["turn_id", "estimated_token_count", "message"],
-        callsite: &CALLSITE,
-        kind: tracing::metadata::Kind::EVENT.hint(),
-    };
-    static CALLSITE: tracing::callsite::DefaultCallsite =
-        tracing::callsite::DefaultCallsite::new(&METADATA);
-
-    assert!(tracing::Subscriber::register_callsite(&subscriber, &METADATA).is_never());
 }
 
 #[tokio::test]

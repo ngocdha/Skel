@@ -2937,6 +2937,49 @@ mod tests {
         Ok(())
     }
 
+    /// Core still knows the names, and no longer has what signs the requests.
+    #[tokio::test]
+    async fn bedrock_is_refused() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        for id in ["amazon-bedrock", "amazon-bedrock-runtime"] {
+            std::fs::write(
+                home.join("test.config.toml"),
+                format!("model = 'fixture'\nmodel_provider = '{id}'\n"),
+            )?;
+            let server = "base_url = 'http://127.0.0.1:9999/v1'";
+            for (section, reason) in [
+                (None, "but there is no [model_providers."),
+                (
+                    Some("aws = { region = 'us-east-1' }".into()),
+                    "has no base_url",
+                ),
+                (
+                    Some(format!("{server}\naws = {{ region = 'us-east-1' }}")),
+                    "has a setting that Skel does not allow",
+                ),
+                (
+                    Some(format!("{server}\nname = 'Amazon Bedrock'")),
+                    "only supports changing",
+                ),
+                // Core would take the address for its own provider of that name.
+                (
+                    Some(server.into()),
+                    "change the profile's model or provider",
+                ),
+            ] {
+                let section: Option<String> = section;
+                let text = section.map(|own| format!("[model_providers.{id}]\n{own}\n"));
+                std::fs::write(home.join("config.toml"), text.unwrap_or_default())?;
+                let paths = Arg0DispatchPaths::default();
+                let result = Box::pin(load(home.clone(), "test".parse()?, paths, true, None)).await;
+                let error = format!("{:#}", result.unwrap_err());
+                assert!(error.contains(reason), "{id}: {error}");
+            }
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn hosted_chat_is_pinned_without_device_or_responses_access() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;

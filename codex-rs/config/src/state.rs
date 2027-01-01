@@ -9,7 +9,6 @@ use super::fingerprint::version_for_toml;
 use super::key_aliases::normalize_key_aliases;
 use super::merge::merge_toml_values;
 use crate::CloudConfigBundleLoader;
-use crate::ConfigLayer;
 use crate::ConfigLayerMetadata;
 use crate::ConfigLayerSource;
 use crate::ProfileV2Name;
@@ -18,7 +17,6 @@ use crate::guardian_policy::copy_guardian_requirements;
 use crate::shell_environment_policy::validate_shell_environment_policy_filter_config;
 use crate::types::AppsConfigToml;
 use codex_utils_absolute_path::AbsolutePathBuf;
-use serde_json::Value as JsonValue;
 use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
@@ -223,15 +221,6 @@ impl ConfigLayerEntry {
         ConfigLayerMetadata {
             name: self.name.clone(),
             version: self.version.clone(),
-        }
-    }
-
-    pub fn as_layer(&self) -> ConfigLayer {
-        ConfigLayer {
-            name: self.name.clone(),
-            version: self.version.clone(),
-            config: serde_json::to_value(&self.config).unwrap_or(JsonValue::Null),
-            disabled_reason: self.disabled_reason.clone(),
         }
     }
 

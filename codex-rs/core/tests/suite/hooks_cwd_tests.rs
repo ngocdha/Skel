@@ -367,7 +367,7 @@ elif event == 'PreToolUse' and {mode:?} == 'rewrite':
     } else {
         "cat cwd-marker.txt"
     };
-    // A cold remote shell can take more than a second to start, especially under Wine.
+    // A cold remote shell can take more than a second to start.
     // Only the cross-turn cases intentionally return before the command completes.
     let yield_time_ms = if later_turn { 1000 } else { 30000 };
     let mut args = json!({

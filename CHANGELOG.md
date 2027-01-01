@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **More code that Skel never ran is gone**, about 41,000 lines, two thirds of it tests. That is 76 fewer packages to
+  compile on Linux and a binary about 5 MB smaller. Skel works as before, and every feature name and setting stays. The
+  OpenTelemetry exporter stays too.
+  - Code Mode's host, which Skel doesn't ship, and the 155 tests that were ignored for want of it; Amazon Bedrock, which
+    Skel's settings refuse; the upload of feedback to Sentry; and the loader of settings from a remote service.
+  - Microsoft's MXC and the `windows` crate are compiled only for Windows. SQLx is built without TLS, and `zip` with
+    deflate alone.
+  - What was left of the Bazel and Wine builds, and about 150 public functions and types that nothing named.
+  - Core edits: `thread_manager.rs`, `codex_thread.rs`, `config/edit.rs`, `config/mod.rs`, `lib.rs`, `util.rs` and
+    `sandboxing/mod.rs`.
 - **Code from stock Codex that Skel never ran is gone**, about 25,000 lines: Guardian's asynchronous scorer, which only
   tests started, with the tests for it; the Statsig client, which nothing started, with its outside crate; the files for
   Bazel and Wine; and the page on OpenAI's grants. Skel works as before, and every feature name and setting stays. Core

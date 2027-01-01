@@ -9,8 +9,6 @@ use codex_extension_api::McpServerContribution;
 use codex_extension_api::McpServerContributionContext;
 use codex_extension_api::McpServerContributor;
 use codex_features::Feature;
-use codex_otel::MetricsClient;
-use codex_otel::MetricsConfig;
 use codex_protocol::approvals::GuardianReviewReason;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::items::McpToolCallStatus;
@@ -31,7 +29,6 @@ use core_test_support::hooks::write_updating_pre_tool_use_hook;
 use core_test_support::responses;
 use core_test_support::responses::ResponsesRequest;
 use core_test_support::skip_if_no_network;
-use core_test_support::skip_if_wine_exec;
 use core_test_support::test_codex::local_request;
 use core_test_support::test_codex::local_requests;
 use core_test_support::test_codex::test_codex;
@@ -39,15 +36,12 @@ use core_test_support::tracing::run_in_trace_subprocess;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_mcp_server;
 use opentelemetry::trace::TracerProvider as _;
-use opentelemetry_sdk::metrics::data::AggregatedMetrics;
-use opentelemetry_sdk::metrics::data::MetricData;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -160,7 +154,6 @@ for line in sys.stdin:
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interrupt_aborts_server_initiated_mcp_guardian_review() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(Ok(()), "the MCP fixture requires a host Python interpreter");
 
     let server = responses::start_mock_server().await;
     let mcp_servers = serde_json::from_value(json!({
@@ -296,7 +289,6 @@ async fn server_initiated_mcp_elicitation_can_require_synchronous_auto_review(
     operation: ElicitingOperation,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(Ok(()), "the MCP fixture requires a host Python interpreter");
 
     const RATIONALE: &str = "The server-side action is not authorized.";
     const REJECTION_INSTRUCTIONS: &str = "Do not retry the rejected action.";
@@ -704,7 +696,6 @@ pub(super) async fn nested_elicitation_request_history() -> Result<Vec<Responses
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guardian_inference_continues_the_verified_node_elicitation_trace() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(Ok(()), "the MCP fixture requires a host Python interpreter");
     if run_in_trace_subprocess().await? {
         return Ok(());
     }
@@ -774,10 +765,6 @@ async fn assert_nested_elicitation_reviews(
     nested_approval_context: NestedApprovalContext,
 ) -> Result<Vec<ResponsesRequest>> {
     skip_if_no_network!(Ok(Vec::new()));
-    skip_if_wine_exec!(
-        Ok(Vec::new()),
-        "the MCP fixture requires a host Python interpreter"
-    );
 
     let browser = server_name == "codex_apps";
     let actions = [
@@ -1121,7 +1108,6 @@ async fn strict_browser_nested_review_requires_live_browser_identity(
     call_id: Option<&str>,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(Ok(()), "the MCP fixture requires a host Python interpreter");
 
     let server = responses::start_mock_server().await;
     let mut meta = json!({
@@ -1211,7 +1197,6 @@ async fn strict_browser_nested_review_requires_live_browser_identity(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn user_review_preserves_unsupported_guardian_elicitations(mode: &str) -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(Ok(()), "the MCP fixture requires a host Python interpreter");
     let server = responses::start_mock_server().await;
     let form_schema = json!({
         "type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]
@@ -1330,202 +1315,4 @@ async fn user_review_preserves_unsupported_guardian_elicitations(mode: &str) -> 
     );
     test.codex.shutdown_and_wait().await?;
     Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the Code Mode host, which Skel removed"]
-async fn yielded_code_mode_elicitation_keeps_live_invocation_metadata() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(Ok(()), "the MCP fixture requires a host Python interpreter");
-
-    let server = responses::start_mock_server().await;
-    let meta = json!([{
-        "codex_strict_auto_review": true,
-        "codex_sensitive_action": true,
-        "tool_name": "write_record",
-        "tool_params": {"value": 42},
-        "connector_id": "inner-connector",
-    }]);
-    let mcp_servers = serde_json::from_value(json!({
-        "node_repl": {
-            "command": if cfg!(windows) { "python" } else { "python3" },
-            "cwd": std::env::current_dir()?,
-            "args": ["-u", "-c", ELICITATION_SERVER, meta.to_string(), "forward"],
-            "default_tools_approval_mode": "approve",
-        }
-    }))?;
-    let metrics = MetricsClient::new(
-        MetricsConfig::in_memory("test", "test", "1", Default::default()).with_runtime_reader(),
-    )?;
-    let mut builder = test_codex()
-        .with_thread_extension(metrics.clone())
-        .with_model_info_override("gpt-5.2", |model| {
-            model.tool_mode = Some(codex_protocol::openai_models::ToolMode::CodeMode);
-            model.experimental_supported_tools = vec!["test_sync_tool".to_string()];
-        })
-        .with_model_info_override("gpt-5.4", |model| {
-            model.tool_mode = Some(codex_protocol::openai_models::ToolMode::CodeMode);
-            model.experimental_supported_tools = vec!["test_sync_tool".to_string()];
-        })
-        .with_config(move |config| {
-            config
-                .features
-                .enable(codex_features::Feature::CodeMode)
-                .unwrap();
-            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
-            config.approvals_reviewer = ApprovalsReviewer::User;
-            config.mcp_servers.set(mcp_servers).unwrap();
-        });
-    let test = builder.build_with_remote_and_local_env(&server).await?;
-    wait_for_mcp_server(&test.codex, "node_repl").await?;
-    let barrier = r#"await tools.test_sync_tool({barrier: {
-        id: "elicitation-origin", participants: 2, timeout_ms: 60000
-    }});"#;
-    responses::mount_sse_once(&server, responses::sse(vec![
-        responses::ev_response_created("origin-a"),
-        responses::ev_custom_tool_call("cell-a", "exec", &format!(
-            "// @exec: {{\"yield_time_ms\": 1}}\n{barrier}\ntext(await tools.mcp__node_repl__js({{code: 'write_record()'}}));"
-        )),
-        responses::ev_completed("origin-a"),
-    ])).await;
-    let yielded = responses::mount_sse_once(
-        &server,
-        responses::sse(vec![responses::ev_completed("a-finished")]),
-    )
-    .await;
-    test.submit_text_turn("Start A and leave its cell running.")
-        .await?;
-    let output = yielded.single_request().custom_tool_call_output("cell-a");
-    let text = output["output"]
-        .as_str()
-        .or_else(|| output["output"][0]["text"].as_str())
-        .context("A should return text")?;
-    let cell_id = text
-        .strip_prefix("Script running with cell ID ")
-        .and_then(|text| text.lines().next())
-        .context("A should yield a running cell")?
-        .to_string();
-
-    responses::mount_sse_once(
-        &server,
-        responses::sse(vec![
-            responses::ev_custom_tool_call("cell-b", "exec", barrier),
-            responses::ev_completed("b-started"),
-        ]),
-    )
-    .await;
-    let guardian = responses::mount_sse_once_match(
-        &server,
-        body_partial_json(json!({"client_metadata": {"x-openai-subagent": "guardian"}})),
-        responses::sse(vec![
-            responses::ev_assistant_message(
-                "review-result",
-                &json!({
-                    "risk_level": "low", "user_authorization": "high", "outcome": "allow",
-                    "rationale": "The user requested the action.",
-                })
-                .to_string(),
-            ),
-            responses::ev_completed("review-done"),
-        ]),
-    )
-    .await;
-    responses::mount_sse_once(
-        &server,
-        responses::sse(vec![
-            responses::ev_function_call(
-                "wait-a",
-                "wait",
-                &json!({
-                    "cell_id": cell_id, "yield_time_ms": 60000,
-                })
-                .to_string(),
-            ),
-            responses::ev_completed("b-wait"),
-        ]),
-    )
-    .await;
-    responses::mount_sse_once(
-        &server,
-        responses::sse(vec![responses::ev_completed("b-finished")]),
-    )
-    .await;
-    test.codex
-        .start_or_steer_turn(
-            TurnInputRequest::user_input(vec![UserInput::Text {
-                text: "Run B and wait for A.".into(),
-                text_elements: Vec::new(),
-            }])
-            .with_thread_settings(ThreadSettingsOverrides {
-                model: Some("gpt-5.2".into()),
-                ..Default::default()
-            }),
-        )
-        .await?;
-    let mut invocation_id = None;
-    let mut assessment_target = None;
-    loop {
-        let event =
-            tokio::time::timeout(Duration::from_secs(60), test.codex.next_event()).await??;
-        match event.msg {
-            EventMsg::ItemCompleted(event) => {
-                if let TurnItem::McpToolCall(item) = event.item {
-                    invocation_id = Some(item.id);
-                }
-            }
-            EventMsg::GuardianAssessment(assessment)
-                if assessment.status == GuardianAssessmentStatus::Approved =>
-            {
-                assessment_target = assessment.target_item_id;
-            }
-            EventMsg::ElicitationRequest(_) => panic!("strict review must not prompt the user"),
-            EventMsg::TurnComplete(_) => break,
-            _ => {}
-        }
-    }
-    assert!(invocation_id.is_some(), "A's tool must complete during B");
-    assert_eq!(assessment_target, invocation_id);
-    assert_eq!(
-        guardian
-            .requests()
-            .iter()
-            .filter(
-                |request| request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian"
-            )
-            .count(),
-        1
-    );
-    test.codex.shutdown_and_wait().await?;
-    let mut samples = guardian_blocking_samples(&metrics, "model")?;
-    assert_eq!(samples.remove("gpt-5.4"), Some(0.0));
-    assert!(samples.remove("gpt-5.2").unwrap() > 0.0);
-    assert!(samples.is_empty());
-    Ok(())
-}
-
-/// Reads per-turn samples shared by command and MCP approval regressions.
-pub(super) fn guardian_blocking_samples(
-    metrics: &MetricsClient,
-    label: &str,
-) -> Result<BTreeMap<String, f64>> {
-    let snapshot = metrics.snapshot()?;
-    let metric = snapshot
-        .scope_metrics()
-        .flat_map(opentelemetry_sdk::metrics::data::ScopeMetrics::metrics)
-        .find(|metric| metric.name() == "codex.guardian.turn.blocking_ms")
-        .context("blocking histogram")?;
-    let AggregatedMetrics::F64(MetricData::Histogram(histogram)) = metric.data() else {
-        panic!("expected blocking histogram");
-    };
-    histogram
-        .data_points()
-        .map(|point| {
-            let attribute = point
-                .attributes()
-                .find(|tag| tag.key.as_str() == label)
-                .context("blocking metric label")?;
-            assert_eq!(point.count(), 1);
-            Ok((attribute.value.as_str().to_string(), point.sum()))
-        })
-        .collect()
 }

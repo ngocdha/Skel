@@ -35,15 +35,6 @@ impl ShellEnvironmentPolicyFilterRepresentation {
         }
     }
 
-    /// Returns the representation selected by an edit at `path`.
-    pub fn from_edit(path: &[String], value: &TomlValue) -> Option<Self> {
-        if matches!(path, [policy] if policy == "shell_environment_policy") {
-            Self::from_policy(value)
-        } else {
-            Self::from_path(path)
-        }
-    }
-
     /// Returns the policy fields that must be removed when this representation is selected.
     pub fn displaced_fields(self) -> &'static [&'static str] {
         match self {
@@ -199,26 +190,6 @@ fn replace_shell_environment_policy_filter_representation(
     for field in overlay_representation.displaced_fields() {
         base.remove(*field);
     }
-}
-
-/// Looks up a shell-environment filter pattern while ignoring case.
-pub fn shell_environment_filter_entry<'a>(
-    root: &'a TomlValue,
-    path: &[String],
-) -> Option<(&'a String, &'a TomlValue)> {
-    let [policy, filters, pattern] = path else {
-        return None;
-    };
-    if policy != "shell_environment_policy" || filters != "filters" {
-        return None;
-    }
-
-    let pattern = pattern.to_lowercase();
-    root.get(policy)?
-        .get(filters)?
-        .as_table()?
-        .iter()
-        .find(|(candidate, _)| candidate.to_lowercase() == pattern)
 }
 
 fn is_network_domains_path(path: &[String]) -> bool {

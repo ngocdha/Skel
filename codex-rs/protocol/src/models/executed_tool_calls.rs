@@ -943,20 +943,6 @@ impl ResponseItem {
         }
     }
 
-    /// Reduces optional results to resource evidence before considering call-inventory loss.
-    pub fn retain_tool_resource_access(&mut self) {
-        if let Some(metadata) = self
-            .internal_chat_message_metadata_passthrough_mut()
-            .and_then(Option::as_mut)
-        {
-            for call in metadata.executed_tool_calls.iter_mut().flatten() {
-                if !call.tool_result_metadata.retain_resource_access() {
-                    call.tool_result_metadata.clear_value();
-                }
-            }
-        }
-    }
-
     /// Replaces an over-budget output's calls with its own omission marker.
     fn bound_executed_tool_calls_with_budget(&mut self, max_metadata_bytes: usize) {
         let Some(metadata) = self.executed_tool_call_metadata() else {

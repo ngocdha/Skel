@@ -9,10 +9,6 @@ use pretty_assertions::assert_eq;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn encrypted_session_start_context_survives_resume() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(
-        Ok(()),
-        "requires a Windows test_stdio_server in the Wine-exec environment"
-    );
     let server = start_mock_server().await;
     let mock = mount_sse_sequence(
         &server,

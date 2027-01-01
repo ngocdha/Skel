@@ -44,15 +44,6 @@ pub struct RolloutSearchCandidate {
     pub path: PathBuf,
 }
 
-pub async fn search_rollout_paths(
-    rg_command: &Path,
-    codex_home: &Path,
-    archived: bool,
-    search_term: &str,
-) -> io::Result<HashSet<PathBuf>> {
-    search_rollout_matches(rg_command, codex_home, archived, search_term).await
-}
-
 pub async fn search_rollout_matches(
     rg_command: &Path,
     codex_home: &Path,

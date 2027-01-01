@@ -190,8 +190,8 @@ mod managed_features;
 mod metrics;
 mod network_config;
 mod network_proxy_spec;
-mod own_network;
 mod otel;
+mod own_network;
 mod permission_path;
 mod permission_profile_catalog;
 mod permission_profile_selection;
@@ -227,8 +227,8 @@ pub use network_config::validate_environment_network_policy;
 #[cfg(test)]
 pub(crate) use network_proxy_spec::McpNetworkRoute;
 pub use network_proxy_spec::NetworkProxySpec;
-pub use own_network::OwnNetwork;
 pub use network_proxy_spec::StartedNetworkProxy;
+pub use own_network::OwnNetwork;
 pub use permission_profile_catalog::PermissionProfileCatalogEntry;
 pub use permission_profile_catalog::permission_profile_catalog;
 use permission_profile_catalog::permission_profile_catalog_from_permissions;
@@ -470,19 +470,6 @@ impl Permissions {
             .set_permission_profile_snapshot(snapshot)
     }
 
-    /// Replace the current permission constraints with a trusted session
-    /// snapshot. This is only for clients that must mirror core session state
-    /// after their local config constraints reject the snapshot.
-    pub fn replace_permission_profile_from_session_snapshot(
-        &mut self,
-        snapshot: PermissionProfileSnapshot,
-    ) -> ConstraintResult<()> {
-        let permission_profile = Constrained::allow_only(snapshot.permission_profile().clone());
-        self.permission_profile_state =
-            PermissionProfileState::from_constrained_snapshot(permission_profile, snapshot)?;
-        Ok(())
-    }
-
     /// Borrow the canonical profile before runtime workspace-root
     /// materialization has been applied.
     pub fn permission_profile(&self) -> &PermissionProfile {
@@ -528,13 +515,6 @@ impl Permissions {
     /// Named profile selected by config, if the current profile has one.
     pub fn active_permission_profile(&self) -> Option<ActivePermissionProfile> {
         self.permission_profile_state.active_permission_profile()
-    }
-
-    /// Revalidate a named selection on the embedded server even when requirements
-    /// narrowed it locally. A legacy sandbox mode cannot express its read limits.
-    pub fn permission_profile_for_launch(&self) -> Option<ActivePermissionProfile> {
-        self.active_permission_profile()
-            .or_else(|| self.permission_profile_state.constrained_profile().cloned())
     }
 
     /// Effective filesystem sandbox policy derived from the canonical profile.
@@ -2387,28 +2367,6 @@ impl Config {
         .with_user_and_project_exec_policy_rules_ignored(
             refreshed_layers.ignore_user_and_project_exec_policy_rules(),
         ))
-    }
-
-    /// This is the preferred way to create an instance of [Config].
-    pub async fn load_with_cli_overrides(
-        cli_overrides: Vec<(String, TomlValue)>,
-    ) -> std::io::Result<Self> {
-        ConfigBuilder::default()
-            .cli_overrides(cli_overrides)
-            .build()
-            .await
-    }
-
-    /// Load a default configuration when user config files are invalid.
-    pub async fn load_default_with_cli_overrides(
-        cli_overrides: Vec<(String, TomlValue)>,
-    ) -> std::io::Result<Self> {
-        let codex_home = find_codex_home()?;
-        Self::load_default_with_cli_overrides_for_codex_home(
-            codex_home.to_path_buf(),
-            cli_overrides,
-        )
-        .await
     }
 
     /// Load a default configuration for a specific Codex home without reading
@@ -5489,15 +5447,6 @@ impl Config {
 
     pub fn bundled_skills_enabled(&self) -> bool {
         codex_config::bundled_skills_enabled_from_stack(&self.config_layer_stack)
-    }
-
-    /// Returns whether effective requirements allow selecting a concrete profile.
-    pub fn is_permission_profile_allowed(
-        &self,
-        profile_id: &str,
-        permission_profile: &PermissionProfile,
-    ) -> bool {
-        permission_profile_is_allowed(&self.config_layer_stack, profile_id, permission_profile)
     }
 }
 

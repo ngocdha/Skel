@@ -7,7 +7,7 @@ What is planned is in the [plan](../skel-plan.md). The phases that these came fr
 ## What to keep
 
 The [original control](baseline/README.md) had 181 workspace packages.
-The [current graph](dependency-graph.txt) has 131, down from 183 with Skel and its
+The [current graph](dependency-graph.txt) has 130, down from 183 with Skel and its
 Claude Code transport. [Phase 6](phase-6.md) left 136, the terminal interface added one, and
 [the cut of 26 December 2026](#keep-core-whole) took six.
 [Native Chat](../codex-dependency-assessment.md#what-native-chat-costs) added
@@ -17,7 +17,7 @@ features. Phase 3.5 added one workspace crate and no external macOS packages. Ke
 
 | Existing entry point | macOS packages reached | Packages referenced across all targets and tests | Decision |
 | --- | ---: | ---: | --- |
-| `skel` | 117 | 129 | Use the [actual host](skel-members.tsv) as the product root. Linux reaches 118 local packages by manifest analysis. |
+| `skel` | 116 | 129 | Use the [actual host](skel-members.tsv) as the product root. Linux reaches 117 local packages by manifest analysis. |
 | `codex-cli` | 163 | 170 | Freeze as the control before removing the application. |
 | `codex-exec` | 147 | 156 | Capture its behavior and fixtures. It [starts the app server in process](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/lib.rs#L1149). |
 | `codex-thread-manager-sample` | 114 | 133 | Use its startup and shutdown sequence as the host template. |
@@ -314,18 +314,21 @@ on `mcp_tools_only` in its [config](../../codex-rs/core/src/config/mod.rs).
 
 ### Keep Core whole
 
-**Decided on 16 December 2026, amended on 26 December.** Delete the applications
+**Decided on 16 December 2026, amended on 26 December and 1 January 2027.** Delete the applications
 around `codex-core`, and keep Core and every crate it needs. The amendment deletes
 features inside Core that Skel never runs, where nothing it keeps depends on them:
 real-time voice, the review task, the tools and message board of several agents, and
-parts of plugins, connectors and apps. The [changelog](../../CHANGELOG.md) lists them.
+parts of plugins, connectors and apps. The second amendment does the same for what only reaches a
+program or service that Skel never uses: Code Mode's host and its tests, Amazon Bedrock and the
+upload of feedback. The [changelog](../../CHANGELOG.md) lists them.
 
 - **What a cut must leave as it was.** The requests to a model, saved sessions in both
   directions between builds, every key in `config.toml` and every feature name, the
   generated schemas, and a test for each behavior that stays.
 - **What stays, though Skel does not use it.** The code that runs a tree of agents, most
-  of the plugin and app code, and Code Mode. Sessions, Guardian, MCP, skills and hooks
-  are built on them, so a cut there means rewriting Core.
+  of the plugin and app code, and what sessions use of Code Mode. Sessions, Guardian, MCP,
+  skills and hooks are built on them, so a cut there means rewriting Core. The OpenTelemetry
+  exporter stays too, though nothing starts it.
 - **Why the rest stays.** Removing 60 of Core's 78 direct workspace dependencies
   one at a time saves no packages. Deeper cuts mean rewriting Core, and upstream
   fixes are easier to port into a Core that stays close to the original.

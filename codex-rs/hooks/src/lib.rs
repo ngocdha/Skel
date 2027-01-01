@@ -17,6 +17,8 @@ mod types;
 use codex_protocol::protocol::HookEventName;
 
 pub use config_rules::hook_states_from_stack;
+pub use context::HookContext;
+pub use context::HookContextPayload;
 pub use declarations::PluginHookDeclaration;
 pub use declarations::plugin_hook_declarations;
 pub use engine::HookListEntry;
@@ -25,43 +27,6 @@ pub use engine::discovery::validate_environment_hooks;
 pub use engine::dispatcher::hook_execution_mode_label;
 pub use engine::dispatcher::hook_handler_type_label;
 pub use events::common::SubagentHookContext;
-/// Hook event names as they appear in hooks JSON and config files.
-pub const HOOK_EVENT_NAMES: [&str; 14] = [
-    "PreModelRequest",
-    "PostModelRequest",
-    "PreToolUse",
-    "PermissionRequest",
-    "PostToolUse",
-    "PreCompact",
-    "PostCompact",
-    "SessionStart",
-    "SessionEnd",
-    "UserPromptSubmit",
-    "SubagentStart",
-    "SubagentStop",
-    "Stop",
-    "Interrupt",
-];
-
-/// Hook event names whose matcher fields are meaningful during dispatch.
-///
-/// Other events can appear in hooks JSON, but Codex ignores their matcher
-/// fields because those events do not dispatch against a tool, compaction
-/// trigger, session-start source, or session-end reason.
-pub const HOOK_EVENT_NAMES_WITH_MATCHERS: [&str; 9] = [
-    "PreToolUse",
-    "PermissionRequest",
-    "PostToolUse",
-    "PreCompact",
-    "PostCompact",
-    "SessionStart",
-    "SessionEnd",
-    "SubagentStart",
-    "SubagentStop",
-];
-
-pub use context::HookContext;
-pub use context::HookContextPayload;
 pub use events::compact::PostCompactRequest;
 pub use events::compact::PreCompactOutcome;
 pub use events::compact::PreCompactRequest;

@@ -11,8 +11,6 @@ use codex_api::SharedAuthProvider;
 use codex_api::TransportError;
 use codex_features::RuntimeAuthMode;
 use codex_login::AuthManager;
-use codex_login::AuthManagerConfig;
-use codex_login::AuthManagerInitializationError;
 use codex_login::CodexAuth;
 use codex_login::WorkspaceRoutingRequest;
 use codex_login::default_client::ClientRedirectPolicy;
@@ -32,7 +30,6 @@ use codex_runtime_agent_instance::RuntimeAuthManager;
 
 use crate::ProviderCapabilities;
 use crate::ResolvedResponsesProvider;
-use crate::amazon_bedrock::AmazonBedrockModelProvider;
 use crate::auth::ProviderAuthScope;
 use crate::auth::ResolvedProviderAuth;
 use crate::auth::auth_manager_for_provider;
@@ -458,24 +455,11 @@ pub fn create_model_provider(
     create_model_provider_with_runtime(provider_info, auth_manager, /*runtime_auth*/ None)
 }
 
-/// Creates a model provider using the local login settings.
-pub async fn create_model_provider_from_local_config(
-    provider_info: ModelProviderInfo,
-    config: &impl AuthManagerConfig,
-) -> Result<SharedModelProvider, AuthManagerInitializationError> {
-    let credentials =
-        AuthManager::shared_from_config(config, /*enable_codex_api_key_env*/ false).await?;
-    Ok(create_model_provider(provider_info, Some(credentials)))
-}
-
 pub(crate) fn create_model_provider_with_runtime(
     provider_info: ModelProviderInfo,
     auth_manager: Option<Arc<AuthManager>>,
     runtime_auth: Option<(Arc<RuntimeAuthManager>, RuntimeAuthMode)>,
 ) -> SharedModelProvider {
-    if provider_info.is_amazon_bedrock() {
-        return Arc::new(AmazonBedrockModelProvider::new(provider_info, auth_manager));
-    }
     if provider_info.is_gcp() {
         return Arc::new(GcpModelProvider::new(provider_info, auth_manager));
     }

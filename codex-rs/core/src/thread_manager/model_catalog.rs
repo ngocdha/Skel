@@ -9,10 +9,8 @@ use codex_login::AuthManager;
 use codex_model_provider::ModelCatalogFactory;
 use codex_model_provider::ProviderAuthContext;
 use codex_model_provider_info::ModelProviderInfo;
-use codex_models_manager::manager::ModelCatalogSettings;
 use codex_models_manager::manager::SharedModelsManager;
 use codex_protocol::openai_models::ModelsResponse;
-use codex_runtime_agent_instance::RuntimeAuthManager;
 use std::sync::Arc;
 
 /// The startup catalog and the credential/runtime owner used to construct it.
@@ -87,24 +85,6 @@ pub(super) struct ThreadModelCatalog {
     factory: Arc<dyn ModelCatalogFactory>,
     api_key_model_discovery_default: bool,
     runtime_mode: Option<RuntimeAuthMode>,
-}
-
-pub fn build_models_manager(
-    config: &Config,
-    credentials: Arc<AuthManager>,
-    runtime: Option<Arc<RuntimeAuthManager>>,
-) -> SharedModelsManager {
-    let auth = ProviderAuthContext {
-        credentials,
-        runtime_auth: runtime
-            .filter(|_| config.features.enabled(Feature::RuntimeAgentInstances))
-            .map(|runtime| (runtime, config.runtime_auth_mode)),
-    };
-    ModelCatalogSettings::disk(config.codex_home.to_path_buf()).build(
-        auth.model_provider(config.model_provider.clone()),
-        config.model_catalog.clone(),
-        config.features.enabled(Feature::ApiKeyModelDiscovery),
-    )
 }
 
 impl ThreadModelCatalog {

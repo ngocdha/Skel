@@ -367,27 +367,6 @@ pub async fn apply_patch_with_options(
     apply_hunks_with_options(&hunks, options, cwd, stdout, stderr, fs, sandbox).await
 }
 
-/// Applies hunks and continues to update stdout/stderr
-pub async fn apply_hunks(
-    hunks: &[Hunk],
-    cwd: &PathUri,
-    stdout: &mut impl std::io::Write,
-    stderr: &mut impl std::io::Write,
-    fs: &dyn ExecutorFileSystem,
-    sandbox: Option<&FileSystemSandboxContext>,
-) -> Result<AppliedPatchDelta, ApplyPatchFailure> {
-    apply_hunks_with_options(
-        hunks,
-        ApplyPatchOptions::default(),
-        cwd,
-        stdout,
-        stderr,
-        fs,
-        sandbox,
-    )
-    .await
-}
-
 /// Applies hunks using the selected file-update mode and continues to update
 /// stdout/stderr.
 async fn apply_hunks_with_options(

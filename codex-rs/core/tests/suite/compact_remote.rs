@@ -15,9 +15,6 @@ use codex_history::CodexHarnessMetadata;
 use codex_history::InitialHistory;
 use codex_history::RolloutItem;
 use codex_login::CodexAuth;
-use codex_login::auth::BedrockApiKeyAuth;
-use codex_model_provider_info::AMAZON_BEDROCK_GPT_5_5_MODEL_ID;
-use codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID;
 use codex_model_provider_info::GCP_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_protocol::AgentPath;
@@ -80,23 +77,6 @@ async fn wait_for_turn_complete(codex: &codex_core::CodexThread) {
         REMOTE_COMPACT_TURN_COMPLETE_TIMEOUT,
     )
     .await;
-}
-
-fn amazon_bedrock_test_codex() -> TestCodexBuilder {
-    let auth = CodexAuth::BedrockApiKey(BedrockApiKeyAuth {
-        api_key: "bedrock-test-api-key".to_string(),
-        region: "us-east-1".to_string(),
-    });
-    test_codex()
-        .with_auth(auth)
-        .with_model(AMAZON_BEDROCK_GPT_5_5_MODEL_ID)
-        .with_config(|config| {
-            config.model_provider = ModelProviderInfo {
-                base_url: config.model_provider.base_url.clone(),
-                ..ModelProviderInfo::create_amazon_bedrock_provider(/*aws*/ None)
-            };
-            config.model_provider_id = AMAZON_BEDROCK_PROVIDER_ID.to_string();
-        })
 }
 
 fn is_retained_user_message(item: &ResponseItem, retained_text: &str) -> bool {
@@ -451,13 +431,10 @@ async fn remote_compact_v2_records_usage_before_output_validation() -> Result<()
 
 enum CompactionProvider {
     OpenAi,
-    AmazonBedrock,
     Gcp,
 }
 
-#[test_case(CompactionProvider::AmazonBedrock, AMAZON_BEDROCK_GPT_5_5_MODEL_ID, false, true; "bedrock")]
 #[test_case(CompactionProvider::Gcp, "gpt-6.1-sol", false, true; "gcp")]
-#[test_case(CompactionProvider::AmazonBedrock, AMAZON_BEDROCK_GPT_5_5_MODEL_ID, true, true; "bedrock with output schema")]
 #[test_case(CompactionProvider::Gcp, "gpt-6.1-sol", true, true; "gcp with output schema")]
 #[test_case(CompactionProvider::OpenAi, "gpt-6.2-sol", true, true; "current model preserves compaction schema")]
 #[test_case(CompactionProvider::OpenAi, "codex-auto-review", true, true; "guardian alias preserves compaction schema")]
@@ -494,11 +471,6 @@ async fn provider_automatic_compaction_uses_v2_responses_endpoint(
             }),
             "/v1/responses",
             "Bearer dummy",
-        ),
-        CompactionProvider::AmazonBedrock => (
-            amazon_bedrock_test_codex(),
-            "/v1/responses",
-            "Bearer bedrock-test-api-key",
         ),
         CompactionProvider::Gcp => {
             auth_fixture = ProviderAuthCommandFixture::new(&["vertex-access-token"])?;
@@ -635,12 +607,6 @@ async fn provider_automatic_compaction_uses_v2_responses_endpoint(
     );
     match provider {
         CompactionProvider::OpenAi => {}
-        CompactionProvider::AmazonBedrock => assert_eq!(
-            compact_request
-                .header("x-amzn-mantle-client-agent")
-                .as_deref(),
-            Some("codex")
-        ),
         CompactionProvider::Gcp => {
             for request in &response_requests {
                 assert_eq!(request.body_json()["reasoning"].get("summary"), None);

@@ -282,8 +282,6 @@ deny = [
     { crate = "reqwest", wrappers = [
         # Intended owner.
         "codex-http-client",
-        # Intentional exception: gRPC uses reqwest directly as tonic's HTTP/2 transport.
-        "codex-code-mode",
         # Intentional exception: this standalone, privileged Responses API proxy owns its blocking
         # upstream HTTP transport independently of Codex.
         "codex-responses-api-proxy",
@@ -293,7 +291,6 @@ deny = [
         # first-party migration count above.
         "oauth2",
         "rmcp",
-        "sentry",
         "webrtc-sys-build",
     ], reason = "new direct reqwest dependencies must use codex-http-client; temporary wrappers track migration debt" },
 ]

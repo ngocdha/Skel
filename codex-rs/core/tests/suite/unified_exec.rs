@@ -57,7 +57,6 @@ use core_test_support::skip_if_host_windows;
 use core_test_support::skip_if_no_network;
 use core_test_support::skip_if_sandbox;
 use core_test_support::skip_if_target_windows;
-use core_test_support::skip_if_wine_exec;
 use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::TestCodexHarness;
 use core_test_support::test_codex::test_codex;
@@ -355,10 +354,6 @@ async fn exec_command_hides_and_rejects_tty_when_disabled() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_command_runs_without_tty_when_tty_disabled() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(
-        Ok(()),
-        "basic PowerShell execution through Wine is unavailable"
-    );
 
     let builder = test_codex().with_model("gpt-5.4").with_cloud_config_bundle(
         CloudConfigBundleFixture::loader_with_enterprise_requirement(
@@ -398,10 +393,6 @@ async fn exec_command_runs_without_tty_when_tty_disabled() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_command_does_not_expose_configured_noise_auth_token() -> Result<()> {
     skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(
-        Ok(()),
-        "basic PowerShell execution through Wine is unavailable"
-    );
 
     let builder = test_codex().with_model("gpt-5.4").with_config(|config| {
         config.permissions.shell_environment_policy.r#set.insert(
@@ -526,10 +517,6 @@ async fn exec_command_exports_originating_call_metadata_across_later_input() -> 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn exec_command_uses_installed_environment_shell_policy_with_explicit_overrides() -> Result<()>
 {
-    skip_if_wine_exec!(
-        Ok(()),
-        "basic PowerShell execution through Wine exec is not passing yet"
-    );
     skip_if_no_network!(Ok(()));
 
     let builder = test_codex().with_model("gpt-5.4").with_config(|config| {
@@ -2793,10 +2780,6 @@ async fn write_stdin_ctrl_c_terminates_non_tty_session_on_windows() -> Result<()
     if core_test_support::test_target_os() != core_test_support::TestTargetOs::Windows {
         return Ok(());
     }
-    skip_if_wine_exec!(
-        Ok(()),
-        "Wine exits Windows non-TTY shell processes immediately"
-    );
     skip_if_sandbox!(Ok(()));
 
     let server = start_mock_server().await;
@@ -4453,11 +4436,6 @@ async fn unified_exec_python_prompt_under_seatbelt() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unified_exec_runs_on_all_platforms() -> Result<()> {
-    // TODO(anp): Remove after PowerShell execution passes through Wine exec.
-    skip_if_wine_exec!(
-        Ok(()),
-        "basic PowerShell execution through Wine exec is not passing yet"
-    );
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));
 

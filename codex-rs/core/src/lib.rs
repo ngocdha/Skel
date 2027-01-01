@@ -102,7 +102,6 @@ pub use rollout_budget::RolloutBudgetReminder;
 mod agent_communication;
 pub use agent_communication::PendingAgentMessage;
 mod attestation;
-mod code_mode_host;
 mod command_canonicalization;
 pub mod config;
 pub mod connectors;
@@ -221,7 +220,6 @@ pub use thread_manager::ThreadManager;
 pub use thread_manager::ThreadRegistration;
 pub use thread_manager::ThreadRegistrationReceipt;
 pub use thread_manager::ThreadShutdownReport;
-pub use thread_manager::build_models_manager;
 pub use thread_manager::build_startup_models;
 pub use thread_manager::build_startup_models_with_runtime_auth;
 pub use thread_manager::local_agent_graph_store_from_state_db;
@@ -230,12 +228,6 @@ pub use thread_store_builder::ThreadStoreBuilder;
 pub use tools::handlers::WaitForEnvironmentToolConfig;
 pub use web_search::web_search_action_detail;
 pub use windows_sandbox_read_grants::grant_read_root_non_elevated;
-#[deprecated(note = "use ThreadManager")]
-pub type ConversationManager = ThreadManager;
-#[deprecated(note = "use NewThread")]
-pub type NewConversation = NewThread;
-#[deprecated(note = "use CodexThread")]
-pub type CodexConversation = CodexThread;
 pub(crate) mod agents_md;
 mod agents_md_manager;
 pub use agents_md::DEFAULT_AGENTS_MD_FILENAME;
@@ -299,7 +291,6 @@ pub use client::X_CODEX_TURN_METADATA_HEADER;
 pub use client_common::Prompt;
 pub use client_common::ResponseEvent;
 pub use client_common::ResponseStream;
-pub use code_mode_host::ProcessOwnedGrpcCodeModeSessionProvider;
 pub use codex_runtime_agent_instance::resolve_installation_id;
 pub use compact::content_items_to_text;
 pub use current_time::SleepFuture;
@@ -321,4 +312,3 @@ pub use environment_selection::TurnEnvironmentSnapshot;
 pub use environment_selection::validate_environment_ids_and_cwds;
 
 mod runtime_auth;
-pub use runtime_auth::build_runtime_auth_manager;

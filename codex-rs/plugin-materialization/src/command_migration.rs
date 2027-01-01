@@ -32,14 +32,6 @@ impl RewriteProfile {
             case_sensitive_term_variants: &[],
         }
     }
-
-    pub const fn with_case_sensitive_term_variants(
-        mut self,
-        term_variants: &'static [&'static str],
-    ) -> Self {
-        self.case_sensitive_term_variants = term_variants;
-        self
-    }
 }
 
 /// Controls how migrated commands obtain the description required by a Codex skill.
@@ -87,14 +79,6 @@ struct CommandSource {
 enum CommandSkillSizeLimit {
     Unbounded,
     MaxBytes(usize),
-}
-
-pub fn count_missing_commands_with_profile(
-    source_commands: &Path,
-    target_skills: &Path,
-    profile: CommandMigrationProfile,
-) -> io::Result<usize> {
-    Ok(missing_command_names_with_profile(source_commands, target_skills, profile)?.len())
 }
 
 pub fn missing_command_names_with_profile(

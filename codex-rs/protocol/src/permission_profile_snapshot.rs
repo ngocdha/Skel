@@ -94,19 +94,6 @@ impl PermissionProfileSnapshot {
         }
     }
 
-    /// Reconstruct a trusted snapshot from already-resolved session state.
-    pub fn from_session_snapshot(
-        permission_profile: PermissionProfile,
-        active_permission_profile: Option<ActivePermissionProfile>,
-    ) -> Self {
-        match active_permission_profile {
-            Some(active_permission_profile) => {
-                Self::active(permission_profile, active_permission_profile)
-            }
-            None => Self::legacy(permission_profile),
-        }
-    }
-
     /// Borrow the concrete permissions captured in this snapshot.
     pub fn permission_profile(&self) -> &PermissionProfile {
         &self.permission_profile

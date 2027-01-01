@@ -1,5 +1,5 @@
 //! Bounded durable failed-review evidence, with an in-memory fallback for storage failures.
-//! Captures are exported only by a feedback request that includes logs.
+//! Skel keeps them on this computer.
 
 use crate::FeedbackAttachment;
 use codex_protocol::ThreadId;

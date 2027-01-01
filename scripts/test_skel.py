@@ -26,6 +26,7 @@ CRATES = [
     "codex-feedback",
     "codex-file-system",
     "codex-memories-read",
+    "codex-agent-identity",
     "skel",
     "skel-draw",
     "skel-events",
@@ -34,16 +35,21 @@ CRATES = [
     "codex-apply-patch",
     "codex-arg0",
     "codex-backend-client",
+    "codex-build-info",
     "codex-claude-code",
     "codex-app-server-protocol",
+    "codex-code-mode",
+    "codex-code-mode-protocol",
     "codex-config",
     "codex-connectors",
     "codex-core-api",
     "codex-core-plugins",
     "codex-exec-server",
+    "codex-execpolicy-rules",
     "codex-extension-api",
     "codex-extension-items",
     "codex-features",
+    "codex-git-utils",
     "codex-guardian-reviewer",
     "codex-guardian-v2",
     "codex-history",
@@ -51,10 +57,12 @@ CRATES = [
     "codex-hooks",
     "codex-http-client",
     "codex-image-generation-extension",
+    "codex-login",
     "codex-mcp",
     "codex-model-provider",
     "codex-model-provider-info",
     "codex-models-manager",
+    "codex-mxc-sandbox",
     "codex-network-proxy",
     "codex-plugin-archive-verification",
     "codex-plugin-materialization",
@@ -69,6 +77,8 @@ CRATES = [
     "codex-state",
     "codex-thread-store",
     "codex-tools",
+    "codex-user-input",
+    "codex-utils-cache",
     "codex-utils-cached-str",
     "codex-utils-cargo-bin",
     "codex-utils-output-truncation",
@@ -77,12 +87,11 @@ CRATES = [
     "codex-utils-pty",
     "codex-web-search-extension",
     "codex-websocket-auth",
+    "codex-windows-sandbox",
     "core_test_support",
 ]
 # Their tests change metrics that belong to the whole process, so they run one at a time.
 SERIAL_CRATES = ["codex-otel"]
-# These start the stock Code Mode host, a separate binary that Skel never runs.
-CORE_SKIP = "code_mode_host::"
 # Four `codex-exec-server` tests that run a shell snapshot under the Linux
 # sandbox. They fail on Linux at the stock Codex commit Skel forked from
 # (`e783d554bf`) too, on a GitHub Ubuntu runner and in a Debian container, and
@@ -367,11 +376,7 @@ def models(suite, test):
 
 def core_tests(suite, cargo):
     test = ["cargo", "test", *cargo, "--no-fail-fast", "-p", "codex-core", "--lib"]
-    suite.run(
-        "core library",
-        [*test, "--", "--skip", CORE_SKIP],
-        cwd=WORKSPACE,
-    )
+    suite.run("core library", test, cwd=WORKSPACE)
 
 
 def others(names, part, parts):

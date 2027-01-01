@@ -49,7 +49,6 @@ mod agent_message_wake;
 mod agent_websocket;
 mod agents_md;
 mod analytics_runtime_auth;
-mod app_tool_exposure;
 mod apply_patch_cli;
 mod apply_patch_serialization;
 #[cfg(target_os = "macos")]
@@ -62,15 +61,12 @@ mod audio_truncation;
 mod auth_recovery_policy;
 mod auto_review;
 mod base_instructions;
-#[path = "bedrock_service_tier_tests.rs"]
-mod bedrock_service_tier;
 mod catalog_permission_messages;
 mod cli_stream;
 mod client;
 mod client_websockets;
 mod cloud_config;
 mod code_mode;
-mod code_mode_elicitation;
 mod code_mode_model_messages;
 mod codex_apps_protocol;
 mod collaboration_instructions;

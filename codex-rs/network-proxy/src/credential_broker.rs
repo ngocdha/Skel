@@ -40,19 +40,10 @@ pub use environment::credential_broker_provider_context_env_keys;
 pub use environment::credential_broker_provider_sources_allowed;
 pub use environment::is_credential_broker_provider_env_key;
 pub(crate) use environment::marked_credential_dummy_env_keys;
-pub(crate) use providers::github_dummy;
-pub(crate) use providers::translate_standard_request_header;
 pub use file::CredentialFileExtraction;
 pub(crate) use file_routes::ExecutionFileCredentials;
-
-/// Validate a complete provider definition using the broker's compilation rules.
-pub fn validate_credential_provider(
-    id: &str,
-    config: &CredentialProviderConfig,
-) -> anyhow::Result<()> {
-    configured::ConfiguredCredentialProvider::compile(id, config)?;
-    Ok(())
-}
+pub(crate) use providers::github_dummy;
+pub(crate) use providers::translate_standard_request_header;
 
 pub const CREDENTIAL_BROKER_ACTIVE_ENV_KEY: &str = "CODEX_NETWORK_PROXY_CREDENTIAL_BROKER_ACTIVE";
 pub(crate) const BROKERED_CREDENTIALS_ENV_KEY: &str = "CODEX_NETWORK_PROXY_BROKERED_CREDENTIALS";

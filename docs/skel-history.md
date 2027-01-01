@@ -88,7 +88,7 @@ Passing this check does not authorize removal of stock Codex.
    [negative test](../codex-rs/model-provider-info/src/model_provider_info_tests.rs#L201)
    and any docs claiming Chat is unsupported. Keep built-in provider IDs stable.
    Do not silently reinterpret the retired `ollama-chat` alias.
-2. Audit all exhaustive matches, including the [remote thread config test encoder](../codex-rs/config/src/thread_config/remote.rs#L336).
+2. Audit all exhaustive matches, including the [remote thread config test encoder](https://github.com/ngocdha/Skel/blob/f0ee005472/codex-rs/config/src/thread_config/remote.rs#L336).
    Local profiles are sufficient for v1. Make unsupported remote conversion
    explicit and keep unknown remote values invalid. If remote configuration is
    retained for Chat, add a new protobuf enum value and regenerate bindings,
