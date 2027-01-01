@@ -426,7 +426,12 @@ fn ask_to_let_go(app: &App, p: &Pal, profile: &Profile) -> El {
 }
 
 fn not_installed(app: &App, p: &Pal, profile: &Profile, why: &str, words: &str) -> El {
-    let own = notice(p, p.warning, "The program it needs isn't ready", &one_row(why));
+    let own = notice(
+        p,
+        p.warning,
+        "The program it needs isn't ready",
+        &one_row(why),
+    );
     install(app, p, profile, own, words)
 }
 
