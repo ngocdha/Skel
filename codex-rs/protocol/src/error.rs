@@ -122,15 +122,15 @@ enum RetryPolicy {
     FallBackToHttp,
 }
 
-/// What another request can make of an incomplete response.
+/// Whether another request can do better than an incomplete response.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum IncompleteKind {
-    /// Nothing: it would end the same way, or nobody can tell.
+    /// It would end the same way, or nobody can tell.
     #[default]
     Final,
-    /// A whole one: the stream broke or fell silent before the model was done.
+    /// It can: the stream broke or fell silent before the model was done.
     Broken,
-    /// The model was done without a word or a call. It may have thought.
+    /// It can once the model is told: it was done without a word or a call, at most with a thought.
     Empty,
 }
 

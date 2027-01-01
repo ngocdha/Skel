@@ -87,15 +87,23 @@ impl Turn {
         retries.collect()
     }
 
-    /// The tokens of the whole session.
+    /// The tokens of the whole session. Skel's record of a turn adds up what each answer reported, and
+    /// has to come to the same.
     fn used(&self) -> i64 {
-        let counts = self.events.iter().filter_map(|event| match event {
+        let answers = self.events.iter().filter_map(|event| match event {
+            EventMsg::RawResponseCompleted(own) => Some(own.token_usage.as_ref()?.total_tokens),
+            _ => None,
+        });
+        let answers: i64 = answers.sum();
+        let mut counts = self.events.iter().filter_map(|event| match event {
             EventMsg::TokenCount(count) => {
                 Some(count.info.as_ref()?.total_token_usage.total_tokens)
             }
             _ => None,
         });
-        counts.last().unwrap_or_default()
+        let session = counts.next_back().unwrap_or_default();
+        assert_eq!(answers, session);
+        session
     }
 }
 
@@ -151,7 +159,7 @@ async fn turn(route: Option<ValidatedRoute>, bodies: Vec<String>) -> Result<Turn
         }
     }
     let requests = server.received_requests().await.expect("requests");
-    let requests = requests.iter().map(|request| request.body_json());
+    let requests = requests.iter().map(wiremock::Request::body_json);
     Ok(Turn {
         requests: requests.collect::<Result<_, _>>()?,
         events,

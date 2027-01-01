@@ -177,7 +177,8 @@ argument names, and never messages, paths, commands or file contents.
 - `reads`: `read_tool` counts `read` calls, and `shell` counts files read by shell commands, as far as Codex's
   parser recognizes them. `reads_after_patch` counts the first read of a file after a patch changed it.
 - `model_requests` and `tokens` (`input`, `cached_input`, `output`, `reasoning`, `total`): the responses in
-  this turn and the usage they reported, including compaction requests.
+  this turn and the usage they reported, including compaction requests. An answer that was empty or broke off
+  counts too if it reported its usage.
 - `reconnects`: requests sent again after the stream broke or the server failed.
 - `prompt_tokens_upper_bound`: the input tokens of the turn's first request that wasn't a compaction, or null
   if it reported no usage. It limits the size of the prompt and tools from above, because it also includes the
