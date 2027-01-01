@@ -37,12 +37,24 @@ fn only_a_loopback_server_is_on_the_device() {
         }),
         ..Default::default()
     };
-    // Device, self-hosted, stateless, without client metadata.
+    // Device, self-hosted, stateless, without client metadata, with what Git says.
     for (route, expected) in [
-        (ValidatedRoute::Device, [true, true, true, false]),
-        (ValidatedRoute::Network, [false, true, true, true]),
-        (ValidatedRoute::CustomResponses, [false, false, true, true]),
-        (ValidatedRoute::HostedResponses, [false; 4]),
+        (ValidatedRoute::Device, [true, true, true, false, false]),
+        (ValidatedRoute::Network, [false, true, true, true, false]),
+        (ValidatedRoute::HostedChat, [false; 5]),
+        (
+            ValidatedRoute::CustomResponses,
+            [false, false, true, true, false],
+        ),
+        (
+            ValidatedRoute::HostedResponses,
+            [false, false, false, false, true],
+        ),
+        (
+            ValidatedRoute::ChatGptSubscription,
+            [false, false, true, false, true],
+        ),
+        (ValidatedRoute::ClaudeCode, [false; 5]),
     ] {
         let provider = on(route);
         let got = [
@@ -50,9 +62,12 @@ fn only_a_loopback_server_is_on_the_device() {
             provider.is_self_hosted(),
             provider.is_stateless(),
             provider.omits_client_metadata(),
+            provider.takes_git_metadata(),
         ];
         assert_eq!(got, expected, "{route:?}");
     }
+    // Stock Codex, which has no such routes, is as it was.
+    assert!(ModelProviderInfo::default().takes_git_metadata());
 }
 
 #[test]

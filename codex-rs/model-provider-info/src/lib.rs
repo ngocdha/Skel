@@ -343,6 +343,16 @@ impl ModelProviderInfo {
         )
     }
 
+    /// Whether a turn asks Git for the checkout's commit, remotes and changes, to send them along.
+    /// That is meant for OpenAI. Of Skel's other routes only a Responses server on this device would
+    /// be sent it, and it has no use for it.
+    pub fn takes_git_metadata(&self) -> bool {
+        matches!(
+            self.capabilities.and_then(|caps| caps.validated_route),
+            None | Some(ValidatedRoute::HostedResponses | ValidatedRoute::ChatGptSubscription)
+        )
+    }
+
     /// Stateless routes replay full history and cannot prewarm a Responses session.
     pub fn is_stateless(&self) -> bool {
         self.wire_api == WireApi::Chat

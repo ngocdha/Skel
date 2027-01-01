@@ -456,6 +456,9 @@ def check_slow_git(binary, server, root):
         wanted = head.decode().strip() if answers else None
         # A start that waits for Git goes on without it, after five seconds.
         require(known == wanted, case, f"the record has commit {known}")
+        # It is asked for the record alone. Nothing else is done with it on this route.
+        asked = (root / "git.log").read_text().splitlines()
+        require(len(asked) == 2, case, f"Git ran for {asked}")
         require(took < SLOWEST, case, f"{took:.1f} s for a session of one answer")
         print(f"startup {case} passed: {took:.1f} s after the start", flush=True)
 
