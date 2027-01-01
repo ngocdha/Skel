@@ -3,6 +3,9 @@
 //!
 //! What a person allows must be all on the screen. A request too tall for the card is printed
 //! whole into the transcript first, and the card says so.
+//!
+//! One question is the interface's own: what becomes of the commands that may do more than
+//! read-only allows, once that is turned on.
 
 use std::path::Path;
 use std::time::Duration;
@@ -40,6 +43,10 @@ const QUIET: Duration = Duration::from_millis(500);
 /// The rows a card keeps of a request it has no room for.
 const HEAD: usize = 2;
 
+/// How much of a command is enough to know it by, on a card and in a sentence.
+const NAMED: usize = 150;
+const NAMED_SHORT: usize = 48;
+
 /// The choices, in the order of their digits. A digit means the same on every card, so the yes that
 /// lasts, which not every card has, comes last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +61,8 @@ const CHOICES: [Choice; 4] = [Choice::Yes, Choice::No, Choice::Instead, Choice::
 #[cfg_attr(feature = "headless", derive(Clone))]
 pub(crate) struct Approval {
     pub(crate) ask: Ask,
+    /// The commands that a yes stops, each after the name of its call. Empty for what the engine asks.
+    running: Vec<(String, String)>,
     at: usize,
     /// What it should do instead, kept when the person goes back to the choices.
     why: Composer,
@@ -103,6 +112,28 @@ pub(crate) fn title(title: &str) -> Line {
         Span::raw("  "),
         Span::styled(one_row(title), style::bold()),
     ])
+}
+
+/// Whether the `running` commands, which may do more than read-only allows, are to stop.
+fn question(running: &[(String, String)]) -> Ask {
+    let named = running.iter().map(|(_, command)| named(command, NAMED));
+    let title = match running.len() {
+        1 => "Stop this background command?",
+        _ => "Stop these background commands?",
+    };
+    Ask {
+        // The engine counts its requests from one.
+        id: 0,
+        title: title.into(),
+        subject: Subject::Command(named.collect::<Vec<_>>().join("\n")),
+        facts: vec![("can still".into(), "change files or use the network".into())],
+        lasting: None,
+    }
+}
+
+/// `command` on one row of at most `most` columns: enough to know it by.
+fn named(command: &str, most: usize) -> String {
+    cut(&one_row(command.trim()), most)
 }
 
 /// Where a card is drawn.
@@ -266,21 +297,24 @@ fn plainly_coloured(row: &str) -> Line {
     line
 }
 
-/// The choices there are for `ask`.
-fn offered(ask: &Ask) -> &'static [Choice] {
-    match ask.lasting {
+/// The choices there are on `card`.
+fn offered(card: &Approval) -> &'static [Choice] {
+    match card.ask.lasting {
         // No turn waits for what to do instead.
-        _ if ask.of_extension() => &CHOICES[..2],
+        _ if card.ask.of_extension() || card.is_own() => &CHOICES[..2],
         Some(_) => &CHOICES,
         None => &CHOICES[..3],
     }
 }
 
-/// The choices for `ask`, the one at `at` marked: each row with the number of its choice.
-fn choices(ask: &Ask, at: usize, width: usize) -> Vec<(usize, Line)> {
+/// The choices on `card`, the one at `at` marked: each row with the number of its choice.
+fn choices(card: &Approval, at: usize, width: usize) -> Vec<(usize, Line)> {
     let look = style::waiting().patch(style::bold());
-    let rows = offered(ask).iter().enumerate().flat_map(|(own, choice)| {
+    let ask = &card.ask;
+    let rows = offered(card).iter().enumerate().flat_map(|(own, choice)| {
         let choice = match choice {
+            Choice::Yes if card.is_own() => format!("Yes, stop {}", card.them()),
+            Choice::No if card.is_own() => format!("No, leave {} running", card.them()),
             Choice::Yes => ask.yes().to_string(),
             Choice::No => ask.no().to_string(),
             Choice::Instead => "No, and tell Skel what to do instead".to_string(),
@@ -313,8 +347,8 @@ fn choices(ask: &Ask, at: usize, width: usize) -> Vec<(usize, Line)> {
 
 /// The rows a card of `room` rows has for the request: less its borders, the blank row, the
 /// choices, and the row of a `draft` typed meanwhile.
-fn body_room(ask: &Ask, room: usize, width: usize, draft: bool) -> usize {
-    room.saturating_sub(3 + usize::from(draft) + choices(ask, 0, width).len())
+fn body_room(card: &Approval, room: usize, width: usize, draft: bool) -> usize {
+    room.saturating_sub(3 + usize::from(draft) + choices(card, 0, width).len())
 }
 
 impl Approval {
@@ -323,6 +357,7 @@ impl Approval {
         let at = usize::from(risky(&ask));
         Self {
             ask,
+            running: vec![],
             at,
             why: Composer::default(),
             saying: false,
@@ -331,6 +366,57 @@ impl Approval {
             quiet: None,
             printed: false,
         }
+    }
+
+    /// The interface's own question, about these commands, each after the name of its call.
+    pub(crate) fn to_stop(running: Vec<(String, String)>) -> Self {
+        let own = Self::new(question(&running));
+        // Nor must a habit end a server of the person's.
+        Self {
+            running,
+            at: 1,
+            ..own
+        }
+    }
+
+    /// Whether it is the interface's own.
+    pub(crate) fn is_own(&self) -> bool {
+        !self.running.is_empty()
+    }
+
+    fn them(&self) -> &'static str {
+        match self.running.len() {
+            1 => "it",
+            _ => "them",
+        }
+    }
+
+    /// The calls whose commands a yes stops.
+    pub(crate) fn stops(&self) -> impl Iterator<Item = &String> {
+        self.running.iter().map(|(id, _)| id)
+    }
+
+    /// The command of this call has ended. Whether nothing is left to ask about.
+    pub(crate) fn ended(&mut self, id: &str) -> bool {
+        let before = self.running.len();
+        self.running.retain(|(own, _)| own != id);
+        if self.running.len() < before {
+            self.ask = question(&self.running);
+        }
+        before > 0 && self.running.is_empty()
+    }
+
+    /// What it means that they are left running.
+    pub(crate) fn left_running(&self) -> String {
+        let them = self.them();
+        let (goes_on, they) = match self.running.as_slice() {
+            [(_, one)] => (format!("{} keeps", named(one, NAMED_SHORT)), "It"),
+            more => (format!("{} commands keep", more.len()), "They"),
+        };
+        format!(
+            "{goes_on} running. {they} can still change files or use the network, and Skel could \
+             act through {them}. /ps stops {them}."
+        )
     }
 
     /// It is on the screen. A slow terminal takes a while to show it, and until it has, no key
@@ -392,7 +478,7 @@ impl Approval {
             }
             KeyCode::Down => {
                 (self.typed, self.waits) = (false, false);
-                self.at = (self.at + 1).min(offered(&self.ask).len() - 1);
+                self.at = (self.at + 1).min(offered(self).len() - 1);
                 return None;
             }
             KeyCode::Esc => 1,
@@ -404,7 +490,7 @@ impl Approval {
             KeyCode::Char(c @ '1'..='4') if key.modifiers.is_empty() => {
                 let own = c as usize - '1' as usize;
                 if self.ask.takes_enter() {
-                    let marks = own < offered(&self.ask).len();
+                    let marks = own < offered(self).len();
                     self.at = if marks { own } else { self.at };
                     return None;
                 }
@@ -412,7 +498,7 @@ impl Approval {
             }
             _ => return None,
         };
-        let choice = offered(&self.ask).get(chosen)?;
+        let choice = offered(self).get(chosen)?;
         self.at = chosen;
         match choice {
             Choice::Yes => Some(Picked::Yes),
@@ -456,7 +542,7 @@ impl Approval {
     /// Whether the card at this size has no room for all of the request.
     pub(crate) fn overflows(&self, cwd: &Path, width: usize, room: usize, draft: bool) -> bool {
         let draft = draft && !self.saying;
-        body(&self.ask, cwd, width).len() > body_room(&self.ask, room, width, draft)
+        body(&self.ask, cwd, width).len() > body_room(self, room, width, draft)
     }
 
     /// The card in at most `room.rows` rows, and the cursor's place in it while typing. `notice` is a
@@ -472,7 +558,7 @@ impl Approval {
         let look = style::waiting();
         let width = room.width;
         let drafted = !self.saying && !draft.trim().is_empty();
-        let most = body_room(&self.ask, room.rows, width, drafted);
+        let most = body_room(self, room.rows, width, drafted);
         let mut rows = shortened(&self.ask, cwd, width, most);
         // In a window with no room to spare, what is asked and the choices come first.
         if most > 0 {
@@ -490,7 +576,7 @@ impl Approval {
             rows.extend(typed);
         } else {
             // On the marked one, which a magnifier or a screen reader then follows.
-            for (at, own) in choices(&self.ask, self.at, width) {
+            for (at, own) in choices(self, self.at, width) {
                 if at == self.at && cursor.is_none() {
                     cursor = Some(Cursor {
                         row: rows.len() + 1,
@@ -548,6 +634,9 @@ impl Approval {
                 "press ↑ or ↓, then enter to answer · esc no",
                 "↑ ↓ to answer",
             ]
+        } else if self.is_own() {
+            // There is no turn to stop.
+            &["enter choose · esc no"]
         } else {
             &[
                 "enter choose · esc no · ctrl+c no, and stop",
@@ -647,7 +736,7 @@ mod tests {
         assert!(!risky(&plain));
         let runs = ("runs".to_string(), "outside the sandbox".to_string());
         assert!(risky(&ask(vec![runs])));
-        let offered: Vec<_> = choices(&plain, 0, 80)
+        let offered: Vec<_> = choices(&Approval::new(plain), 0, 80)
             .iter()
             .map(|(_, row)| row.plain())
             .collect();

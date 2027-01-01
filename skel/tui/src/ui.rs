@@ -609,7 +609,7 @@ fn run(
                 Input::Revoked(number) => {
                     if let Some(old) = port.take_if(|port| port.number == number) {
                         old.send(Down::Taken);
-                        late.extend(app.left().map(|draft| (number, draft)));
+                        late.extend(app.left(now).map(|draft| (number, draft)));
                     }
                     None
                 }
@@ -635,7 +635,7 @@ fn run(
                     Some(own) if own.number == number => match up {
                         Up::Gone => {
                             port = None;
-                            app.left();
+                            app.left(now);
                             // An ordinary session goes with its terminal.
                             lost = !app.session.detachable;
                             None
@@ -718,7 +718,7 @@ fn run(
                     });
                     door.release(own.number);
                     port = None;
-                    app.left();
+                    app.left(now);
                 }
                 None => {}
             }

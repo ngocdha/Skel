@@ -1160,7 +1160,8 @@ fn taking_back_a_kept_message_loses_no_draft() {
 
 /// Three commands in the background, named by their IDs.
 fn servers(person: &mut Person) {
-    person.enter("one");
+    person.enter("serve");
+    person.tell(Event::Heard("serve".into()));
     for id in ["a", "b", "c"] {
         person.tell(run(id, &format!("serve {id}")));
         person.tell(Event::Background { id: id.into() });
@@ -3309,6 +3310,218 @@ fn a_slip_is_completed_first_and_plan_never_ends_read_only() {
     }
     person.enter("/read-only");
     assert_eq!(person.requests(), [Request::ReadOnly(false)]);
+}
+
+/// Read-only is on, as the engine says, and these of the [`servers`] may do more.
+fn read_only(wider: &[&str]) -> Event {
+    let wider = wider.iter().map(|id| ((*id).into(), format!("serve {id}")));
+    Event::Permissions(crate::Permissions {
+        read_only: true,
+        wider: wider.collect(),
+        ..Default::default()
+    })
+}
+
+/// Turns read-only on while three servers run, of which these may do more, and is asked about them.
+fn asked_to_stop(wider: &[&str]) -> Person {
+    let mut person = Person::new();
+    servers(&mut person);
+    person.hit(KeyCode::BackTab);
+    assert_eq!(person.requests(), [Request::ReadOnly(true)]);
+    person.tell(read_only(wider));
+    person.draw();
+    person.wait(600);
+    person
+}
+
+#[test]
+fn what_may_do_more_than_read_only_is_named_and_stops_only_on_a_yes() {
+    let mut person = asked_to_stop(&["a", "b"]);
+    assert!(person.transcript().contains("Read-only is on"));
+    let live = person.draw();
+    assert!(live.contains("▲ Stop these background commands?"), "{live}");
+    assert!(
+        live.contains("\n  serve a\n  serve b\n\n  can still  change files or use the network\n"),
+        "{live}"
+    );
+    assert!(
+        live.contains("\n  1 Yes, stop them\n› 2 No, leave them running\n"),
+        "{live}"
+    );
+    assert!(!live.contains("serve c"), "{live}");
+    // No turn is there to stop or to be told something.
+    assert!(
+        live.contains("enter choose · esc no") && !live.contains("ctrl+c"),
+        "{live}"
+    );
+    person.hit(KeyCode::Char('3'));
+    person.hit(KeyCode::Char('4'));
+    assert_eq!(person.requests(), []);
+    person.hit(KeyCode::Char('1'));
+    assert_eq!(person.requests(), [stop("a"), stop("b")]);
+    person.enter("/ps");
+    assert_eq!(person.draw().matches("stopping").count(), 2);
+    person.tell(ran("a", 143, ""));
+    assert!(person.transcript().contains("□ Run serve a"));
+}
+
+#[test]
+fn without_a_yes_everything_goes_on_and_what_that_means_is_said() {
+    let leaves: [fn(&mut Person); 4] = [
+        // Out of habit.
+        |person| drop(person.hit(KeyCode::Enter)),
+        |person| drop(person.hit(KeyCode::Esc)),
+        |person| drop(person.ctrl('c')),
+        // The terminal is gone.
+        |person| drop(person.app.left(person.now)),
+    ];
+    for leave in leaves {
+        let mut person = asked_to_stop(&["a"]);
+        let live = person.draw();
+        assert!(live.contains("▲ Stop this background command?"), "{live}");
+        assert!(
+            live.contains("\n  1 Yes, stop it\n› 2 No, leave it running\n"),
+            "{live}"
+        );
+        leave(&mut person);
+        assert_eq!(person.requests(), []);
+        assert!(!person.draw().contains("Stop this"));
+        let all = person.transcript().replace("\n  ", " ");
+        assert!(
+            all.contains(
+                "serve a keeps running. It can still change files or use the network, and Skel could \
+                 act through it. /ps stops it."
+            ),
+            "{all}"
+        );
+    }
+    // Nobody is there when the engine says what runs.
+    let mut person = Person::new();
+    servers(&mut person);
+    person.hit(KeyCode::BackTab);
+    person.app.left(person.now);
+    person.tell(read_only(&["a", "c"]));
+    assert!(person.app.approvals.is_empty());
+    let all = person.transcript();
+    assert!(
+        all.contains("2 commands keep running. They can still"),
+        "{all}"
+    );
+    // With nothing that may do more, nobody is asked.
+    let mut person = asked_to_stop(&[]);
+    assert!(!person.draw().contains("Stop"));
+    assert!(!person.transcript().contains("can still"));
+}
+
+#[test]
+fn no_turn_begins_before_it_is_said_what_becomes_of_what_runs() {
+    // Typed so fast that the engine has yet to say what runs.
+    let early = || {
+        let mut person = Person::new();
+        servers(&mut person);
+        person.hit(KeyCode::BackTab);
+        person.enter("one");
+        person.enter("two");
+        assert_eq!(person.requests(), [Request::ReadOnly(true)]);
+        person
+    };
+    for (key, stops) in [('1', vec![stop("a")]), ('2', vec![])] {
+        let mut person = early();
+        person.tell(read_only(&["a"]));
+        person.draw();
+        person.wait(600);
+        assert_eq!(person.requests(), []);
+        // What is typed at the card is a draft, and the message goes on waiting.
+        for c in "three".chars() {
+            person.hit(KeyCode::Char(c));
+        }
+        person.hit(KeyCode::Enter);
+        assert_eq!(person.requests(), []);
+        person.wait(600);
+        person.hit(KeyCode::Up);
+        person.hit(KeyCode::Char(key));
+        let sent: Vec<_> = stops.into_iter().chain([say("one")]).collect();
+        assert_eq!(person.requests(), sent);
+        assert_eq!(person.app.composer.text(), "three");
+        person.tell(Event::TurnStarted);
+        person.tell(Event::Heard("one".into()));
+        person.tell(ended(End::Done));
+        assert_eq!(person.requests(), [say("two")]);
+    }
+    // There is nothing to ask.
+    let mut person = early();
+    person.tell(read_only(&[]));
+    assert_eq!(person.requests(), [say("one")]);
+    // The terminal goes, which is no yes.
+    let mut person = early();
+    person.tell(read_only(&["a"]));
+    person.app.left(person.now);
+    assert_eq!(person.requests(), [say("one")]);
+    // The session is as it was, which is not what the messages were meant for.
+    let mut person = early();
+    person.tell(Event::Permissions(crate::Permissions::default()));
+    assert_eq!(person.requests(), []);
+    assert_eq!(person.app.composer.text(), "one\ntwo");
+}
+
+#[test]
+fn a_question_about_what_runs_is_over_once_nothing_of_it_does() {
+    let mut person = asked_to_stop(&["a", "b"]);
+    person.app.later.push_back("one".into());
+    // Its shell ends, and the server that it started does not.
+    person.tell(Event::LeftBehind {
+        id: "a".into(),
+        tool: Tool::Run {
+            command: "serve a".into(),
+        },
+    });
+    person.tell(ran("a", 0, ""));
+    person.tell(ran("c", 0, ""));
+    assert!(person.draw().contains("\n  serve a\n  serve b\n"));
+    person.tell(ran("b", 0, ""));
+    let live = person.draw();
+    assert!(
+        live.contains("▲ Stop this background command?") && !live.contains("serve b"),
+        "{live}"
+    );
+    // A turn that only makes room can end beside it, and is no answer.
+    person.tell(Event::CompactStarted);
+    person.tell(ended(End::Done));
+    assert!(person.draw().contains("Stop this background command?"));
+    assert_eq!(person.requests(), []);
+    person.tell(Event::Finished {
+        id: "a".into(),
+        finish: Finish::Ended,
+    });
+    assert!(!person.draw().contains("Stop this"));
+    assert_eq!(person.requests(), [say("one")]);
+    assert!(!person.transcript().contains("can still"));
+}
+
+#[test]
+fn a_question_about_what_runs_names_all_of_it_and_hides_no_sign() {
+    let mut person = Person::sized(80, 24);
+    let long = format!("cat > a <<'E'\n{}E", "echo \u{1b}[2J\n".repeat(80));
+    let wider = |n: usize| (0..n).map(|own| (own.to_string(), long.clone())).collect();
+    let on = |n| {
+        Event::Permissions(crate::Permissions {
+            read_only: true,
+            wider: wider(n),
+            ..Default::default()
+        })
+    };
+    person.tell(on(2));
+    let live = person.draw();
+    assert_eq!(live.matches("  cat > a <<'E' echo").count(), 2, "{live}");
+    assert!(!live.contains('\u{1b}'), "{live}");
+    // More than the window has room for stand above it.
+    let mut person = Person::sized(80, 24);
+    person.tell(on(30));
+    let live = person.draw();
+    assert!(live.contains("full request above"), "{live}");
+    assert!(live.contains("2 No, leave them running"), "{live}");
+    let all = person.transcript();
+    assert_eq!(all.matches("  cat > a <<'E' echo").count(), 30, "{all}");
 }
 
 #[test]

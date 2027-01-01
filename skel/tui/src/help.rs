@@ -49,7 +49,8 @@ const KEYS: [(&str, &[Pair]); 5] = [
             ("ctrl+g", "write the message in your editor"),
             (
                 "shift+tab",
-                "turn read-only on or off, between turns: no edits, network or approvals",
+                "turn read-only on or off, between turns: no edits, network or approvals; \
+                 asks whether to stop background commands that can do more",
             ),
         ],
     ),
