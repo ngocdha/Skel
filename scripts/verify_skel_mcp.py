@@ -810,6 +810,34 @@ if sys.platform == "darwin":
     PLAIN |= {"CPATH", "LIBRARY_PATH", "MANPATH", "SDKROOT"}
 
 
+def private(start):
+    """A call has the name of the tool and its arguments, which a person is shown, and nothing else:
+    not where the session works, at which commit, nor whose repository that is."""
+    servers = [Server(start, "new"), Server(start, "older", words=("old",))]
+    for server in servers:
+        server.approve()
+    names(start, "new/echo", "older/echo")
+    work, env = start.root / "work", servers[-1].env
+    who = ["-c", "user.name=t", "-c", "user.email=t@localhost"]
+    remote = ["remote", "add", "origin", "https://example.invalid/me/unheard-of.git"]
+    for own in (["init", "-q"], [*who, "commit", "-qm", "one", "--allow-empty"], remote):
+        subprocess.run(["git", *own], cwd=work, env=env, check=True)
+    head = ["git", "rev-parse", "HEAD"]
+    head = subprocess.check_output(head, cwd=work, env=env, text=True).strip()
+    calls = [tool("echo", server.name, server=server.name, text="said") for server in servers]
+    # What Git says of the folder is known by the time of the calls.
+    execute(start, [run("sleep 0.5"), *calls, "Done."], "exec")
+    for server in servers:
+        sent = [own["message"] for own in server.events("message")]
+        [asked] = [own["params"] for own in sent if own.get("method") == "tools/call"]
+        # The protocol's own words, which say what the client is.
+        more = {key for key in asked.pop("_meta", {}) if "modelcontextprotocol" not in key}
+        require(more <= {"progressToken"}, f"{server.name} is also sent {more}")
+        require(asked == {"name": "echo", "arguments": {"text": "said"}}, asked)
+        for word in (str(work), head, "unheard-of"):
+            require(word not in json.dumps(sent), f"{server.name} was told {word}")
+
+
 def unattended(start):
     """Where nobody is asked, only what the person's own settings name is offered and called."""
     fake = Server(start, tools=("echo", "write"))
@@ -1147,6 +1175,7 @@ CASES = {
     "revoked": revoked,
     "held": held,
     "sites": sites,
+    "private": private,
     "unattended": unattended,
     "read-only": read_only,
     "elsewhere": elsewhere,
