@@ -285,6 +285,8 @@ pub struct BackgroundTerminalInfo {
     pub process_id: String,
     pub command: String,
     pub cwd: PathUri,
+    /// It was started with nothing to write and no network, so it can do no more now either.
+    pub read_only: bool,
 }
 
 /// Captures client attachment paths before an ordered request enters the session.

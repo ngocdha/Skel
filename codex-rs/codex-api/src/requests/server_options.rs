@@ -1,5 +1,6 @@
 //! Fields of llama.cpp and the servers that follow it, on either wire. Hosted services refuse
-//! what they do not know, so a request to one has none of these.
+//! what they do not know, so a request to one has none of these, but for the field that OpenRouter
+//! wants for Claude.
 use serde::Serialize;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -24,6 +25,17 @@ pub struct ServerOptions {
     /// Ask how far the server is with reading the prompt.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub return_progress: bool,
+    /// Only for OpenRouter and Claude.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_control: Option<CacheControl>,
+}
+
+/// How the host keeps the whole prompt for the next request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum CacheControl {
+    /// For five minutes after each use.
+    Ephemeral,
 }
 
 /// What the model's own chat template is given.

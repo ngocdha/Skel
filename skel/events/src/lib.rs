@@ -23,6 +23,10 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use serde::Serialize;
 
+/// What a session says at its start if the size of its context is a guess. The window offers to set it
+/// instead.
+pub const GUESSED: &str = "the size of this model's context window is a guess: set model_context_window in the profile to the server's value";
+
 /// What the interface is told about the session as it opens.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Session {
@@ -127,8 +131,11 @@ pub struct Session {
     pub alerts: Alerts,
     /// The session can go on without a terminal.
     pub detachable: bool,
-    /// `/new` can begin another session in this one's place.
+    /// `/new` can begin another session in this one's place, and `/sessions` can go on with one.
     pub renews: bool,
+    /// The session's files are on this machine, so `/diff` can compare them.
+    #[serde(default)]
+    pub compares: bool,
     /// What the person has to confirm again on the command line to come back, as the options say it.
     pub confirms: Option<String>,
     /// It has Codex's prompt and tools, which it keeps only with the option that asked for them.
@@ -147,6 +154,10 @@ pub struct Permissions {
     #[serde(serialize_with = "lossy::some_paths")]
     pub writable: Option<Vec<PathBuf>>,
     pub asked_for: Vec<String>,
+    /// As read-only is turned on: the commands that still run and were started with more than it
+    /// allows, each after the `id` of its call. A terminal asks what becomes of them.
+    #[serde(default)]
+    pub wider: Vec<(String, String)>,
 }
 
 impl Session {
@@ -297,6 +308,23 @@ pub enum Said {
     Model(String),
 }
 
+/// Another saved session of the same folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub id: String,
+    /// Its name, or what was asked first.
+    pub asked: String,
+    pub profile: String,
+    /// How long ago it was used, in seconds.
+    pub ago: u64,
+    /// It goes on in the background.
+    pub runs: bool,
+    /// It has Codex's prompt and tools, which the command line has to ask for.
+    pub codex: bool,
+    /// Why this session cannot give way to it.
+    pub blocked: Option<String>,
+}
+
 /// What happened in the session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -372,6 +400,10 @@ pub enum Event {
     Effort(String),
     /// What the session may do from the next turn on: read-only was turned on or off.
     Permissions(Permissions),
+    /// How the folder differs, as [`Request::Compare`] asked. Only a terminal is told so.
+    Compared(Box<window::Compared>),
+    /// The other sessions of the folder, the last used first, as [`Request::Sessions`] asked.
+    Sessions(Vec<Kept>),
     /// Something the person should know of, though nothing failed.
     Warning(String),
     Error {
@@ -823,6 +855,14 @@ pub enum Request {
     Resting(bool),
     /// The person leaves this session, and another one begins in its place.
     Anew,
+    /// The same, with this saved session in its place. The caller looks at it first: if it cannot be
+    /// opened, this one goes on, with an [`Event::Sessions`] and the reason as an [`Event::Warning`].
+    /// Without one the person wants to stay after all.
+    Instead(Option<String>),
+    /// How the folder differs from the commit that the session began at.
+    Compare,
+    /// The other sessions of the folder.
+    Sessions,
     Quit,
     /// The terminal is gone, which is not the person leaving.
     Lost,
@@ -1176,6 +1216,7 @@ mod tests {
                 network: false,
                 writable: Some(vec!["/w".into()]),
                 asked_for: vec!["permissions".into()],
+                wider: vec![("call 1".into(), "serve".into())],
             }),
             Event::Warning("w".into()),
             Event::Quit,
@@ -1249,6 +1290,9 @@ mod tests {
             Request::Alert(Alert::Failed),
             Request::Resting(true),
             Request::Anew,
+            Request::Instead(Some("s".into())),
+            Request::Compare,
+            Request::Sessions,
             Request::Quit,
             Request::Lost,
         ]);

@@ -5,6 +5,8 @@ use crate::config::NetworkDomainPermission;
 use crate::config::NetworkMode;
 use crate::config::NetworkProxyConfig;
 use crate::config::ValidatedUnixSocketPath;
+use crate::connection_lifecycle::Arrivals;
+use crate::connection_lifecycle::OpenConnection;
 use crate::credential_broker::CredentialBroker;
 use crate::credential_broker::ExecutionFileCredentials;
 use crate::credential_broker::env_value;
@@ -45,6 +47,7 @@ use std::time::Duration;
 use time::OffsetDateTime;
 use tokio::net::lookup_host;
 use tokio::sync::RwLock;
+use tokio::sync::watch;
 use tokio::time::timeout;
 use tracing::debug;
 use tracing::info;
@@ -370,6 +373,9 @@ pub struct NetworkProxyState {
     file_credentials: Option<Arc<ExecutionFileCredentials>>,
     environment_id: Option<Arc<str>>,
     execution_id: Option<Arc<str>>,
+    pub(crate) arrivals: Arc<Arrivals>,
+    /// In the state of a connection, which counts as open until the last copy of it is gone.
+    pub(crate) open: Option<OpenConnection>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -384,6 +390,8 @@ struct ExecutionAttribution {
     environment_id: String,
     execution_id: String,
     file_credentials: Arc<ExecutionFileCredentials>,
+    /// The execution's scope has it too. Each connection of the execution holds a receiver.
+    lifetime_tx: watch::Sender<()>,
 }
 
 impl std::fmt::Debug for NetworkProxyState {
@@ -414,6 +422,8 @@ impl Clone for NetworkProxyState {
             file_credentials: self.file_credentials.clone(),
             environment_id: self.environment_id.clone(),
             execution_id: self.execution_id.clone(),
+            arrivals: self.arrivals.clone(),
+            open: self.open.clone(),
         }
     }
 }
@@ -572,6 +582,8 @@ impl NetworkProxyState {
             file_credentials: None,
             environment_id: None,
             execution_id: None,
+            arrivals: Arc::default(),
+            open: None,
         }
     }
 
@@ -580,7 +592,7 @@ impl NetworkProxyState {
         attribution_token: &str,
         environment_id: &str,
         execution_id: &str,
-    ) -> Result<()> {
+    ) -> Result<watch::Sender<()>> {
         let mut attributions = self
             .execution_attributions
             .lock()
@@ -590,12 +602,14 @@ impl NetworkProxyState {
         else {
             anyhow::bail!("network proxy attribution token is already in use");
         };
+        let lifetime_tx = watch::Sender::default();
         slot.insert(ExecutionAttribution {
             environment_id: environment_id.to_owned(),
             execution_id: execution_id.to_owned(),
             file_credentials: Arc::default(),
+            lifetime_tx: lifetime_tx.clone(),
         });
-        Ok(())
+        Ok(lifetime_tx)
     }
 
     pub(crate) fn unregister_execution(&self, attribution_token: &str) {
@@ -632,6 +646,7 @@ impl NetworkProxyState {
             environment_id: Some(attribution.environment_id.into()),
             execution_id: Some(attribution.execution_id.into()),
             file_credentials: Some(attribution.file_credentials),
+            open: Some(attribution.lifetime_tx.subscribe()),
             ..self.clone()
         })
     }

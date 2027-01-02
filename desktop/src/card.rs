@@ -198,6 +198,38 @@ pub struct Card {
     pub since: i64,
     /// The person moved the mark. Until then a draft that waits may be what Enter is meant for.
     pub moved: bool,
+    /// The commands that a yes stops, each after the name of its call. Empty for what the engine asks.
+    running: Vec<(String, String)>,
+}
+
+/// How much of a command is enough to know it by, on a card and in a sentence.
+const NAMED: usize = 150;
+const NAMED_SHORT: usize = 48;
+
+/// `command` in one row of at most `most` characters.
+fn named(command: &str, most: usize) -> String {
+    let row = one_row(command.trim());
+    match row.char_indices().nth(most) {
+        Some((end, _)) => format!("{}…", &row[..end]),
+        None => row,
+    }
+}
+
+/// Whether the `running` commands, which may do more than read-only allows, are to stop.
+fn question(running: &[(String, String)]) -> Ask {
+    let named = running.iter().map(|(_, command)| named(command, NAMED));
+    let title = match running.len() {
+        1 => "Stop this background command?",
+        _ => "Stop these background commands?",
+    };
+    Ask {
+        // The engine counts its requests from one.
+        id: 0,
+        title: title.into(),
+        subject: Subject::Command(named.collect::<Vec<_>>().join("\n")),
+        facts: vec![("can still".into(), "change files or use the network".into())],
+        lasting: None,
+    }
 }
 
 /// What the person did to a card.
@@ -237,6 +269,66 @@ impl Card {
             unsent: false,
             since: 0,
             moved: false,
+            running: vec![],
+        }
+    }
+
+    /// The window's own question, once read-only is on: what becomes of these commands, each after the
+    /// name of its call. It opens on the no, so that a habit ends no server of the person's.
+    pub fn to_stop(running: Vec<(String, String)>, cwd: &Path) -> Self {
+        Self {
+            running: running.clone(),
+            at: 1,
+            ..Self::new(question(&running), cwd)
+        }
+    }
+
+    /// Whether it is the window's own. No turn waits for it, and the engine knows nothing of it.
+    pub fn is_own(&self) -> bool {
+        !self.running.is_empty()
+    }
+
+    /// The calls whose commands a yes stops.
+    pub fn stops(&self) -> impl Iterator<Item = &String> {
+        self.running.iter().map(|(id, _)| id)
+    }
+
+    /// The command of this call has ended. Whether nothing is left to ask about.
+    pub fn ended(&mut self, id: &str, cwd: &Path) -> bool {
+        let before = self.running.len();
+        self.running.retain(|(own, _)| own != id);
+        if self.running.len() < before {
+            self.ask = question(&self.running);
+            self.lines = lines(&self.ask, cwd);
+        }
+        before > 0 && self.running.is_empty()
+    }
+
+    /// What it means that they are left running.
+    pub fn left_running(&self) -> String {
+        let (goes_on, they, them) = match self.running.as_slice() {
+            [(_, one)] => (format!("{} keeps", named(one, NAMED_SHORT)), "It", "it"),
+            more => (format!("{} commands keep", more.len()), "They", "them"),
+        };
+        format!(
+            "{goes_on} running. {they} can still change files or use the network, and Skel could act \
+             through {them}. You can stop {them} in the list of background commands."
+        )
+    }
+
+    fn them(&self) -> &'static str {
+        match self.running.len() {
+            1 => "it",
+            _ => "them",
+        }
+    }
+
+    /// Yes or no, as requests to the engine.
+    fn says(&self, allow: bool, lasting: bool) -> Vec<Request> {
+        match self.is_own() {
+            true if allow => self.stops().cloned().map(Request::Stop).collect(),
+            true => vec![],
+            false => vec![self.ask.answer(allow, lasting, None)],
         }
     }
 
@@ -244,7 +336,7 @@ impl Card {
     pub fn offered(&self) -> &'static [Choice] {
         match self.ask.lasting {
             // No turn waits for what to do instead.
-            _ if self.ask.of_extension() => &CHOICES[..2],
+            _ if self.ask.of_extension() || self.is_own() => &CHOICES[..2],
             Some(_) => &CHOICES,
             None => &CHOICES[..3],
         }
@@ -252,6 +344,8 @@ impl Card {
 
     pub fn words(&self, choice: Choice) -> String {
         match choice {
+            Choice::Yes if self.is_own() => format!("Yes, stop {}", self.them()),
+            Choice::No if self.is_own() => format!("No, leave {} running", self.them()),
             Choice::Yes => self.ask.yes().into(),
             Choice::No => self.ask.no().into(),
             Choice::Instead => "No, and tell Skel what to do instead".into(),
@@ -344,9 +438,9 @@ impl Card {
         match choice {
             // What a person allows must have been before their eyes.
             Choice::Yes | Choice::Lasting if !self.seen => Took::Moved,
-            Choice::Yes => Took::Answers(vec![self.ask.answer(true, false, None)]),
-            Choice::Lasting => Took::Answers(vec![self.ask.answer(true, true, None)]),
-            Choice::No => Took::Answers(vec![self.ask.answer(false, false, None)]),
+            Choice::Yes => Took::Answers(self.says(true, false)),
+            Choice::Lasting => Took::Answers(self.says(true, true)),
+            Choice::No => Took::Answers(self.says(false, false)),
             Choice::Instead => {
                 self.saying = true;
                 Took::Asks

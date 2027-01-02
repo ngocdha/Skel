@@ -112,6 +112,7 @@ pub async fn run_http_proxy(
         .map_err(rama_core::error::OpaqueError::from)
         .map_err(anyhow::Error::from)
         .with_context(|| format!("bind HTTP proxy: {addr}"))?;
+    let listener = state.arrivals.watch(listener.into_inner());
 
     run_http_proxy_with_listener(state, listener, policy_decider, environment_id, guard).await
 }
@@ -125,12 +126,14 @@ pub async fn run_http_proxy_with_std_listener(
 ) -> Result<()> {
     let listener =
         TcpListener::try_from(listener).context("convert std listener to HTTP proxy listener")?;
+    let listener = state.arrivals.watch(listener.into_inner());
     run_http_proxy_with_listener(state, listener, policy_decider, environment_id, guard).await
 }
 
-async fn run_http_proxy_with_listener(
+/// Takes a listener that is already watched, see [`crate::connection_lifecycle::Arrivals::watch`].
+pub(crate) async fn run_http_proxy_with_listener(
     state: Arc<NetworkProxyState>,
-    listener: TcpListener,
+    listener: Arc<tokio::net::TcpListener>,
     policy_decider: Option<Arc<dyn NetworkPolicyDecider>>,
     environment_id: Option<String>,
     guard: ShutdownGuard,
@@ -141,8 +144,10 @@ async fn run_http_proxy_with_listener(
 
     info!("HTTP proxy listening on {addr}");
 
-    listener
-        .serve_graceful(
+    let arrivals = Arc::clone(&state.arrivals);
+    arrivals
+        .serve(
+            listener,
             guard,
             CancelOnShutdown::new(http_proxy_service(state, policy_decider, environment_id)),
         )

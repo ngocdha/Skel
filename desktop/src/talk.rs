@@ -58,8 +58,11 @@ pub struct Talk {
     pub cards: VecDeque<Card>,
     /// What was said to the engine and it has not told as read, oldest first.
     pub told: Vec<String>,
-    /// What was said while an answer is being written, which it would cut off.
+    /// What was said while an answer is being written, which it would cut off, or before the person said
+    /// what becomes of the commands that may do more than read-only allows.
     pub held: Vec<String>,
+    /// Read-only was asked for, and the engine has yet to say what still runs with more than that.
+    asked_read_only: bool,
     /// The changes that were made since the session was opened here.
     pub changes: Vec<Change>,
     /// What differs in the folder since the session began, as the engine told it last.
@@ -127,6 +130,7 @@ impl Talk {
             cards: VecDeque::new(),
             told: vec![],
             held: vec![],
+            asked_read_only: false,
             changes: vec![],
             compared: None,
             brought: None,
@@ -156,6 +160,8 @@ impl Talk {
                 Said::Person(_) => None,
             });
         talk.notes.clone_from(&talk.session.notes);
+        // It is offered over the message box instead, where it can be set.
+        talk.notes.retain(|note| note != skel_events::GUESSED);
         // The page of a new session has room for them. In a resumed one they follow what was said.
         if !talk.feed.is_empty() {
             talk.tell_notes(now);
@@ -205,7 +211,34 @@ impl Talk {
     /// Whether a question holds the turn up. One about an extension does not: the turn goes on.
     pub fn held_up(&self) -> bool {
         let mut cards = self.cards.iter();
-        cards.any(|card| !card.ask.of_extension())
+        cards.any(|card| !card.ask.of_extension() && !card.is_own())
+    }
+
+    /// Whether nothing may reach the model yet: a turn could act through a command that the person is
+    /// asked about, or is about to be.
+    fn holds(&self) -> bool {
+        self.asked_read_only || self.cards.iter().any(Card::is_own)
+    }
+
+    /// The person wants read-only on or off.
+    pub fn read_only(&mut self) -> Request {
+        let on = !self.session.read_only;
+        self.asked_read_only = on;
+        Request::ReadOnly(on)
+    }
+
+    /// It could not even be asked for.
+    pub fn read_only_unsent(&mut self) {
+        self.asked_read_only = false;
+    }
+
+    /// Sends what was kept, if nothing holds it any more.
+    fn go_on(&mut self) -> Vec<Act> {
+        if self.turn.is_some() || self.holds() {
+            return vec![];
+        }
+        let held = std::mem::take(&mut self.held);
+        held.into_iter().flat_map(|text| self.tell(text)).collect()
     }
 
     pub fn attention(&self) -> Attention {
@@ -227,9 +260,10 @@ impl Talk {
     /// The person says something. If it `cuts`, it does not wait for an answer to be whole.
     pub fn say(&mut self, text: String, cuts: bool) -> Vec<Act> {
         // An answer would be cut off by it, and while room is made nothing is read.
-        if self
-            .turn
-            .is_some_and(|turn| turn.writes && !cuts || turn.compacts)
+        if self.holds()
+            || self
+                .turn
+                .is_some_and(|turn| turn.writes && !cuts || turn.compacts)
         {
             self.held.push(text);
             return vec![];
@@ -281,7 +315,7 @@ impl Talk {
 
     /// Whether a message is read now, though it may cut an answer off.
     pub fn reads(&self) -> bool {
-        self.turn.is_some_and(|turn| !turn.compacts)
+        self.turn.is_some_and(|turn| !turn.compacts) && !self.holds()
     }
 
     /// Sends it without waiting for the answer.
@@ -325,6 +359,9 @@ impl Talk {
     fn release(&mut self) -> Vec<Act> {
         if let Some(turn) = &mut self.turn {
             turn.writes = false;
+        }
+        if self.holds() {
+            return vec![];
         }
         let held = std::mem::take(&mut self.held);
         held.into_iter().flat_map(|text| self.tell(text)).collect()
@@ -438,22 +475,32 @@ impl Talk {
                     }
                     _ => None,
                 };
-                self.session.may(may.clone());
+                let asked = std::mem::take(&mut self.asked_read_only);
+                let turned_on = !self.session.read_only && may.read_only;
+                let mut may = may.clone();
+                let wider = std::mem::take(&mut may.wider);
+                self.session.may(may);
                 if let Some(said) = said {
                     self.feed.take(&Event::Note(said), now);
                 }
+                if turned_on && !wider.is_empty() {
+                    let mut card = Card::to_stop(wider, &self.session.cwd);
+                    card.since = now;
+                    acts.extend(self.put_up(card));
+                } else if asked && !self.session.read_only && self.turn.is_none() {
+                    // What was sent meanwhile was meant for a session that changes nothing.
+                    let held = std::mem::take(&mut self.held);
+                    acts.extend((!held.is_empty()).then_some(Act::GiveBack(held)));
+                }
+                acts.extend(self.go_on());
             }
             Event::Skills(skills) => self.session.skills.clone_from(skills),
+            // Only a terminal asks for these.
+            Event::Compared(_) | Event::Sessions(_) => {}
             Event::Ask(ask) => {
-                let at = ask.place(self.cards.iter().map(|card| &card.ask));
-                if at == 0 {
-                    // It takes the place of another one, which is shown anew after it.
-                    self.cards.iter_mut().for_each(Card::unseen);
-                    acts.push(Act::Asked);
-                }
                 let mut card = Card::new(ask.clone(), &self.session.cwd);
                 card.since = now;
-                self.cards.insert(at, card);
+                acts.extend(self.put_up(card));
             }
             Event::Withdrawn { id } => {
                 let front = self.front();
@@ -490,8 +537,41 @@ impl Talk {
             | Event::Quit => {}
         }
         self.feed.take(&event, now);
+        if let Event::Finished { id, .. } = &event {
+            acts.extend(self.not_to_stop(id));
+        }
         let folds = self.feed.folds();
         acts.extend((!folds.is_empty()).then_some(Act::Fold(folds)));
+        acts
+    }
+
+    /// Shows `card`, or keeps it behind those that come first.
+    fn put_up(&mut self, card: Card) -> Option<Act> {
+        let at = card.ask.place(self.cards.iter().map(|card| &card.ask));
+        if at == 0 {
+            // It takes the place of another one, which is shown anew after it.
+            self.cards.iter_mut().for_each(Card::unseen);
+        }
+        self.cards.insert(at, card);
+        (at == 0).then_some(Act::Asked)
+    }
+
+    /// The command of the call `id` ended, so there is nothing to ask about it any more, unless it left
+    /// something running, which has the same name.
+    fn not_to_stop(&mut self, id: &str) -> Vec<Act> {
+        if self.feed.background().iter().any(|own| own.id == id) {
+            return vec![];
+        }
+        let (front, had) = (self.front(), self.cards.len());
+        let cwd = &self.session.cwd;
+        self.cards.retain_mut(|card| !card.ended(id, cwd));
+        let mut acts = vec![];
+        if self.front() != front {
+            acts.push(Act::Asked);
+        }
+        if self.cards.len() < had {
+            acts.extend(self.go_on());
+        }
         acts
     }
 
@@ -554,7 +634,8 @@ impl Talk {
         let mut acts = vec![];
         let front = self.front();
         // No answer to the turn's own counts any more.
-        self.cards.retain(|card| card.ask.of_extension());
+        self.cards
+            .retain(|card| card.ask.of_extension() || card.is_own());
         if self.front() != front {
             acts.push(Act::Asked);
         }
@@ -573,7 +654,9 @@ impl Talk {
         // What was said to a turn that went well goes on with the next one. After a stop or a
         // failure it may be true no more.
         let mut back = unread.to_vec();
-        if end == End::Done {
+        if end == End::Done && self.holds() {
+            self.held = held;
+        } else if end == End::Done {
             acts.extend(held.into_iter().flat_map(|text| self.tell(text)));
         } else {
             back.extend(held);
@@ -590,6 +673,7 @@ impl Talk {
             acts.push(Act::Asked);
         }
         self.turn = None;
+        self.asked_read_only = false;
         self.stopping.clear();
         self.undoes = None;
         self.feed.lost(now);
@@ -605,9 +689,17 @@ impl Talk {
     }
 
     /// The question in front was answered, and is gone before the engine says so: nothing can
-    /// answer it twice.
-    pub fn answered(&mut self) {
-        self.cards.pop_front();
+    /// answer it twice. `stops` is whether a yes to the window's own question went out.
+    pub fn answered(&mut self, stops: bool, now: i64) -> Vec<Act> {
+        let Some(card) = self.cards.pop_front().filter(Card::is_own) else {
+            return vec![];
+        };
+        match stops {
+            true => self.stopping.extend(card.stops().cloned()),
+            false => self.feed.take(&Event::Note(card.left_running()), now),
+        }
+        // The engine waits with the next turn until they are gone.
+        self.go_on()
     }
 
     /// The share of the context that is used, in percent.

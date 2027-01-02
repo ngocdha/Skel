@@ -161,7 +161,9 @@ impl Worker {
         {
             let meta = codex_rollout::read_session_meta_line(file).await;
             let meta = meta.context("could not read the session's record")?;
-            self.base = Some(export::base(&meta)?.to_string());
+            // Git can have been too slow for the record of a new session, and not for this.
+            let base = export::base(&meta).or_else(|why| now.ok_or(why))?;
+            self.base = Some(base.to_string());
         }
         let base = self.base.as_deref().or(now);
         Ok(review::Work {

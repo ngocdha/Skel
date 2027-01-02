@@ -22,6 +22,7 @@ pub use crate::flow::Step;
 pub use crate::flow::TOO_LONG;
 pub use crate::flow::UNREAD;
 pub use crate::flow::WRONG;
+pub use crate::flow::blocks;
 use crate::process::Group;
 use crate::protocol::unique_json;
 use crate::team::Policy;

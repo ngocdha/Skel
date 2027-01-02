@@ -8,10 +8,9 @@
 //! are passed explicitly to streaming and unary methods so that the turn lifetime is visible at the
 //! call site.
 //!
-//! A [`ModelClientSession`] is created per turn and is used to stream one or more Responses API
-//! requests during that turn. It reuses the Responses HTTP pool or WebSocket connection, also of
-//! the turn before, and stores per-turn state such as the `x-codex-turn-state` token used for
-//! sticky routing.
+//! A [`ModelClientSession`] is created per turn and is used to stream one or more requests during
+//! that turn. It reuses the HTTP pool or WebSocket connection, also of the turn before, and stores
+//! per-turn state such as the `x-codex-turn-state` token used for sticky routing.
 //! Cached connections, incremental response state, and turn routing are discarded when auth
 //! ownership changes.
 //!
@@ -32,6 +31,7 @@ use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::sync::OnceLock;
 
+mod arguments;
 mod chat;
 pub(crate) use chat::check_chat_call;
 pub(crate) use chat::is_chat_group_message;
@@ -42,6 +42,7 @@ mod own_server;
 mod response_delivery;
 #[path = "client_tool_metadata.rs"]
 mod tool_metadata;
+mod unanswered;
 
 use http_transport::ResponsesTransportCache;
 pub(crate) use http_transport::ResponsesTurnState;
@@ -784,11 +785,16 @@ impl ModelClient {
         self
     }
 
-    /// What a request to this provider asks of the server beside the answer: nothing, unless it is
-    /// the user's own.
-    fn server_options(&self) -> codex_api::ServerOptions {
-        if !self.state.provider.info().is_self_hosted() {
-            return codex_api::ServerOptions::default();
+    /// What a request to this provider asks of the server beside the answer. Another company's is
+    /// asked nothing, or to cache the prompts of a `model` where it does that only on request.
+    fn server_options(&self, model: &str) -> codex_api::ServerOptions {
+        let provider = self.state.provider.info();
+        if !provider.is_self_hosted() {
+            let cached = provider.caches_on_request(model);
+            return codex_api::ServerOptions {
+                cache_control: cached.then_some(codex_api::CacheControl::Ephemeral),
+                ..Default::default()
+            };
         }
         codex_api::ServerOptions {
             return_progress: !self.state.refused.progress(),
@@ -1195,6 +1201,9 @@ impl ModelClient {
         let (base, consumed) = prompt.request_instructions(self_hosted);
         let mut input = prompt.get_formatted_input_for_request(model_info);
         input.drain(..consumed);
+        if self.state.provider.info().has_validated_route() {
+            unanswered::leave_out(&mut input);
+        }
         if self_hosted {
             if self.state.refused.late_instructions() {
                 input = own_server::fold_instructions(input);
@@ -1361,7 +1370,7 @@ impl ModelClient {
             request_country: Default::default(),
             server: codex_api::ServerOptions {
                 temperature: None,
-                ..self.server_options()
+                ..self.server_options(&model_info.slug)
             },
         };
         Ok(request)
@@ -2260,7 +2269,10 @@ impl ResponsesHttpExecutor<'_> {
             let kind = codex_extension_api::ModelRequestKind::Generation;
             let contributors = &self.client.request_contributors;
             crate::model_request::check_budget(contributors, &thread_id, kind).await?;
-            let (transport, preparation) = turn_state.http.for_request(&client_setup).await?;
+            let (transport, preparation) = turn_state
+                .http
+                .for_request(&client_setup, RESPONSES_PATH)
+                .await?;
             // Another turn may have exhausted the budget during blocking work.
             if preparation == TransportPreparation::Blocking {
                 crate::model_request::check_budget(contributors, &thread_id, kind).await?;
@@ -2295,7 +2307,8 @@ impl ResponsesHttpExecutor<'_> {
                 client_setup.api_auth,
             )
             .with_telemetry(Some(request_telemetry), Some(sse_telemetry))
-            .with_strict_output(self.client.state.provider.info().has_validated_route());
+            .with_strict_output(self.client.state.provider.info().has_validated_route())
+            .with_first_answer(self.client.state.provider.info().first_answer_timeout());
             options.tool_results = self.client.sampling_result_bodies(
                 responses_metadata,
                 result_body_destination.as_ref(),
@@ -2315,9 +2328,10 @@ impl ResponsesHttpExecutor<'_> {
             // separately on Skel routes, leaving retries and tracing to Core.
             let provider = self.client.state.provider.info();
             let stream_result = if provider.has_validated_route() {
-                tokio::time::timeout(provider.stream_idle_timeout(), opening)
+                let first_answer = provider.first_answer_timeout();
+                codex_api::Silence::new(provider.stream_idle_timeout(), first_answer)
+                    .opens(opening)
                     .await
-                    .unwrap_or(Err(ApiError::Transport(TransportError::Timeout)))
             } else {
                 opening.await
             };

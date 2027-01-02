@@ -25,6 +25,7 @@ use crate::tools::lifecycle::process_mcp_tool_result;
 use crate::tools::sandboxing::ApprovalAction;
 use crate::tools::sandboxing::ExecApprovalRequirement;
 use crate::tools::sandboxing::ToolError;
+use crate::tools::spec_plan::check_host_allows;
 use crate::turn_metadata::ExecutionMetadata;
 use crate::turn_milestones::DirectToolStartCandidate;
 use anyhow::Context;
@@ -555,6 +556,9 @@ async fn handle_approved_mcp_tool_call(
     let admit = || {
         // The actor or review requirements may have changed during argument preparation.
         approval_application.validate_grant(sess, turn_context)?;
+        // So can what the host allows, while a person was asked.
+        let tool = prepared_call.tool_info().canonical_tool_name();
+        check_host_allows(sess, turn_context, &tool).map_err(McpAdmissionError)?;
         let reason = sess
             .tool_start_denial()
             .map_err(|error| McpAdmissionError(FunctionCallError::Fatal(error.to_string())))?;

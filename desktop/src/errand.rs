@@ -1,17 +1,23 @@
-//! What the engine does for a profile while the person waits: a sign-in in their browser, or a key to
-//! save. Each has an engine of its own, so that nothing else waits for a browser, and to give one up is
+//! What the engine does for a profile while the person waits: a sign-in in their browser, a key to save,
+//! or either to be gone again. Each has an engine of its own, so that nothing else waits for a browser, and to give one up is
 //! to let that engine go. And what the person writes of a service that needs more than a click.
 
+use opencode_ui::toast;
+use rune::LiveRegion;
 use rune::TextEdit;
 use rune::Tx;
+use skel_events::one_row;
 use skel_events::window::Add;
+use skel_events::window::Confirms;
 use skel_events::window::Down;
 use skel_events::window::NewProfile;
 use skel_events::window::Secret;
 use skel_events::window::Service;
+use skel_events::window::Standing;
 use skel_events::window::Up;
 
 use crate::app::App;
+use crate::app::Dialog;
 use crate::app::Known;
 use crate::engine::Engine;
 use crate::engine::Word;
@@ -23,6 +29,15 @@ const OPENROUTER: &str = "deepseek/deepseek-v4.1-flash";
 pub enum What {
     SignIn,
     Key,
+    SignOut,
+    Forget,
+}
+
+impl What {
+    /// Whether a login or a key goes.
+    fn lets_go(self) -> bool {
+        matches!(self, Self::SignOut | Self::Forget)
+    }
 }
 
 pub struct Errand {
@@ -60,6 +75,12 @@ impl App {
     }
 
     fn begin(&mut self, what: What, profile: String, up: Up) {
+        // That cannot be taken back, and the engine that is at it has to say what came of it.
+        if let Some(own) = self.errand.as_ref().filter(|own| own.what.lets_go()) {
+            let why = format!("Wait until \u{201c}{}\u{201d} is done", own.profile);
+            self.refused = Some((profile, why));
+            return;
+        }
         self.give_up();
         match self.start() {
             Ok(engine) => self.send_out(what, profile, up, engine),
@@ -79,6 +100,7 @@ impl App {
     /// Lets go of what is under way.
     pub fn give_up(&mut self) {
         self.refused = None;
+        self.after_leaving = None;
         if let Some(errand) = self.errand.take() {
             errand.engine.leave();
         }
@@ -88,12 +110,73 @@ impl App {
         let up = Up::SignIn {
             profile: profile.into(),
         };
+        self.leaves = None;
         self.begin(What::SignIn, profile.into(), up);
+    }
+
+    /// Asks the person whether the login or the key of `profile` should go.
+    pub fn ask_to_let_go(&mut self, profile: &str, tx: &mut Tx) {
+        self.leave_key(tx);
+        self.leaves = Some(profile.into());
+        tx.scroll_into_view("account");
+        tx.focus_when_shown("leave-cancel", tx.by_keys());
+    }
+
+    pub fn keep_account(&mut self, tx: &mut Tx) {
+        if let Some(profile) = self.leaves.take() {
+            tx.focus_when_shown(format!("leave-{profile}"), tx.by_keys());
+        }
+        tx.instant();
+    }
+
+    /// The person said yes. What they were shown goes along, since the profile can have changed.
+    pub fn let_go(&mut self, tx: &mut Tx) {
+        tx.instant();
+        let Some(name) = self.leaves.take() else {
+            return;
+        };
+        let profile = self.profiles().iter().find(|own| own.name == name);
+        let Some(profile) = profile.cloned() else {
+            return;
+        };
+        let (what, up) = match profile.confirms {
+            Confirms::Nothing => (
+                What::Forget,
+                Up::Forget {
+                    profile: name.clone(),
+                    key: profile.key.unwrap_or_default(),
+                },
+            ),
+            login => (
+                What::SignOut,
+                Up::SignOut {
+                    profile: name.clone(),
+                    login,
+                    label: self.label(&name).map(Into::into),
+                },
+            ),
+        };
+        // The button that was pressed is gone, and this is what there is to do next.
+        let next = match what {
+            What::Forget => format!("key-for-{name}"),
+            _ => format!("sign-in-{name}"),
+        };
+        self.begin(what, name, up);
+        tx.focus_when_shown(next, tx.by_keys());
+    }
+
+    /// The account that `profile` is signed in to, where it has a name.
+    pub fn label(&self, profile: &str) -> Option<&str> {
+        match self.standings.get(profile) {
+            Some(Known::Is(Standing::Ready { labels })) => labels.first().map(String::as_str),
+            _ => None,
+        }
     }
 
     /// The person wants to give `profile` a key, or another one.
     pub fn write_key(&mut self, profile: &str, tx: &mut Tx) {
         self.refused = None;
+        self.leaves = None;
         self.key = no_key();
         self.key.focused = true;
         self.key_for = Some(profile.into());
@@ -181,14 +264,14 @@ impl App {
         tx.instant();
     }
 
-    pub fn hear_errand(&mut self) -> bool {
+    pub fn hear_errand(&mut self, tx: &mut Tx) -> bool {
         let Some(errand) = &self.errand else {
             return false;
         };
         let Some(word) = errand.engine.next() else {
             return false;
         };
-        let profile = errand.profile.clone();
+        let (what, profile) = (errand.what, errand.profile.clone());
         let why = match word {
             Word::Says(Down::Standing { profile, standing }) => {
                 self.give_up();
@@ -200,6 +283,27 @@ impl App {
                 self.standings.insert(profile, Known::Is(standing));
                 return true;
             }
+            Word::Says(Down::Left { profile, note }) => {
+                self.give_up();
+                let did = match what {
+                    What::Forget => "Key removed",
+                    _ => "Signed out",
+                };
+                match note {
+                    // On the page it stays beside the account. Elsewhere nobody would see it there.
+                    Some(note) if self.dialog != Some(Dialog::Settings) => {
+                        let note = one_row(&note);
+                        toast::fail(self, did, note.clone());
+                        tx.announce(format!("{did}. {note}"), LiveRegion::Assertive);
+                    }
+                    note => {
+                        self.mention(did, tx);
+                        self.after_leaving = note.map(|note| (profile, note));
+                    }
+                }
+                self.look_again();
+                return true;
+            }
             Word::Says(Down::Refused { why, .. }) => why,
             Word::Says(Down::Over { error, .. }) => error.unwrap_or_else(ended),
             Word::Gone(why) => why.unwrap_or_else(ended),
@@ -207,7 +311,19 @@ impl App {
         };
         self.give_up();
         self.refused = Some((profile, why));
+        if what.lets_go() {
+            // Some of it can be done all the same.
+            self.look_again();
+        }
         true
+    }
+
+    /// Asks anew how every account stands. Several profiles can have shared what is gone, and whoever
+    /// signs in next has to confirm their own.
+    fn look_again(&mut self) {
+        self.form.confirmed = None;
+        self.standings.clear();
+        self.check_all(/*again*/ true);
     }
 }
 
@@ -222,7 +338,6 @@ mod tests {
     use skel_events::window::Added;
     use skel_events::window::Home;
     use skel_events::window::Profile;
-    use skel_events::window::Standing;
 
     use super::*;
     use crate::app::Tab;
@@ -250,7 +365,10 @@ mod tests {
             let signed_out = Standing::SignedOut { login };
             app.standings.insert("claude".into(), Known::Is(signed_out));
             let missing = Some("KEY".to_owned());
-            let keyed = Standing::None { missing };
+            let keyed = Standing::None {
+                missing,
+                saved: false,
+            };
             app.standings.insert("keyed".into(), Known::Is(keyed));
             app.servers = Some(Known::Is(vec![]));
             app.open_settings(Tab::Providers, tx);
@@ -323,7 +441,10 @@ mod tests {
         let says = errand(&mut w, What::Key, "keyed");
         says.send(Word::Says(Down::Standing {
             profile: "keyed".into(),
-            standing: Standing::None { missing: None },
+            standing: Standing::None {
+                missing: None,
+                saved: true,
+            },
         }))
         .unwrap();
         w.waits(0.1);
@@ -359,11 +480,112 @@ mod tests {
                 ..Home::default()
             });
             let missing = Some("DEEPSEEK_API_KEY".to_owned());
-            app.standings
-                .insert("deepseek".into(), Known::Is(Standing::None { missing }));
+            let own = Standing::None {
+                missing,
+                saved: false,
+            };
+            app.standings.insert("deepseek".into(), Known::Is(own));
         });
         w.waits(0.2);
         assert!(w.has("key") && w.reads("API key for deepseek"));
         assert_eq!(w.rt.state.form.profile.as_deref(), Some("deepseek"));
+    }
+    #[test]
+    fn a_login_and_a_key_go_only_after_a_yes() {
+        let mut w = page();
+        // There is nothing to let go of yet.
+        assert!(!w.has("leave-claude") && !w.has("leave-keyed"));
+        w.rt.update(|app, _| {
+            app.known = Known::Is(Home {
+                profiles: vec![
+                    Profile {
+                        confirms: Confirms::TeamCredits,
+                        ..profile("claude", None)
+                    },
+                    Profile {
+                        confirms: Confirms::TeamCredits,
+                        ..profile("work", None)
+                    },
+                    profile("keyed", Some("KEY")),
+                    profile("other", Some("KEY")),
+                    profile("mine", Some("MINE")),
+                    profile("google", None),
+                ],
+                ..Home::default()
+            });
+            let keyed = |saved| Standing::None {
+                missing: None,
+                saved,
+            };
+            for (name, own) in [
+                ("claude", Standing::Ready { labels: vec![] }),
+                ("work", Standing::Ready { labels: vec![] }),
+                ("keyed", keyed(true)),
+                ("other", keyed(true)),
+                ("mine", keyed(false)),
+                ("google", Standing::Ready { labels: vec![] }),
+            ] {
+                app.standings.insert(name.into(), Known::Is(own));
+            }
+        });
+        w.waits(0.2);
+        // The login of a plan that needs no confirming is its own program's.
+        assert!(!w.has("leave-google") && w.has("leave-claude"));
+        // A key of the person's own environment is not Skel's to remove.
+        assert!(!w.has("leave-mine") && w.reads("API key set in your environment"));
+        w.click("leave-keyed");
+        w.waits(0.2);
+        assert!(
+            w.reads("Remove the API key?")
+                && w.reads("The profile \u{201c}other\u{201d} uses it too.")
+        );
+        assert!(w.rt.state.errand.is_none() && !w.has("leave-keyed"));
+        let found = w.rt.a11y_audit();
+        assert!(found.is_empty(), "{found:#?}");
+        w.click("leave-cancel");
+        assert!(w.has("leave-keyed") && w.rt.state.errand.is_none());
+        // To write another key takes the question back, and the other way round.
+        w.click("leave-keyed");
+        w.click("key-for-other");
+        assert!(!w.has("leave-yes") && w.has("key"));
+        w.click("leave-claude");
+        w.waits(0.2);
+        assert!(!w.has("key") && w.reads("Sign out of Claude?"));
+        assert!(
+            w.reads("in your terminal too")
+                && w.reads("The profile \u{201c}work\u{201d} uses it too.")
+        );
+        // There is no engine here, which it says.
+        w.click("leave-yes");
+        assert!(w.rt.state.refusal("claude").is_some() && w.has("leave-claude"));
+        w.rt.update(|app, _| app.form.confirmed = Some(("claude".into(), None)));
+        let says = errand(&mut w, What::SignOut, "claude");
+        assert!(w.reads("Signing out") && !w.has("leave-claude"));
+        // Nothing else is begun until it is known what came of it.
+        w.click("leave-keyed");
+        w.click("leave-yes");
+        assert!(w.rt.state.refusal("keyed").unwrap().contains("Wait until"));
+        assert!(w.rt.state.is_at(What::SignOut, "claude"));
+        let note = Some("Disconnect it there.".to_owned());
+        let profile = "claude".to_owned();
+        says.send(Word::Says(Down::Left { profile, note })).unwrap();
+        w.waits(0.1);
+        assert!(w.reads("Disconnect it there.") && w.rt.state.form.confirmed.is_none());
+        // All are asked about anew, since the login was not of one alone.
+        let own = &w.rt.state.standings;
+        assert!(own.values().all(|own| !matches!(own, Known::Is(_))));
+        // The same where it failed, since a part of it can be done.
+        let ready = || Known::Is(Standing::Ready { labels: vec![] });
+        w.rt.update(move |app, _| {
+            app.standings.insert("claude".into(), ready());
+        });
+        let says = errand(&mut w, What::SignOut, "claude");
+        says.send(Word::Gone(None)).unwrap();
+        w.waits(0.1);
+        assert!(w.rt.state.refusal("claude").is_some());
+        assert!(!matches!(
+            w.rt.state.standings.get("claude"),
+            Some(Known::Is(_))
+        ));
     }
 }

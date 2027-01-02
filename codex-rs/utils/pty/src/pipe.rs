@@ -253,6 +253,24 @@ async fn read_output_stream_until_handover<R>(
 enum PipeStdinMode {
     Piped,
     Null,
+    /// No stdin, and on Linux one pipe for stdout and stderr, which keeps the order of what is written.
+    NullAndOneOutput,
+}
+
+/// Gives the stdout and the stderr of `command` an end each of one pipe, and returns the one to read from.
+///
+/// The second end is opened anew. As a copy it would share with the first whether a write waits for space. A
+/// program that turns this off for its errors, as Node.js does, would then make others lose output.
+#[cfg(target_os = "linux")]
+fn share_output(command: &mut Command) -> io::Result<tokio::process::ChildStdout> {
+    let (reader, writer) = io::pipe()?;
+    let second = std::fs::OpenOptions::new()
+        .write(true)
+        .open(format!("/proc/self/fd/{}", writer.as_raw_fd()))?;
+    let reader = tokio::process::ChildStdout::from_std(OwnedFd::from(reader).into())?;
+    command.stdout_file = Some(writer.into());
+    command.stderr_file = Some(second.into());
+    Ok(reader)
 }
 
 /// On Windows, process-tree containment is best-effort because Tokio returns
@@ -294,8 +312,14 @@ async fn spawn_process_with_stdin_mode(
         .drop_policy(ChildDropPolicy::ReapOnly)
         .stdin(match stdin_mode {
             PipeStdinMode::Piped => ChildStdin::Piped,
-            PipeStdinMode::Null => ChildStdin::Null,
+            PipeStdinMode::Null | PipeStdinMode::NullAndOneOutput => ChildStdin::Null,
         });
+    // The ends to write to are closed here with the command. Without this it gets two pipes.
+    #[cfg(target_os = "linux")]
+    let one_output = match stdin_mode {
+        PipeStdinMode::NullAndOneOutput => share_output(&mut command).ok(),
+        PipeStdinMode::Piped | PipeStdinMode::Null => None,
+    };
 
     #[cfg(windows)]
     let job = crate::win::JobObject::create().map(Arc::new);
@@ -347,6 +371,8 @@ async fn spawn_process_with_stdin_mode(
 
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
+    #[cfg(target_os = "linux")]
+    let stdout = one_output.or(stdout);
     let stderr = child.stderr.take();
 
     let (writer_tx, mut writer_rx) = mpsc::channel::<Vec<u8>>(128);
@@ -512,6 +538,28 @@ pub async fn spawn_process_no_stdin(
         env,
         arg0,
         PipeStdinMode::Null,
+        inherited_fds,
+    )
+    .await
+}
+
+/// Like [`spawn_process_no_stdin`], but on Linux all that the process writes to stdout and to stderr comes as
+/// its stdout, in the order in which it was written. Elsewhere the two stay apart.
+pub async fn spawn_process_one_output(
+    program: impl AsRef<OsStr>,
+    args: &[String],
+    cwd: &Path,
+    env: &HashMap<String, String>,
+    arg0: &Option<String>,
+    inherited_fds: &[i32],
+) -> Result<SpawnedProcess> {
+    spawn_process_with_stdin_mode(
+        program.as_ref(),
+        args,
+        cwd,
+        env,
+        arg0,
+        PipeStdinMode::NullAndOneOutput,
         inherited_fds,
     )
     .await

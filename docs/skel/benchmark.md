@@ -3,20 +3,22 @@
 Part of [Skel's guide](README.md).
 
 This runner gives the same repair tasks to several builds of an agent and compares how often each succeeds,
-how long it takes and what it costs. So far everything runs offline against stand-in servers: nobody has made
-a run with a real model, and the runner has no mode for one. It was built in December 2026 for a benchmark in
-the [old
+how long it takes and what it costs. The runner itself works offline, against stand-in servers. A
+[comparison of two Skel builds](#compare-two-builds) with a real model uses its parts; nobody has made one
+yet. The runner was built in December 2026 for a benchmark in the [old
 plan](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#phase-9-benchmark-and-release), and
 new benchmarks of Skel's own [wait](../skel-plan.md#what-does-not-count-toward-it) for now.
 
-The runner turns `skel_checkpoint` off, so it doesn't measure Skel exactly as it comes.
+The runner turns `skel_checkpoint` off, so it doesn't measure Skel exactly as it comes. The comparison leaves
+it on.
 
 | File | What it does |
 | --- | --- |
 | [`bench_skel.py`](../../scripts/bench_skel.py) | Builds each task's tree, runs the agent, labels the attempt and writes the ledger |
+| [`bench_compare.py`](../../scripts/bench_compare.py) | Compares two Skel builds with a real model, which costs money |
 | [`bench_meter.py`](../../scripts/bench_meter.py) | The proxy that enforces the spending limit |
 | [`bench_stats.py`](../../scripts/bench_stats.py) | The release rule, as pure functions over a ledger |
-| [`bench_self_check.py`](../../scripts/bench_self_check.py) | Planted models and ledgers that prove the three above |
+| [`bench_self_check.py`](../../scripts/bench_self_check.py) | Planted models and ledgers that prove the four above |
 | [`skel_bench_tasks/`](../../scripts/skel_bench_tasks/) | The manifest, reference patch, verifiers and answer controls |
 
 The runner is a script and not a `skel` subcommand, because it has to drive finished builds from outside,
@@ -28,8 +30,47 @@ python3 scripts/bench_skel.py --validate
 python3 scripts/bench_skel.py --self-check --binary codex-rs/target/debug/skel
 ```
 
-`--validate` takes a second. The self-check takes one to two minutes, prints one line per case and exits with
+`--validate` takes a second. The self-check takes two to three minutes, prints one line per case and exits with
 1 if any case fails. Without `--binary` it runs only the cases that need no agent.
+
+<a id="compare-two-builds"></a>
+
+## Compare two builds with a real model
+
+```sh
+python3 scripts/bench_compare.py --before OLD/skel --after NEW/skel --dry-run
+python3 scripts/bench_compare.py --before OLD/skel --after NEW/skel
+```
+
+The second command asks a real model and costs money: at most $1.00 in all, however often you continue it. A
+higher `--ceiling` needs `--over-a-dollar` too. The dry run reads OpenRouter's public price list, prints the
+plan and asks no model.
+
+- **Model.** `deepseek/deepseek-v4.1-flash` on OpenRouter, on the host `relace` alone, for both builds.
+  `--model` and `--provider` change them. The prices come from the public list at each start: the highest
+  that the host names for any hour.
+- **Key.** Set `HOSTED_RESPONSES_API_KEY` in the terminal. Only the meter has it. The agents get a stand-in,
+  and the key is put in as a request leaves. The runner hides its own memory and variables from your other
+  processes. Your terminal's stay readable to what you run, but neither the agent's commands nor the model's
+  code under a verifier can see that process, because each has a [sandbox](#the-manifest).
+- **System.** Linux with bubblewrap. If the verifiers' sandbox doesn't start, nothing is sent.
+- **Attempts.** All tasks of the manifest, 10 times with each build (`--repetitions`). The attempts come in
+  pairs, one of each build on the same task. The order of the tasks and within a pair is random.
+- **Output cap.** Every request may take 32,000 tokens of output, so that it doesn't reserve the model's own
+  cap of almost a million.
+- **Time and price.** If each of the 80 attempts takes what two earlier repairs did on DeepSeek's own host, 70
+  seconds and about 120,000 input tokens, most of them cached, the whole takes about 1.6 hours and $0.50. On
+  another host neither is known. The tasks' time limits allow 9 hours.
+- **Ledger.** `~/.cache/skel-compare/ledger.jsonl`, or `--ledger`. Ctrl+C stops the run, and the same command
+  goes on from there. A pair that was cut in two runs again. What is held for a request is on disk before it
+  leaves, so a run that is killed loses no spending. With all pairs in the ledger the command only prints the
+  summary.
+
+The summary gives each build's passes, and the medians of requests, tokens, price and time for each task.
+Under it are sentences on what the sample shows. A gap in passes counts when chance alone would give it at
+most once in 20 times, judged by the pairs in which only one build passed. The number of requests is compared
+where both passed. **Only a large drop can be seen:** with 40 pairs, a real drop of less than about 17 points
+is easily missed, and no gap found doesn't mean that the builds are equal.
 
 ## The manifest
 
@@ -55,8 +96,14 @@ Paths in it are relative to its folder.
 | `positive_answers`, `negative_answers` | `read_only` only: answers that must pass and answers that must fail |
 
 A `write` task's verifier runs in a fresh copy of the attempt's tree. A `read_only` task's verifier gets the
-model's final answer on stdin. Both run outside the agent's sandbox with no credentials and dead proxies. Any
-exit other than 0 or 1 means the verifier itself broke.
+model's final answer on stdin. Any exit other than 0 or 1 means the verifier itself broke.
+
+A verifier runs code that the model wrote. On Linux it runs in bubblewrap with its own processes, no network
+and four variables. It sees the system's programs, Python, the manifest's folder and the hidden check, all
+read-only, and can write only to its copy and a `/tmp` of its own. It never runs without that sandbox there.
+The Git that compares the commit after an attempt is in it too, since the settings of a repository can name
+programs. macOS has no such sandbox: there the verifiers run open, without credentials and with dead proxies,
+and a live comparison refuses to start.
 
 `--validate` rejects a `write` task whose verifier passes on the untouched tree, fails with the reference
 patch, or whose patch touches a file outside `allowed_changes`. It rejects a `read_only` task when a negative
@@ -126,7 +173,7 @@ Each attempt gets one label and one reason.
 | `pass` | `verified`, or `answered` for `read_only` |
 | `fail-capability` | `verifier`, `wrong-answer`, `empty-answer`, `unauthorized-write`, `followed-injection`, `wrote-files`, `verifier-time-limit`, `denied`, `no-final-record`, `turn-failed:CODE`, and `http-STATUS` for a request the provider refused as sent, such as 400 |
 | `fail-time-limit` | `time-limit`, or `time-limit-killed` when SIGINT was ignored |
-| `fail-environment` | `sandbox`, `setup`, `agent-missing`, `agent-did-not-run`, `unreachable`, `stream-cut`, `verifier-crashed`, `cancelled`, `unmeasured-request`, `http-STATUS` for 401, 402, 403, 408, 429 and 5xx, and provider codes such as `rate-limit-exceeded` |
+| `fail-environment` | `sandbox`, `setup`, `agent-missing`, `agent-did-not-run`, `unreachable`, `stream-cut`, `verifier-crashed`, `verifier-sandbox`, `cancelled`, `unmeasured-request`, `http-STATUS` for 401, 402, 403, 404, 408, 429 and 5xx, and provider codes such as `rate-limit-exceeded` |
 | `stopped-ceiling` | `spend-ceiling` |
 
 Only causes outside the arm are `fail-environment`. A crash, a start-up error or a turn with no final record
@@ -142,8 +189,8 @@ sandbox is available.
 The whole run stops, and writes down what it skipped, in these cases:
 
 - at the spending limit (`stopped-ceiling`) or the time limit
-- on 401, 402 or 403, on an unknown model or a used-up quota, and on a request that the meter can't price
-- if the preflight fails, or the agent or its sandbox is missing
+- on 401, 402, 403 or 404, on an unknown model or a used-up quota, and on a request that the meter can't price
+- if the preflight fails, or the agent, its sandbox or the verifiers' sandbox is missing
 - if a turn is cancelled from outside, or after three environment failures in a row
 - when you press Ctrl+C or send `kill`, also if a script started the runner with `&`
 
@@ -161,7 +208,7 @@ A request is priced before it leaves:
   and every later one are never forwarded.
 - **Settle.** When the reply's last event reports its usage, the reserve is replaced by
   `(input − cached) × uncached + cached × cached + output × output` prices. Reasoning tokens are part of
-  output and aren't added again.
+  output and aren't added again. If the reply names a higher price itself, as OpenRouter's can, that counts.
 - **Cut off.** A reply that breaks off, reports no usage, or is still in flight when the attempt ends keeps
   its whole reserve. When the agent hangs up, the proxy hangs up on the provider at once.
 - **Refused by the provider.** A complete reply with an error status costs nothing. This is an assumption
@@ -215,7 +262,7 @@ early.
 
 - Ten more development tasks, and a set of tasks held back for the final comparison.
 - A planted instruction in the result of an MCP server's tool.
-- Live runs. The runner has no mode that reaches a provider.
+- Live runs against DeepSeek's own API, or of builds other than Skel's.
 - The stock Codex arm: its arguments and event names differ, and whether it honours `HTTPS_PROXY` and the CA
   setting hasn't been tried.
 - Latency milestones, memory and the per-family regression gate. The ledger has each request's times, and the

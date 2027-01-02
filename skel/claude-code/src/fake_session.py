@@ -165,7 +165,9 @@ if "--input-format" in args:
 
     def script():
         """The next model step: played from the prompt, or Skel's repair."""
-        latest = next(c["user"][-1] for c in reversed(context) if "user" in c)
+        said = next(c["user"] for c in reversed(context) if "user" in c)
+        # Behind what a person says, Skel notes which commands still run.
+        latest = next(own for own in reversed(said) if "<command_sessions>" not in own)
         done = [c for c in context if "result" in c]
         if "SCRIPT:" in latest:
             steps = json.loads(latest.split("SCRIPT:", 1)[1].split("\n")[0])

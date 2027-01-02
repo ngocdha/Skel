@@ -1678,6 +1678,7 @@ mod tests {
         let terminal = if incomplete {
             Err(CodexErr::new(CodexErrorDetails::ResponseIncomplete(
                 Box::new(codex_protocol::error::ResponseIncompleteError {
+                    kind: Default::default(),
                     partial_output: Vec::new(),
                     reason: "max_output_tokens".into(),
                     response_id: Some("compact".into()),
@@ -1741,6 +1742,7 @@ mod tests {
         let stream = response_stream(vec![SamplingEvent {
             event: Err(CodexErr::new(CodexErrorDetails::ResponseIncomplete(
                 Box::new(codex_protocol::error::ResponseIncompleteError {
+                    kind: Default::default(),
                     partial_output: vec![],
                     reason: "max_output_tokens".to_string(),
                     response_id: Some("resp-background".to_string()),

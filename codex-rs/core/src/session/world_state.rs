@@ -311,7 +311,8 @@ impl Session {
             .exec_policy
             .current_for_prefix_rules(turn_context.allow_prefix_rules());
         let approval_context =
-            ApprovalPromptContext::new(settings.approvals_reviewer(), model_messages);
+            ApprovalPromptContext::new(settings.approvals_reviewer(), model_messages)
+                .with_guidance(turn_context.config.approval_guidance);
         if turn_context.config.include_permissions_instructions {
             let per_environment = turn_context
                 .config

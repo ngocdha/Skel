@@ -16,8 +16,11 @@ use crate::composer::plainly;
 use crate::help;
 use crate::live;
 use crate::panel::List;
+use crate::saved;
 use crate::screen::Block;
 use crate::status;
+use skel_events::Kept;
+use skel_events::files;
 
 /// How long a notice stays at the least; then it goes with the next key.
 const NOTICE: Duration = Duration::from_secs(4);
@@ -25,7 +28,7 @@ const NOTICE: Duration = Duration::from_secs(4);
 pub(crate) const STAYS: Duration = Duration::from_secs(60);
 
 /// The commands `/` offers, each with what it does, those used most first.
-pub(crate) const COMMANDS: [(&str, &str); 11] = [
+pub(crate) const COMMANDS: [(&str, &str); 13] = [
     ("help", "show all keys and commands"),
     ("status", "show permissions, usage and how to resume"),
     ("effort", "set how hard the model thinks"),
@@ -42,7 +45,12 @@ pub(crate) const COMMANDS: [(&str, &str); 11] = [
         "copy",
         "copy the last answer; /copy FILE writes it to a file",
     ),
+    (
+        "diff",
+        "show how this folder differs from where the session started",
+    ),
     ("compact", "replace the older conversation with a summary"),
+    ("sessions", "go on with another session of this folder"),
     ("new", "leave this session and start an empty one here"),
     ("detach", "leave the session running in the background"),
     ("quit", "leave; you can resume the session"),
@@ -51,44 +59,71 @@ pub(crate) const COMMANDS: [(&str, &str); 11] = [
 /// How the terminal's side begins what it says of a file that it did not write.
 pub(crate) const UNWRITTEN: &str = "not written: ";
 
+/// What other tools call Skel's commands. Whoever types one of these alone finds the command. With
+/// more after it, as in `/review the parser`, it is how a message begins.
+const CALLED: [(&str, &[&str]); 10] = [
+    ("new", &["clear", "reset"]),
+    ("quit", &["exit"]),
+    ("ps", &["tasks", "bashes", "jobs", "stop"]),
+    ("status", &["usage", "context", "tokens"]),
+    ("effort", &["think", "thinking", "reasoning", "variants"]),
+    ("open", &["verbose", "transcript", "expand"]),
+    ("read-only", &["plan", "readonly"]),
+    ("help", &["keys", "commands"]),
+    ("sessions", &["resume", "continue"]),
+    ("diff", &["changes", "review"]),
+];
+
 /// What people look for because other tools have it, and what to say of it.
-const ELSEWHERE: [(&[&str], &str); 9] = [
+const ELSEWHERE: [(&[&str], &str); 4] = [
     (
         &["model", "profile", "config"],
         "cannot change during a session · see /status",
     ),
     (
-        &[
-            "sandbox",
-            "permissions",
-            "approvals",
-            "network",
-            "plan",
-            "readonly",
-        ],
+        &["sandbox", "permissions", "approvals", "network"],
         "use /read-only to block edits · the profile sets the rest · see /status",
     ),
-    (
-        &["resume", "sessions"],
-        "leave first, then run skel sessions to see what you can resume",
-    ),
-    (&["tasks", "bashes", "jobs", "stop"], "use /ps"),
-    (&["usage", "context", "tokens"], "see /status"),
     (&["cost"], "Skel shows tokens, not cost · see /status"),
-    (&["think", "thinking", "reasoning"], "use /effort"),
     (
-        &["verbose", "transcript", "expand"],
-        "use ctrl+o · /open lists older output",
-    ),
-    (
-        &["diff", "undo", "rewind"],
+        &["undo", "rewind"],
         "not in Skel · ctrl+z suspends it so you can use git, fg resumes it",
     ),
 ];
 
-/// Whether `name` is a command, under its own name or one that other tools give it.
-pub(crate) fn known(name: &str) -> bool {
-    matches!(name, "exit" | "clear") || COMMANDS.iter().any(|(own, _)| *own == name)
+/// Whether `name` alone is a command, under its own name or one that other tools give it.
+pub(crate) fn runs(name: &str) -> bool {
+    known(own_name(name))
+}
+
+/// Whether `name` is what Skel itself calls a command.
+fn known(name: &str) -> bool {
+    COMMANDS.iter().any(|(own, _)| *own == name)
+}
+
+/// Whether what follows `name` is for Skel too, if only to say that it is too much.
+fn takes_more(name: &str) -> bool {
+    matches!(name, "exit" | "clear" | "resume") || known(name)
+}
+
+/// The name that Skel has for the command `name`, where other tools call it so.
+fn own_name(name: &str) -> &str {
+    let own = CALLED.iter().find(|(_, others)| others.contains(&name));
+    own.map_or(name, |(own, _)| own)
+}
+
+/// How well `typed` names the command `name`, the best first: by how it begins, by how another
+/// tool's name for it begins, or by some of its letters in order.
+fn fits(name: &str, typed: &str) -> Option<u8> {
+    if name.starts_with(typed) {
+        return Some(0);
+    }
+    let others = CALLED.iter().find(|(own, _)| *own == name);
+    let others = others.map_or(&[][..], |(_, others)| others);
+    if typed.len() > 1 && others.iter().any(|own| own.starts_with(typed)) {
+        return Some(1);
+    }
+    (typed.len() > 1 && files::score(name, name, typed).is_some()).then_some(2)
 }
 
 /// What to say of `name`, which is no command.
@@ -111,6 +146,7 @@ pub(crate) enum Tone {
 pub(crate) enum Offer {
     Command(&'static str, &'static str),
     File(String),
+    Session(Kept),
 }
 
 impl App {
@@ -178,7 +214,7 @@ impl App {
             self.deleting = false;
             return (idle || again).then_some(Action::Quit);
         }
-        self.quitting = None;
+        let leaving = self.quitting.take();
         let key = plainly(key);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let offers = self.offers();
@@ -198,20 +234,45 @@ impl App {
             KeyCode::Down if !offers.is_empty() => {
                 self.offered = (self.offered + 1).min(offers.len() - 1);
             }
+            // The list is yet to come, or nothing in it matches. An earlier message is not meant.
+            KeyCode::Up | KeyCode::Down | KeyCode::Enter
+                if offers.is_empty()
+                    && self.seeking().is_some()
+                    && !self.composer.walks()
+                    && key.modifiers.is_empty() => {}
+            // It is no message to bring back.
+            KeyCode::Esc if self.seeking().is_some() => {
+                self.composer.clear();
+                self.notice = None;
+            }
             KeyCode::Tab if !offers.is_empty() => self.complete(&offers),
             KeyCode::Enter if !offers.is_empty() && key.modifiers.is_empty() => {
                 match &offers[self.offered.min(offers.len() - 1)] {
                     Offer::Command(name, _) => {
+                        let typed = self.composer.text();
+                        let typed = typed.trim_start_matches('/');
+                        // Found by some letters alone, it may not be what was meant: it is shown first.
+                        if fits(name, typed) == Some(2) {
+                            self.complete(&offers);
+                            return None;
+                        }
+                        let typed = typed.to_string();
                         self.composer.clear();
-                        return self.command(name, now);
+                        return self.called(name, &typed, now);
                     }
                     Offer::File(_) => self.complete(&offers),
+                    Offer::Session(own) => {
+                        let sure = leaving.is_some_and(|(_, key)| key == "enter");
+                        self.switch(own.clone(), sure, now);
+                    }
                 }
             }
             // The `?` stays, and Enter then sends it as a message.
             KeyCode::Esc if self.keys_shown() => self.dismissed = true,
             // Not where a message that begins with a path has a list of files open.
-            KeyCode::Esc if matches!(offers.first(), Some(Offer::Command(..))) => {
+            KeyCode::Esc
+                if matches!(offers.first(), Some(Offer::Command(..) | Offer::Session(_))) =>
+            {
                 self.composer.clear();
             }
             // The list closes. Another Esc stops the turn.
@@ -301,7 +362,7 @@ impl App {
         let line = text.trim().strip_prefix('/')?;
         let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
         let word = name.chars().all(|c| c.is_ascii_alphabetic());
-        (word && (rest.is_empty() || known(name))).then(|| name.to_string())
+        (word && (rest.is_empty() || takes_more(name))).then(|| name.to_string())
     }
 
     fn submit(&mut self, text: String, now: Instant) -> Option<Action> {
@@ -314,10 +375,15 @@ impl App {
         }
         if let Some(line) = said.strip_prefix('/') {
             let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-            // Others call it so.
-            let name = if name == "clear" { "new" } else { name };
+            let name = match rest.trim().is_empty() || takes_more(name) {
+                true => own_name(name),
+                false => name,
+            };
             match (known(name), rest.trim()) {
-                (true, "") => return self.command(name, now),
+                (true, "") => {
+                    let typed = line.trim().to_string();
+                    return self.called(name, &typed, now);
+                }
                 (true, effort) if name == "effort" => {
                     match self
                         .session
@@ -331,6 +397,10 @@ impl App {
                     return None;
                 }
                 (true, file) if name == "copy" => return self.write(file, &text, now),
+                (true, _) if name == "sessions" && !self.session.renews => {
+                    self.composer.set(&text);
+                    return self.command(name, now);
+                }
                 // Meant for Skel, so the model must not get it as a message.
                 (true, _) => {
                     self.composer.set(&text);
@@ -387,6 +457,16 @@ impl App {
         None
     }
 
+    /// Runs the command `name`, which was `typed` so. Another tool's name for read-only asks for it,
+    /// and never for its end.
+    fn called(&mut self, name: &str, typed: &str, now: Instant) -> Option<Action> {
+        if name == "read-only" && !name.starts_with(typed) && self.session.read_only {
+            self.notice("read-only is on · shift+tab turns it off".into(), now);
+            return None;
+        }
+        self.command(name, now)
+    }
+
     fn command(&mut self, name: &str, now: Instant) -> Option<Action> {
         self.offered = 0;
         match name {
@@ -404,6 +484,21 @@ impl App {
                 None => self.refuse("no answer to copy yet".into(), now),
             },
             "detach" => return self.detach(now),
+            "diff" if !self.session.compares => {
+                self.refuse("the session's files are on another machine".into(), now);
+            }
+            "diff" => {
+                self.notice("comparing files…".into(), now);
+                self.outbox.push(Request::Compare);
+            }
+            "sessions" if !self.session.renews => {
+                let via = self.session.via.as_deref();
+                let via = via.map(|host| format!(" --ssh {}", crate::quoted(host)));
+                let via = via.unwrap_or_default();
+                self.refuse(format!("leave first, then run skel{via} sessions"), now);
+            }
+            // What is written after it looks among them.
+            "sessions" => self.composer.set("/sessions "),
             "compact" if self.turn.is_some() => {
                 self.refuse("Skel is working · press esc to stop it first".into(), now);
             }
@@ -437,6 +532,30 @@ impl App {
         None
     }
 
+    /// What is looked for among the other sessions, while `/sessions ` is being written.
+    pub(crate) fn seeking(&self) -> Option<String> {
+        let text = self.composer.text();
+        let (name, words) = text.strip_prefix('/')?.split_once(' ')?;
+        let own = matches!(name, "sessions" | "resume") && self.session.renews;
+        own.then(|| words.trim().to_string())
+    }
+
+    /// This session gives way to `own`. What would stop with it is said first, unless the person is
+    /// `sure`.
+    fn switch(&mut self, own: Kept, sure: bool, now: Instant) {
+        if let Some(why) = own.blocked {
+            self.refuse(why, now);
+        } else if self.turn.is_some() {
+            self.refuse("Skel is working · stop it or wait".into(), now);
+        } else if self.behind() > 0 && !sure {
+            self.quitting = Some((now, "enter"));
+        } else {
+            self.notice("opening…".into(), now);
+            self.switches = true;
+            self.outbox.push(Request::Instead(Some(own.id)));
+        }
+    }
+
     /// Turns read-only on or off for the turns after this. A turn keeps the permissions it began
     /// with, so one that runs is stopped first.
     fn read_only(&mut self, now: Instant) {
@@ -447,7 +566,9 @@ impl App {
             );
             return;
         }
-        self.outbox.push(Request::ReadOnly(!self.session.read_only));
+        let on = !self.session.read_only;
+        self.asked_read_only = on;
+        self.outbox.push(Request::ReadOnly(on));
     }
 
     fn suspend(&mut self, now: Instant) -> Option<Action> {
@@ -540,13 +661,25 @@ impl App {
             let found = self.files.matching(&query);
             return found.into_iter().map(Offer::File).collect();
         }
+        if let Some(words) = self.seeking() {
+            let all = self.kept.iter().flatten();
+            let found =
+                all.filter(|own| words.is_empty() || saved::position(&own.asked, &words).is_some());
+            return found.cloned().map(Offer::Session).collect();
+        }
         let text = self.composer.text();
         let Some(typed) = text.strip_prefix('/') else {
             return vec![];
         };
-        help::commands(&self.session)
-            .filter(|(name, _)| name.starts_with(typed))
-            .map(|(name, does)| Offer::Command(name, does))
+        // What fits less well gives way to what fits better.
+        let found = help::commands(&self.session);
+        let found = found.filter_map(|own| Some((fits(own.0, typed)?, own)));
+        let mut found: Vec<_> = found.collect();
+        let best = found.iter().map(|(fit, _)| *fit).min();
+        found.retain(|(fit, _)| Some(*fit) == best);
+        found
+            .into_iter()
+            .map(|(_, (name, does))| Offer::Command(name, does))
             .collect()
     }
 
@@ -570,18 +703,24 @@ impl App {
                 false => "reading files…".into(),
             });
         }
+        if self.seeking().is_some() {
+            return match &self.kept {
+                None => Some("reading sessions…".into()),
+                Some(all) if all.is_empty() => Some("no other session in this folder".into()),
+                Some(_) if self.offers().is_empty() => {
+                    Some("no session matches · skel sessions --find searches what was said".into())
+                }
+                Some(_) => None,
+            };
+        }
         let name = self.typed_command().filter(|_| self.offers().is_empty())?;
-        match name.as_str() {
+        match own_name(&name) {
             // Enter says what is to be said of one that is not offered here.
-            "clear" if !self.session.renews => {
-                Some("for a new session, leave and start skel again".into())
-            }
-            "clear" => Some("use /new".into()),
-            "exit" => Some("use /quit".into()),
+            "new" => Some("for a new session, leave and start skel again".into()),
             own if known(own) => None,
             own => Some(match self.elsewhere(own) {
                 Some(why) => why,
-                None => format!("no command starts with /{own}"),
+                None => format!("no command is called /{own}"),
             }),
         }
     }
@@ -590,12 +729,8 @@ impl App {
     fn elsewhere(&self, name: &str) -> Option<String> {
         match (&self.session.via, name) {
             // The Skel over there has no shell to go back to.
-            (Some(host), "diff" | "undo" | "rewind") => Some(format!(
+            (Some(host), "undo" | "rewind") => Some(format!(
                 "not in Skel · use git in another terminal on {host}"
-            )),
-            (Some(host), "resume" | "sessions") => Some(format!(
-                "leave first, then run skel --ssh {} sessions",
-                crate::quoted(host)
             )),
             _ => elsewhere(name).map(str::to_string),
         }
@@ -609,7 +744,8 @@ impl App {
                     self.composer.replace(start, &format!("{path} "));
                 }
             }
-            None => {}
+            // There is nothing to complete in what only looks for one.
+            Some(Offer::Session(_)) | None => return,
         }
         self.offered = 0;
     }

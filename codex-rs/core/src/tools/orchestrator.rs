@@ -207,6 +207,17 @@ impl ToolOrchestrator {
             }
         };
 
+        // Skel only: the session became read-only after this step began, or while an approval
+        // waited. The step still has the permissions from before, and the call what it was given.
+        if codex_sandboxing::confined()
+            && (!permission_profile.is_read_only()
+                || tool.sandbox_permissions(req).requests_sandbox_override())
+        {
+            return Err(ToolError::Rejected(
+                crate::tools::approvals::OVERTAKEN_BY_READ_ONLY.to_string(),
+            ));
+        }
+
         // 2) First attempt under the selected sandbox.
         let has_denied_reads = file_system_sandbox_policy
             .has_denied_read_restrictions_for_convention(environment.executor_path_convention());

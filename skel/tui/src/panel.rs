@@ -50,14 +50,16 @@ pub(crate) struct Row {
     pub(crate) path: bool,
 }
 
-/// `rows`, the one at `at` behind the mark, in at most `room` rows around it. The names have a column
-/// as wide as the widest, up to half the window.
+/// `rows`, the one at `at` behind the mark and on a band, in at most `room` rows around it. The names
+/// have a column as wide as the widest, up to half the window or what the notes leave.
 pub(crate) fn drawn(rows: &[Row], at: usize, width: usize, room: usize) -> Vec<Line> {
     let at = at.min(rows.len().saturating_sub(1));
     let inner = width.saturating_sub(2);
     let noted = rows.iter().any(|row| !row.note.is_empty());
     let widest = rows.iter().map(|row| columns(&row.name)).max().unwrap_or(0);
-    let column = if noted { widest.min(inner / 2) } else { inner };
+    let notes = rows.iter().map(|row| columns(&row.note)).max().unwrap_or(0);
+    let most = (inner / 2).max(inner.saturating_sub(notes + 2));
+    let column = if noted { widest.min(most) } else { inner };
     let start = (at + 1).saturating_sub(room);
     let shown = rows.iter().enumerate().skip(start).take(room);
     let drawn = shown.map(|(own, row)| {
@@ -79,7 +81,11 @@ pub(crate) fn drawn(rows: &[Row], at: usize, width: usize, room: usize) -> Vec<L
             spans.push(Span::raw(" ".repeat(gap)));
             spans.push(Span::styled(cut(&row.note, rest), style::dim()));
         }
-        Line::from(spans)
+        let line = Line::from(spans);
+        match own == at {
+            true => line.under(style::panel()),
+            false => line,
+        }
     });
     drawn.collect()
 }
@@ -97,6 +103,11 @@ pub(crate) struct Fold {
     pub(crate) hidden: (usize, bool),
     /// It is of the last turn, whose page can be drawn again.
     pub(crate) here: bool,
+}
+
+/// Whether the folded `rows` of a block say that they leave something out.
+pub(crate) fn leaves_out(rows: &[Line]) -> bool {
+    rows.iter().any(|row| row.folds)
 }
 
 /// The blocks remembered to be shown whole.
@@ -199,7 +210,8 @@ impl App {
     }
 
     /// Remembers a block of which the transcript can show only a part: `whole` draws all of it, and
-    /// `hides` says whether it leaves something out at a width.
+    /// `hides` says whether it leaves something out at a width. That is asked at the end of each call,
+    /// and of every block when the window changed, so it must not take the drawing of the whole.
     pub(crate) fn remember_fold(
         &mut self,
         name: String,

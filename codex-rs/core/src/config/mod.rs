@@ -215,6 +215,7 @@ pub use codex_config::ConstraintError;
 pub use codex_config::ConstraintResult;
 pub use codex_config::LoaderOverrides;
 pub use codex_network_proxy::NetworkProxyAuditMetadata;
+pub use codex_prompts::ApprovalGuidance;
 pub use codex_sandboxing::system_bwrap_warning;
 pub use managed_features::ManagedFeatures;
 pub(crate) use metrics::emit_session_start_metrics;
@@ -1211,6 +1212,9 @@ pub struct Config {
     /// here: Skel takes it from the user's own `[skel]`.
     pub allow_forced_rm: bool,
 
+    /// Host override: what the model is told of approvals. Skel sets it. Not read from config.toml.
+    pub approval_guidance: ApprovalGuidance,
+
     /// Host override that calls the tools of MCP servers and does nothing else
     /// with them. Every one is asked for the newest protocol first, whatever
     /// the features say. Skel sets it. Not read from config.toml.
@@ -1240,6 +1244,11 @@ pub struct Config {
     /// Host override for background processes left by commands at shutdown.
     /// Skel sets it. Not read from config.toml.
     pub background_lifetime: BackgroundLifetime,
+
+    /// Host override that keeps asking a busy model server for about two minutes,
+    /// as nobody is there to try again later. Skel sets it, unless the person set
+    /// a number of retries. Not read from config.toml.
+    pub outlasts_busy_server: bool,
 
     /// Configuration for the experimental code-mode tool surface.
     pub code_mode: CodeModeConfig,
@@ -5101,6 +5110,7 @@ impl Config {
             declare_apply_patch: false,
             model_images: None,
             allow_forced_rm: false,
+            approval_guidance: ApprovalGuidance::default(),
             mcp_tools_only: false,
             ignore_environment_mcp_servers: false,
             own_network: OwnNetwork::default(),
@@ -5109,6 +5119,7 @@ impl Config {
             responses_temperature,
             server_options: codex_api::ServerOptions::default(),
             background_lifetime: BackgroundLifetime::Session,
+            outlasts_busy_server: false,
             code_mode,
             background_terminal_max_timeout,
             thread_unload_delay,

@@ -6,6 +6,7 @@ pub(super) struct ExecutionScope {
     pub(super) attribution_token: String,
     pub(super) environment_policy: Option<crate::EnvironmentNetworkPolicy>,
     // Dropping the execution scope closes this channel and cancels remote reviews.
+    // Each connection that names this execution holds a receiver too.
     pub(super) lifetime_tx: tokio::sync::watch::Sender<()>,
     state: Arc<NetworkProxyState>,
 }
@@ -28,6 +29,15 @@ impl NetworkProxy {
         }
     }
 
+    /// Waits until the proxy has nothing open that this execution asked of it, and so can refuse it
+    /// nothing more. Call it when the processes of the execution have ended, and only if they ran on
+    /// this machine: what they sent has then reached the listeners. A connection that names no
+    /// execution can be one of this, so this waits for its end too.
+    pub async fn wait_for_open_connections(&self) {
+        self.state.arrivals.named().await;
+        self.wait_for_remote_policy_deciders().await;
+    }
+
     /// Returns a proxy with execution-specific attribution and attachment policy.
     pub fn for_execution(
         &self,
@@ -41,10 +51,10 @@ impl NetworkProxy {
             self.execution_scope.is_none(),
             "cannot scope an execution-scoped network proxy"
         );
-        self.state
-            .register_execution(&attribution_token, environment_id, execution_id)?;
+        let lifetime_tx =
+            self.state
+                .register_execution(&attribution_token, environment_id, execution_id)?;
 
-        let (lifetime_tx, _) = tokio::sync::watch::channel(());
         let mut proxy = self.clone();
         proxy.policy_decider = proxy.policy_decider.or(fallback_policy_decider);
         // Strict attachment allowlists cannot be expanded through approval callbacks.

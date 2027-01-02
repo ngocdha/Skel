@@ -36,6 +36,7 @@ CRATES = [
     "codex-arg0",
     "codex-backend-client",
     "codex-build-info",
+    "codex-antigravity",
     "codex-claude-code",
     "codex-app-server-protocol",
     "codex-code-mode",
@@ -81,6 +82,7 @@ CRATES = [
     "codex-utils-cache",
     "codex-utils-cached-str",
     "codex-utils-cargo-bin",
+    "codex-utils-image",
     "codex-utils-output-truncation",
     "codex-utils-path",
     "codex-utils-path-uri",
@@ -89,6 +91,17 @@ CRATES = [
     "codex-websocket-auth",
     "codex-windows-sandbox",
     "core_test_support",
+]
+# The crates of the first of two parts. With their builds they take about as long as all others, which
+# the second part has: one that is missing here is tested there, and never nowhere. The crates of
+# the Stateright models are among them, so that one part can check for all models.
+FIRST_PART = [
+    "skel",
+    "codex-claude-code",
+    "codex-history",
+    "codex-login",
+    "codex-rollout",
+    "codex-secrets",
 ]
 # Their tests change metrics that belong to the whole process, so they run one at a time.
 SERIAL_CRATES = ["codex-otel"]
@@ -147,6 +160,9 @@ VERIFIERS = [
     # The benchmark runner checks itself with planted cases.
     ("bench_skel.py", "--self-check"),
 ]
+# These measure how long something takes, or give a server one second to start. They run alone, after
+# the others.
+ALONE = ["verify_skel_chat.py", "verify_skel_startup.py", "verify_skel_network.py"]
 MAC_VERIFIERS = [("verify_skel_device_network.py",)]
 # Which sites commands reach, and a login that they never see. Nobody has tried it on a Mac.
 LINUX_VERIFIERS = [("verify_skel_network.py",)]
@@ -181,6 +197,7 @@ MODELS = {
 }
 CLAUDE_VERIFIERS = [
     ("verify_skel_claude.py",),
+    ("verify_skel_antigravity.py",),
     ("verify_skel_window.py", "--claude"),
     ("verify_skel_mcp.py", "--claude"),
 ]
@@ -312,7 +329,7 @@ def modified_crates(known):
     return sorted(extra)
 
 
-def crate_tests(suite, cargo):
+def crate_tests(suite, cargo, part=1, parts=1):
     packages = list(CRATES)
     if sys.platform == "linux":
         packages.append("codex-linux-sandbox")
@@ -324,22 +341,28 @@ def crate_tests(suite, cargo):
             flush=True,
         )
         suite.results.append(("every modified crate is in CRATES", 1, 0))
+    name = "changed crates"
+    if parts > 1:
+        packages = [own for own in packages if (own in FIRST_PART) == (part == 1)]
+        name += f", part {part} of {parts}"
     test = ["cargo", "test", *cargo, "--no-fail-fast"]
     test += [flag for name in packages for flag in ("-p", name)]
     skip = EXEC_SERVER_LINUX_SKIP if sys.platform == "linux" else []
     suite.run(
-        "changed crates",
+        name,
         [*test, "--", *(f"--skip={name}" for name in skip)],
         cwd=WORKSPACE,
     )
-    serial = ["cargo", "test", *cargo, "--no-fail-fast"]
-    serial += [flag for name in SERIAL_CRATES for flag in ("-p", name)]
-    suite.run(
-        "crates tested serially",
-        [*serial, "--", "--test-threads=1"],
-        cwd=WORKSPACE,
-    )
-    models(suite, test)
+    if part == parts:
+        serial = ["cargo", "test", *cargo, "--no-fail-fast"]
+        serial += [flag for name in SERIAL_CRATES for flag in ("-p", name)]
+        suite.run(
+            "crates tested serially",
+            [*serial, "--", "--test-threads=1"],
+            cwd=WORKSPACE,
+        )
+    if part == 1:
+        models(suite, test)
 
 
 def test_names(test, *options):
@@ -477,23 +500,27 @@ def keep_from_models():
 
 def fixtures(suite, binary, claude_binary, at_once):
     """Run the fixture scripts, `at_once` of them side by side. Each has its own folders and ports.
-    They come from one queue, so that no side is left with all the slow ones."""
+    They come from one queue, so that no side is left with all the slow ones. Those in `ALONE` follow,
+    one at a time."""
     verifiers = VERIFIERS + (MAC_VERIFIERS if sys.platform == "darwin" else LINUX_VERIFIERS)
     runs = [(binary, v) for v in verifiers]
     if claude_binary:
         runs += [(claude_binary, verifier) for verifier in CLAUDE_VERIFIERS]
 
-    def check(run):
+    def check(run, alone=at_once == 1):
         path, (script, *args) = run
         suite.check(
             script,
             [sys.executable, ROOT / "scripts" / script, *args, "--binary", path],
-            alone=at_once == 1,
+            alone=alone,
             cwd=ROOT,
         )
 
+    last = [run for run in runs if at_once > 1 and run[1][0] in ALONE]
     with ThreadPoolExecutor(at_once) as pool:
-        list(pool.map(check, runs))
+        list(pool.map(check, [run for run in runs if run not in last]))
+    for run in last:
+        check(run, alone=True)
 
 
 def main():
@@ -532,7 +559,7 @@ def main():
         "--part",
         default="1/1",
         metavar="N/OF",
-        help="run only this part of Core's integration tests",
+        help="run only this part of Core's integration tests, or 1/2 or 2/2 of the changed crates",
     )
     parser.add_argument(
         "--at-once",
@@ -549,8 +576,10 @@ def main():
     part, _, parts = args.part.partition("/")
     if not (part.isdecimal() and parts.isdecimal() and 1 <= int(part) <= int(parts)):
         parser.error("--part takes a part and the number of parts, such as 1/2")
-    if args.part != "1/1" and not args.integration:
-        parser.error("--part only applies to --integration")
+    if args.part != "1/1" and not (args.integration or args.crates):
+        parser.error("--part only applies to --integration and --crates")
+    if args.crates and int(parts) > 2:
+        parser.error("the changed crates have two parts")
     if args.at_once > 1 and (args.rust or args.crates or args.core or args.integration):
         parser.error("--at-once only applies to the fixtures")
     if args.binary and (args.rust or args.crates or args.core or args.integration):
@@ -584,7 +613,7 @@ def main():
             if binary:
                 fixtures(suite, binary, claude, args.at_once)
     if everything or args.rust or args.crates:
-        crate_tests(suite, cargo)
+        crate_tests(suite, cargo, int(part), int(parts))
     if everything or args.rust or args.core:
         core_tests(suite, cargo)
     return suite.report()

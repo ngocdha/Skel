@@ -20,6 +20,7 @@ pub enum ValidatedRoute {
     CustomResponses,
     ChatGptSubscription,
     ClaudeCode,
+    Antigravity,
 }
 
 /// Overrides for the optional API features supported by a custom provider.

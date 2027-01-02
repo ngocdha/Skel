@@ -182,7 +182,7 @@ impl Mention {
 
 /// Where `text` has `words`, whatever the case of either. What is between two words is one space
 /// in `text`.
-fn position(text: &str, words: &str) -> Option<(usize, usize)> {
+pub(crate) fn position(text: &str, words: &str) -> Option<(usize, usize)> {
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
     let words: Vec<char> = words.chars().flat_map(char::to_lowercase).collect();
     if words.is_empty() {
@@ -202,7 +202,7 @@ fn position(text: &str, words: &str) -> Option<(usize, usize)> {
     })
 }
 
-fn ago(past: Duration) -> String {
+pub(crate) fn ago(past: Duration) -> String {
     match past.as_secs() / 60 {
         0 => "now".into(),
         minutes @ 1..60 => format!("{minutes}m ago"),

@@ -20,7 +20,7 @@ use codex_login::AuthManager;
 use codex_login::AuthOwner;
 use codex_login::CodexAuth;
 use codex_login::default_client::ClientRedirectPolicy;
-use codex_login::default_client::create_client_for_route;
+use codex_login::default_client::create_client_for_route_with_settings;
 use codex_login::default_client::default_headers;
 use codex_model_provider_info::GatewayOAuthConfig;
 use codex_model_provider_info::ModelProviderInfo;
@@ -28,6 +28,7 @@ use codex_protocol::error::Result;
 use codex_runtime_agent_instance::RuntimeAuth;
 use codex_runtime_agent_instance::RuntimeAuthManager;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Select auth for inference and discovery, letting rotating credentials finish saving
 /// if the requesting operation is cancelled.
@@ -109,6 +110,8 @@ pub struct ResolvedProviderRequest {
     pub auth_revision: Option<u64>,
     pub api_provider: Provider,
     pub redirect_policy: ClientRedirectPolicy,
+    /// See [`ModelProviderInfo::http_connect_timeout`].
+    pub connect_timeout: Option<Duration>,
     pub api_auth: SharedAuthProvider,
     pub agent_identity_telemetry: Option<AgentIdentityTelemetry>,
     pub runtime_id: Option<String>,
@@ -132,22 +135,28 @@ impl ResolvedProviderRequest {
         if self.device {
             // Keep the normal headers and application policy, but never send the
             // transcript of the user's own server through a proxy or follow a redirect.
+            let mut builder = HttpClientBuilder::new()
+                .default_headers(default_headers())
+                .without_redirects();
+            if let Some(timeout) = self.connect_timeout {
+                builder = builder.connect_timeout(timeout);
+            }
             let pool = RouteAwareClientPool::with_builder(
                 self.http_client_factory.clone(),
                 ClientRouteClass::Api,
-                HttpClientBuilder::new()
-                    .default_headers(default_headers())
-                    .without_redirects(),
+                builder,
             )
             .with_direct_proxy();
             return Ok(ReqwestTransport::from_route_aware_client_pool(pool));
         }
         let request_url = self.api_provider.url_for_path(endpoint);
-        let client = create_client_for_route(
+        let client = create_client_for_route_with_settings(
             &self.http_client_factory,
             &request_url,
             ClientRouteClass::Api,
             self.http_redirect_policy(),
+            self.connect_timeout,
+            /*settings*/ None,
         )
         .map_err(std::io::Error::from)?;
         Ok(ReqwestTransport::from_http_client(client))
@@ -227,6 +236,7 @@ pub async fn resolve_request(
                 } else {
                     redirect_policy
                 },
+                connect_timeout: provider.info().http_connect_timeout(),
                 api_auth: resolved_auth.auth,
                 agent_identity_telemetry: resolved_auth.agent_identity_telemetry,
                 runtime_id,

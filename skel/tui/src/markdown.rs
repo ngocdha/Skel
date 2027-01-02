@@ -499,6 +499,10 @@ impl Walker<'_> {
         match self.shown {
             Shown::Folded if language == MERMAID => {
                 self.exact(Line::styled("  source · ctrl+o", style::dim()));
+                // What is set in a list or a quote is a row of its own by now.
+                if let Some(row) = self.rows.last_mut() {
+                    row.folds = true;
+                }
             }
             Shown::Open if language == MERMAID => self.fenced(info, &code, language),
             _ => {}

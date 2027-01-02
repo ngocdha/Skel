@@ -8,8 +8,9 @@ file. It is built for the host, or for CARGO_BUILD_TARGET. The binary is not str
 With `--desktop` the archive holds the desktop window as well. For Linux its
 folders are those of an installation, so it unpacks into `~/.local`. The window
 has a `skel` of its own there, apart from one in `~/.local/bin`. For macOS
-it holds Skel.app with the programs in it. The app has an ad hoc signature,
-which macOS wants before an app may notify, and which names nobody.
+it is a disk image, with Skel.app to drag to the Applications beside it. The
+app has an ad hoc signature, which macOS wants before an app may notify, and
+which names nobody.
 """
 
 import argparse
@@ -25,6 +26,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
 from pathlib import Path
 
@@ -312,6 +314,48 @@ def app_files(documents, binary, window, version):
         ]
 
 
+def tarball(files, packed, name, when):
+    """Write an archive. The same commit and binary always give the same bytes."""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as archive:
+        for path, data, mode in sorted(files):
+            info = tarfile.TarInfo(f"{name}/{path}")
+            info.mtime = when
+            if mode is None:
+                info.type, info.linkname, info.mode = tarfile.SYMTYPE, data, 0o777
+                archive.addfile(info)
+                continue
+            info.size, info.mode = len(data), mode
+            archive.addfile(info, io.BytesIO(data))
+    with packed.open("wb") as handle:
+        with gzip.GzipFile(fileobj=handle, mode="wb", mtime=0, filename="") as zipped:
+            zipped.write(raw.getvalue())
+
+
+def disk_image(files, packed, when):
+    """Write the app into a disk image that opens as a folder, with a link to where apps belong."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        # It becomes the top of the volume, and a temporary folder is its owner's alone.
+        root.chmod(0o755)
+        for name, data, mode in files:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            path.chmod(mode)
+            os.utime(path, (when, when))
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", root / "Skel.app"], check=True)
+        (root / "Applications").symlink_to("/Applications")
+        command = ["hdiutil", "create", "-ov", "-volname", "Skel", "-srcfolder", root]
+        command += ["-fs", "HFS+", "-format", "UDZO", packed]
+        # It can find its own new volume busy, as when Spotlight looks into it.
+        for wait in (5, 15, None):
+            done = subprocess.run(command, stdout=sys.stderr, check=wait is None)
+            if done.returncode == 0:
+                return
+            time.sleep(wait)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -377,23 +421,13 @@ def main():
         files.append((THIRD_PARTY, third_party(cargo, target).encode(), 0o644))
         files.append((LICENSE_TEXTS, license_texts(cargo, target).encode(), 0o644))
 
-    # The same commit and binary always give the same archive bytes.
-    raw = io.BytesIO()
-    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as archive:
-        for path, data, mode in sorted(files):
-            info = tarfile.TarInfo(f"{name}/{path}")
-            info.mtime = when
-            if mode is None:
-                info.type, info.linkname, info.mode = tarfile.SYMTYPE, data, 0o777
-                archive.addfile(info)
-                continue
-            info.size, info.mode = len(data), mode
-            archive.addfile(info, io.BytesIO(data))
     args.out.mkdir(parents=True, exist_ok=True)
-    packed = args.out / f"{name}.tar.gz"
-    with packed.open("wb") as handle:
-        with gzip.GzipFile(fileobj=handle, mode="wb", mtime=0, filename="") as zipped:
-            zipped.write(raw.getvalue())
+    if args.desktop and sys.platform == "darwin":
+        packed = args.out / f"{name}.dmg"
+        disk_image(files, packed, when)
+    else:
+        packed = args.out / f"{name}.tar.gz"
+        tarball(files, packed, name, when)
     digest = hashlib.sha256(packed.read_bytes()).hexdigest()
     packed.with_name(packed.name + ".sha256").write_text(f"{digest}  {packed.name}\n")
 

@@ -8,15 +8,15 @@ in. The [design decisions](decisions.md#desktop-window) explain why there are tw
 
 ## Install
 
-Download `skel-desktop-*.tar.gz` for your system and check it as for [Skel itself](release.md#install-a-release).
-There is no release yet. To build the archive into `dist/`, which needs Rust, a C compiler and about 9 GB of
-memory:
+Download `skel-desktop-*` for your system, a `.dmg` for macOS, and check it as for [Skel
+itself](release.md#install-a-release). To build it into `dist/` instead, which needs Rust, a C compiler and
+about 9 GB of memory:
 
 ```sh
 just package --desktop          # or: python3 scripts/package_skel.py --desktop
 ```
 
-The archive has its own `skel`, because the window works only with one from the same build. After an update,
+The download has its own `skel`, because the window works only with one from the same build. After an update,
 restart every open window: until then it can't start another session.
 
 ### On Linux
@@ -26,9 +26,9 @@ mkdir -p ~/.local
 tar -xzf skel-desktop-*.tar.gz --strip-components=1 -C ~/.local
 ```
 
-It needs glibc 2.35 or later, as in Ubuntu 22.04 and Debian 12, and [what Skel needs](release.md#prerequisites) for its
-sandbox. The desktop entry works only if `~/.local/bin` is on the `PATH` of your desktop session, which isn't always
-the one your terminal has.
+It needs glibc 2.35 or later, as in Ubuntu 22.04 and Debian 12, and [what Skel
+needs](release.md#prerequisites) for its sandbox. The desktop entry works only if `~/.local/bin` is on the
+`PATH` of your desktop session, which isn't always the one your terminal has.
 
 A `skel` that you installed for the terminal stays as it is. If you have none, link to the window's:
 
@@ -51,12 +51,8 @@ in, but nobody has tried them with Skel yet.
 
 ### On macOS
 
-```sh
-tar -xzf skel-desktop-*.tar.gz --strip-components=1 -C /Applications
-```
-
-`Skel.app` is for Apple silicon and macOS 13 or later. macOS blocks it if it came through a browser, because no
-known developer signed it. To allow it:
+Open the `.dmg` and drag Skel to Applications. `Skel.app` is for Apple silicon and macOS 13 or later. macOS
+blocks it if it came through a browser, because no known developer signed it. To allow it:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Skel.app
@@ -114,7 +110,7 @@ On a Mac, use Command where the table says Ctrl (⌘N, ⌘⇧R), except with Tab
 | Ctrl+/ | Comment on the last answer, or on what you selected in one |
 | Ctrl+F, Ctrl+G | Find in the session, next match |
 | Ctrl+O | Show all steps and thoughts, or fold them |
-| Ctrl+Shift+R | Turn [read-only](exec.md#read-only) on or off, between turns |
+| Ctrl+Shift+R | Turn [read-only](exec.md#read-only) on or off, between turns. If commands still run that can change files or use the network, you are asked whether to stop them |
 | Ctrl+L, Ctrl+Q | Go to the message box, quit |
 | Ctrl+=, Ctrl+-, Ctrl+0 | Larger, smaller, normal size |
 
@@ -136,7 +132,8 @@ the turn or it fails, they go back into the message box unsent.
   or remove. All of it is sent. Links and tables from rich text arrive as Markdown.
 - **Pictures** can be pasted once the session is open: PNG or JPEG, up to 10 MB each and 10 in a message. The
   window keeps them in a private file until the session ends, and the message names it. The model has to
-  [accept images](routes.md#models-that-skel-knows), and the profile has to let commands read `~/.skel/skel-output`.
+  [accept images](routes.md#models-that-skel-knows), and the profile has to let commands read
+  `~/.skel/skel-output`.
 - **Saved prompts.** "Save the message as a prompt" in Ctrl+K gives it a name, and `/name` then puts it into
   the message box. The settings list and remove them.
 - **Drafts**, including unsent comments, come back with their session. A draft for a new session is kept only
@@ -159,8 +156,8 @@ remembered for each profile.
 In a Git repository, a new session can work in a [worktree](sessions.md#work-in-a-worktree) of its own, on a
 branch named after your first words, such as `skel/fix-the-parser`. That way several sessions can work on one
 project. It starts from the last commit, so uncommitted changes aren't there. You can [apply the result to
-your checkout](#apply-to-my-checkout) with one click. The worktree stays until `skel sessions prune --apply`
-finds that nothing needs it. The settings choose whether new sessions start in a worktree.
+your checkout](#apply-to-my-checkout) with one click. The worktree stays until you remove it: **Find
+unused** under Settings → General lists those that no session needs, with their size, and asks before it removes them. The settings choose whether new sessions start in a worktree.
 
 ### Several sessions
 
@@ -182,9 +179,9 @@ project, folder and profile.
 
 - Right-click a session, or press the Menu key, to rename, pin, archive or delete it. While it is open you can
   only rename or pin it.
-- An archived session leaves the list. **Settings → Archived** brings it back.
-- Deleting asks first and is permanent. Your messages can still come up with ↑, and a worktree stays until
-  `skel sessions prune --apply` removes it.
+- An archived session leaves the list. **Undo** brings it back right away, and **Settings → Archived** later.
+- Deleting asks first and is permanent. Your messages can still come up with ↑, and its worktree
+  stays.
 - Ctrl+K also searches what was said in your saved sessions: write three letters or more and choose the last
   row. It leaves out archived sessions, returns at most 50 and stops after ten seconds.
 - `/export` writes the conversation as Markdown to a new file that you name.
@@ -221,6 +218,9 @@ link in an answer shows its whole address and asks before it opens. Long lines o
 wrap: the settings decide, and a button on each block switches it.
 
 ### Context and usage
+
+If Skel has to guess the size of a model's context, it says so over the message box. **Set size** saves the right
+one in the profile, for new sessions.
 
 Click the context figure at the end of the row under the message box to see what fills the context and how
 much is left before older conversation is compacted. It also shows what the last turn and the session used,
@@ -366,6 +366,7 @@ needs. Below them it offers the services that you have no profile for:
 | --- | --- |
 | Claude | You sign in to Claude in your browser. It needs the [version of Claude Code that Skel works with](claude-code.md). If you have another version, the window shows the command that installs it |
 | ChatGPT | You sign in to ChatGPT in your browser |
+| Antigravity | Google's program [`agy`](antigravity.md), signed in. The window shows the commands that install it and sign you in |
 | DeepSeek | An API key |
 | OpenRouter | The ID of a model that can use tools, and an API key |
 | Other service | A name, an address, a model and its API: any service with Chat Completions or the Responses API, or a server of your own. A service on the internet needs `https://` and a key |
@@ -379,6 +380,11 @@ which also says [what commands may do](README.md#profiles).
 - **Sign-in.** The login goes from your browser to Claude Code or to `skel`. The window never sees it. For
   each session you confirm that paid usage is off, and Skel still makes its [own
   checks](claude-code.md#never-spend-claude-credits).
+- **Sign out** and **Remove key** ask first, and name the other profiles that lose the login or key too.
+  Signing out of Claude runs Claude Code's own sign-out, which affects every account on this machine, in your
+  terminal too. It also deletes the MCP server logins and plugin secrets that Claude Code saved.
+- Removing a key only deletes Skel's copy: end the key itself on the provider's website. If your environment
+  has the same variable, Skel uses that one from then on. It isn't Skel's to remove.
 
 ## Panels
 

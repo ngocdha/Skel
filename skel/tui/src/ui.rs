@@ -44,8 +44,9 @@ use skel_events::window::GitState;
 /// How long the interface waits for input while nothing moves.
 const IDLE: Duration = Duration::from_secs(1);
 
-/// The least time between two frames that show only more of a response that is coming. A fast model
-/// sends a hundred pieces a second and more, and nobody sees as many frames.
+/// The least time between two frames that show only more of a response that is coming, or of what a
+/// command prints. A fast model sends a hundred pieces a second and more, a build far more lines,
+/// and nobody sees as many frames.
 const APART: Duration = Duration::from_millis(33);
 
 /// When the screen is drawn next: at once, whatever happened, unless that can wait.
@@ -67,7 +68,7 @@ impl Beat {
     fn takes(&mut self, input: &Input) {
         self.urgent |= !matches!(
             input,
-            Input::Event(Event::Preview(_)) | Input::Up(_, Up::Drawn(_), _)
+            Input::Event(Event::Preview(_) | Event::Output { .. }) | Input::Up(_, Up::Drawn(_), _)
         );
     }
 
@@ -608,7 +609,7 @@ fn run(
                 Input::Revoked(number) => {
                     if let Some(old) = port.take_if(|port| port.number == number) {
                         old.send(Down::Taken);
-                        late.extend(app.left().map(|draft| (number, draft)));
+                        late.extend(app.left(now).map(|draft| (number, draft)));
                     }
                     None
                 }
@@ -634,7 +635,7 @@ fn run(
                     Some(own) if own.number == number => match up {
                         Up::Gone => {
                             port = None;
-                            app.left();
+                            app.left(now);
                             // An ordinary session goes with its terminal.
                             lost = !app.session.detachable;
                             None
@@ -717,7 +718,7 @@ fn run(
                     });
                     door.release(own.number);
                     port = None;
-                    app.left();
+                    app.left(now);
                 }
                 None => {}
             }

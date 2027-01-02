@@ -98,6 +98,31 @@ interface does not show, and built the same day.
 - **`skel sessions` gets built.** It was left for later in
   [Phase 7.5](https://github.com/ngocdha/Skel/blob/e046a03a1e/docs/skel-plan.md#stage-a-six-small-features).
 
+### Read-only in the middle of a session
+
+**Decided on 1 January 2027.** When you turn read-only on or off, each request keeps the tools that it had.
+Before, `apply_patch`, `request_permissions`, the tools of MCP servers and the parameters that ask for approval
+went away and came back. They stand at the start of a request, so the server read the whole conversation again
+both times.
+
+- **Core refuses each call instead**, by [a list of the tools that only read](../../skel/cli/src/tools.rs). A
+  tool that nobody thought of is refused too. Core asks Skel right before a call starts, before it waits for a
+  server and again before it sends one anything. So this also stops a call that the model made earlier.
+- **Commands are held as before:** nowhere to write, no network, and no approval or rule that lets them out. A
+  call that was still waiting when the mode was turned on doesn't run, and a yes to any question counts no more.
+- **Skel asks about what already runs.** Nobody can take access away from a running command, and the model can
+  act through one that only reads a pipe. So the mode is turned on first, and then the terminal interface names
+  the commands that were started with more access and asks whether to stop them. One can be your server:
+  the question opens with "No", and no answer means no. A command whose access Skel can't tell is named too.
+- **No turn begins before the answer.** A message sent earlier waits in the queue. After a yes it also waits
+  until the commands have ended, or were killed after two seconds. A turn that began under the question could
+  use a command before you answer.
+- **The model can't type into such a terminal**, whatever `write_stdin_approval` or an earlier approval says.
+  When the model stops such a command, Skel ends it and sends no Ctrl+C, which a program could take as a key.
+- **The model is told once**, at the end of the conversation, when the mode is turned on and when it is turned
+  off.
+- **A session that starts read-only doesn't offer these tools**, and starts no MCP server.
+
 ### Go on after a crash
 
 **Decided on 28 December 2026.** A session whose last call lost its result was refused
@@ -292,7 +317,7 @@ new is who decides.
 | Each call is asked about, with the server, the tool and all that is sent. A yes is for once, or for that tool until the session ends or the tool says something else of itself. | A server's hints are its own word. No policy, reviewer or hook answers. |
 | Where nobody can be asked, only a tool that the person's own settings name is offered. | A run in the background must not stop, or widen anything. |
 | An interface asks about the servers that wait once it has asked about the skills, one at a time ([asks.rs](../../skel/cli/src/extensions/asks.rs)). A no ends those of its kind alone. A yes that comes after the first request counts from the next session on. | One rule and one order for both. A server that came later would change the start of each request. |
-| No tool of a server in a read-only, an ephemeral or a remote session. | Nobody knows what a tool changes, an ephemeral run records no call, and a server here would work on the wrong machine. |
+| No tool of a server in a session that starts read-only, an ephemeral or a remote one, and no call of one [while read-only is on](#read-only-in-the-middle-of-a-session). | Nobody knows what a tool changes, an ephemeral run records no call, and a server here would work on the wrong machine. |
 | The sandbox is that of the session's commands, without the network. `network` and `unsandboxed` are rights that the person reads. | A server then gives the model nothing that a command would not, until somebody says so. |
 | No word of `run`, no first line of a script and no folder of `PATH` may lead to where commands write. | Else a command could become the server, and have its network and its token. |
 | A file elsewhere that one of these names is compared with what it was at the yes, before each start, unless only root can change it ([named.rs](../../skel/cli/src/extensions/named.rs)). | A command can still change it: with a grant, from another project, or by a hard link. What an interpreter loads by itself stays open. |
@@ -483,6 +508,14 @@ refuse a field that they do not know. Never send two competing output limits. Re
 incompatible required option visibly. A server rejecting one field must not trigger a retry
 against a different endpoint or a retry with tools silently stripped.
 
+**Claude's cache through OpenRouter.** Since 1 January 2027 `cache_control` goes out at the top of a
+request, on either API, if the host is `openrouter.ai` and the model's ID starts with `anthropic/`.
+[OpenRouter caches](https://openrouter.ai/docs/guides/best-practices/prompt-caching) Claude's prompts
+only then. One function decides by host and model, and nothing is asked again without the field. A
+[live check](../../scripts/check_openrouter_cache.py) confirmed it on 1 January 2027, over Chat on Claude Haiku 5.5. Without a `session_id`, which
+Skel doesn't send, OpenRouter keeps a conversation at one host only once a request has read the cache.
+Until then each can go to another host and write the prompt there anew.
+
 **Patching needs an explicit conversion.** The [native handler](../../codex-rs/core/src/tools/handlers/apply_patch.rs#L320)
 expects a custom payload. For Chat, expose `apply_patch` as a function accepting
 one required string `patch` and no extra properties. Decode a complete object
@@ -521,6 +554,7 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    Hold executable calls until the complete batch passes validation. For `stop`
    require a complete text answer with no pending tools. For `tool_calls` require
    a complete batch with unique IDs and a JSON object of arguments for each call.
+   Both have an [exception](#a-second-chance-for-an-answer).
    Send an unknown name, a schema mismatch or a bad patch to Core's group check,
    which runs none of the batch and tells the model why. Without a tool journal
    there is no such check, so a wrong call fails the answer.
@@ -535,8 +569,10 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    attempt ID for telemetry if the provider omits a response ID. Never fabricate
    a missing tool ID. Track input, output and total counts separately. Servers
    count cached and thinking tokens in different places. When the counts
-   disagree keep the larger total, so compaction starts earlier, never later. A
-   report without input and output counts stays unknown, as missing usage does.
+   disagree keep the larger total, so compaction starts earlier, never later.
+   Cached tokens make a spending limit last longer, so never count more of them
+   than were sent, and count what was written to a cache at 1.25 times the input
+   price. A report without input and output counts stays unknown, as missing usage does.
    Never expose incomplete deltas as a successful answer.
 4. Preserve native Responses event handling. Audit [delivery buffering](../../codex-rs/core/src/client/response_delivery.rs#L208)
    and [tool dispatch](../../codex-rs/core/src/session/turn.rs#L3772). For unproven
@@ -548,7 +584,9 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    for Responses-only fallbacks that must never run on Chat.
    Retry transient failures only before committed output or tool execution,
    which includes a rate limit or overload that a Chat stream reports first,
-   honoring cancellation, deadline and server backoff. Distinguish invalid auth,
+   honoring cancellation, deadline and server backoff. No part of an answer is
+   committed before its end, so one that [breaks off](#a-second-chance-for-an-answer)
+   is asked for again on either wire. Distinguish invalid auth,
    unsupported fields, rate limits, context overflow and interrupted generation.
    No blind retry after a side effect. Record intent before a mutating tool,
    then its outcome in the protected rollout. Require durable acknowledgement
@@ -556,6 +594,35 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    result. If completion is uncertain, inspect the working tree and request
    resolution before another mutation. Do not promise exactly-once execution
    for arbitrary shell commands across a crash.
+
+### A second chance for an answer
+
+**Decided on 1 January 2027.** On Chat one slip of a small model or one broken connection ended the turn, and
+with it a run that nobody watched. A busy server ended such a run after 15 seconds. These are now mended or
+asked for again, each within a bound.
+
+| What came | What Skel does | Where it stops |
+| --- | --- | --- |
+| Arguments that are no JSON object | It mends them if they can mean only one thing: a bare control character in a string, the single backslash of an expression such as `\d`, `\.` or `\1`, or the object sent as a string. What is asked about, journaled, run and sent back is the mended text. | At any doubt, a truncated object above all. A slip puts every other escape in doubt: `C:\Work\temp` is a folder, or `C:\Work`, a tab and `emp`, and a command would remove another one. A backslash that another language reads as an escape is in doubt too: `\x03` is most likely the key Ctrl+C, and would be typed out. |
+| A Chat answer whose stream broke or fell silent | It sends the request again, as it always did on Responses. Core gets an answer only once it is whole, so no call of this one has started and nothing of it is saved. The interfaces take away what they showed of it. It is paid for all the same: what it reported until then counts, and without a report its tokens stay unknown. | At three for a step, within the step's one budget. Never where the server would do the same again: it was done and left out `[DONE]`, sent only keep-alive bytes for six idle limits, or sent an error or something unreadable after output. |
+| An answer with no words and no call, or with only thought, on Responses too | It tells the model why and asks once more. The usage counts. Nothing of the answer is sent back, since a server can refuse a thought that led to nothing. | At the second in a row. Never on a ChatGPT or Claude plan. |
+| A 429, 503, 529 or overload in an unattended run, on Responses too | It asks again for about two minutes, up to eight times, never sooner than the server says. These retries are counted apart from the step's other ones, so that an answer which breaks off right after an outage still has those. Each request counts toward `--max-requests`. | At once if the balance or quota is used up, or if the server asks for more than five minutes. After two minutes of waiting only the usual four retries are left. A number that the person set replaces all this, and a signal ends any wait. |
+
+### A server that reads in silence
+
+**Decided on 1 January 2027.** Every route had five minutes until the first byte. A server of the user's own that
+says nothing while it reads was cut off then and sent the same prompt again, up to four times, each from the
+start. At 100 tokens a second five minutes are 30,000 tokens. A stand-in showed it on both APIs: silent before the
+response's head, after it, and after the events that only announce a response.
+
+| Question | Answer |
+| --- | --- |
+| How long, and for whom | 30 minutes from the request to the first sign of an answer, on Device and Network. Hosted services stay at five minutes, and so does the wait between two parts of an answer everywhere. |
+| What is a sign | Words, a thought, a call or a finish reason. Not the response's head, an empty chunk, `response.created`, `response.in_progress` or a keep-alive comment: servers send those before they read. |
+| A server that reports progress | It is as before: from its first report on it has five minutes until the next. |
+| What comes after | The turn ends, and the error names the setting. Another request would have the server start over, and only the person knows whether it is slow or stuck. |
+| A number of the person's own | It counts for both waits, and the prompt is not sent again after it either. Otherwise an hour would become five. |
+| A dead machine | It is not waited for. The system's keep-alive probes find it within a minute, and a closed connection ends at once. Both are retried as before. |
 
 ### Qualification matrix
 

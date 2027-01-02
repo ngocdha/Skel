@@ -186,7 +186,7 @@ pub struct Taken<'a> {
     pub checkout: Checkout,
     pub room: Room<'a>,
     /// What turns off the hooks that the repository's configuration names.
-    hooks: Vec<(String, String)>,
+    pub(super) hooks: Vec<(String, String)>,
     /// What Git could not read, by the names from the top on.
     pub missed: Vec<PathBuf>,
 }

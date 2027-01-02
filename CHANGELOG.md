@@ -1,7 +1,87 @@
 # Skel changelog
 
-## Unreleased
+## [v0.1.0](https://github.com/ngocdha/Skel/tree/v0.1.0)
 
+- **Ctrl+O opens at once after you resize the window**, also in a session with a lot of output. Skel drew every finished
+  command twice, folded and whole, to learn whether the fold hides something, and did so again for up to 100 of them after
+  a resize. With 40 outputs of 1 MiB that took 440 ms, and now takes 11 ms. The end of such a command takes 0.5 ms of the
+  interface's time, not 12 ms.
+- **Your Google AI plan, through [Antigravity](docs/skel/antigravity.md).** With `agy` installed and signed in, the
+  profile `antigravity` uses Gemini's models with Skel's prompt, tools, sandbox and approvals. Nothing of your own or the
+  project's Antigravity settings is used, AI credits stay off, and the quota is shown. An experiment: Google's terms
+  don't say whether it is allowed. Core edits: `client/chat.rs`, `client/proposal.rs` and `model-provider-info`.
+- **Turning on read-only asks about commands that still run.** Both interfaces name those that can still change files or
+  use the network, and ask whether to stop them. Your next message waits for the answer.
+- **In read-only mode the model can no longer type into a terminal that was opened with more access**, even with
+  `write_stdin_approval = false`. It can still wait for it or stop it.
+- **A server of your own has 30 minutes to begin its answer**, not five, and is no longer sent the same conversation again
+  when that is over. The error says what to set. Until now a server that was silent while it read a long prompt could start
+  over up to four times. A `stream_idle_timeout_ms` of your own is not followed by another request either.
+- **On macOS Skel no longer misses a refused connection** of a command that ends right after it connects.
+- **Cached tokens are counted with more Chat services**, such as DeepSeek and Moonshot. Costs and spending limits count what
+  Claude and newer OpenAI models write to their cache at 1.25 times the input price.
+- **Claude through OpenRouter is asked to cache the conversation.** What a request repeats then costs about a tenth. With
+  a real account, the second of two equal requests read 14,283 of its 14,287 tokens from the cache, over Chat Completions
+  on Claude Haiku 5.5. `scripts/check_openrouter_cache.py` checks it with yours.
+- A release build fails if its binary or its memory use grows past a [limit](scripts/report_skel_build.py), and the fixtures
+  fail if a silent Git holds the start or `sites` adds a fixed wait to each command.
+- Core edits: `client.rs`, `client/chat.rs`, `codex_thread.rs` and `unified_exec/`. Edits beside Core: `codex-api`,
+  `model-provider-info` and `protocol`.
+- **Skel is faster and wastes fewer requests.**
+  - **Chat Completions keeps its connection** from one request to the next. Until now each request made a new one.
+  - **A slow or stuck Git no longer holds the start.** The session's record waits for it for two seconds at most, and
+    then lacks the commit, branch and remote. Git also no longer runs on each turn, except with OpenAI and ChatGPT. A
+    Responses server on this machine is no longer told the project's path, commit and remotes.
+  - **Less waiting with [`sites`](docs/skel/sandbox.md#sites).** A command's result no longer waits 100 ms for a refusal
+    that cannot come.
+  - **Skel waits 30 seconds for a command**, not 10, before the model gets it back running, and `wait_command` waits 30,
+    not 5. A message that you write ends the wait, and the command goes on in the background.
+  - **A failed patch stops the calls after it** in the same response, so no check runs on files that were not changed. The
+    model is told of every part that does not fit, not only of the first. Two patches in one text work, and so does an
+    empty `@@` beside other changes.
+  - **Turning read-only on or off keeps the prompt cache.** The tools stay listed, and Skel refuses every call that could
+    change something.
+  - **Skel says less about approvals**, by over two thirds. In an unattended run the model is told that nobody can approve
+    anything.
+  - **Photos over 1 MiB are sent as JPEG** if that at least halves them. Screenshots and text stay exact.
+  - **The terminal interface draws less**: what a command prints at most every 33 ms, a finished diagram once, and nothing
+    while an approval waits for you.
+- **Fewer slips end a turn**, each within a [bound](docs/skel/decisions.md#a-second-chance-for-an-answer).
+  - **Skel gives up connecting to a model's server after 15 seconds** and tries again. Until now the system decided, on
+    Linux after about two minutes.
+  - **A Chat answer that breaks off is asked for again**, up to three times. You may pay for the lost part too. If a server
+    goes silent each time, the turn can take 20 minutes to end, where it took five.
+  - **An empty answer is asked about once more.** Not with a ChatGPT or Claude plan.
+  - **Slips in a call's arguments are [mended](docs/skel/routes.md#slips-in-arguments)** where they can mean only one
+    thing, such as a line break that is not escaped.
+  - **`skel exec` keeps asking a busy server for about two minutes**, not 15 seconds, unless you set a number of retries.
+- **On Linux a command's output and errors keep their order.**
+- The token counters in the last JSON record include empty and broken Chat answers that reported their usage.
+- CI on Linux runs the fixtures two at a time and tests the changed crates in two jobs.
+- Core edits for all of these: `client.rs`, `client/`, `responses_retry.rs`, `session/`, `tools/`, `unified_exec/`,
+  `mcp_tool_call.rs`, `image_preparation.rs`, `thread_manager.rs`, `context/` and `config/mod.rs`. Edits beside Core:
+  `codex-api`, `apply-patch`, `network-proxy`, `rollout`, `thread-store`, `prompts`, `protocol`, `login`,
+  `model-provider`, `model-provider-info`, `sandboxing`, `utils/image`, `utils/pty` and `extension-api`.
+- **The terminal interface is easier to read.** What you type stands on the same band as what you sent, in place of the
+  line above it, so a line now always means that an approval waits. The row that Enter takes is on a band too. Hints show
+  their keys brighter than the rest, and a long folder name keeps its end.
+- **[`/sessions`](docs/skel/README.md#use-the-terminal-interface) continues another session of the folder** without leaving
+  Skel. Type to search by what was asked first.
+- **[`/diff`](docs/skel/README.md#use-the-terminal-interface) shows how the folder differs from the commit that the
+  session started at**, new files and the work of commands included.
+- **Commands are found by some of their letters and by what other tools call them**, such as `/resume` and `/think`.
+  Until now Skel only said which command to type instead.
+- **Looking at the changes in the window runs no hook of the repository.** With `hook.*.command` in the repository's Git
+  configuration, some changes made Git run that command outside the sandbox.
+- **The window removes worktrees that nothing needs**, under Settings → General. It shows them with their size first, by
+  the same rules as `skel sessions prune`: one with uncommitted work, with a commit on no branch or with a session stays.
+- **You can set a model's context size in the window** when Skel has to guess it. Until now a note told you which setting
+  to write into the profile.
+- **Undo after you archive a session** in the window brings it back.
+- **The window's settings are plain rows** with a thin line between them, in place of a grey box around each. The start
+  page names the folder that Skel will work in.
+- **You can sign out and remove API keys in the window**, under [Providers](docs/skel/desktop.md#providers). It asks
+  first and says what else is affected.
 - **A release has the [desktop app](docs/skel/desktop.md#install) as a download of its own**, for Linux x86-64 and macOS
   arm64, with all license texts. On Linux the window now keeps its `skel` in `~/.local/lib/skel-desktop`, and leaves the
   one in `~/.local/bin` alone. If you installed the window before, delete `~/.local/bin/skel-panel`.

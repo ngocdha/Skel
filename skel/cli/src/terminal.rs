@@ -267,11 +267,16 @@ async fn yes_to(question: &str) -> anyhow::Result<bool> {
         .is_some_and(|s| matches!(s.trim(), "y" | "Y" | "yes")))
 }
 
-fn decision(allow: bool) -> ReviewDecision {
-    if allow {
-        ReviewDecision::Approved
-    } else {
-        ReviewDecision::denied("skel: denied")
+/// What the model reads where nobody was asked.
+const NOBODY: &str = "nobody can approve anything in this run, so this was not done. Do not ask \
+     again and do not get around it. Go on without it, and say in your report what could not be done";
+
+/// A person's answer, or that there is `nobody`.
+fn decision(allow: bool, nobody: bool) -> ReviewDecision {
+    match (allow, nobody) {
+        (true, _) => ReviewDecision::Approved,
+        (false, true) => ReviewDecision::denied(NOBODY),
+        (false, false) => ReviewDecision::denied("skel: denied"),
     }
 }
 
@@ -335,8 +340,13 @@ impl Terminal {
         Ok(allow)
     }
 
+    /// Nobody is there who could be asked.
+    fn nobody(&self) -> bool {
+        self.unattended || !std::io::stderr().is_terminal()
+    }
+
     async fn ask(&self, kind: &str, details: impl Display) -> anyhow::Result<bool> {
-        if self.unattended || !std::io::stderr().is_terminal() {
+        if self.nobody() {
             eprintln!("Denied {kind}: nobody is here to approve it");
             return Ok(false);
         }
@@ -550,7 +560,7 @@ impl Terminal {
                         .submit(Op::ExecApproval {
                             id: e.effective_approval_id(),
                             turn_id: Some(e.turn_id),
-                            decision: decision(allow),
+                            decision: decision(allow, self.nobody()),
                         })
                         .await?;
                 }
@@ -561,7 +571,7 @@ impl Terminal {
                     thread
                         .submit(Op::PatchApproval {
                             id: e.call_id,
-                            decision: decision(allow),
+                            decision: decision(allow, self.nobody()),
                         })
                         .await?;
                 }
@@ -616,17 +626,19 @@ impl Terminal {
                     )?;
                 }
                 EventMsg::ElicitationRequest(e) => {
-                    let allow = match servers.question(&e) {
+                    let (allow, why) = match servers.question(&e) {
                         Some(asked) => {
                             let details = asked.details();
                             let kind = "MCP tool call";
-                            self.approve(kind, &asked.call_id, Some(details), denied)
-                                .await?
+                            let allow = self
+                                .approve(kind, &asked.call_id, Some(details), denied)
+                                .await?;
+                            (allow, self.nobody().then_some(NOBODY))
                         }
                         // Only a server could ask anything else, and it gets no answer from here.
-                        None => false,
+                        None => (false, None),
                     };
-                    let answer = mcp::answer(&e, allow, /*lasting*/ false, /*why*/ None);
+                    let answer = mcp::answer(&e, allow, /*lasting*/ false, why);
                     thread.submit(answer).await?;
                 }
                 // Skel offers the model none of these. One that asks all the same waits for an

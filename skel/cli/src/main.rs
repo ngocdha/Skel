@@ -1,4 +1,6 @@
 mod alert;
+#[cfg(unix)]
+mod antigravity;
 mod awake;
 mod budget;
 mod chatgpt;
@@ -63,6 +65,7 @@ use clap::Parser;
 use clap::Subcommand;
 use clap::ValueEnum;
 use codex_config::ProfileV2Name;
+use codex_core::config::ApprovalGuidance;
 use codex_core::config::BackgroundLifetime;
 use codex_core_api::Arg0DispatchPaths;
 use codex_core_api::AuthManager;
@@ -143,6 +146,10 @@ struct Args {
     /// its plan includes.
     #[arg(long, global = true, value_name = "LABEL")]
     verified_chatgpt_account: Option<String>,
+    /// What this Skel is to be instead if it cannot begin, as a JSON list of arguments: the session
+    /// that `/sessions` left for this one.
+    #[arg(long, hide = true)]
+    or_else: Option<String>,
     /// Use Codex's prompt and tools instead of Skel's own. A session keeps the ones it
     /// started with, so resume it with the same option.
     #[arg(long, global = true)]
@@ -334,6 +341,14 @@ fn main() -> ExitCode {
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 4);
     }
+    // It only passes lines on, so it needs nothing of what comes next.
+    #[cfg(unix)]
+    if let [_, own, socket] = &std::env::args_os().collect::<Vec<_>>()[..]
+        && own == codex_antigravity::bridge::ARGUMENT
+    {
+        let done = codex_antigravity::bridge::run(std::path::Path::new(socket));
+        return ExitCode::from(u8::from(done.is_err()));
+    }
     // Let the runtime and the arg0 alias guard drop before returning the status.
     let setup = || {
         // The system takes the name of a process from what was started, which can be /proc/self/exe.
@@ -467,6 +482,34 @@ impl Anew {
     }
 }
 
+/// The session that was to take the place of another one was refused with `err`. That one comes back
+/// then, and the person reads why. What ended later, or was stopped, has ended.
+#[cfg(unix)]
+fn go_back(
+    err: anyhow::Error,
+    back: &str,
+    folder: Option<PathBuf>,
+    exe: Option<PathBuf>,
+) -> anyhow::Error {
+    let Exit { code, error } = Exit::of(&err);
+    let words: Result<Vec<std::ffi::OsString>, _> = serde_json::from_str::<Vec<String>>(back)
+        .map(|words| words.into_iter().map(Into::into).collect());
+    let (true, Ok(mut words), Some(exe)) = (code == REFUSED, words, exe) else {
+        return err;
+    };
+    if err.is::<Anew>() {
+        return err;
+    }
+    if let Some(error) = error {
+        terminal::complain(&format!("skel: {error}"));
+    }
+    terminal::complain("Skel goes back to the session before.");
+    if let Some(folder) = folder {
+        words.splice(0..0, ["--cd".into(), folder.into()]);
+    }
+    Anew { exe, words }.into()
+}
+
 async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     let args = Args::parse();
     #[cfg(unix)]
@@ -478,7 +521,14 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         return window::serve(paths).await;
     }
     ensure!(!args.window, "--window is only for skel-desktop");
-    session(args, paths, None).await
+    let (back, folder) = (args.or_else.clone(), args.cd.clone());
+    let exe = config::itself(&paths);
+    let done = session(args, paths, None).await;
+    match (done, back) {
+        #[cfg(unix)]
+        (Err(err), Some(back)) => Err(go_back(err, &back, folder, exe)),
+        (done, _) => done,
+    }
 }
 
 /// The desktop window in the place of a terminal.
@@ -936,6 +986,10 @@ async fn session(
         }
         None => cd,
     };
+    // Until the session is saved nothing else says that its worktree is needed. After `/new` and with
+    // `--cd` it is in one too.
+    let here = cd.as_deref().unwrap_or(Path::new("."));
+    let _works_there = worktree::spare::hold(home.as_path(), here)?;
     let exe = config::itself(&paths);
     let picked = match &resume {
         // It keeps the one that it began with.
@@ -976,6 +1030,8 @@ async fn session(
         codex_sandboxing::allow_unix_sockets();
     }
     prompt::apply(&mut config, batch);
+    // Whoever is there sees what is waited for, and can try again later.
+    config.outlasts_busy_server &= batch;
     let (skills, of_skills) = match settings.skills {
         true => skills::Skills::look(&config.codex_home),
         false => (skills::Skills::none(&config.codex_home), vec![]),
@@ -1136,7 +1192,7 @@ async fn session(
         false => None,
     };
     let mut last = None;
-    let mut anew = false;
+    let mut over = tui::Over::Left;
     let sandbox = sandbox.await.ok().flatten();
     if !interface && let Some(warning) = &sandbox {
         eprintln!("warning: {warning}");
@@ -1158,10 +1214,7 @@ async fn session(
             described.notes.extend(sandbox);
             described.notes.extend(notes);
             if model.assumed {
-                described.notes.push(
-                    "the size of this model's context window is a guess: set model_context_window in the profile to the server's value"
-                        .into(),
-                );
+                described.notes.push(skel_events::GUESSED.into());
             }
             described
                 .notes
@@ -1193,6 +1246,7 @@ async fn session(
                     && window.is_none()
                     && args.via.is_none()
                     && confirms.is_none(),
+                compares: cfg!(unix) && model.away.is_none(),
                 confirms,
                 codex_defaults: args.codex_defaults,
                 account,
@@ -1224,13 +1278,20 @@ async fn session(
                 session,
                 previews,
                 (settings, chosen, recall),
-                (mode.clone(), budget.clone(), cut_off, skills, servers),
+                (
+                    mode.clone(),
+                    budget.clone(),
+                    cut_off,
+                    skills,
+                    servers,
+                    asked,
+                ),
                 &mut signals,
                 place,
             )
             .await;
             last = terminal;
-            result.map(|over| anew = over == tui::Over::Anew)
+            result.map(|own| over = own)
         }
         (Ok(cut_off), None) => {
             ui.session(
@@ -1251,6 +1312,8 @@ async fn session(
             .await
         }
     };
+    // With its first message it gets a file, and only then is there something to come back to.
+    let saved = thread.rollout_path().is_some_and(|file| file.exists());
     let shutdown = timeout(Duration::from_secs(10), async {
         let result = thread.shutdown_and_wait().await;
         manager.remove_thread(&thread_id).await;
@@ -1271,27 +1334,36 @@ async fn session(
         host.over(last, exit.code, exit.error, whole);
     }
     #[cfg(unix)]
-    if anew && result.is_ok() {
-        // The folder is the session's own, a worktree's too. Nothing else of it goes on.
-        let mut words = vec![
+    if over != tui::Over::Left && result.is_ok() {
+        // What holds this session holds the next one too: read-only, and the ceilings it was given.
+        let words = |profile: &str, codex: bool, resume: Option<String>| -> Vec<String> {
             // In one word, for a name that begins with a dash.
-            format!("--profile={profile}").into(),
-            "--cd".into(),
-            folder.into(),
-        ];
-        if args.codex_defaults {
-            words.push("--codex-defaults".into());
-        }
-        // The new session is as this one is now, and has the ceilings this one was given.
-        if mode.is_on() {
-            words.push("--read-only".into());
-        }
-        words.extend(asked.options().into_iter().map(Into::into));
+            let mut words = vec![format!("--profile={profile}")];
+            words.extend(codex.then(|| "--codex-defaults".into()));
+            words.extend(mode.is_on().then(|| "--read-only".into()));
+            words.extend(asked.options());
+            words.extend(resume.into_iter().flat_map(|id| ["resume".into(), id]));
+            words
+        };
+        let own = |resume| words(profile.as_str(), args.codex_defaults, resume);
+        // The folder is the session's own, a worktree's too. Nothing else of it goes on.
+        let mut all: Vec<std::ffi::OsString> = vec!["--cd".into(), folder.into()];
+        let next = match over {
+            tui::Over::Instead(next) => {
+                // Only the next one can tell whether its settings are still those it began with.
+                let back = serde_json::to_string(&own(saved.then(|| thread_id.to_string())))?;
+                all.extend(["--or-else".into(), back.into()]);
+                words(&next.profile, next.codex, Some(next.id))
+            }
+            _ => own(None),
+        };
+        all.extend(next.into_iter().map(Into::into));
+        let words = all;
         let exe = exe.context("cannot tell where this Skel is")?;
         return Err(Anew { exe, words }.into());
     }
     #[cfg(not(unix))]
-    let _ = (anew, folder, exe);
+    let _ = (over, folder, exe, saved);
     result
 }
 
@@ -1761,6 +1833,17 @@ async fn start(
         let adapter = claude::Adapter::open(&mut route, config.cwd.as_path())?;
         extensions.model_request_contributor(Arc::new(adapter));
     }
+    #[cfg(unix)]
+    if config.model_provider_id == config::ANTIGRAVITY {
+        // The file that this process runs, as another program can name it, also after an update.
+        let own = match cfg!(target_os = "linux") {
+            true => Some(format!("/proc/{}/exe", std::process::id()).into()),
+            false => config.codex_self_exe.clone(),
+        };
+        let own = own.context("could not find the program of Skel itself")?;
+        let adapter = antigravity::Adapter::open(&mut route, own, &config.codex_home)?;
+        extensions.model_request_contributor(Arc::new(adapter));
+    }
     if let Some(watcher) = watcher {
         extensions.model_request_contributor(Arc::new(watcher));
     }
@@ -1804,6 +1887,11 @@ async fn start(
     if guards.read_only {
         guards.mode.begin(&mut config)?;
     }
+    config.approval_guidance = match guards.attended {
+        true if config.features.enabled(Feature::SkelPrompt) => ApprovalGuidance::Skel,
+        true => ApprovalGuidance::Stock,
+        false => ApprovalGuidance::Unattended,
+    };
     let db = init_state_db(&config).await;
     let mut store = ThreadStoreBuilder::from_config(&config, db.clone())
         .with_session_route(route, check, confirm_legacy_route)
@@ -1945,7 +2033,7 @@ async fn start(
     let images = read::accepts_images(
         &info,
         config.model_images,
-        config.model_provider_id == config::CLAUDE,
+        [config::CLAUDE, config::ANTIGRAVITY].contains(&config.model_provider_id.as_str()),
         config.model_provider.is_self_hosted(),
     );
     let skel_tools = config.features.enabled(Feature::SkelTools);
@@ -1957,7 +2045,10 @@ async fn start(
         images,
         beside_others,
     }));
-    let policy = tools::policy(guards.mode.flag(), Arc::clone(&servers.offered));
+    let offered = Arc::clone(&servers.offered);
+    let notice = read_only::Notice::new(guards.mode.clone(), &config, Arc::clone(&offered));
+    extensions.prompt_contributor(Arc::new(notice));
+    let policy = tools::policy(guards.mode, offered, guards.attended);
     // Also without skills: a session that goes on may have had some.
     let skills = Arc::new(skills::ReadSkill::new(guards.skills, page, held));
     extensions.tool_contributor(Arc::clone(&skills) as _);

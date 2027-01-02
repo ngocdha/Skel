@@ -47,6 +47,9 @@ pub struct SpawnRequest<'a> {
     pub windows_sandbox: Option<WindowsSandboxSpawnRequest<'a>>,
     pub tty: bool,
     pub stdin_open: bool,
+    /// Take stdout and stderr as one, in the order in which they are written. Only on Linux, and for a
+    /// command without a terminal and without stdin. Otherwise they stay apart.
+    pub one_output: bool,
     pub inherited_fds: codex_utils_pty::ChildFds<'a>,
     /// Keep the processes the command leaves running after it exits. `None`
     /// ends them with the command where the launch already did.
@@ -234,6 +237,16 @@ pub async fn spawn_process(request: SpawnRequest<'_>) -> Result<SpawnedProcess> 
         .await
     } else if request.stdin_open {
         codex_utils_pty::pipe::spawn_process(
+            program,
+            args,
+            request.cwd,
+            request.env,
+            request.arg0,
+            inherited_fds.as_slice(),
+        )
+        .await
+    } else if request.one_output {
+        codex_utils_pty::pipe::spawn_process_one_output(
             program,
             args,
             request.cwd,

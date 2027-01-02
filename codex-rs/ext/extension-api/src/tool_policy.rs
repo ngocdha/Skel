@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::SessionSource;
 
 use crate::ExtensionData;
@@ -21,6 +22,17 @@ pub type HostToolPolicy<C> =
 pub enum ToolRestriction {
     /// Hide and disable tools outside the policy.
     Remove(Arc<ToolPolicy>),
+    /// Go on declaring what `declared` allows, so that the start of each request stays as the
+    /// provider has it in its cache, and refuse every call of a tool outside `callable`.
+    ///
+    /// Core asks the host again right before a call starts. So the refusal also meets a call that
+    /// the model made before the host began to refuse.
+    Refuse {
+        declared: Arc<ToolPolicy>,
+        callable: Arc<ToolPolicy>,
+        /// What the model reads in the place of a result.
+        refusal: Arc<str>,
+    },
 }
 
 /// Supply through `ExtensionDataInit` before starting a thread. The host captures
@@ -43,6 +55,9 @@ pub struct ToolPolicy {
     pub require_unified_exec: bool,
     /// Advertise additional-permission arguments when the feature is enabled.
     pub expose_additional_permissions: bool,
+    /// The approval policy that the tools are declared by, where it is not the turn's own. What
+    /// becomes of a call still goes by the turn's.
+    pub declared_approvals: Option<AskForApproval>,
 }
 
 impl Default for ToolPolicy {
@@ -53,6 +68,7 @@ impl Default for ToolPolicy {
             require_managed_sandbox: false,
             require_unified_exec: false,
             expose_additional_permissions: true,
+            declared_approvals: None,
         }
     }
 }
@@ -77,6 +93,7 @@ impl ToolPolicy {
             require_unified_exec: self.require_unified_exec || other.require_unified_exec,
             expose_additional_permissions: self.expose_additional_permissions
                 && other.expose_additional_permissions,
+            declared_approvals: other.declared_approvals.or(self.declared_approvals),
         }
     }
 

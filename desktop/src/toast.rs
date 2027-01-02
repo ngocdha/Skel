@@ -3,24 +3,35 @@
 
 use opencode_ui::palette::Pal;
 use opencode_ui::toast;
+use opencode_ui::toast::ActionMeta;
 use opencode_ui::toast::ComposerClearance;
+use opencode_ui::toast::Entry;
 use opencode_ui::toast::StatusToast;
+use opencode_ui::toast::ToastAction;
 use opencode_ui::toast::ToastHost;
 use rune::El;
 use rune::LiveRegion;
 use rune::Tx;
 use rune::el;
+use skel_events::window::Tidy;
 
 use crate::app::App;
 use crate::app::Stage;
 
-impl ToastHost for App {
-    type CustomAction = ();
+/// What the button of a toast takes back: the archiving of this session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unarchive(pub String);
 
-    fn toast(&self) -> &StatusToast {
+/// How long one stays whose button takes something back, in seconds.
+const TO_UNDO: f64 = 10.0;
+
+impl ToastHost for App {
+    type CustomAction = Unarchive;
+
+    fn toast(&self) -> &StatusToast<Unarchive> {
         &self.toast
     }
-    fn toast_mut(&mut self) -> &mut StatusToast {
+    fn toast_mut(&mut self) -> &mut StatusToast<Unarchive> {
         &mut self.toast
     }
     fn clock(&self) -> f64 {
@@ -35,6 +46,17 @@ impl ToastHost for App {
             _ => ComposerClearance::None,
         }
     }
+    fn custom_action_meta(&self, action: &Unarchive) -> ActionMeta {
+        ActionMeta {
+            key: "toast-undo",
+            label: "Undo".into(),
+            dedup: action.0.clone(),
+        }
+    }
+    fn on_custom_action(&mut self, id: u64, action: Unarchive, tx: &mut Tx) {
+        toast::dismiss_id(self, id);
+        self.tidy(&action.0, Tidy::Restore, tx);
+    }
 }
 
 impl App {
@@ -46,6 +68,19 @@ impl App {
 }
 
 impl App {
+    /// Says that the session `id` was archived, with a button that brings it back.
+    pub fn mention_archived(&mut self, id: &str, tx: &mut Tx) {
+        let where_to = "It is in Settings \u{2192} Archived.".to_owned();
+        let mut own = Entry::new("Archived", Some(where_to), false);
+        own.action = Some(ToastAction::Custom(Unarchive(id.into())));
+        // One takes the place of the last, so that there is one such button.
+        let last = self.tidies.undo.take();
+        let last = last.filter(|last| toast::update_id(self, *last, own.clone(), Some(TO_UNDO)));
+        let now = last.unwrap_or_else(|| toast::show(self, own, Some(TO_UNDO)));
+        self.tidies.undo = Some(now);
+        tx.announce("Archived. Undo is available", LiveRegion::Polite);
+    }
+
     /// The same for what did not work.
     pub fn mention_trouble(&mut self, words: &str, tx: &mut Tx) {
         toast::fail(self, words, "");

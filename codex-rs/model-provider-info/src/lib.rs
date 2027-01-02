@@ -79,6 +79,11 @@ const DEFAULT_REQUEST_MAX_RETRIES: u64 = 4;
 const DEFAULT_CREDENTIAL_EXPORT_TIMEOUT_MS: u64 = 30_000;
 const DEFAULT_AWS_AUTH_REFRESH_TIMEOUT_MS: u64 = 300_000;
 pub const DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS: u64 = 15_000;
+/// Without it the system decides when to give up on an address that never answers, on Linux after
+/// about two minutes.
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// See [`ModelProviderInfo::first_answer_timeout`].
+const FIRST_ANSWER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Hard cap for user-configured `stream_max_retries`.
 const MAX_STREAM_MAX_RETRIES: u64 = 100;
 /// Hard cap for user-configured `request_max_retries`.
@@ -334,12 +339,45 @@ impl ModelProviderInfo {
         )
     }
 
+    /// Whether this host caches the prompts of `model` only if a request asks for it. OpenRouter does so
+    /// for Claude, and one field at the top of a request is enough on either wire. Other hosts are never
+    /// sent it, as many refuse a field that they do not know.
+    pub fn caches_on_request(&self, model: &str) -> bool {
+        let url = self.base_url.as_deref().and_then(|url| url.parse().ok());
+        let host = url.as_ref().and_then(http::Uri::host);
+        self.is_hosted_custom()
+            && model.starts_with("anthropic/")
+            && host.is_some_and(|host| host.eq_ignore_ascii_case("openrouter.ai"))
+    }
+
+    /// A ChatGPT, Claude or Antigravity plan, where Skel sends no request a second time.
+    pub fn uses_plan(&self) -> bool {
+        matches!(
+            self.capabilities.and_then(|caps| caps.validated_route),
+            Some(
+                ValidatedRoute::ChatGptSubscription
+                    | ValidatedRoute::ClaudeCode
+                    | ValidatedRoute::Antigravity
+            )
+        )
+    }
+
     /// Another company's API has no use for the installation ID or the checkout's
     /// path, commit and remotes that Codex attaches for OpenAI. Neither has another machine.
     pub fn omits_client_metadata(&self) -> bool {
         matches!(
             self.capabilities.and_then(|caps| caps.validated_route),
             Some(ValidatedRoute::CustomResponses | ValidatedRoute::Network)
+        )
+    }
+
+    /// Whether a turn asks Git for the checkout's commit, remotes and changes, to send them along.
+    /// That is meant for OpenAI. Of Skel's other routes only a Responses server on this device would
+    /// be sent it, and it has no use for it.
+    pub fn takes_git_metadata(&self) -> bool {
+        matches!(
+            self.capabilities.and_then(|caps| caps.validated_route),
+            None | Some(ValidatedRoute::HostedResponses | ValidatedRoute::ChatGptSubscription)
         )
     }
 
@@ -620,6 +658,22 @@ other non-default provider fields are not supported"
         self.stream_idle_timeout_ms
             .map(Duration::from_millis)
             .unwrap_or(Duration::from_millis(DEFAULT_STREAM_IDLE_TIMEOUT_MS))
+    }
+
+    /// How long a server that the user runs may take until its answer begins, or `None` for another
+    /// company's. Many say nothing while they read the prompt, and a long one takes a slow machine many
+    /// minutes. From then on [`Self::stream_idle_timeout`] counts. A number that the person set is both.
+    pub fn first_answer_timeout(&self) -> Option<Duration> {
+        let own = self.stream_idle_timeout_ms.map(Duration::from_millis);
+        self.is_self_hosted()
+            .then(|| own.unwrap_or(FIRST_ANSWER_TIMEOUT))
+    }
+
+    /// How long connecting over HTTP may take, TLS included, on the routes that Skel validated. It
+    /// says nothing of how long the server may then take to answer: one of the user's own can be
+    /// silent for minutes while it reads a prompt.
+    pub fn http_connect_timeout(&self) -> Option<Duration> {
+        self.has_validated_route().then_some(HTTP_CONNECT_TIMEOUT)
     }
 
     /// Effective timeout for websocket connect attempts.

@@ -1,6 +1,6 @@
 # Install Skel
 
-There is no release to download yet, so you build Skel from source. [Try it](../README.md#try-it) has the
-commands. [Build, test, package and install](skel/release.md) lists the prerequisites and the supported
-systems, and explains packaging and releases. The [desktop app](skel/desktop.md#install) is installed
-separately.
+- [Skel for the terminal](skel/release.md#install-a-release)
+- [The desktop app](skel/desktop.md#install), which has its own copy of Skel
+- [From source](skel/release.md#install), with the [prerequisites](skel/release.md#prerequisites) and
+  [supported systems](skel/release.md#supported-targets)

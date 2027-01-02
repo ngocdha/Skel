@@ -371,6 +371,64 @@ async fn what_was_brought_back_from_a_worktree_goes_with_it() {
     assert_eq!((kept(), folder.exists()), (0, false));
 }
 
+#[tokio::test]
+async fn the_window_removes_only_what_it_was_shown_and_still_can_go() {
+    let own = Repository::new();
+    let (root, home) = (
+        own.home(),
+        AbsolutePathBuf::from_absolute_path(own.home()).unwrap(),
+    );
+    let [spare, used, dirty, moved] =
+        ["spare", "used", "dirty", "moved"].map(|branch| own.open(branch).unwrap());
+    save(&root, &used, 400, "an old one counts too");
+    std::fs::write(dirty.join("mine"), "").unwrap();
+    let found = trees(&home).await.unwrap();
+    let can = |folder: &Path| found.iter().find(|own| own.0 == folder).unwrap().1.is_ok();
+    assert_eq!(
+        [&spare, &used, &dirty, &moved].map(|own| can(own)),
+        [true, false, false, true]
+    );
+    let commit = crate::worktree::review::head(&spare).unwrap();
+    // Since it was shown, one of them got work of its own.
+    std::fs::write(moved.join("a.txt"), "new\n").unwrap();
+    own.git_in(&moved, &["commit", "-qam", "new"]);
+    let all = [&spare, &used, &dirty, &moved].map(|own| (own.clone(), commit.clone()));
+    let done = clear(&home, &all).await.unwrap();
+    let gone = done.iter().map(|(_, own)| own.is_ok()).collect::<Vec<_>>();
+    assert_eq!(gone, [true, false, false, false], "{done:?}");
+    assert!(!spare.exists() && used.exists() && dirty.exists() && moved.exists());
+    // Its branch stays, and a folder of somebody else's is none of them.
+    assert!(at_branch(&own, "spare"));
+    let other = own.work();
+    let done = clear(&home, &[(other.clone(), commit)]).await.unwrap();
+    assert!(done[0].1.is_err() && other.exists());
+}
+
+#[tokio::test]
+async fn sessions_on_a_disk_that_is_not_there_keep_every_worktree() {
+    let own = Repository::new();
+    let folder = own.open("fix").unwrap();
+    std::os::unix::fs::symlink(own.path().join("gone"), own.home().join("sessions")).unwrap();
+    let report = prune(&own, &options(true)).await;
+    assert!(
+        report.failed.iter().any(|row| row.contains("is not there")),
+        "{report:?}"
+    );
+    let home = AbsolutePathBuf::from_absolute_path(own.home()).unwrap();
+    assert!(trees(&home).await.is_err());
+    let wanted = [(folder.clone(), String::new())];
+    assert!(clear(&home, &wanted).await.is_err() && folder.exists());
+}
+
+#[test]
+fn a_file_with_two_names_counts_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("a");
+    std::fs::write(&file, [0; 1000]).unwrap();
+    std::fs::hard_link(&file, folder.path().join("b")).unwrap();
+    assert_eq!(size(folder.path()), 1000);
+}
+
 fn at_branch(own: &Repository, branch: &str) -> bool {
     own.work().join(".git/refs/heads").join(branch).exists()
 }

@@ -305,3 +305,89 @@ fn network_hook_cwd_overrides_only_local_commands() {
         );
     }
 }
+
+/// Skel only: the session became read-only while the question waited, whatever it was about: a command,
+/// a patch, another try without the sandbox, input to a terminal or a host. The mode counts for the whole
+/// process, so this runs in one of its own.
+#[tokio::test]
+async fn no_yes_counts_once_the_session_is_read_only() -> anyhow::Result<()> {
+    const CHILD: &str = "SKEL_TEST_LATE_YES_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = "tools::approvals::tests::no_yes_counts_once_the_session_is_read_only";
+        let child = tokio::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", name])
+            .env(CHILD, "1")
+            .output()
+            .await?;
+        let ran = String::from_utf8_lossy(&child.stdout).contains("1 passed");
+        assert!(child.status.success() && ran, "{child:?}");
+        return Ok(());
+    }
+    let (session, turn, _events) = make_session_and_context_with_rx().await;
+    let mut review_context = GuardianReviewContext::from(&turn);
+    review_context.approval_policy = AskForApproval::OnRequest;
+    review_context.approvals_reviewer = ApprovalsReviewer::User;
+    let context = ApprovalContext {
+        exec_requirement: None,
+        review_context,
+        cancellation_token: None,
+        call_id: "late-yes".to_string(),
+        tool_name: ToolName::plain("exec_command"),
+        strict_auto_review: false,
+        approval_reason: None,
+        retry_reason: None,
+        network_approval_context: None,
+    };
+    let action = ApprovalAction::ExecCommand {
+        id: context.call_id.clone(),
+        environment_id: test_environment_id(&turn).to_owned(),
+        command: vec!["true".to_string()],
+        hook_command: "true".to_string(),
+        cwd: PathUri::from_abs_path(&AbsolutePathBuf::try_from(std::env::temp_dir())?),
+        sandbox_permissions: SandboxPermissions::RequireEscalated,
+        additional_permissions: None,
+        justification: None,
+        tty: false,
+        proposed_execpolicy_amendment: None,
+    };
+    let amendment = |action| ReviewDecision::NetworkPolicyAmendment {
+        network_policy_amendment: NetworkPolicyAmendment {
+            host: "example.com".to_string(),
+            action,
+        },
+    };
+    // The answer comes, and the mode with it or not.
+    let answered = async |decision: &ReviewDecision, read_only: bool| {
+        codex_sandboxing::confine(false);
+        let answer = async {
+            codex_sandboxing::confine(read_only);
+            ApprovalResolution::user(decision.clone())
+        };
+        let approval = session.request_approval_with_user_prompt(&action, &context, answer);
+        match approval.await.result {
+            Ok(_) => "yes".to_string(),
+            Err(ToolError::Rejected(reason)) => reason,
+            Err(other) => panic!("{other:?}"),
+        }
+    };
+    for yes in [
+        ReviewDecision::Approved,
+        ReviewDecision::ApprovedForSession,
+        ReviewDecision::ApprovedExecpolicyAmendment {
+            proposed_execpolicy_amendment: ExecPolicyAmendment::new(vec!["true".to_string()]),
+        },
+        amendment(NetworkPolicyRuleAction::Allow),
+    ] {
+        assert_eq!(answered(&yes, /*read_only*/ false).await, "yes", "{yes:?}");
+        let reason = answered(&yes, /*read_only*/ true).await;
+        assert_eq!(reason, OVERTAKEN_BY_READ_ONLY, "{yes:?}");
+    }
+    // A no keeps its own words.
+    for (no, reason) in [
+        (ReviewDecision::denied("not this"), "not this"),
+        (amendment(NetworkPolicyRuleAction::Deny), "rejected by user"),
+    ] {
+        assert_eq!(answered(&no, /*read_only*/ true).await, reason);
+    }
+    Ok(())
+}

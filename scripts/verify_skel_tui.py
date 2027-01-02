@@ -424,24 +424,43 @@ def stop(start):
     s.say("wait")
     s.until("│ ticking")
     child = pid_in(s, "child")
-    s.say("and then this")
-    s.until("and then this · Skel reads this next")
     s.key("\x1b")
     s.until(STOPPED)
     require(
         re.search(r"□ Run [^│□]*\r\n  │ ticking", s.text),
         "a stopped command's output was lost",
     )
-    # The turn's own command goes with it, and what was not read comes back.
+    # The turn's own command goes with it.
     stopped(child)
     s.pump(0.3)
     require(len(s.server.requests) == 1, "a stopped turn went on")
-    s.key("\r")
+    s.say("and then this")
     s.until("Going on.")
     history = json.dumps(s.server.requests[-1]["input"])
     require(history.count("and then this") == 1, "the prompt was not sent once")
     s.leave()
     s.clean()
+
+
+def spoken_to(start):
+    """The model reads a message while its command runs, and the command goes on. Without the message it
+    would wait for 30 seconds, which is longer than `until` does."""
+    s = start([run(WAIT.format("child")), "I read it."])
+    s.until(READY)
+    s.say("wait")
+    s.until("│ ticking")
+    child = pid_in(s, "child")
+    s.say("and then this")
+    s.until("in the background", "I read it.", "1 running")
+    require(alive(child), "a message ended the command")
+    asked = s.server.requests[-1]["input"]
+    result = [i for i, own in enumerate(asked) if own["type"] == "function_call_output"]
+    message = [i for i, own in enumerate(asked) if "and then this" in json.dumps(own)]
+    require(len(result) == len(message) == 1 and result < message, "the order is wrong")
+    output = json.dumps(asked[result[0]])
+    require("ticking" in output and "session ID" in output, output)
+    s.leave()
+    stopped(child)
 
 
 def unread(start):
@@ -1279,6 +1298,20 @@ def worktree(start):
     s.until("Made.", READY)
     s.leave()
     require("--cd" not in s.text.split("Resume: ")[-1], "a folder too many")
+    # Nothing is saved of a session where nothing was said, so only a lock keeps its worktree.
+    asked = ["git", "rev-parse", "--absolute-git-dir"]
+    own = subprocess.check_output(asked, cwd=place, env=s.env, text=True).strip()
+    s = start(["Unused."], cwd=place)
+    s.until(READY)
+    with open(f"{own}/skel.lock", "rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            raise AssertionError("the worktree could be removed")
+        s.leave()
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     subprocess.run(
         ["git", "config", "filter.x.smudge", "touch ran"],
         cwd=s.cwd,
@@ -1414,6 +1447,10 @@ def shut(start):
         for answer, reaches in (("Two.", False), ("Three.", True)):
             s.forget()
             s.key("\x1b[Z")
+            if not reaches:
+                # It may still change files, so the person is asked about it, and has it go on.
+                s.until("Stop this background command?", "esc no")
+                s.key("\x1b")
             s.pump(0.6)
             seen.clear()
             s.pump(1.5)
@@ -1899,6 +1936,133 @@ def anew(start):
     s.leave()
 
 
+def switches(start):
+    """/sessions lists the folder's other sessions and goes on with one in the same terminal."""
+    s = start(["Noted.", "Nothing.", "42."])
+    s.until(READY)
+    s.say("remember 42")
+    s.until("Noted.", OVER)
+    s.forget()
+    s.say("/new")
+    s.until("Resume: skel resume --profile freehand ", READY)
+    s.say("what was it?")
+    s.until("Nothing.", OVER)
+    s.forget()
+    # By the name that other tools have for it, and by some of its words.
+    s.say("/resume")
+    s.until("remember 42", "enter switch")
+    require("what was it?" not in s.text, "the session itself is on its list")
+    s.key("zzz")
+    s.until("no session matches")
+    s.key("\x7f\x7f\x7f")
+    s.forget()
+    s.key("MEMBER")
+    s.until("remember 42")
+    s.say("")
+    s.until("╱ remember 42", "resumed", READY)
+    s.say("and now?")
+    s.until("42.", OVER)
+    history = json.dumps(s.server.requests[-1]["input"])
+    require("remember 42" in history, "it does not know what was said in it")
+    require("what was it?" not in history, "it knows the session it took the place of")
+    s.leave()
+    # What holds a session back holds the next one too.
+    s = start([{"patch": PATCH, "call_id": "call_1"}, "Tried."], arguments=("--read-only",))
+    s.until(READY)
+    s.say("/sessions")
+    s.until("remember 42")
+    s.say("")
+    s.until("╱ remember 42", "resumed", "read-only", READY)
+    s.say("write")
+    s.until("Tried.", OVER)
+    require((s.cwd / "a.txt").read_text() == "one\n", "read-only was lost with the session")
+    s.leave()
+    # One with other tools is opened with them.
+    s = start(["Made."], arguments=("--codex-defaults",))
+    s.until(READY)
+    s.say("made with other tools")
+    s.until("Made.", OVER)
+    s.leave()
+    s = start(["Here."])
+    s.until(READY)
+    s.say("/sessions")
+    s.until("made with other tools")
+    s.key("made")
+    s.say("")
+    s.until("╱ made with other tools", "resumed", READY)
+    s.leave()
+    # One whose settings changed since is refused, and the session before comes back.
+    own = Path(s.env["SKEL_HOME"]) / "config.toml"
+    settings = own.read_text()
+    own.write_text(settings.replace("fixture-model", "another-model"))
+    s = start(["Here.", "Still here."])
+    s.until(READY)
+    s.say("the one before")
+    s.until("Here.", OVER)
+    s.say("/sessions")
+    s.until("remember 42")
+    s.key("remember")
+    s.forget()
+    s.say("")
+    s.until("Changed: model", "goes back to the session before", "╱ the one before", READY)
+    s.say("hello")
+    s.until("Still here.", OVER)
+    s.leave()
+    own.write_text(settings)
+    # One that cannot be opened is refused before this one ends.
+    s = start(["Still here."])
+    s.until(READY)
+    # Its profile goes while the list is open.
+    s.say("/sessions")
+    s.until("remember 42")
+    profile = Path(s.env["SKEL_HOME"]) / "freehand.config.toml"
+    kept = profile.read_text()
+    profile.unlink()
+    s.key("remember")
+    s.say("")
+    s.until("still in this session: its profile is gone")
+    profile.write_text(kept)
+    s.key("\x1b")
+    s.pump(0.3)
+    s.say("hello")
+    s.until("Still here.", OVER)
+    s.leave()
+
+
+def differs(start):
+    """/diff shows what changed since the session began, and runs no program of the repository."""
+    work = start.root / "work"
+    ran = work.parent / "ran"
+    (work / ".gitattributes").write_text("*.txt diff=own\n")
+    git = ["git", "-c", "user.name=a", "-c", "user.email=a@b.c"]
+    for step in (
+        ["add", "."],
+        ["commit", "-qm", "Begin"],
+        ["config", "diff.own.textconv", f"touch {shlex.quote(str(ran))}; cat"],
+        ["config", "core.fsmonitor", f"touch {shlex.quote(str(ran))}"],
+        ["config", "hook.own.command", f"touch {shlex.quote(str(ran))}"],
+        ["config", "hook.own.event", "post-index-change"],
+    ):
+        subprocess.run([*git, *step], cwd=work, check=True, capture_output=True)
+
+    def change(_):
+        (work / "a.txt").write_text("one\nthree\n")
+        (work / "new.txt").write_text("fresh\n")
+        return "Done."
+
+    s = start([change])
+    s.until(READY)
+    s.say("/diff")
+    s.until("nothing differs from the commit this session started at")
+    s.say("change it")
+    s.until("Done.", OVER)
+    s.forget()
+    s.say("/diff")
+    s.until("2 files differ from the commit this session started at +2", "Edit a.txt +1", "Create new.txt +1")
+    require(not ran.exists(), "a program of the repository ran")
+    s.leave()
+
+
 def sessions(start):
     """`skel sessions` lists what there is to come back to, without a profile or a terminal."""
     s = start(["One.", f"The ledger balances.{HOSTILE}"])
@@ -2066,39 +2230,80 @@ def project(start):
 
 
 def read_only(start):
-    """Shift+Tab stops every change from the next turn on, and takes that back."""
+    """Shift+Tab stops every change from the next turn on, and takes that back. The tools stay as they
+    were offered, so that a server has them in its cache, and a call of one that changes anything is
+    refused. A session that begins so has none of them."""
+    profile = start.root / "home/freehand.config.toml"
+    more = "request_permissions_tool = true\nexec_permission_approvals = true\n"
+    # Input to a terminal is asked about by default. In the mode it is refused whatever this says.
+    more += "write_stdin_approval = false\n"
+    profile.write_text(profile.read_text() + more)
+    away = start.root / "away"
+    away.mkdir()
+    patch = "*** Begin Patch\n*** Add File: patched.txt\n+x\n*** End Patch"
+    wants = {"permissions": {"file_system": {"write": [str(away)]}}, "reason": "To write there"}
+    own = {
+        "sandbox_permissions": "with_additional_permissions",
+        "additional_permissions": wants["permissions"],
+        "justification": "May I?",
+    }
 
-    def offered(request):
-        return {tool.get("name") for tool in request["tools"]}
+    def told_terminal(call_id, **what):
+        """Something for the terminal that was opened while the session could write."""
 
-    writes = {"apply_patch", "request_permissions"}
+        def step(request):
+            [shown] = [i["output"] for i in request["input"] if i.get("call_id") == "c2" and "output" in i]
+            number = int(re.search(r"session ID (\d+)", str(shown))[1])
+            return call("wait_command", {"session_id": number, **what}, call_id)
+
+        return step
+
     s = start(
         [
-            run("echo one > one.txt"),
+            call("request_permissions", wants, "c1"),
+            run("cat > typed.txt", "c2", tty=True, yield_time_ms=250),
+            run("echo one > one.txt", "c3"),
             "Wrote.",
-            run("echo two > two.txt", "call_2"),
+            run("echo two > two.txt", "m1"),
+            {"patch": patch, "call_id": "m2"},
+            run(f"apply_patch <<'PATCH'\n{patch}\nPATCH", "m3"),
+            call("request_permissions", wants, "m4"),
+            run("echo x", "m5", **ESCALATED),
+            run(f"touch {away}/made", "m6", **own),
+            told_terminal("m7", input="typed\n"),
+            told_terminal("m8", stop=True),
             "Could not.",
-            run("echo three > three.txt", "call_3"),
+            run("echo three > three.txt", "c4"),
+            {"patch": patch, "call_id": "c5"},
             "Wrote again.",
+            "Looked.",
         ]
     )
     s.until(READY, "edits this folder")
     s.say("write")
+    s.until("Allow this for this turn?")
+    s.pump(0.8)
+    s.key("1")
     s.until("Wrote.", OVER)
     require((s.cwd / "one.txt").exists(), "the profile lets it write")
-    require("apply_patch" in offered(s.server.requests[-1]), "no patch tool")
+    # The terminal's shell can take longer to start than the call waited for it.
+    end = time.monotonic() + 15
+    while not (s.cwd / "typed.txt").exists() and time.monotonic() < end:
+        s.pump(0.05)
+    require((s.cwd / "typed.txt").exists(), f"the terminal never opened its file: {s.text[-600:]!r}")
+    s.forget()
     s.key("\x1b[Z")
-    s.until("Read-only is on", "read-only · no edits")
+    s.until("Read-only is on", "Stop this background command?", "  cat > typed.txt", "esc no")
+    s.key("\x1b")
+    s.until("cat > typed.txt keeps running. It can still", "read-only · no edits", "1 running")
     s.forget()
     s.say("write more")
     s.until("Could not.", OVER)
-    require(not (s.cwd / "two.txt").exists(), "a read-only turn wrote a file")
-    last = s.server.requests[-1]
-    require(not writes & offered(last), f"read-only offers {offered(last)}")
-    said = json.dumps(last["input"]).lower()
-    # Bubblewrap, then Seatbelt.
-    refused = ("read-only file system", "operation not permitted")
-    require(any(words in said for words in refused), "the command was not stopped")
+    # None of it was asked about, and none of it was done.
+    require("Allow this" not in s.text and "No, and tell Skel" not in s.text, s.text[-900:])
+    made = [path.name for path in (s.cwd / "two.txt", s.cwd / "patched.txt", away / "made") if path.exists()]
+    typed = (s.cwd / "typed.txt").read_text()
+    require(not made and not typed, f"a read-only turn made {made} and typed {typed!r}")
     s.say("/status")
     s.until("shift+tab turns it off", "commands cannot change files")
     # Typed, it does the same as the key.
@@ -2107,12 +2312,139 @@ def read_only(start):
     s.forget()
     s.say("once more")
     s.until("Wrote again.", OVER)
-    require((s.cwd / "three.txt").exists(), "writing did not come back")
-    require("apply_patch" in offered(s.server.requests[-1]), "the patch tool did not come back")
+    require((s.cwd / "three.txt").exists() and (s.cwd / "patched.txt").exists(), "writing did not come back")
+    # It ends in the mode.
+    s.key("\x1b[Z")
+    s.until("Read-only is on")
+    s.forget()
+    s.say("look")
+    s.until("Looked.", OVER)
     s.leave()
-    # A session that begins so says it, in as many words as the row has room for.
-    s = start(["Unused."], arguments=("--read-only",))
+    thread = re.findall(r"--profile freehand ([0-9a-f-]{36})", s.text)[-1]
+
+    requests = s.server.requests
+    first = json.dumps(requests[0]["tools"])
+    require(all(json.dumps(own["tools"]) == first for own in requests), "the tools changed")
+    got = {i["call_id"]: str(i["output"]) for i in requests[-1]["input"] if "output" in i}
+    for call_id, words in {
+        # Bubblewrap, then Seatbelt.
+        "m1": ("read-only file system", "operation not permitted"),
+        "m2": ("apply_patch: not run, because read-only mode is on",),
+        "m3": ("patch rejected",),
+        "m4": ("request_permissions: not run, because read-only mode is on",),
+        "m5": ("cannot ask for escalated permissions",),
+        "m6": ("cannot ask for escalated permissions",),
+        "m7": ("wait_command rejected: read-only mode is on",),
+        "m8": ("process exited with code",),
+    }.items():
+        require(any(own in got[call_id].lower() for own in words), f"{call_id}: {got[call_id]}")
+
+    def told(request):
+        """What the model was told of the mode, in order."""
+        texts = [str(i["content"]) for i in request["input"] if i.get("role") == "developer"]
+        return [word for text in texts for word in re.findall(r"Read-only mode is (on|off)\b", text)]
+
+    counts = [len(told(request)) for request in requests]
+    require(counts == [0] * 4 + [1] * 9 + [2] * 3 + [3], f"told {counts}")
+    require(told(requests[-1]) == ["on", "off", "on"], told(requests[-1]))
+    said = json.dumps(requests[-1]["input"])
+    require("`apply_patch` and `request_permissions` are still listed" in said, said[-3000:])
+
+    # It goes on as it is started: in the mode without those tools, and then without the mode.
+    s = start(["Done."], arguments=("resume", thread, "--read-only"))
     s.until(READY, "read-only · ", "shift+tab turns it off")
+    s.say("look")
+    s.until("Done.", OVER)
+    s.leave()
+    [request] = s.server.requests
+    names = {tool.get("name") for tool in request["tools"]}
+    require(names == {"exec_command", "wait_command", "checkpoint", "read"}, names)
+    require(told(request) == ["on", "off", "on"], told(request))
+    # Then it has all of them, also where the mode is turned on before the first message.
+    s = start(["Looked.", "Done."], arguments=("resume", thread))
+    s.until(READY, "edits this folder")
+    for mode, words, answer in (("on", "look", "Looked."), ("off", "go on", "Done.")):
+        s.key("\x1b[Z")
+        s.until(f"Read-only is {mode}")
+        s.forget()
+        s.say(words)
+        s.until(answer, OVER)
+    s.leave()
+    for request, words in zip(s.server.requests, (["on", "off", "on"], ["on", "off", "on", "off"])):
+        require(json.dumps(request["tools"]) == first, "the tools are not all there")
+        require(told(request) == words, told(request))
+
+
+# Writes what comes through a pipe into a file. Told to end, it goes on with that for a second.
+WATCHER = """\
+import os, signal, time
+ends = []
+signal.signal(signal.SIGTERM, lambda *_: ends.append(time.monotonic() + 1))
+os.mkfifo("go")
+pipe = os.open("go", os.O_RDWR | os.O_NONBLOCK)
+with open("made.txt", "w") as made, open("watcher.pid", "w") as own:
+    print(os.getpid(), file=own, flush=True)
+    while not ends or time.monotonic() < ends[0]:
+        try:
+            print(os.read(pipe, 99).decode(), end="", file=made, flush=True)
+        except BlockingIOError:
+            time.sleep(0.01)
+"""
+
+
+def before_read_only(start):
+    """A command from before read-only was turned on can still write for the model, which needs only a
+    pipe that the command reads. It is named, and a yes ends it before the model goes on. Without one it
+    goes on. A message that is sent before the answer waits for it. One that was started read-only is
+    neither named nor stopped."""
+    watcher = f"{shlex.quote(sys.executable)} watcher.py"
+    s = start(
+        [
+            run(watcher, "c1", yield_time_ms=250),
+            "It waits.",
+            # Opened so, the pipe needs no reader, and the command ends also where there is none.
+            run("echo left 1<>go", "m1"),
+            run("sleep 65", "m3", yield_time_ms=250),
+            "Wrote once.",
+            run("echo gone 1<>go", "m2"),
+            "Wrote twice.",
+        ]
+    )
+    (s.cwd / "watcher.py").write_text(WATCHER)
+    s.until(READY)
+    s.say("watch")
+    s.until("It waits.", "1 running", OVER)
+    own = pid_in(s, "watcher")
+    made = s.cwd / "made.txt"
+
+    def turned_on(message):
+        s.forget()
+        s.key("\x1b[Z" + message + "\r")
+        s.until("Read-only is on", "Stop this background command?", "watcher.py\r\n", "esc no")
+        sent = json.dumps(s.server.requests[-1]["input"])
+        require(message not in sent, "a turn began before the answer")
+
+    turned_on("write once")
+    # Enter out of habit stops nothing.
+    s.key("\r")
+    s.until("keeps running. It can still", "Wrote once.", OVER)
+    require(alive(own), "a command was stopped without a yes")
+    # On macOS the sandbox lets nothing write to a pipe either.
+    expected = "left\n" if sys.platform == "linux" else ""
+    end = time.monotonic() + 10
+    while made.read_text() != expected and time.monotonic() < end:
+        s.pump(0.05)
+    require(made.read_text() == expected, f"the pipe was not read: {made.read_text()!r}")
+    s.key("\x1b[Z")
+    s.until("Read-only is off", "2 running")
+
+    turned_on("write twice")
+    require("  sleep 65\r\n" not in s.text, "a command that can change nothing is asked about")
+    s.key("1")
+    # It ends well by itself. The bash of macOS stays its parent, and is what the stop ends there.
+    s.until(re.compile(r"✓ Run [^✓]*watcher\.py · |□ Run [^□]*watcher\.py"), "1 running", "Wrote twice.", OVER)
+    stopped(own)
+    require(made.read_text() == expected, f"read-only changed a file: {made.read_text()!r}")
     s.leave()
 
 
@@ -2125,6 +2457,7 @@ CASES = {
         turn,
         approvals,
         stop,
+        spoken_to,
         unread,
         background,
         waiting,
@@ -2167,9 +2500,12 @@ CASES = {
         edits,
         effort,
         read_only,
+        before_read_only,
         processes,
         left_behind,
         anew,
+        switches,
+        differs,
         sessions,
         refused,
     )
@@ -2200,8 +2536,9 @@ def check(cli, name, cases=None):
             )
 
             def start(script, **options):
-                server.script, server.requests, server.arrivals = script, [], []
-                sessions.append(Session(cli, root, server, **options))
+                own = start.server
+                own.script, own.requests, own.arrivals = script, [], []
+                sessions.append(Session(cli, root, own, **options))
                 return sessions[-1]
 
             # For cases that prepare the home first, or start Skel without a terminal.

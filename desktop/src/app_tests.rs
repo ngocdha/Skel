@@ -975,6 +975,7 @@ fn the_form_says_what_is_missing() {
         app.form.folder = TextEdit::new("/");
         let missing = Standing::None {
             missing: Some("KEY".into()),
+            saved: false,
         };
         app.standings.insert("p".into(), Known::Is(missing));
         assert_eq!(app.wanted(), Err("Add the API key first"));
@@ -2980,3 +2981,44 @@ fn a_light_goes_round_the_message_box_only_while_skel_works() {
 
 #[path = "polish_tests.rs"]
 mod polish;
+
+/// Only a plain yes to the card itself stops a command. Every other way out leaves it running.
+#[test]
+fn only_a_yes_stops_what_runs_as_read_only_goes_on() {
+    let begins = || {
+        let mut w = Window::live();
+        w.rt.update(|app, tx| app.read_only(tx));
+        assert_eq!(w.told(), [Request::ReadOnly(true)]);
+        w.happens(Event::Permissions(skel_events::Permissions {
+            read_only: true,
+            wider: vec![("call 1".into(), "serve\u{1b}[2J --port 80\n&& rm x".into())],
+            ..Default::default()
+        }));
+        w
+    };
+    let mut w = begins();
+    w.key(Key::Enter);
+    w.click("answer-1");
+    assert_eq!(w.told(), [], "nobody can have read it yet");
+    w.is_shown(0);
+    let card = &w.rt.state.talk.as_ref().unwrap().cards[0];
+    assert!(
+        !card
+            .lines
+            .iter()
+            .any(|own| own.to_string().contains('\u{1b}'))
+    );
+    w.waits(1.0);
+    w.click("answer-1");
+    assert_eq!(w.told(), [Request::Stop("call 1".into())]);
+
+    for key in [Key::Enter, Key::Escape] {
+        let mut w = begins();
+        w.is_shown(0);
+        w.waits(1.0);
+        w.key(key.clone());
+        assert_eq!(w.told(), [], "{key:?}");
+        let talk = w.rt.state.talk.as_ref().unwrap();
+        assert!(talk.cards.is_empty() && talk.stopping.is_empty(), "{key:?}");
+    }
+}

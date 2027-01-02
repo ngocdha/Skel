@@ -27,7 +27,8 @@ pass `--offline`.
 | `--rust` | Both of these |
 | `--integration` | Core's integration tests, which nothing else runs. It first builds the helper programs that they start, which a plain `cargo test -p codex-core` doesn't, so tests that need them would fail |
 | `--binary PATH` | The checks below against an existing build, without the Claude Code ones |
-| `--at-once N` | Runs up to four of the checks below side by side, and prints each one's output when it ends |
+| `--part N/OF` | Runs one part of Core's integration tests, or `1/2` or `2/2` of the changed crates |
+| `--at-once N` | Runs up to four of the checks below side by side, and prints each one's output when it ends. Those that measure time run alone, after the others |
 
 The suite leaves out the comparison with stock Codex, timing measurements and everything that needs a real
 model. For the program's own tests alone, run `(cd codex-rs && cargo test --locked -p skel)`.
@@ -60,6 +61,7 @@ python3 scripts/verify_skel_tui.py --binary "$agent"
 | `verify_skel_chatgpt.py` | The ChatGPT sign-in and requests |
 | `verify_skel_recovery.py` | Compaction, broken connections, crashes and resuming |
 | `verify_skel_saved_output.py` | [Saved output](tools.md#saved-output) |
+| `verify_skel_antigravity.py` | [Antigravity](antigravity.md#what-was-tried). It needs the same build as the next one |
 | `verify_skel_claude.py` | [Claude Code](claude-code.md#check-it-offline). It needs a build of its own |
 
 These scripts check themselves with `--self-check --binary "$agent"`, and measure a real model only if you ask
@@ -128,10 +130,12 @@ other jobs, because GitHub counts a skipped job as passed.
 - **Licenses of the crates**, when a `Cargo.toml`, a lock file, the list or the check changes.
   [check_licenses.py](../../scripts/check_licenses.py) fails if [deny.toml](../../codex-rs/deny.toml) does not
   allow a crate's license, and first proves on made-up crates that it would.
-- **Fixtures**: the checks above, then the [build report](release.md#build-report). A difference from the
+- **Fixtures**: the checks above, two at a time, then the [build report](release.md#build-report). A difference from the
   recorded list of packages is a warning, not a failure.
-- **Changed crates**: every crate that differs from stock Codex, whatever the pull request changes. Three
-  Stateright models are among their tests: the [record of tool
+- **Changed crates**: every crate that differs from stock Codex, whatever the pull request changes, in two
+  jobs of about equal length. The first has the crates in `FIRST_PART` of
+  [test_skel.py](../../scripts/test_skel.py), and the second all others. Three Stateright models are among the
+  tests of the first: the [record of tool
   calls](../../codex-rs/history/tests/journal_model.rs), the [terminal
   interface](../../skel/cli/src/tui/model.rs) and the [conversation with Claude
   Code](../../skel/claude-code/src/flow_model.rs).
@@ -191,10 +195,9 @@ against it. On Linux it also runs Skel's release tests, and starts the binary in
 Ubuntu 18.04 and Alpine. A pass shows only that the program starts there, not that the sandbox or a model
 works.
 
-For the [desktop app](desktop.md#install) it builds the window, on Linux against the glibc of Ubuntu 22.04, packs
-it with that binary as `skel-desktop-TARGET`, starts both programs and runs the window's tests. On Linux they
-start in containers with Ubuntu 22.04, Debian 12 and Fedora 43. No window is opened. The workflow has not
-passed with this part yet, and no release has been published.
+For the [desktop app](desktop.md#install) it builds the window, on Linux against the glibc of Ubuntu 22.04,
+packs it with that binary as `skel-desktop-TARGET`, starts both programs and runs the window's tests. On Linux
+they start in containers with Ubuntu 22.04, Debian 12 and Fedora 43. No window is opened.
 
 ## Find tests that depend on timing
 

@@ -14,12 +14,17 @@ use crate::ResponseStream;
 use crate::api_bridge::names_spent_balance;
 use crate::error::parse_terminal_provider_error;
 use crate::sse::ReplyLoop;
+use crate::sse::Silence;
 use crate::sse::Wait;
+use crate::sse::finish_body;
+use crate::sse::is_chunked;
 use crate::sse::responses_error::retry_delay_in;
+use codex_client::ByteStream;
 use codex_client::StreamResponse;
 use codex_http_client::CodexHeaderMap;
 use codex_http_client::RetryAfter;
 use codex_protocol::ResponseItemId;
+use codex_protocol::error::IncompleteKind;
 use codex_protocol::error::ResponseIncompleteError;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ReasoningItemReasoningSummary;
@@ -30,7 +35,6 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::collections::HashSet;
-use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -49,7 +53,12 @@ const MAX_CODE: usize = 64;
 type Events = mpsc::Sender<Result<ResponseEvent, ApiError>>;
 
 fn incomplete(reason: &str) -> ApiError {
+    incomplete_as(IncompleteKind::Final, reason)
+}
+
+fn incomplete_as(kind: IncompleteKind, reason: &str) -> ApiError {
     ApiError::ResponseIncomplete(Box::new(ResponseIncompleteError {
+        kind,
         reason: format!("Chat Completions: {reason}"),
         response_id: None,
         partial_output: vec![],
@@ -246,6 +255,14 @@ struct FunctionDelta {
     arguments: Option<String>,
 }
 
+/// Other names for the part of the prompt that came from the server's cache: DeepSeek's, Moonshot's,
+/// and the one that gateways pass on from Claude.
+const CACHED: [&str; 3] = [
+    "prompt_cache_hit_tokens",
+    "cached_tokens",
+    "cache_read_input_tokens",
+];
+
 /// Read a usage report as far as it goes. Servers count thinking and cached
 /// tokens in different places, so the counts may not add up. The larger total
 /// stands: compaction may then start earlier, never later. Without both the
@@ -255,15 +272,23 @@ fn usage(report: &Value) -> Option<TokenUsage> {
     let detail = |object: &str, key: &str| count(report.get(object)?, key);
     let input = count(report, "prompt_tokens")?;
     let output = count(report, "completion_tokens")?;
+    let cached = detail("prompt_tokens_details", "cached_tokens").or_else(|| {
+        let own = CACHED.iter().find_map(|key| count(report, key));
+        // A server with more of them than input counts them beside it, as Anthropic does. Then none
+        // counts: all of the input would pass for cached, at a price too low.
+        own.filter(|cached| *cached <= input)
+    });
+    let cached = cached.unwrap_or(0).min(input);
+    let written = detail("prompt_tokens_details", "cache_write_tokens")
+        .or_else(|| count(report, "cache_creation_input_tokens"));
     Some(TokenUsage {
         input_tokens: input,
         output_tokens: output,
         total_tokens: count(report, "total_tokens")
             .unwrap_or(0)
             .max(input.saturating_add(output)),
-        cached_input_tokens: detail("prompt_tokens_details", "cached_tokens")
-            .unwrap_or(0)
-            .min(input),
+        cached_input_tokens: cached,
+        cache_write_input_tokens: written.unwrap_or(0).min(input - cached),
         reasoning_output_tokens: detail("completion_tokens_details", "reasoning_tokens")
             .unwrap_or(0),
         ..Default::default()
@@ -293,6 +318,8 @@ fn retain(slot: &mut Option<String>, fragment: Option<String>) -> Result<(), Api
 enum CutOff {
     Length,
     ContentFilter,
+    /// The model was done before it said or called anything.
+    Empty,
 }
 
 /// What one chunk gives the person to read.
@@ -328,6 +355,13 @@ impl Answer {
         let error = match self.cut_off {
             Some(CutOff::Length) => incomplete("length"),
             Some(CutOff::ContentFilter) => return ApiError::ContentFilter,
+            Some(CutOff::Empty) => {
+                let reason = match self.thought {
+                    true => "the answer was only thinking",
+                    false => "empty answer",
+                };
+                incomplete_as(IncompleteKind::Empty, reason)
+            }
             None => error,
         };
         match (error, &self.usage) {
@@ -340,6 +374,11 @@ impl Answer {
             }
             (error, _) => error,
         }
+    }
+
+    /// Whether anything of the answer has come. Some servers open it with an empty chunk.
+    fn has_begun(&self) -> bool {
+        self.finish.is_some() || self.thought || !self.text.is_empty() || !self.calls.is_empty()
     }
 
     fn response_id(&self, group: &str) -> String {
@@ -359,10 +398,7 @@ impl Answer {
         if let Some(error) = error {
             // Never turn a late error into a retry or a compaction after output.
             // OpenRouter's error has a choice beside it, with nothing in it.
-            let before_output = self.finish.is_none()
-                && !self.thought
-                && self.text.is_empty()
-                && self.calls.is_empty()
+            let before_output = !self.has_begun()
                 && choices
                     .clone()
                     .all(|choice| choice.message.is_none() && choice.delta.is_empty());
@@ -478,13 +514,13 @@ impl Answer {
                 return Err(incomplete("finish reason stop with a tool call pending"));
             }
             "stop" if !self.text.trim().is_empty() => {}
-            "stop" if self.thought => return Err(incomplete("the answer was only thinking")),
-            "stop" => return Err(incomplete("empty answer")),
+            // Keep reading after this and the next ones, so the usage chunk that follows is
+            // not lost.
+            "stop" => self.cut_off = Some(CutOff::Empty),
             "tool_calls" if called => {}
             "tool_calls" => {
                 return Err(incomplete("finish reason tool_calls without a tool call"));
             }
-            // Keep reading so the usage chunk that follows is not lost.
             // Mistral says `model_length` when the model's own window is full.
             "length" | "model_length" => self.cut_off = Some(CutOff::Length),
             "content_filter" => self.cut_off = Some(CutOff::ContentFilter),
@@ -603,22 +639,33 @@ async fn send(tx: &Events, event: ResponseEvent) -> Result<(), ApiError> {
 }
 
 async fn read_answer(
-    mut stream: StreamResponse,
-    idle: Duration,
+    body: &mut ByteStream,
+    silence: Silence,
     tx: &Events,
     group: &str,
     answer: &mut Answer,
 ) -> Result<(), ApiError> {
     let mut frames = Frames::default();
     let mut remaining = MAX_STREAM;
-    let mut wait = Wait::new(idle, Instant::now(), Instant::now());
+    let mut wait = Wait::new(silence, Instant::now(), Instant::now());
     let mut started = false;
     loop {
-        let bytes = tokio::time::timeout_at(wait.deadline(), stream.bytes.next())
+        // A server that is done with its answer and sends no `[DONE]` would leave it out again.
+        let stopped = match answer.finish {
+            Some(_) => IncompleteKind::Final,
+            None => IncompleteKind::Broken,
+        };
+        let bytes = tokio::time::timeout_at(wait.deadline(), body.next())
             .await
-            .map_err(|_| incomplete(wait.quiet().as_deref().unwrap_or("idle timeout")))?
-            .ok_or_else(|| incomplete("EOF before [DONE]"))?
-            .map_err(|_| incomplete("stream disconnected"))?;
+            .map_err(|_| {
+                wait.unbegun().unwrap_or_else(|| match wait.quiet() {
+                    // It is there and does not go on. Another request would wait as long.
+                    Some(reason) => incomplete(&reason),
+                    None => incomplete_as(stopped, "idle timeout"),
+                })
+            })?
+            .ok_or_else(|| incomplete_as(stopped, "EOF before [DONE]"))?
+            .map_err(|_| incomplete_as(IncompleteKind::Broken, "stream disconnected"))?;
         // The `[DONE]` frame ends the answer. Count bytes only through it and
         // ignore what follows, so the outcome cannot depend on how the
         // transport split the body.
@@ -634,6 +681,9 @@ async fn read_answer(
             }
             let first_text = answer.text.is_empty();
             let step = answer.push(&data)?;
+            if answer.has_begun() || step.progress.is_some() {
+                wait.begun();
+            }
             if !started {
                 send(
                     tx,
@@ -693,7 +743,7 @@ async fn read_answer(
 
 pub(crate) fn spawn_stream(
     stream: StreamResponse,
-    idle: Duration,
+    silence: impl Into<Silence>,
     validate_batch: impl FnOnce(Vec<ChatCall>, &str) -> Result<Vec<ResponseItem>, ApiError>
     + Send
     + 'static,
@@ -701,12 +751,15 @@ pub(crate) fn spawn_stream(
     let upstream_request_id = CodexHeaderMap::from_http(&stream.headers)
         .preferred_request_id()
         .map(str::to_owned);
+    let chunked = is_chunked(&stream.headers);
+    let silence = silence.into();
+    let mut body = stream.bytes;
     let (tx, rx_event) = mpsc::channel(64);
     tokio::spawn(async move {
         let group = Uuid::new_v4().to_string();
         let run = async {
             let mut answer = Answer::default();
-            let read = read_answer(stream, idle, &tx, &group, &mut answer).await;
+            let read = read_answer(&mut body, silence, &tx, &group, &mut answer).await;
             let items = read
                 .and_then(|()| answer.take_calls())
                 .and_then(|calls| validate_batch(calls, &group))
@@ -736,11 +789,20 @@ pub(crate) fn spawn_stream(
             )
             .await
         };
-        tokio::select! {
-            _ = tx.closed() => {}
-            result = run => if let Err(error) = result {
-                let _ = tx.send(Err(error)).await;
+        let whole = tokio::select! {
+            _ = tx.closed() => false,
+            result = run => match result {
+                Ok(()) => true,
+                Err(error) => {
+                    let _ = tx.send(Err(error)).await;
+                    false
+                }
             }
+        };
+        drop(tx);
+        // All has been told, so what comes after `[DONE]` changes nothing.
+        if whole && chunked {
+            finish_body(&mut body).await;
         }
     });
     ResponseStream {

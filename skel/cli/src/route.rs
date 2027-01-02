@@ -165,6 +165,13 @@ fn parts(
     .collect())
 }
 
+/// Whether a session has Codex's tools in place of Skel's, where its record says so.
+pub fn has_codex_tools(route: &SessionRoute) -> Option<bool> {
+    let features = route.policy.as_ref()?.parts.get(FEATURES_PART)?;
+    let mut features = features.split(' ');
+    Some(!features.any(|own| own == Feature::SkelTools.key()))
+}
+
 /// The sites that commands can reach now and could not when the session of `saved` began, for the
 /// person to know.
 pub fn more_sites(saved: &SessionRoute, now: &SessionRoute) -> Option<String> {

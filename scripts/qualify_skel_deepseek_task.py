@@ -5,7 +5,7 @@ from this repository reaches DeepSeek. Stage one fixes three planted bugs
 until a slow, noisy suite passes. Stage two resumes the thread in a new
 process and adds a command option, then must recall a ticket from stage one.
 
-The suite takes about 35 s and prints about 85 KB, beyond the 10 s yield, so
+The suite takes about 35 s and prints about 85 KB, beyond the 30 s yield, so
 `wait_command` is expected. An output is cut only when one wait covers more
 than 40,000 bytes, about 17 s of the suite. Stage three resumes again and asks
 for two errors on purpose: a `read` call with an argument it does not take, and

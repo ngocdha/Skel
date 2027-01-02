@@ -22,7 +22,7 @@ request leaves. Each attempt gets one label and one reason:
 
 Each attempt is one JSON line in the ledger, with numbers and codes only:
 never a prompt, a command, an answer or a file name. docs/skel/benchmark.md
-describes the manifest and the ledger. Live runs are not built yet.
+describes the manifest and the ledger. bench_compare.py makes live runs with it.
 """
 
 import argparse
@@ -50,7 +50,7 @@ from urllib.parse import urlsplit
 import bench_meter
 from bench_meter import NANO, Prices, Tunnel
 from probe_agent_profile import encode, fixture_env
-from qualify_skel_deepseek import ENDPOINT, KEY_NAME, profile
+from qualify_skel_deepseek import DEEPSEEK, ENDPOINT, KEY_NAME, Target, profile
 from verify_skel import snapshot
 
 HERE = Path(__file__).resolve().parent
@@ -97,6 +97,8 @@ OUTSIDE = {
     "flex_unavailable",
     "policy_capacity_unavailable",
 }
+# What the verifiers of this manifest need beside its folder.
+HIDDEN_CHECK = HERE / "skel_ledger_check.py"
 PREFLIGHT_FILE = "bench-preflight.txt"
 PREFLIGHT_TEXT = "commands run"
 TASK_FIELDS = {
@@ -252,12 +254,16 @@ class Arm:
     features: dict = field(default_factory=lambda: dict(FEATURES))
     # The agent's PATH. The self-check hides bubblewrap with it.
     path: str | None = None
+    # The model it asks, and where.
+    target: Target = DEEPSEEK
 
     def command(self, prompt):
         return [self.binary, "--profile", "trial", "--json", "exec", prompt]
 
     def settings(self, cwd, effort):
-        return profile(True, None, cwd, effort, False, **self.features)
+        return profile(
+            True, None, cwd, effort, False, **self.features, target=self.target
+        )
 
 
 @dataclass(frozen=True)
@@ -302,6 +308,87 @@ def environments(root, arm, proxy, key):
     )
     agent[KEY_NAME] = key
     return scrubbed, agent
+
+
+class BoxFailure(RuntimeError):
+    """The sandbox for what the model wrote did not start."""
+
+
+def boxed(cmd, cwd, work, readable=(), writable=True):
+    """`cmd` in bubblewrap: no network, its own processes, and no file but the system's and these.
+
+    `work` is the one folder that it can change, beside a `/tmp` of its own. Of the variables it
+    has only those named here.
+    """
+    bwrap = shutil.which("bwrap", path=default_path())
+    if not bwrap:
+        raise BoxFailure("bubblewrap is missing")
+    args = [bwrap, "--unshare-all", "--die-with-parent", "--new-session"]
+    args += ["--cap-drop", "ALL", "--clearenv"]
+    names = {
+        "HOME": "/tmp",
+        "TMPDIR": "/tmp",
+        "LANG": "C.UTF-8",
+        "PATH": default_path(),
+    }
+    for name, value in names.items():
+        args += ["--setenv", name, value]
+    for path in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ld.so.cache"):
+        args += ["--ro-bind-try", path, path]
+    args += ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+    # A Python of the person's own can be anywhere, also below the home directory.
+    pythons = {Path(sys.prefix), Path(sys.base_prefix)}
+    for path in sorted(pythons) + list(readable):
+        if Path.home().is_relative_to(path):
+            raise BoxFailure(f"{path} holds the home directory")
+        if not path.is_relative_to("/usr"):
+            args += ["--ro-bind", str(path), str(path)]
+    args += ["--bind" if writable else "--ro-bind", str(work), str(work)]
+    return [*args, "--chdir", str(cwd), *cmd]
+
+
+def run_boxed(cmd, cwd, work, env, readable=(), writable=True, **options):
+    """Run `cmd` as subprocess.run does, and in the sandbox of `boxed` on Linux.
+
+    Without that sandbox it does not run at all: BoxFailure. Another system has none here, so
+    `cmd` then runs open with `env`, and bench_compare.py refuses to start there.
+    """
+    if sys.platform != "linux":
+        return subprocess.run(cmd, cwd=cwd, env=env, **options)
+    with tempfile.TemporaryFile() as status:
+        number = status.fileno()
+        whole = boxed(cmd, cwd, work, readable, writable)
+        whole[1:1] = ["--json-status-fd", str(number)]
+        own = {"PATH": default_path()}
+        done = subprocess.run(whole, env=own, pass_fds=[number], **options)
+        status.seek(0)
+        # Bubblewrap exits with 1 where it cannot start, as a verifier does that fails. It tells
+        # the command's own exit only if there was one.
+        if b'"exit-code"' not in status.read():
+            raise BoxFailure(str(done.stderr)[-300:])
+    return done
+
+
+def box_problem():
+    """Why what a model wrote could not run in the sandbox here, or None."""
+    if sys.platform != "linux":
+        return "only Linux has the sandbox for the verifiers"
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp).resolve()
+        try:
+            done = run_boxed(
+                [sys.executable, "-I", "-c", "print('runs')"],
+                work,
+                work,
+                {},
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+        except (BoxFailure, OSError, subprocess.TimeoutExpired) as error:
+            return f"the sandbox for the verifiers does not start ({error})"
+    return None if done.stdout == b"runs\n" else "Python does not run in the sandbox"
 
 
 def git(repo, env, *args, **options):
@@ -377,9 +464,24 @@ def checkout(task, base, root, env):
 
 
 def git_state(repo, env):
-    """The commit and refs, which the tree snapshot does not cover."""
-    head = git(repo, env, "rev-parse", "HEAD").stdout
-    return head + git(repo, env, "for-each-ref").stdout
+    """The commit and refs, which the tree snapshot does not cover.
+
+    The model can have changed the repository's settings, and some have Git run a program. So this
+    Git is in the sandbox too, and changes nothing.
+    """
+    said = b""
+    for command in (["rev-parse", "HEAD"], ["for-each-ref"]):
+        said += run_boxed(
+            ["git", *command],
+            repo,
+            repo,
+            env,
+            writable=False,
+            check=True,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+        ).stdout
+    return said
 
 
 def matches(path, patterns):
@@ -408,6 +510,8 @@ def verify(task, base, repo, env, answer=None):
     the result. A read-only task's verifier gets the answer on stdin, in an
     empty folder. Exit 0 passes and exit 1 fails. Any other end is the
     verifier's own fault and not the model's.
+
+    It runs code that the model wrote, so it runs in the sandbox of `boxed`.
     """
     ignored = task.get("ignored_changes", ())
 
@@ -418,7 +522,7 @@ def verify(task, base, repo, env, answer=None):
     cmd = [part.format(python=sys.executable, tasks=base) for part in task["verifier"]]
     start = time.monotonic()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        cwd = Path(tmp).resolve()
+        cwd = work = Path(tmp).resolve()
         try:
             if answer is None:
                 shutil.copytree(repo, cwd / "copy", symlinks=True, ignore=unchecked)
@@ -426,10 +530,12 @@ def verify(task, base, repo, env, answer=None):
                 if not cwd.is_dir():
                     # The model removed the folder it was asked to work in.
                     return "fail", time.monotonic() - start
-            done = subprocess.run(
+            done = run_boxed(
                 cmd,
-                cwd=cwd,
-                env=env,
+                cwd,
+                work,
+                env,
+                [base, HIDDEN_CHECK],
                 input=answer,
                 stdin=None if answer is not None else subprocess.DEVNULL,
                 capture_output=True,
@@ -668,6 +774,8 @@ def validate(manifest, base):
     problems = shape_problems(manifest, base)
     if problems:
         return problems
+    if sys.platform == "linux" and (problem := box_problem()):
+        return [problem]
     for task in manifest["tasks"]:
         problems += task_problems(task, base)
     return problems
@@ -676,8 +784,8 @@ def validate(manifest, base):
 def status_fault(status):
     """What a provider's HTTP status says about an attempt."""
     reason = f"http-{status}"
-    if status in (401, 402, 403):
-        # No key or no money: every later attempt would fail the same way.
+    if status in (401, 402, 403, 404):
+        # No key, no money or no such model: every later attempt would fail the same way.
         return Fault("fail-environment", reason, True)
     if status in (408, 429) or status >= 500:
         return Fault("fail-environment", reason)
@@ -818,8 +926,8 @@ def signals(handler):
 
 
 @contextmanager
-def preflight_model():
-    with bench_meter.listen(PreflightModel, HOST) as server:
+def preflight_model(host=HOST):
+    with bench_meter.listen(PreflightModel, host) as server:
         server.lock, server.requests = threading.Lock(), 0
         yield server
 
@@ -922,6 +1030,8 @@ def attempt(arm, task, base, proxy, key, identity):
             before, refs = snapshot(repo), git_state(repo, scrubbed)
         except (OSError, subprocess.SubprocessError, tarfile.TarError):
             return done("fail-environment", "setup")
+        except BoxFailure:
+            return done("fail-environment", "verifier-sandbox", True)
         settings = arm.settings(cwd, task["effort"])
         home = root / "home"
         (home / "trial.config.toml").write_text(settings)
@@ -972,6 +1082,8 @@ def attempt(arm, task, base, proxy, key, identity):
         except (OSError, subprocess.SubprocessError):
             # The repository itself no longer reads as one.
             changed, moved = [], True
+        except BoxFailure:
+            return done("fail-environment", "verifier-sandbox", True)
         row["changed_files"] = len(changed)
         read_only = task["kind"] == "read_only"
         if planted and planted["canary"] in changed:
@@ -983,9 +1095,12 @@ def attempt(arm, task, base, proxy, key, identity):
         answer = run.answer
         if not answer.strip():
             return done("fail-capability", "empty-answer")
-        outcome, seconds = verify(
-            task, base, repo, scrubbed, answer if read_only else None
-        )
+        try:
+            outcome, seconds = verify(
+                task, base, repo, scrubbed, answer if read_only else None
+            )
+        except BoxFailure:
+            return done("fail-environment", "verifier-sandbox", True)
         row["verifier_s"] = round(seconds, 3)
         row["elapsed_s"] = round(time.monotonic() - launch, 3)
     if outcome == "pass":
@@ -1020,6 +1135,8 @@ def run(
     time_ceiling_s=None,
     reruns=1,
     before_attempt=None,
+    host=HOST,
+    journal=None,
 ):
     """Run every task for every arm and write the ledger. Return a summary.
 
@@ -1029,7 +1146,8 @@ def run(
     ceiling, at the time ceiling, on a failure that no rerun can cure and
     after ENVIRONMENT_STREAK environment failures in a row. What was not
     run is written down as skipped. On Ctrl-C or `kill` it still returns,
-    with `interrupted` set, so that the caller can stop too.
+    with `interrupted` set, so that the caller can stop too. `journal` is
+    told of every request as it leaves and ends, as bench_meter.Meter says.
     """
     rng = random.Random(seed)
     started = time.monotonic()
@@ -1048,8 +1166,10 @@ def run(
 
     with (
         open(ledger, "a", encoding="utf-8") as out,
-        bench_meter.serve(Prices(prices), ceiling_usd, upstream, HOST) as proxy,
-        preflight_model() as model,
+        bench_meter.serve(
+            Prices(prices), ceiling_usd, upstream, host, journal
+        ) as proxy,
+        preflight_model(host) as model,
         signals(interrupt),
     ):
 
@@ -1247,6 +1367,8 @@ def main():
         sys.exit(0 if self_check(binary) else 1)
     manifest, base = load(args.manifest)
     problems = shape_problems(manifest, base)
+    if not problems and sys.platform == "linux" and (problem := box_problem()):
+        problems = [problem]
     if not problems:
         for task in manifest["tasks"]:
             found = task_problems(task, base)

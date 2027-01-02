@@ -25,6 +25,7 @@ use skel_tui::Cause;
 use skel_tui::Edit;
 use skel_tui::End;
 use skel_tui::Event;
+use skel_tui::Permissions;
 use skel_tui::Piece;
 use skel_tui::Said;
 use skel_tui::Session;
@@ -94,7 +95,7 @@ const fn shot(name: &'static str, about: &'static str, play: fn(&mut Stills)) ->
     }
 }
 
-pub const SHOTS: [Shot; 18] = [
+pub const SHOTS: [Shot; 19] = [
     Shot {
         name: "start",
         about: "A new session, before the first prompt.",
@@ -117,7 +118,7 @@ pub const SHOTS: [Shot; 18] = [
         session: |session| session.resumed = true,
         play: composer,
     },
-    shot("help", "What /help and /status print.", help),
+    shot("help", "What /help, /status and /diff print.", help),
     shot("answer", "A thought, then every kind of Markdown.", |s| {
         scene(s, "answer");
     }),
@@ -166,6 +167,11 @@ pub const SHOTS: [Shot; 18] = [
         scene(s, "background");
     }),
     shot("lists", "What /ps and /effort open.", lists),
+    shot(
+        "read-only",
+        "Read-only is turned on while two servers run that may do more.",
+        read_only,
+    ),
     shot(
         "queue",
         "Messages told to the running turn, and kept for after it.",
@@ -343,6 +349,14 @@ fn composer(s: &mut Stills) {
     s.take("@ for a file");
     s.key(KeyCode::Esc);
     s.clear();
+    s.window.enter("/think");
+    s.take("another tool's name for a command");
+    s.key(KeyCode::Esc);
+    s.window.enter("/sessions");
+    s.key(KeyCode::Enter);
+    s.window.event(scenes::sessions());
+    s.take("/sessions");
+    s.key(KeyCode::Esc);
     s.window.enter("/nothing");
     s.key(KeyCode::Enter);
     s.take("a command there is none of");
@@ -368,6 +382,10 @@ fn help(s: &mut Stills) {
         s.key(KeyCode::Enter);
         s.take(what);
     }
+    s.window.enter("/diff");
+    s.key(KeyCode::Enter);
+    s.window.event(scenes::compared());
+    s.take("/diff");
 }
 
 fn asks(s: &mut Stills) {
@@ -471,7 +489,8 @@ fn refusal(s: &mut Stills) {
     s.take("a request too long for its card");
 }
 
-fn lists(s: &mut Stills) {
+/// Two servers that go on after the turn, each by the name of its call.
+fn servers(s: &mut Stills) {
     s.begin("Start both servers.");
     for (id, command, printed) in [
         (
@@ -499,6 +518,30 @@ fn lists(s: &mut Stills) {
     }
     let (end, unread) = (End::Done, vec![]);
     s.window.event(Event::TurnEnded { end, unread });
+}
+
+fn read_only(s: &mut Stills) {
+    servers(s);
+    s.key(KeyCode::BackTab);
+    let wider = [
+        ("web", "npm run dev -- --host 0.0.0.0 --port 3000"),
+        ("api", "cargo run -p api"),
+    ];
+    s.window.event(Event::Permissions(Permissions {
+        read_only: true,
+        sandbox: "read-only".into(),
+        approvals: "never".into(),
+        wider: wider.map(|(id, own)| (id.into(), own.into())).into(),
+        ..Permissions::default()
+    }));
+    s.pass(1_000);
+    s.take("what becomes of them");
+    s.key(KeyCode::Enter);
+    s.take("left running");
+}
+
+fn lists(s: &mut Stills) {
+    servers(s);
     s.take("two servers go on");
     s.window.enter("/ps");
     s.key(KeyCode::Enter);
@@ -609,6 +652,8 @@ pub fn stills(shot: &Shot, size: (u16, u16), palette: Palette) -> Vec<(&'static 
         limit: Some(100_000),
         cue: Some(85),
         motion: true,
+        renews: true,
+        compares: true,
         alerts: Alerts::default(),
         ..Session::default()
     };

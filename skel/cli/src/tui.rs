@@ -10,6 +10,8 @@ use std::io::IsTerminal;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -19,12 +21,14 @@ use codex_config::types::NotificationCondition;
 use codex_config::types::NotificationMethod;
 use codex_config::types::Notifications;
 use codex_config::types::TuiNotificationSettings;
+use codex_core_api::AbsolutePathBuf;
 use codex_core_api::CodexThread;
 use codex_core_api::Config;
 use codex_core_api::ContextParts;
 use codex_core_api::EventMsg;
 use codex_core_api::Feature;
 use codex_core_api::Op;
+use codex_core_api::ThreadId;
 use codex_core_api::ThreadSettingsOverrides;
 use codex_core_api::TurnInputRequest;
 use codex_core_api::UserInput;
@@ -41,6 +45,8 @@ use codex_protocol::request_permissions::PermissionGrantScope;
 use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_rollout::RolloutRecorder;
 use futures::FutureExt;
+use skel_events::Kept;
+use skel_events::window::Compared;
 use skel_tui::Alerts;
 use skel_tui::Cause;
 use skel_tui::Event;
@@ -55,6 +61,7 @@ use skel_tui::Ui;
 use skel_tui::Visitor;
 use skel_tui::Way;
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
 use self::bridge::Bridge;
@@ -63,6 +70,7 @@ pub use self::bridge::changes;
 pub use self::bridge::command_text;
 use self::bridge::tokens;
 use crate::awake::Awake;
+use crate::budget::Asked;
 use crate::budget::Budget;
 use crate::config::Settings;
 use crate::counters::Counters;
@@ -78,6 +86,8 @@ use crate::mcp::Servers;
 use crate::preview::Previews;
 use crate::read_only::ReadOnly;
 use crate::recall::Recall;
+use crate::sessions;
+use crate::sessions::Gives;
 use crate::skills::Skills;
 use crate::terminal::Signals;
 use crate::terminal::Stop;
@@ -130,10 +140,9 @@ impl Model {
         let effort = effort
             .filter(|_| own.is_some() || !efforts.is_empty())
             .map(ToString::to_string);
-        // Claude Code is told one in any case.
+        // Claude Code and Antigravity are told one in any case.
         let effort = effort.or_else(|| {
-            (config.model_provider_id == crate::config::CLAUDE)
-                .then(|| codex_claude_code::protocol::EFFORT.to_owned())
+            takes_plan_efforts(config).then(|| codex_claude_code::protocol::EFFORT.to_owned())
         });
         Self {
             limit: tokens(info.auto_compact_token_limit()),
@@ -151,11 +160,15 @@ impl Model {
     }
 }
 
+fn takes_plan_efforts(config: &Config) -> bool {
+    [crate::config::CLAUDE, crate::config::ANTIGRAVITY].contains(&config.model_provider_id.as_str())
+}
+
 /// The efforts there are to choose from. Claude Code takes its own as an argument. A Chat server may
 /// refuse the field, so there the profile has to name one.
 fn efforts(info: &CatalogModel, config: &Config) -> Vec<(String, String)> {
-    if config.model_provider_id == crate::config::CLAUDE {
-        return claude_efforts();
+    if takes_plan_efforts(config) {
+        return plan_efforts();
     }
     if config.model_provider.wire_api != WireApi::Responses
         && config.model_reasoning_effort.is_none()
@@ -174,9 +187,9 @@ fn efforts(info: &CatalogModel, config: &Config) -> Vec<(String, String)> {
     offered(levels, config.model_reasoning_effort.as_ref())
 }
 
-/// What a Claude Code session may ask for. A change starts another process, which has no prompt
+/// What a session in Claude Code or Antigravity may ask for. A change starts another process, which has no prompt
 /// cache.
-pub fn claude_efforts() -> Vec<(String, String)> {
+pub fn plan_efforts() -> Vec<(String, String)> {
     let said = |effort: &str| match effort {
         "low" => "quick, with little thinking",
         "medium" => "Skel's default",
@@ -281,6 +294,7 @@ async fn permissions(thread: &CodexThread, mode: &ReadOnly, cwd: &Path) -> Permi
             roots.map(|root| root.root.into_path_buf()).collect()
         }),
         asked_for: asked_for(settings.approval_policy),
+        wider: vec![],
     }
 }
 
@@ -302,6 +316,7 @@ pub(crate) fn describe(config: &Config, profile: &str, recall: &Recall) -> Sessi
     // Its address names no server: Claude Code sends, with the login it keeps itself.
     let place = match config.model_provider_id.as_str() {
         crate::config::CLAUDE => "Anthropic · Claude Code's login".to_string(),
+        crate::config::ANTIGRAVITY => "Google · Antigravity's login".to_string(),
         _ => place,
     };
     // A server on the person's network is theirs, and is not on this device.
@@ -450,22 +465,26 @@ impl Shown {
 }
 
 /// How a session that went well ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Over {
     Left,
     /// The person wants another one in its place.
     Anew,
+    /// They want this saved one in its place.
+    Instead(Kept),
 }
 
 /// What holds the session back: read-only, its ceilings, and what a crash cut off. And what the person
 /// approved for it: the skills, some of which can wait for a yes, and its MCP servers, whose calls are
-/// asked about.
+/// asked about. Last the ceilings as the command line set them, which a session in this one's place
+/// has too.
 type Guards = (
     ReadOnly,
     Option<Arc<Budget>>,
     Option<CutOff>,
     Arc<Skills>,
     Servers,
+    Asked,
 );
 
 /// Runs the session until the person leaves.
@@ -555,16 +574,29 @@ async fn prepared(
 /// a command left something behind.
 const DONE: Duration = Duration::from_secs(1);
 
+/// How long is waited for commands that were told to stop. On this machine each is killed after two
+/// seconds.
+const ENDS: Duration = Duration::from_secs(5);
+
 async fn run(
     thread: &Arc<CodexThread>,
     session: Session,
     mut previews: Previews,
     (own, chosen, recall): (Settings, Chosen, Recall),
-    (mode, budget, cut_off, skills, servers): Guards,
+    (mode, budget, cut_off, skills, servers, asked_for): Guards,
     signals: &mut Signals,
     place: Place<'_>,
 ) -> (anyhow::Result<Over>, Option<Last>) {
     let folder = session.cwd.clone();
+    // What `/diff` copies for Git is hidden from the commands that start after this.
+    #[cfg(unix)]
+    if session.compares && matches!(place, Place::Terminal | Place::Host(..)) {
+        crate::worktree::brought::prepare(&thread.config().await.codex_home);
+    }
+    let this = This {
+        thread: session.thread_id.clone(),
+        profile: session.profile.clone(),
+    };
     let session_detaches = matches!(place, Place::Host(..));
     let (requests, mut asked) = mpsc::unbounded_channel();
     let send = move |request| {
@@ -614,14 +646,30 @@ async fn run(
     let mut looks = tokio::time::interval(DONE);
     looks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut alerts = vec![];
+    // What was told to stop, each with whether it is gone.
+    let mut ending = vec![];
     let mut rested = false;
     let mut awake = Awake::new(own.awake);
     // The question of a session that was cut off is there before anything comes.
-    let mut begun = perform(&mut bridge, thread, &ui, &chosen, (&mode, &folder)).await;
+    let mut begun = perform(
+        &mut bridge,
+        thread,
+        &ui,
+        &chosen,
+        (&mode, &folder),
+        &mut ending,
+    )
+    .await;
     // Those about extensions come after it. No turn waits for them.
     let home = &thread.config().await.codex_home;
     let asks = Arc::new(Asks::new(home, &skills.waiting, &bridge.servers.waiting));
     ask_next(&asks, &ui).await;
+    // What was looked up for the person beside the session, which does not wait for it.
+    let (looked_up, mut found) = mpsc::unbounded_channel();
+    // The session that is to take the place of this one, while it is looked at.
+    let mut wanted: Option<String> = None;
+    // Set once nobody waits for the comparison that runs, which ends Git.
+    let mut comparing = Arc::<AtomicBool>::default();
     let result = loop {
         if let Err(err) = std::mem::replace(&mut begun, Ok(())) {
             break Err(err);
@@ -659,6 +707,50 @@ async fn run(
             request = asked.recv() => match request {
                 None | Some(Request::Quit) => break Ok(Over::Left),
                 Some(Request::Anew) => break Ok(Over::Anew),
+                // Looked at again, since it can have been opened elsewhere by now.
+                Some(Request::Instead(id)) => {
+                    wanted.clone_from(&id);
+                    if id.is_some() {
+                        let (home, folder, this) = (home.clone(), folder.clone(), this.clone());
+                        let (mode, looked_up) = (mode.clone(), looked_up.clone());
+                        tokio::spawn(async move {
+                            let found = others(&home, &folder, &this, (&mode, asked_for)).await;
+                            let _ = looked_up.send(Found::Again(found));
+                        });
+                    }
+                    Ok(())
+                }
+                Some(Request::Compare) => {
+                    // The one before is of no use any more.
+                    comparing.store(true, Ordering::Relaxed);
+                    comparing = Arc::default();
+                    let (home, folder) = (home.to_path_buf(), folder.clone());
+                    let (file, looked_up) = (thread.rollout_path(), looked_up.clone());
+                    let stop = Arc::clone(&comparing);
+                    tokio::spawn(async move {
+                        let told = compared(home, folder, file, Arc::clone(&stop)).await;
+                        if !stop.load(Ordering::Relaxed) {
+                            let _ = looked_up.send(Found::Tell(Event::Compared(Box::new(told))));
+                        }
+                    });
+                    Ok(())
+                }
+                Some(Request::Sessions) => {
+                    let (home, folder, this) = (home.clone(), folder.clone(), this.clone());
+                    let (mode, looked_up) = (mode.clone(), looked_up.clone());
+                    tokio::spawn(async move {
+                        let found = others(&home, &folder, &this, (&mode, asked_for)).await;
+                        let told = found.map_or_else(
+                            |err| {
+                                let why = format!("could not list the other sessions: {err:#}");
+                                Event::Warning(why)
+                            },
+                            Event::Sessions,
+                        );
+                        let _ = looked_up.send(Found::Tell(told));
+                    });
+                    Ok(())
+                }
                 // Its signal comes too, before or after.
                 Some(Request::Lost) => break Err(Stop::Signal("SIGHUP").into_error()),
                 Some(Request::Alert(alert)) => {
@@ -693,6 +785,8 @@ async fn run(
                     Ok(())
                 }
                 Some(request) => {
+                    // Whatever they ask of this session, it is this one they want.
+                    wanted = None;
                     if let Request::Say(text) = &request {
                         recall.keep(text);
                     }
@@ -700,6 +794,29 @@ async fn run(
                     Ok(())
                 }
             },
+            Some(event) = found.recv() => {
+                let all = match event {
+                    Found::Tell(event) => {
+                        ui.send(event);
+                        None
+                    }
+                    Found::Again(all) => Some(all),
+                };
+                // Unless they thought better of it meanwhile.
+                if let (Some(all), Some(id)) = (all, wanted.take()) {
+                    let why = match all.map(|all| chosen_of(all, &id)) {
+                        _ if bridge.running() => "Skel is working".into(),
+                        Ok(Ok(own)) => break Ok(Over::Instead(own)),
+                        Ok(Err((why, all))) => {
+                            ui.send(Event::Sessions(all));
+                            why
+                        }
+                        Err(err) => format!("{err:#}"),
+                    };
+                    ui.send(Event::Warning(format!("still in this session: {why}")));
+                }
+                Ok(())
+            }
             event = thread.next_event() => match event {
                 Ok(event) => bridge.event(event),
                 Err(err) => Err(err.into()),
@@ -723,11 +840,20 @@ async fn run(
             bridge.still_run(&still_run(thread).await);
         }
         // What came before an error is still shown.
-        let done = perform(&mut bridge, thread, &ui, &chosen, (&mode, &folder)).await;
+        let done = perform(
+            &mut bridge,
+            thread,
+            &ui,
+            &chosen,
+            (&mode, &folder),
+            &mut ending,
+        )
+        .await;
         if let Err(err) = step.and(done) {
             break Err(err);
         }
     };
+    comparing.store(true, Ordering::Relaxed);
     // Those who come now wait for the end, and then go on from what is saved.
     ui.close(true);
     let running = bridge.running();
@@ -748,6 +874,67 @@ async fn run(
         }
     }
     (result, last)
+}
+
+/// What was looked up beside the session.
+enum Found {
+    Tell(Event),
+    /// The other sessions, for one that the person chose.
+    Again(anyhow::Result<Vec<Kept>>),
+}
+
+/// What another session has to know of this one to take its place.
+#[derive(Clone)]
+struct This {
+    thread: String,
+    profile: String,
+}
+
+/// The other sessions of `folder`.
+async fn others(
+    home: &AbsolutePathBuf,
+    folder: &Path,
+    this: &This,
+    (mode, asked): (&ReadOnly, Asked),
+) -> anyhow::Result<Vec<Kept>> {
+    const WAIT: Duration = Duration::from_secs(10);
+    let gives = Gives {
+        home,
+        folder,
+        thread: ThreadId::from_string(&this.thread)?,
+        profile: &this.profile,
+        held: mode.is_on() || asked != Asked::default(),
+        spends: asked.spend.is_some(),
+    };
+    let found = tokio::time::timeout(WAIT, sessions::beside(&gives)).await;
+    found.context("it took too long")?
+}
+
+/// The session `id` of `all`, if it can be opened, or why not and all of them.
+fn chosen_of(all: Vec<Kept>, id: &str) -> Result<Kept, (String, Vec<Kept>)> {
+    let own = all.iter().find(|own| own.id == id).cloned();
+    match own {
+        Some(Kept {
+            blocked: Some(why), ..
+        }) => Err((why, all)),
+        Some(own) => Ok(own),
+        None => Err(("the other one is no longer there".into(), all)),
+    }
+}
+
+#[cfg(unix)]
+async fn compared(
+    home: PathBuf,
+    folder: PathBuf,
+    file: Option<PathBuf>,
+    stop: Arc<AtomicBool>,
+) -> Compared {
+    crate::worktree::review::since_it_began(home, folder, file, stop).await
+}
+
+#[cfg(not(unix))]
+async fn compared(_: PathBuf, _: PathBuf, _: Option<PathBuf>, _: Arc<AtomicBool>) -> Compared {
+    Compared::default()
 }
 
 /// Asks the person about the next extension that waits.
@@ -782,6 +969,23 @@ async fn still_run(thread: &CodexThread) -> Vec<i32> {
     listed
         .filter_map(|own| own.process_id.parse().ok())
         .collect()
+}
+
+/// Those of them that were started with more than read-only allows, or nobody knows with what, each
+/// with its command.
+async fn wider(thread: &CodexThread) -> Vec<(i32, String)> {
+    let listed = thread.list_background_terminals().await.into_iter();
+    let wider = listed.filter(|own| !own.read_only);
+    wider
+        .filter_map(|own| Some((own.process_id.parse().ok()?, own.command)))
+        .collect()
+}
+
+/// Waits for what was told to stop. Whether all of it is gone.
+async fn stopped(ending: &mut Vec<JoinHandle<bool>>) -> bool {
+    let all = futures::future::join_all(ending.drain(..));
+    let all = tokio::time::timeout(ENDS, all).await;
+    all.is_ok_and(|all| all.into_iter().all(|gone| gone.unwrap_or(false)))
 }
 
 /// The turns after this have `effort`, or what Core makes of it. A running one goes on with its own.
@@ -821,6 +1025,7 @@ async fn perform(
     ui: &Shown,
     chosen: &Chosen,
     (mode, folder): (&ReadOnly, &Path),
+    ending: &mut Vec<JoinHandle<bool>>,
 ) -> anyhow::Result<()> {
     while let Some(step) = bridge.steps.pop_front() {
         match step {
@@ -836,6 +1041,12 @@ async fn perform(
                 ui.send(event);
             }
             Step::Say(text) => {
+                // Until it is gone, a read-only turn could still act through what was told to stop.
+                if mode.is_on() && !bridge.running() && !stopped(ending).await {
+                    let why = "a command that was told to stop still runs";
+                    bridge.said(text, Err(why.into()));
+                    continue;
+                }
                 let input = TurnInputRequest::user_input(vec![UserInput::Text {
                     text: text.clone(),
                     text_elements: vec![],
@@ -893,9 +1104,16 @@ async fn perform(
                 }
             }
             Step::Stop(process) => {
-                // It gets a moment to clean up, and nothing here waits for that.
+                // It gets a moment to clean up, and only what has to come after it waits for that.
                 let thread = Arc::clone(thread);
-                tokio::spawn(async move { thread.terminate_background_terminal(process).await });
+                // Only a read-only session asks what became of each.
+                if !mode.is_on() {
+                    ending.retain(|stop| !stop.is_finished());
+                }
+                ending.push(tokio::spawn(async move {
+                    thread.terminate_background_terminal(process).await;
+                    !still_run(&thread).await.contains(&process)
+                }));
             }
             Step::Effort(effort) => ui.send(match set_effort(thread, &effort).await {
                 Ok(now) => {
@@ -918,14 +1136,21 @@ async fn perform(
                     true => Err(anyhow::anyhow!("a turn is running; stop it first")),
                     false => mode.set(thread, on).await,
                 };
+                let on = on && changed.is_ok();
                 if let Err(err) = changed {
                     let stays = if mode.is_on() { "on" } else { "off" };
                     ui.send(Event::Warning(format!(
                         "read-only is still {stays}: {err:#}"
                     )));
                 }
+                let mut may = permissions(thread, mode, folder).await;
+                if on {
+                    // What ends by itself in a moment is not worth a question.
+                    stopped(ending).await;
+                    may.wider = bridge.named_calls(wider(thread).await);
+                }
                 // The interface shows what it asked for until it is told.
-                ui.send(Event::Permissions(permissions(thread, mode, folder).await));
+                ui.send(Event::Permissions(may));
             }
         }
     }
@@ -937,6 +1162,28 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn what_was_told_to_stop_is_waited_for_but_not_without_end() {
+        let gone = |is: bool| tokio::spawn(async move { is });
+        let slow = || {
+            tokio::spawn(async {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                true
+            })
+        };
+        let begun = tokio::time::Instant::now();
+        assert!(stopped(&mut vec![]).await);
+        assert!(stopped(&mut vec![gone(true), slow()]).await);
+        assert_eq!(begun.elapsed(), Duration::from_secs(2));
+        // One that could not be stopped, and one that nobody says anything of. Each is told once.
+        let mut ending = vec![gone(false), gone(true)];
+        assert!(!stopped(&mut ending).await);
+        assert!(stopped(&mut ending).await);
+        let begun = tokio::time::Instant::now();
+        assert!(!stopped(&mut vec![tokio::spawn(std::future::pending())]).await);
+        assert_eq!(begun.elapsed(), ENDS);
+    }
 
     #[test]
     fn the_efforts_offered_are_the_models_and_the_profiles() {
@@ -963,7 +1210,7 @@ mod tests {
         // What the profile says can be chosen again, also where the catalog leaves it out.
         let own = names(of("deepseek-flash"), Some(ReasoningEffort::Medium));
         assert_eq!(own, ["medium", "none", "low", "high", "max"]);
-        let claude = claude_efforts().into_iter().map(|(effort, _)| effort);
+        let claude = plan_efforts().into_iter().map(|(effort, _)| effort);
         assert_eq!(claude.collect::<Vec<_>>(), ["low", "medium", "high"]);
         // An unknown model has levels only where the profile says that its server takes one.
         assert!(names(vec![], None).is_empty());

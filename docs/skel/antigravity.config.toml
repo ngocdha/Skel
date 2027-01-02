@@ -1,0 +1,23 @@
+# Your Google AI plan, through Antigravity. This sends your code to Google.
+# It needs a personal plan. Skel turns off the setting that lets Antigravity spend AI credits. This is an experiment: see docs/skel/antigravity.md.
+model = "gemini-4-neon"
+model_provider = "antigravity"
+# How hard the model thinks: low, medium or high. Medium is the default.
+# model_reasoning_effort = "high"
+# Commands can read the project and change nothing. Skel won't start if they could also read Antigravity's settings, in
+# ~/.gemini.
+default_permissions = "project"
+approval_policy = "on-request"
+check_for_update_on_startup = false
+
+[permissions.project.filesystem]
+":minimal" = "read"
+":workspace_roots" = "read"
+# On a Mac, this lets commands use git and Apple's other developer tools.
+# "/Library/Developer/CommandLineTools" = "read"
+
+[model_providers.antigravity]
+name = "Antigravity"
+# Leave these two as they are. The address is only a marker, because Antigravity makes the connection.
+base_url = "antigravity://plan"
+wire_api = "chat"

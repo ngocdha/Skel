@@ -18,6 +18,17 @@ fn request(messages: Vec<ChatMessage>) -> ChatRequest {
 }
 
 #[test]
+fn the_cache_is_asked_for_at_the_top_of_a_request_and_only_where_it_is_set() {
+    let plain = serde_json::to_value(request(vec![])).unwrap();
+    let mut asking = request(vec![]);
+    asking.server.cache_control = Some(crate::CacheControl::Ephemeral);
+    let mut expected = plain.clone();
+    expected["cache_control"] = json!({"type": "ephemeral"});
+    assert_eq!(plain.get("cache_control"), None);
+    assert_eq!(serde_json::to_value(asking).unwrap(), expected);
+}
+
+#[test]
 fn text_stays_a_string_and_a_picture_is_a_part() {
     let said = ChatMessage::User {
         content: "Hi".to_owned().into(),

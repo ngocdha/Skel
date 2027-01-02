@@ -139,10 +139,7 @@ impl PreparedExecCommand {
     /// approval, and no wish of its own.
     pub(crate) async fn changes_nothing(&self, session: &Session, step: &StepContext) -> bool {
         let profile = self.turn_environment.permission_profile();
-        let files = profile.file_system_sandbox_policy();
-        !files.has_full_disk_write_access()
-            && !files.entries.iter().any(|entry| entry.access.can_write())
-            && !profile.network_sandbox_policy().is_enabled()
+        profile.is_read_only()
             // A program behind such a socket can act for the command.
             && !codex_sandboxing::unix_sockets_allowed()
             && step.turn.network_for(profile).is_none()
@@ -375,7 +372,11 @@ impl<'a> ParsedExecCommand<'a> {
             turn_environment: turn_environment.clone(),
             resolved: resolved_command,
             hook_command: args.cmd,
-            yield_time_ms: args.yield_time_ms,
+            yield_time_ms: args.yield_time_ms.unwrap_or_else(|| {
+                super::default_exec_yield_time_ms(
+                    step.turn.config.features.enabled(Feature::SkelTools),
+                )
+            }),
             max_output_tokens: crate::unified_exec::output_token_limit(
                 &step.turn.config,
                 args.max_output_tokens,

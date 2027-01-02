@@ -14,6 +14,7 @@ use std::time::Instant;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use crate::toast::Unarchive;
 use opencode_code_view::diff::DiffDocState;
 use opencode_feature_find::Find;
 use opencode_kit::model::Transcript;
@@ -214,6 +215,8 @@ pub enum Dialog {
     Undo(String, String),
     /// Another name for a saved session.
     Rename(String),
+    /// The size of the context of this profile's model.
+    Size(String),
     /// Whether a saved session goes for good, and whether it is an archived one.
     Delete(Box<Listed>, bool),
     /// Where the session goes back to.
@@ -353,7 +356,7 @@ pub struct App {
     pub prefs: Prefs,
     /// The blocks of code whose lines the person wrapped, or did not, against the settings.
     wraps: HashMap<String, bool>,
-    pub toast: StatusToast,
+    pub toast: StatusToast<Unarchive>,
     prefs_file: Option<PathBuf>,
     /// What the file knows of them from this window.
     prefs_kept: RefCell<serde_json::Value>,
@@ -379,6 +382,10 @@ pub struct App {
     /// The key that the person writes, and for which profile they asked to.
     pub key: TextEdit,
     pub key_for: Option<String>,
+    /// The profile whose login or key the person is asked to let go of.
+    pub leaves: Option<String>,
+    /// What the person still has to do after they signed out of a profile.
+    pub after_leaving: Option<(String, String)>,
     /// What they write of a service to add, and where it goes once that form is gone.
     pub writes: Option<Writes>,
     pub lost: TextEdit,
@@ -575,6 +582,8 @@ impl App {
             refused: None,
             key: errand::no_key(),
             key_for: None,
+            leaves: None,
+            after_leaving: None,
             writes: None,
             lost: TextEdit::new(""),
             tab: Tab::default(),
@@ -985,6 +994,9 @@ impl App {
         self.dialog = None;
         self.key = errand::no_key();
         self.key_for = None;
+        self.leaves = None;
+        self.after_leaving = None;
+        self.leave_trees(tx);
         self.writes = None;
         self.not_added = None;
         self.asks_key = None;
@@ -1114,6 +1126,27 @@ impl App {
                 Word::Says(Down::Models { profile, models }) => {
                     self.questions = self.questions.saturating_sub(1);
                     self.models.insert(profile, Known::Is(models));
+                }
+                Word::Says(Down::Trees(own)) => {
+                    self.questions = self.questions.saturating_sub(1);
+                    // A second one comes where the page was closed and opened meanwhile.
+                    if matches!(self.tidies.trees, Some(Known::Asked)) {
+                        self.tidies.trees = Some(Known::Is(own));
+                        // It is longer than what stood there, and its buttons are at its end.
+                        tx.scroll_into_view("trees-cancel");
+                    }
+                }
+                Word::Says(Down::Cleared {
+                    gone,
+                    freed,
+                    stayed,
+                }) => {
+                    self.questions = self.questions.saturating_sub(1);
+                    self.hear_cleared(gone, freed, &stayed, tx);
+                }
+                Word::Says(Down::Sized { profile, why }) => {
+                    self.questions = self.questions.saturating_sub(1);
+                    self.hear_sized(profile, why, tx);
                 }
                 Word::Says(Down::Tidied { id, why }) => {
                     self.questions = self.questions.saturating_sub(1);
@@ -1279,7 +1312,12 @@ impl App {
     fn confirmed(&self, profile: &Profile, open: &mut Open) -> Result<(), &'static str> {
         let standing = self.standings.get(&profile.name);
         match (profile.confirms, standing) {
-            (Confirms::Nothing, Some(Known::Is(Standing::None { missing: Some(_) }))) => {
+            (
+                Confirms::Nothing,
+                Some(Known::Is(Standing::None {
+                    missing: Some(_), ..
+                })),
+            ) => {
                 return Err("Add the API key first");
             }
             (Confirms::Nothing, _) => {}
@@ -1935,7 +1973,11 @@ impl App {
                     | Down::Found(_)
                     | Down::Added(_)
                     | Down::Refused { .. }
+                    | Down::Left { .. }
                     | Down::Tidied { .. }
+                    | Down::Sized { .. }
+                    | Down::Trees(_)
+                    | Down::Cleared { .. }
                     | Down::Archived { .. }
                     | Down::Models { .. },
                 ) => {}
@@ -2042,6 +2084,7 @@ impl App {
             }
             Took::Answers(requests) => {
                 let mut sent = true;
+                let stops = requests.iter().any(|own| matches!(own, Request::Stop(_)));
                 for request in requests {
                     sent = sent && self.send(request);
                 }
@@ -2055,10 +2098,10 @@ impl App {
                     tx.announce(why.to_owned(), LiveRegion::Assertive);
                     return false;
                 }
-                if let Some(talk) = &mut self.talk {
-                    talk.answered();
-                }
+                let now = self.now_ms;
+                let acts = self.talk.as_mut().map(|talk| talk.answered(stops, now));
                 self.asked(tx);
+                self.act(acts.unwrap_or_default(), tx);
                 return true;
             }
         }
@@ -2288,9 +2331,13 @@ impl App {
     /// Turns read-only on or off for the turns after this. The engine says no while a turn runs,
     /// which keeps the permissions it began with.
     pub fn read_only(&mut self, tx: &mut Tx) {
-        let Some(talk) = &self.talk else { return };
-        let on = !talk.session.read_only;
-        self.send(Request::ReadOnly(on));
+        let Some(talk) = &mut self.talk else { return };
+        let request = talk.read_only();
+        if !self.send(request)
+            && let Some(talk) = &mut self.talk
+        {
+            talk.read_only_unsent();
+        }
         tx.instant();
     }
 
@@ -2650,7 +2697,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     let before = std::mem::replace(&mut app.clock, now);
     app.now_ms = now_ms();
     let mut changed = app.hear_desk(tx)
-        | app.hear_errand()
+        | app.hear_errand(tx)
         | app.hear_engine(tx)
         | app.hear_asides(tx)
         | app.come(tx);

@@ -49,7 +49,8 @@ const KEYS: [(&str, &[Pair]); 5] = [
             ("ctrl+g", "write the message in your editor"),
             (
                 "shift+tab",
-                "turn read-only on or off, between turns: no edits, network or approvals",
+                "turn read-only on or off, between turns: no edits, network or approvals; \
+                 asks whether to stop background commands that can do more",
             ),
         ],
     ),
@@ -173,7 +174,8 @@ pub(crate) fn commands(session: &Session) -> impl Iterator<Item = &'static Pair>
     let thinks = !session.efforts.is_empty();
     COMMANDS.iter().filter(move |(name, _)| match *name {
         "detach" => detaches,
-        "new" => renews,
+        "new" | "sessions" => renews,
+        "diff" => session.compares,
         "effort" => thinks,
         _ => true,
     })

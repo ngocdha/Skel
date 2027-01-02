@@ -11,6 +11,7 @@ use std::path::Path;
 use skel_events::window::GitState;
 
 use crate::cells::Forms;
+use crate::cells::keyed;
 use crate::printable::one_row;
 use crate::style;
 use crate::text::Line;
@@ -18,6 +19,7 @@ use crate::text::Span;
 use crate::text::Style;
 use crate::tool::home;
 use crate::wrap::cut;
+use crate::wrap::cut_start;
 use crate::wrap::line_width;
 
 /// Where on the meter the model is asked to checkpoint: a tick, and not the axis, which is the
@@ -128,8 +130,11 @@ pub(crate) fn place(place: &Place, width: usize) -> Line {
         }
         spans
     };
+    // The end of a long path says which project it is.
+    let end = cut_start(&folder, 32);
     let mut left = vec![Part::new(vec![
         (4, path(folder)),
+        (5, path(end)),
         (30, path(cut(&name, 24))),
     ])];
     if let Some(git) = place.git {
@@ -138,10 +143,9 @@ pub(crate) fn place(place: &Place, width: usize) -> Line {
     if place.behind > 0 {
         let mark = Span::styled(style::GOING, style::brand());
         let count = Span::raw(format!("{} running", place.behind));
-        let how = Span::styled(" · /ps", style::dim());
         let short = vec![mark, count];
         left.push(Part::new(vec![
-            (3, [short.clone(), vec![how]].concat()),
+            (3, [short.clone(), keyed(" · /ps")].concat()),
             (15, short),
         ]));
     }

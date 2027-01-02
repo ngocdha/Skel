@@ -502,7 +502,31 @@ pub(crate) struct ApprovalResolution {
     pub(crate) cancellation_reason: Option<McpApprovalCancellationReason>,
 }
 
+/// What is told of a call that Skel's read-only mode overtook.
+pub(super) const OVERTAKEN_BY_READ_ONLY: &str =
+    "read-only mode was turned on before this began, so it was not run";
+
 impl ApprovalResolution {
+    /// Skel only: no yes counts that comes once the session is read-only. The question was asked before.
+    fn unless_read_only(mut self) -> Self {
+        let is_yes = match &self.decision {
+            ReviewDecision::Approved
+            | ReviewDecision::ApprovedExecpolicyAmendment { .. }
+            | ReviewDecision::ApprovedForSession
+            | ReviewDecision::ApprovedMcpPolicyAmendment => true,
+            ReviewDecision::NetworkPolicyAmendment {
+                network_policy_amendment,
+            } => network_policy_amendment.action != NetworkPolicyRuleAction::Deny,
+            ReviewDecision::Denied { .. } | ReviewDecision::TimedOut | ReviewDecision::Abort => {
+                false
+            }
+        };
+        if is_yes && codex_sandboxing::confined() {
+            self.decision = ReviewDecision::denied(OVERTAKEN_BY_READ_ONLY);
+        }
+        self
+    }
+
     pub(crate) fn user(decision: ReviewDecision) -> Self {
         Self {
             decision,
@@ -648,7 +672,8 @@ impl Session {
                 self.request_reviewer_approval(action, ctx, user_prompt)
                     .await
             }
-        };
+        }
+        .unless_read_only();
         if resolution.decision == ReviewDecision::Approved {
             if let Err(ToolError::Rejected(reason)) = self.check_approval_requirement(ctx).await {
                 resolution.decision = ReviewDecision::denied(reason);

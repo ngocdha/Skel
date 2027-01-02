@@ -12,7 +12,7 @@ has its own pages:
 | [Setup](setup.md) | `skel init` and `skel doctor` |
 | [Sandbox and secrets](sandbox.md) | What commands can change, read and reach, what a project can set, and how that is tested |
 | [Model providers](routes.md) | Local servers, servers on your network, hosted services such as [DeepSeek](routes.md#use-deepseek), keys and retries |
-| [ChatGPT](chatgpt.md), [Claude Code](claude-code.md), [Unsloth Studio](studio.md) | Setting up each of these |
+| [ChatGPT](chatgpt.md), [Claude Code](claude-code.md), [Antigravity](antigravity.md), [Unsloth Studio](studio.md) | Setting up each of these |
 | [Sessions](sessions.md) | Notifications, worktrees, background sessions, SSH, exporting and deleting, and what happens after a crash |
 | [Scripts](exec.md) | `skel exec`, its JSON output, limits and exit codes, and the plain prompt |
 | [Context](context.md) | What happens when the context window fills up |
@@ -97,7 +97,7 @@ you can scroll, select and copy it as usual.
 
 | Key | What it does |
 | --- | --- |
-| Enter | Send. While Skel works, it reads your message as soon as it can: right away if the model is thinking, or after the command it is waiting for. An answer that is being written is finished first |
+| Enter | Send. While Skel works, it reads your message as soon as it can: right away if the model is thinking, or if it is waiting for a command, which then goes on in the background. An answer that is being written is finished first |
 | Tab | While Skel works, queue the message until the turn is done |
 | Ctrl+J, Alt+Enter, Shift+Enter | Start a new line. Ctrl+J works everywhere. Some terminals send Shift+Enter as Enter, so Skel suggests it only where the terminal can tell them apart. On a Mac, Alt+Enter may need Option set as Meta |
 | Up, Down | Move through the lines of the message, then through [earlier messages](#earlier-messages). With nothing typed, Up first takes back a queued message |
@@ -112,6 +112,9 @@ you can scroll, select and copy it as usual.
 | Ctrl+Q | Leave a [background session](sessions.md#leave-a-session-running) running |
 | Ctrl+Z | Suspend Skel until you run `fg`. This doesn't work with `skel --ssh`. To suspend `ssh` instead, press Enter, `~` and Ctrl+Z with nothing typed, but not while an approval is open, because Enter would answer it |
 
+Commands are found by some of their letters too, and by what other tools call them: `/hlp` finds `/help`, and
+`/resume` finds `/sessions`. After a match by letters, the first Enter only completes the name.
+
 Type `@` to insert a project file or folder. A few letters of the path are enough: `@apptest` finds
 `app_tests.rs`. You can add lines, as in `@apptest#20-40`, which the model reads as `app_tests.rs:20-40`. Type
 `/` for the commands, or `?` alone for the main keys. To send a `?` by itself, press Esc and then Enter. The
@@ -122,12 +125,14 @@ message box also has the usual editing keys of a shell, such as Ctrl+W, Ctrl+K a
 | `/help` | Shows all keys and commands |
 | `/status` | Shows what Skel may do, what it used, what it is running and how to resume |
 | `/effort` | Sets the reasoning effort from the next message on, from a list or directly, as in `/effort low`. It works with Responses providers, if Skel knows the model's levels or the profile sets one, with Chat Completions if the profile sets one, and with [Claude](claude-code.md). A resumed session keeps your choice until the profile's own value changes. `exec`, `--json` and `--plain` always use the profile's |
-| `/read-only` | Turns read-only on or off, like Shift+Tab. Stop Skel first if it is working, because a turn keeps the permissions it started with. `--read-only` starts a session this way |
+| `/read-only` | Turns read-only on or off, like Shift+Tab. Stop Skel first if it is working, because a turn keeps the permissions it started with. If background commands can still do more, Skel asks whether to stop them. `--read-only` starts a session this way |
 | `/ps` | Lists the commands in the background. Enter shows the latest output, and Ctrl+X stops one |
 | `/open` | Lists what was folded, newest first. Enter prints it in full |
 | `/copy` | Copies the last answer as the model wrote it. If no clipboard tool works (`wl-copy`, `xclip` or `xsel` on Linux), or over SSH, Skel asks your terminal to copy it, up to 100,000 bytes. Some terminals refuse, so paste to check |
 | `/copy FILE` | Writes the last answer to a new file. It never replaces a file. A relative name starts at the folder where you ran `skel`, and with `--ssh` the file is on the other machine |
+| `/diff` | Shows how the folder differs from the commit that the session started at, whoever changed it, new files included. What was changed before the session and not committed counts too. Ctrl+O shows long changes in full. It runs no program that the repository names |
 | `/compact` | Replaces the older conversation with a [summary](context.md) to free up context. Messages you send meanwhile are queued |
+| `/sessions` | Lists the other sessions of this folder. Type to search by what was asked first, and press Enter to leave this session and continue that one. The next session is read-only if this one is, and has the same limits. If it can't be opened, Skel says why and you stay in this one. If commands still run in the background, it names them and waits for a second Enter. Not available where `/new` isn't |
 | `/new` | Leaves this session and starts an empty one with the same profile and folder. Not available in background sessions, over SSH, or with a ChatGPT or Claude profile |
 | `/detach` | Leaves a background session running |
 | `/quit` | Leaves |
@@ -232,7 +237,7 @@ Your messages are still in the saved sessions.
 ## Resume a session
 
 ```sh
-skel resume              # the last session in this folder
+skel resume              # the last session in this folder; /sessions switches from inside Skel
 skel sessions            # the saved sessions of this folder, each with its resume command
 skel resume THREAD_ID
 ```

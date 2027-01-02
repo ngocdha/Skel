@@ -276,6 +276,28 @@ impl Bridge {
         });
     }
 
+    /// The commands that Core lists for these processes, each after the name of its call, by which
+    /// the person can have it stopped.
+    pub(super) fn named_calls(&mut self, listed: Vec<(i32, String)>) -> Vec<(String, String)> {
+        let listed = listed.into_iter().map(|(process, command)| {
+            let running = self.processes.get(&process).filter(
+                |id| matches!(self.calls.get(*id), Some(Call::Reported(call)) if call.running),
+            );
+            // One that no call here stands for is listed like what an ended command left behind.
+            let id = running.cloned().unwrap_or_else(|| {
+                let own = || Over {
+                    id: format!("process {process}"),
+                    command: command.clone(),
+                    left: true,
+                    stopped: false,
+                };
+                self.over.entry(process).or_insert_with(own).id.clone()
+            });
+            (id, command)
+        });
+        listed.collect()
+    }
+
     /// A name for a call that begins with this ID.
     fn name(&mut self, turn: &str, call_id: String) -> String {
         self.next_call += 1;
@@ -373,6 +395,9 @@ impl Bridge {
             | Request::Alert(_)
             | Request::Resting(_)
             | Request::Anew
+            | Request::Instead(_)
+            | Request::Compare
+            | Request::Sessions
             | Request::Quit
             | Request::Lost => {}
         }
@@ -2228,6 +2253,60 @@ mod tests {
             ),
             "{gone:?}"
         );
+    }
+
+    #[test]
+    fn every_command_that_core_lists_has_a_name_that_stops_it() {
+        let command = |msg: &str, process: &str, runs: &str| {
+            let msg = json!({
+                "type": msg, "call_id": process, "turn_id": "t", "process_id": process,
+                "command": ["bash", "-lc", runs], "cwd": "file:///w", "parsed_cmd": [],
+                "source": "unified_exec_startup", "aggregated_output": "", "exit_code": 0,
+                "duration": {"secs": 1, "nanos": 0}, "status": "completed",
+            });
+            event("t", msg)
+        };
+        let mut bridge = began();
+        for event in [
+            command("exec_command_begin", "7", "watch"),
+            command("exec_command_begin", "8", "serve &"),
+            command("exec_command_end", "8", "serve &"),
+        ] {
+            bridge.event(event).unwrap();
+        }
+        bridge.still_run(&[7, 8]);
+        let told = shown(&mut bridge);
+        let started = told.iter().filter_map(|event| match event {
+            Event::Started { id, .. } => Some(id.clone()),
+            _ => None,
+        });
+        let started: Vec<_> = started.collect();
+
+        // The last one is not known here at all.
+        let listed = [(7, "watch"), (8, "serve &"), (9, "late")];
+        let listed = listed.map(|(process, own)| (process, own.to_string()));
+        let named = bridge.named_calls(listed.to_vec());
+        let commands: Vec<_> = named.iter().map(|(_, own)| own.as_str()).collect();
+        assert_eq!(commands, ["watch", "serve &", "late"]);
+        assert_eq!([&named[0].0, &named[1].0], [&started[0], &started[1]]);
+        for ((id, _), process) in named.iter().zip([7, 8, 9]) {
+            bridge.request(Request::Stop(id.clone()));
+            let step = bridge.steps.pop_front();
+            assert!(
+                matches!(step, Some(Step::Stop(own)) if own == process),
+                "{process}: {step:?}"
+            );
+        }
+        bridge.still_run(&[7]);
+        let gone = shown(&mut bridge);
+        let gone: Vec<_> = gone
+            .iter()
+            .filter_map(|event| match event {
+                Event::Finished { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(gone, [&named[1].0, &named[2].0]);
     }
 
     #[test]

@@ -520,6 +520,34 @@ async fn signed_in(server: &MockServer, home: &Path, expires_in: i64) -> Result<
 }
 
 #[tokio::test]
+async fn signing_out_removes_the_login_and_says_what_is_left() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = MockServer::start().await;
+    signed_in(&server, home.path(), 3600).await?;
+    // Without one nobody is asked to end anything, so nothing leaves this test.
+    let mut store = Store::open(home.path())?;
+    let account = store.data.accounts.get_mut("work").context("account")?;
+    account.credentials.as_mut().context("login")?.refresh_token = None;
+    store.save()?;
+    drop(store);
+    let path = codex_core_api::AbsolutePathBuf::from_absolute_path(home.path())?;
+    // The person was asked about another one, which is not touched and neither is this.
+    for label in [None, Some("home")] {
+        assert!(sign_out(&path, label).await.is_err());
+    }
+    let left = sign_out(&path, Some("work")).await?;
+    let left = left.context("something is left")?;
+    assert!(left.contains("Disconnect Skel in ChatGPT"), "{left}");
+    let store = Store::open(home.path())?;
+    let account = store.data.accounts.get("work").context("account")?;
+    // The registration stays for the next sign-in, and no login with it.
+    assert!(account.credentials.is_none() && account.client_id == CLIENT);
+    drop(store);
+    assert_eq!(sign_out(&path, Some("work")).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
 async fn session_token_reuses_a_token_with_more_than_the_floor_left() -> Result<()> {
     let home = tempfile::tempdir()?;
     let server = MockServer::start().await;

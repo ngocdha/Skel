@@ -1160,7 +1160,8 @@ fn taking_back_a_kept_message_loses_no_draft() {
 
 /// Three commands in the background, named by their IDs.
 fn servers(person: &mut Person) {
-    person.enter("one");
+    person.enter("serve");
+    person.tell(Event::Heard("serve".into()));
     for id in ["a", "b", "c"] {
         person.tell(run(id, &format!("serve {id}")));
         person.tell(Event::Background { id: id.into() });
@@ -1396,7 +1397,6 @@ fn what_is_meant_for_skel_is_not_sent_to_the_model() {
     for (typed, said) in [
         ("/compact keep the notes", "/compact takes no arguments"),
         ("/model", "cannot change during a session"),
-        ("/resume", "run skel sessions"),
         ("/zzz", "no command /zzz · press esc"),
     ] {
         person.enter(typed);
@@ -1404,6 +1404,19 @@ fn what_is_meant_for_skel_is_not_sent_to_the_model() {
         assert_eq!(person.app.composer.text(), typed);
         person.app.composer.clear();
     }
+    // A command that this session cannot carry out says what can.
+    person.enter("/resume the parser work");
+    assert!(person.draw().contains("leave first, then"));
+    assert_eq!(person.app.composer.text(), "/resume the parser work");
+    person.app.composer.clear();
+    person.enter("/resume");
+    assert!(
+        person
+            .draw()
+            .contains("leave first, then run skel sessions")
+    );
+    person.enter("/diff");
+    assert!(person.draw().contains("files are on another machine"));
     assert_eq!(person.requests(), []);
     person.enter("/tmp has a file");
     assert_eq!(person.requests(), [say("/tmp has a file")]);
@@ -1411,7 +1424,7 @@ fn what_is_meant_for_skel_is_not_sent_to_the_model() {
     for c in "/zz".chars() {
         person.hit(KeyCode::Char(c));
     }
-    assert!(person.draw().contains("no command starts with /zz"));
+    assert!(person.draw().contains("no command is called /zz"));
     person.hit(KeyCode::Tab);
     assert!(person.app.later.is_empty());
     person.hit(KeyCode::Esc);
@@ -2566,6 +2579,41 @@ fn the_clock_stands_while_a_card_waits_for_the_person() {
 }
 
 #[test]
+fn nothing_moves_while_a_card_holds_the_turn_up() {
+    let mut person = Person::new();
+    person.wait(60_000);
+    person.enter("one");
+    person.tell(Event::TurnStarted);
+    person.tell(run("1", "make install"));
+    person.ask(1, "make install");
+    person.draw();
+    // Until it takes a key it says so, and then what its keys do.
+    person.wait(400);
+    assert!(person.app.moving(person.now));
+    assert!(person.draw().contains("wait a moment to answer"));
+    person.wait(200);
+    assert!(!person.app.moving(person.now));
+    let live = person.draw();
+    person.wait(3_600_000);
+    assert!(!person.app.moving(person.now));
+    assert_eq!(person.draw(), live);
+    // Words that come under it all the same are written out.
+    person.tell(Event::Text("It goes on.".into()));
+    assert!(person.app.moving(person.now));
+    person.tell(Event::Answer("It goes on.".into()));
+    assert!(!person.app.moving(person.now));
+    // The turn goes on with the answer, and beside a question about an extension.
+    person.hit(KeyCode::Char('1'));
+    assert!(person.app.moving(person.now));
+    person.tell(loads(9));
+    person.draw();
+    person.wait(600);
+    assert!(person.app.moving(person.now));
+    person.tell(ended(End::Done));
+    assert!(!person.app.moving(person.now));
+}
+
+#[test]
 fn a_failure_without_advice_says_that_the_message_is_kept() {
     let failed = |started: bool| {
         let mut person = Person::new();
@@ -3037,6 +3085,519 @@ fn hostile_answer() -> String {
     )
 }
 
+#[test]
+fn a_command_is_found_by_another_name_or_a_slip() {
+    let mut person = Person::new();
+    let session = Session {
+        renews: true,
+        compares: true,
+        efforts: vec![("low".into(), String::new())],
+        ..(*person.app.session).clone()
+    };
+    person.app.session = Arc::new(session);
+    for (typed, found) in [
+        ("/clear", &["new"][..]),
+        ("/exit", &["quit"]),
+        ("/resu", &["sessions"]),
+        ("/think", &["effort"]),
+        ("/sto", &["ps"]),
+        ("/hlp", &["help"]),
+        // What begins so is all that is offered.
+        ("/co", &["copy", "compact"]),
+        ("/zzz", &[]),
+        ("/model", &[]),
+    ] {
+        person.app.composer.set(typed);
+        let offers = person.app.offers().into_iter().map(|offer| match offer {
+            crate::keys::Offer::Command(name, _) => name,
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(offers.collect::<Vec<_>>(), found, "{typed}");
+    }
+    // With more after it, another tool's name is how a message begins.
+    for text in [
+        "/review the parser",
+        "/plan the work",
+        "/continue with it",
+        "/stop that",
+    ] {
+        person.app.composer.set(text);
+        assert!(person.app.offers().is_empty() && person.app.typed_command().is_none());
+        person.app.composer.clear();
+        person.enter(text);
+        assert_eq!(person.requests(), [say(text)], "{text}");
+    }
+    person.tell(Event::TurnEnded {
+        end: End::Done,
+        unread: vec![],
+    });
+    person.enter("/think");
+    assert!(person.draw().contains("  Effort "));
+}
+
+fn kept(id: &str, asked: &str) -> skel_events::Kept {
+    skel_events::Kept {
+        id: id.into(),
+        asked: asked.into(),
+        profile: "studio".into(),
+        ago: 7_200,
+        ..Default::default()
+    }
+}
+
+/// A session that can give way to these, with their list open.
+fn switching(all: Vec<skel_events::Kept>) -> Person {
+    let mut person = Person::new();
+    let session = Session {
+        renews: true,
+        ..(*person.app.session).clone()
+    };
+    person.app.session = Arc::new(session);
+    person.enter("/sessions");
+    assert_eq!(person.requests(), [Request::Sessions]);
+    assert!(person.draw().contains("reading sessions…"));
+    person.tell(Event::Sessions(all));
+    person
+}
+
+#[test]
+fn another_session_is_found_by_its_words_and_takes_the_place_of_this_one() {
+    let mut person = switching(vec![
+        kept("1", "Fix the parser"),
+        kept("2", "Write the docs"),
+    ]);
+    let drawn = person.draw();
+    assert!(
+        drawn.contains("› Fix the parser") && drawn.contains("2h ago · studio"),
+        "{drawn}"
+    );
+    "THE DOC".chars().for_each(|c| {
+        person.hit(KeyCode::Char(c));
+    });
+    let drawn = person.draw();
+    assert!(
+        drawn.contains("› Write the docs") && !drawn.contains("parser"),
+        "{drawn}"
+    );
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [Request::Instead(Some("2".into()))]);
+    // It cannot be opened after all, so this one goes on, with the list as it is now.
+    person.tell(Event::Sessions(vec![kept("1", "Fix the parser")]));
+    person.tell(Event::Warning(
+        "still in this session: open elsewhere".into(),
+    ));
+    assert!(person.draw().contains("still in this session"));
+
+    // Words that nothing has go nowhere, and Escape leaves the list.
+    let mut person = switching(vec![kept("1", "Fix the parser")]);
+    assert_eq!(person.enter("zzz"), None);
+    assert!(person.draw().contains("no session matches"));
+    assert_eq!(person.app.composer.text(), "/sessions zzz");
+    person.hit(KeyCode::Esc);
+    assert!(person.app.composer.is_empty());
+    assert_eq!(person.requests(), []);
+}
+
+#[test]
+fn a_session_does_not_give_way_over_work_or_to_one_that_cannot_be_opened() {
+    let blocked = skel_events::Kept {
+        blocked: Some("open elsewhere; close it there first".into()),
+        ..kept("1", "Fix the parser")
+    };
+    let mut person = switching(vec![blocked]);
+    person.hit(KeyCode::Enter);
+    assert!(person.draw().contains("close it there first"));
+    assert_eq!(person.requests(), []);
+
+    // A turn that runs is not stopped for it.
+    let mut person = switching(vec![kept("1", "Fix the parser")]);
+    person.tell(Event::TurnStarted);
+    person.hit(KeyCode::Enter);
+    assert!(person.draw().contains("Skel is working · stop it or wait"));
+    assert_eq!(person.requests(), []);
+
+    // What would stop with this one is named before it does.
+    let mut person = switching(vec![kept("1", "Fix the parser")]);
+    person.app.composer.clear();
+    person.tell(run("a", "npm run dev"));
+    person.tell(Event::Background { id: "a".into() });
+    person.enter("/sessions");
+    person.requests();
+    person.tell(Event::Sessions(vec![kept("1", "Fix the parser")]));
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), []);
+    let drawn = person.draw();
+    assert!(
+        drawn.contains("enter again to leave · stops npm run dev"),
+        "{drawn}"
+    );
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [Request::Instead(Some("1".into()))]);
+}
+
+#[test]
+fn a_list_that_is_yet_to_come_brings_back_no_earlier_message() {
+    let mut person = Person::new();
+    person.enter("delete the branch");
+    person.tell(Event::TurnEnded {
+        end: End::Done,
+        unread: vec![],
+    });
+    person.requests();
+    let session = Session {
+        renews: true,
+        ..(*person.app.session).clone()
+    };
+    person.app.session = Arc::new(session);
+    person.enter("/sessions");
+    for key in [KeyCode::Up, KeyCode::Enter, KeyCode::Down, KeyCode::Enter] {
+        person.hit(key);
+    }
+    assert_eq!(person.requests(), [Request::Sessions]);
+    // A search that was given up is no message either, and does not stand in their way.
+    "zzz".chars().for_each(|c| {
+        person.hit(KeyCode::Char(c));
+    });
+    person.tell(Event::Sessions(vec![kept("1", "Fix the parser")]));
+    person.hit(KeyCode::Enter);
+    person.hit(KeyCode::Esc);
+    person.hit(KeyCode::Up);
+    assert_eq!(person.app.composer.text(), "delete the branch");
+}
+
+#[test]
+fn who_leaves_the_list_stays_in_this_session() {
+    let mut person = switching(vec![kept("1", "Fix the parser")]);
+    person.hit(KeyCode::Enter);
+    assert!(person.draw().contains("opening…"));
+    person.hit(KeyCode::Esc);
+    assert!(!person.draw().contains("opening…"));
+    let asked = Request::Instead(Some("1".into()));
+    assert_eq!(person.requests(), [asked, Request::Instead(None)]);
+    // Nor does the word stay once it was refused.
+    let mut person = switching(vec![kept("1", "Fix the parser")]);
+    person.hit(KeyCode::Enter);
+    person.tell(Event::Warning(
+        "still in this session: it took too long".into(),
+    ));
+    assert!(!person.draw().contains("opening…"));
+}
+
+#[test]
+fn a_slip_is_completed_first_and_plan_never_ends_read_only() {
+    let mut person = Person::new();
+    for (typed, whole) in [
+        ("/cmpact", "/compact"),
+        ("/qt", "/quit"),
+        ("/redo", "/read-only"),
+    ] {
+        assert_eq!(person.enter(typed), None, "{typed}");
+        assert_eq!(person.app.composer.text(), whole);
+        assert_eq!(person.requests(), []);
+        person.app.composer.clear();
+    }
+    person.enter("/plan");
+    assert_eq!(person.requests(), [Request::ReadOnly(true)]);
+    let session = Session {
+        read_only: true,
+        ..(*person.app.session).clone()
+    };
+    person.app.session = Arc::new(session);
+    for typed in ["/plan", "/readonly"] {
+        person.enter(typed);
+        assert!(person.draw().contains("read-only is on"));
+        assert_eq!(person.requests(), []);
+    }
+    person.enter("/read-only");
+    assert_eq!(person.requests(), [Request::ReadOnly(false)]);
+}
+
+/// Read-only is on, as the engine says, and these of the [`servers`] may do more.
+fn read_only(wider: &[&str]) -> Event {
+    let wider = wider.iter().map(|id| ((*id).into(), format!("serve {id}")));
+    Event::Permissions(crate::Permissions {
+        read_only: true,
+        wider: wider.collect(),
+        ..Default::default()
+    })
+}
+
+/// Turns read-only on while three servers run, of which these may do more, and is asked about them.
+fn asked_to_stop(wider: &[&str]) -> Person {
+    let mut person = Person::new();
+    servers(&mut person);
+    person.hit(KeyCode::BackTab);
+    assert_eq!(person.requests(), [Request::ReadOnly(true)]);
+    person.tell(read_only(wider));
+    person.draw();
+    person.wait(600);
+    person
+}
+
+#[test]
+fn what_may_do_more_than_read_only_is_named_and_stops_only_on_a_yes() {
+    let mut person = asked_to_stop(&["a", "b"]);
+    assert!(person.transcript().contains("Read-only is on"));
+    let live = person.draw();
+    assert!(live.contains("▲ Stop these background commands?"), "{live}");
+    assert!(
+        live.contains("\n  serve a\n  serve b\n\n  can still  change files or use the network\n"),
+        "{live}"
+    );
+    assert!(
+        live.contains("\n  1 Yes, stop them\n› 2 No, leave them running\n"),
+        "{live}"
+    );
+    assert!(!live.contains("serve c"), "{live}");
+    // No turn is there to stop or to be told something.
+    assert!(
+        live.contains("enter choose · esc no") && !live.contains("ctrl+c"),
+        "{live}"
+    );
+    person.hit(KeyCode::Char('3'));
+    person.hit(KeyCode::Char('4'));
+    assert_eq!(person.requests(), []);
+    person.hit(KeyCode::Char('1'));
+    assert_eq!(person.requests(), [stop("a"), stop("b")]);
+    person.enter("/ps");
+    assert_eq!(person.draw().matches("stopping").count(), 2);
+    person.tell(ran("a", 143, ""));
+    assert!(person.transcript().contains("□ Run serve a"));
+}
+
+#[test]
+fn without_a_yes_everything_goes_on_and_what_that_means_is_said() {
+    let leaves: [fn(&mut Person); 4] = [
+        // Out of habit.
+        |person| drop(person.hit(KeyCode::Enter)),
+        |person| drop(person.hit(KeyCode::Esc)),
+        |person| drop(person.ctrl('c')),
+        // The terminal is gone.
+        |person| drop(person.app.left(person.now)),
+    ];
+    for leave in leaves {
+        let mut person = asked_to_stop(&["a"]);
+        let live = person.draw();
+        assert!(live.contains("▲ Stop this background command?"), "{live}");
+        assert!(
+            live.contains("\n  1 Yes, stop it\n› 2 No, leave it running\n"),
+            "{live}"
+        );
+        leave(&mut person);
+        assert_eq!(person.requests(), []);
+        assert!(!person.draw().contains("Stop this"));
+        let all = person.transcript().replace("\n  ", " ");
+        assert!(
+            all.contains(
+                "serve a keeps running. It can still change files or use the network, and Skel could \
+                 act through it. /ps stops it."
+            ),
+            "{all}"
+        );
+    }
+    // Nobody is there when the engine says what runs.
+    let mut person = Person::new();
+    servers(&mut person);
+    person.hit(KeyCode::BackTab);
+    person.app.left(person.now);
+    person.tell(read_only(&["a", "c"]));
+    assert!(person.app.approvals.is_empty());
+    let all = person.transcript();
+    assert!(
+        all.contains("2 commands keep running. They can still"),
+        "{all}"
+    );
+    // With nothing that may do more, nobody is asked.
+    let mut person = asked_to_stop(&[]);
+    assert!(!person.draw().contains("Stop"));
+    assert!(!person.transcript().contains("can still"));
+}
+
+#[test]
+fn no_turn_begins_before_it_is_said_what_becomes_of_what_runs() {
+    // Typed so fast that the engine has yet to say what runs.
+    let early = || {
+        let mut person = Person::new();
+        servers(&mut person);
+        person.hit(KeyCode::BackTab);
+        person.enter("one");
+        person.enter("two");
+        assert_eq!(person.requests(), [Request::ReadOnly(true)]);
+        person
+    };
+    for (key, stops) in [('1', vec![stop("a")]), ('2', vec![])] {
+        let mut person = early();
+        person.tell(read_only(&["a"]));
+        person.draw();
+        person.wait(600);
+        assert_eq!(person.requests(), []);
+        // What is typed at the card is a draft, and the message goes on waiting.
+        for c in "three".chars() {
+            person.hit(KeyCode::Char(c));
+        }
+        person.hit(KeyCode::Enter);
+        assert_eq!(person.requests(), []);
+        person.wait(600);
+        person.hit(KeyCode::Up);
+        person.hit(KeyCode::Char(key));
+        let sent: Vec<_> = stops.into_iter().chain([say("one")]).collect();
+        assert_eq!(person.requests(), sent);
+        assert_eq!(person.app.composer.text(), "three");
+        person.tell(Event::TurnStarted);
+        person.tell(Event::Heard("one".into()));
+        person.tell(ended(End::Done));
+        assert_eq!(person.requests(), [say("two")]);
+    }
+    // There is nothing to ask.
+    let mut person = early();
+    person.tell(read_only(&[]));
+    assert_eq!(person.requests(), [say("one")]);
+    // The terminal goes, which is no yes.
+    let mut person = early();
+    person.tell(read_only(&["a"]));
+    person.app.left(person.now);
+    assert_eq!(person.requests(), [say("one")]);
+    // The session is as it was, which is not what the messages were meant for.
+    let mut person = early();
+    person.tell(Event::Permissions(crate::Permissions::default()));
+    assert_eq!(person.requests(), []);
+    assert_eq!(person.app.composer.text(), "one\ntwo");
+}
+
+#[test]
+fn a_question_about_what_runs_is_over_once_nothing_of_it_does() {
+    let mut person = asked_to_stop(&["a", "b"]);
+    person.app.later.push_back("one".into());
+    // Its shell ends, and the server that it started does not.
+    person.tell(Event::LeftBehind {
+        id: "a".into(),
+        tool: Tool::Run {
+            command: "serve a".into(),
+        },
+    });
+    person.tell(ran("a", 0, ""));
+    person.tell(ran("c", 0, ""));
+    assert!(person.draw().contains("\n  serve a\n  serve b\n"));
+    person.tell(ran("b", 0, ""));
+    let live = person.draw();
+    assert!(
+        live.contains("▲ Stop this background command?") && !live.contains("serve b"),
+        "{live}"
+    );
+    // A turn that only makes room can end beside it, and is no answer.
+    person.tell(Event::CompactStarted);
+    person.tell(ended(End::Done));
+    assert!(person.draw().contains("Stop this background command?"));
+    assert_eq!(person.requests(), []);
+    person.tell(Event::Finished {
+        id: "a".into(),
+        finish: Finish::Ended,
+    });
+    assert!(!person.draw().contains("Stop this"));
+    assert_eq!(person.requests(), [say("one")]);
+    assert!(!person.transcript().contains("can still"));
+}
+
+#[test]
+fn a_question_about_what_runs_names_all_of_it_and_hides_no_sign() {
+    let mut person = Person::sized(80, 24);
+    let long = format!("cat > a <<'E'\n{}E", "echo \u{1b}[2J\n".repeat(80));
+    let wider = |n: usize| (0..n).map(|own| (own.to_string(), long.clone())).collect();
+    let on = |n| {
+        Event::Permissions(crate::Permissions {
+            read_only: true,
+            wider: wider(n),
+            ..Default::default()
+        })
+    };
+    person.tell(on(2));
+    let live = person.draw();
+    assert_eq!(live.matches("  cat > a <<'E' echo").count(), 2, "{live}");
+    assert!(!live.contains('\u{1b}'), "{live}");
+    // More than the window has room for stand above it.
+    let mut person = Person::sized(80, 24);
+    person.tell(on(30));
+    let live = person.draw();
+    assert!(live.contains("full request above"), "{live}");
+    assert!(live.contains("2 No, leave them running"), "{live}");
+    let all = person.transcript();
+    assert_eq!(all.matches("  cat > a <<'E' echo").count(), 30, "{all}");
+}
+
+#[test]
+fn what_changed_waits_for_a_card_and_hides_no_retry() {
+    let told = || {
+        Event::Compared(Box::new(Compared {
+            untold: vec!["/w/logo.png".into()],
+            ..Compared::default()
+        }))
+    };
+    let mut person = Person::new();
+    person.tell(Event::TurnStarted);
+    person.tell(again("connection refused"));
+    person.tell(Event::Sessions(vec![]));
+    person.tell(told());
+    assert!(person.app.retrying.is_some());
+    assert!(person.transcript().contains("logo.png"));
+    person.printed.clear();
+    person.ask(1, "make");
+    person.tell(told());
+    assert!(!person.transcript().contains("logo.png"));
+    person.wait(2_000);
+    person.hit(KeyCode::Char('2'));
+    assert!(person.transcript().contains("logo.png"));
+}
+
+#[test]
+fn what_changed_is_shown_with_its_sum_and_what_cannot_be() {
+    let compared = |told| Event::Compared(Box::new(told));
+    let mut person = Person::new();
+    let session = Session {
+        compares: true,
+        ..(*person.app.session).clone()
+    };
+    person.app.session = Arc::new(session);
+    person.enter("/diff");
+    assert_eq!(person.requests(), [Request::Compare]);
+    person.tell(compared(Compared::default()));
+    assert!(
+        person
+            .draw()
+            .contains("nothing differs from the commit this session started at")
+    );
+    person.tell(compared(Compared {
+        fault: Some("The session did not start at a commit".into()),
+        ..Compared::default()
+    }));
+    assert!(person.draw().contains("did not start at a commit"));
+    let change = |path: &str, edit| Change {
+        path: path.into(),
+        moved_to: None,
+        edit,
+    };
+    person.tell(compared(Compared {
+        changes: vec![
+            change(
+                "/w/a.rs",
+                Edit::Changed("@@ -1 +1,2 @@\n-a\n+b\n+c\n".into()),
+            ),
+            change("/w/new.rs", Edit::Added("x\n".into())),
+        ],
+        untold: vec!["/w/logo.png".into()],
+        ..Compared::default()
+    }));
+    let printed = person.transcript();
+    for said in [
+        "╱ /diff",
+        "  3 files differ from the commit this session started at +3 −1",
+        "  Edit a.rs +2 −1",
+        "  Create new.rs +1",
+        "  logo.png · not shown",
+    ] {
+        assert!(printed.contains(said), "{said}: {printed}");
+    }
+}
+
 /// Sessions in which everything that neither Skel nor the person's own settings say is
 /// [`HOSTILE`]: the names of files, the label of a login, and what was said and noted before. One
 /// can begin anew in its place, one cannot and is on another machine, and one cannot and is here.
@@ -3066,6 +3627,7 @@ fn hostile_sessions() -> [Session; 3] {
         notes: vec![text()],
         detachable: true,
         renews: true,
+        compares: true,
         ..Session::default()
     };
     let there = Session {
@@ -3230,6 +3792,15 @@ fn hostile_turn() -> Vec<Event> {
         end: End::Failed,
         unread: vec![text()],
     });
+    events.push(Event::Compared(Box::new(Compared {
+        changes: changes(),
+        untold: vec![path()],
+        ..Compared::default()
+    })));
+    events.push(Event::Compared(Box::new(Compared {
+        fault: Some(text()),
+        ..Compared::default()
+    })));
     events
 }
 
@@ -3319,6 +3890,21 @@ fn only_text_is_drawn_in(session: Session) {
         only_text_is_drawn(&mut person, command);
         person.hit(KeyCode::Esc);
     }
+    if person.app.session.renews {
+        person.app.composer.clear();
+        person.app.composer.set("/sessions ");
+        person.app.seen(person.now);
+        person.tell(Event::Sessions(vec![Kept {
+            asked: HOSTILE.into(),
+            profile: HOSTILE.into(),
+            ..Kept::default()
+        }]));
+        assert_eq!(person.app.offers().len(), 1);
+        only_text_is_drawn(&mut person, "/sessions");
+        person.app.composer.clear();
+        person.app.seen(person.now);
+        person.requests();
+    }
     person.app.paste(HOSTILE, person.now);
     only_text_is_drawn(&mut person, "a paste");
     person.app.composer.clear();
@@ -3404,4 +3990,120 @@ fn a_reason_for_a_no_has_its_cursor_where_the_terminal_draws_it() {
     look.joins = false;
     person.app.shown_on(&look, person.now);
     assert_eq!(column(&mut person), empty + 6);
+}
+
+/// Whether a block hides something is read off its folded rows alone. So these have to say it wherever
+/// the whole block has other rows, and nowhere else, whatever a command printed.
+#[test]
+fn folded_rows_say_exactly_when_the_whole_has_more() {
+    type Draws = Box<dyn Fn(usize, bool) -> Vec<Line>>;
+    let cwd = PathBuf::from("/w");
+    let lines = |count: usize, line: &str| format!("{line}\n").repeat(count);
+    let mut blocks: Vec<(String, Draws)> = vec![];
+    let outputs = [
+        "one",
+        &"wide ".repeat(30),
+        "\u{4f60}\u{597d}\u{4e16}\u{754c}\u{4f60}\u{597d}\ta tab",
+        // As if a command printed what Skel does.
+        "  … 41 more rows · ctrl+o",
+    ];
+    for (line, count) in outputs
+        .iter()
+        .flat_map(|line| (0..14).map(move |n| (line, n)))
+    {
+        let output = lines(count, line);
+        let ran = |code| Finish::Ran {
+            code,
+            output: output.clone(),
+            millis: 5,
+        };
+        for finish in [
+            ran(0),
+            ran(1),
+            Finish::Done(output.clone()),
+            Finish::Failed(output.clone()),
+            Finish::Stopped(output.clone()),
+            Finish::Declined(Some(output.clone())),
+            Finish::Ended,
+        ] {
+            // The command itself can be folded, or both.
+            for command in ["make".to_string(), lines(count, "echo a && echo b")] {
+                let (finish, cwd) = (finish.clone(), cwd.clone());
+                let name = format!("{command:?} {finish:?}");
+                let tool = Tool::Run { command };
+                let draws = move |width, open| tool::finished(&tool, &finish, &cwd, width, open);
+                blocks.push((name, Box::new(draws)));
+            }
+        }
+    }
+    for count in [0, 1, 5, 11, 12, 13, 14, 15, 16, 17, 40] {
+        let text = lines(
+            count,
+            "let a = \"some code that is rather wide for a small window\";",
+        );
+        let diff = format!("@@ -1,0 +1,{count} @@\n") + &text.replace("let", "+let");
+        for edit in [
+            Edit::Added(text.clone()),
+            Edit::Removed(text),
+            Edit::Changed(diff),
+        ] {
+            let change = |path: &str| Change {
+                path: PathBuf::from(path),
+                moved_to: None,
+                edit: edit.clone(),
+            };
+            let (changes, cwd) = (vec![change("/w/a.rs"), change("/w/b.txt")], cwd.clone());
+            let (tool, own) = (
+                Tool::Patch {
+                    changes: changes.clone(),
+                },
+                cwd.clone(),
+            );
+            blocks.push((
+                format!("patch {count}"),
+                Box::new(move |width, open| {
+                    tool::finished(&tool, &Finish::Patched, &own, width, open)
+                }),
+            ));
+            let untold = [PathBuf::from("/w/c.bin")];
+            blocks.push((
+                format!("/diff {count}"),
+                Box::new(move |width, open| tool::compared(&changes, &untold, &cwd, width, open)),
+            ));
+        }
+    }
+    let diagram = "```mermaid\ngraph TD\nA[Read the file] --> B[Write it]\n```";
+    for text in [
+        format!("So:\n\n{diagram}\n\nThen."),
+        diagram.to_string(),
+        format!(
+            "1. In a list\n\n{}",
+            diagram
+                .replace("```", "   ```")
+                .replace("\ngraph", "\n   graph")
+                .replace("\nA", "\n   A")
+        ),
+        diagram.lines().map(|line| format!("> {line}\n")).collect(),
+        "```mermaid\nno diagram at all\n```".to_string(),
+        "Only mermaid as a word · ctrl+o".to_string(),
+    ] {
+        let name = text.clone();
+        blocks.push((
+            name,
+            Box::new(move |width, open| markdown::answer(&text, width, open)),
+        ));
+    }
+
+    let mut found = [0, 0];
+    for (name, draws) in &blocks {
+        for width in [8, 12, 20, 33, 60, 80, 150] {
+            let (folded, whole) = (draws(width, false), draws(width, true));
+            let hides = crate::panel::leaves_out(&folded);
+            assert_eq!(hides, folded != whole, "{width}: {name}");
+            assert!(!crate::panel::leaves_out(&whole), "{width}: {name}");
+            found[usize::from(hides)] += 1;
+        }
+    }
+    // Enough of each kind.
+    assert!(found.iter().all(|own| *own > 500), "{found:?}");
 }

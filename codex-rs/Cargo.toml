@@ -59,6 +59,7 @@ members = [
     "file-search",
     "file-watcher",
     "linux-sandbox",
+    "../skel/antigravity",
     "../skel/claude-code",
     "../skel/cli",
     "../skel/draw",
@@ -132,7 +133,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 # Track the edition for all workspace crates in one place. Individual
 # crates can still override this value, but keeping it here means new
 # crates created with `cargo new -w ...` automatically inherit the 2024
@@ -152,6 +153,7 @@ codex-app-server-protocol = { path = "app-server-protocol" }
 codex-app-server-protocol-noop-macros = { path = "app-server-protocol-noop-macros" }
 codex-apply-patch = { path = "apply-patch" }
 codex-arg0 = { path = "arg0" }
+codex-antigravity = { path = "../skel/antigravity" }
 codex-async-utils = { path = "async-utils" }
 codex-backend-client = { path = "backend-client" }
 codex-build-info = { path = "build-info" }

@@ -56,11 +56,11 @@ use super::session_index::find_thread_names_by_ids;
 use crate::InitialHistory;
 use crate::ResumedHistory;
 use crate::RolloutItem;
+use crate::SessionGitInfo;
 use crate::config::RolloutConfigView;
+use crate::session_git::collect_session_git_info;
 use crate::state_db;
 use crate::state_db::StateDbHandle;
-use codex_git_utils::collect_git_info;
-use codex_git_utils::get_git_repo_root;
 use codex_protocol::protocol::GitInfo as ProtocolGitInfo;
 use codex_protocol::protocol::HistoryPosition;
 use codex_protocol::protocol::MultiAgentVersion;
@@ -89,11 +89,22 @@ pub struct RolloutRecorder {
     pub(crate) rollout_path: PathBuf,
 }
 
-/// A live thread has already checked Git, even if the workspace had no repository.
+/// A live thread has already asked Git, even if the workspace had no repository.
 #[derive(Clone)]
 pub enum RolloutGitInfo {
     CollectOnWrite,
+    Asked(SessionGitInfo),
     Captured(Option<ProtocolGitInfo>),
+}
+
+impl RolloutGitInfo {
+    async fn settled(self, cwd: &Path) -> Option<ProtocolGitInfo> {
+        match self {
+            Self::CollectOnWrite => collect_session_git_info(cwd).await,
+            Self::Asked(git) => git.answer().await,
+            Self::Captured(git) => git,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1955,6 +1966,12 @@ impl RolloutWriterState {
     }
 
     async fn write_pending_once(&mut self) -> std::io::Result<()> {
+        // Git is waited for before the file is there. A process that ends meanwhile then leaves no
+        // empty file, and a second try writes the same header.
+        if let Some((meta, git_info)) = &mut self.meta {
+            let git = git_info.clone().settled(&meta.cwd).await;
+            *git_info = RolloutGitInfo::Captured(git);
+        }
         self.ensure_writer_open().await?;
         self.write_session_meta_if_needed().await?;
 
@@ -2042,27 +2059,13 @@ async fn rollout_writer(
     Ok(())
 }
 
-/// Capture the Git fields shared by thread metadata and the initial rollout header.
-pub async fn collect_session_git_info(cwd: &Path) -> Option<ProtocolGitInfo> {
-    get_git_repo_root(cwd)?;
-    let info = collect_git_info(cwd).await?;
-    Some(ProtocolGitInfo {
-        commit_hash: info.commit_hash,
-        branch: info.branch,
-        repository_url: info.repository_url,
-    })
-}
-
 async fn write_session_meta(
     mut writer: Option<&mut JsonlWriter>,
     ordinal_state: &mut RolloutOrdinalState,
     session_meta: SessionMeta,
     git_info: RolloutGitInfo,
 ) -> std::io::Result<()> {
-    let git_info = match git_info {
-        RolloutGitInfo::Captured(git) => git,
-        RolloutGitInfo::CollectOnWrite => collect_session_git_info(&session_meta.cwd).await,
-    };
+    let git_info = git_info.settled(&session_meta.cwd).await;
     let session_meta_line = SessionMetaLine {
         meta: session_meta,
         git: git_info,

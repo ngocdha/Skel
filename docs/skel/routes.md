@@ -16,6 +16,7 @@ along too. So the provider decides who gets to see your code and what a session 
 | [DeepSeek](#use-deepseek) | DeepSeek | **API charges** | The example profile |
 | [Another hosted service](#hosted-service) with a Responses or Chat Completions API | That company | **Usually API charges** | A profile that you write |
 | [ChatGPT plan](chatgpt.md) or [Claude plan](claude-code.md), both experimental | OpenAI or Anthropic | Part of your plan. On every run you confirm that nothing extra can be charged | Their own pages |
+| [Google AI plan](antigravity.md), experimental | Google | Part of your personal plan. Skel turns off the setting that spends AI credits | Its own page |
 | `openai`, built in and experimental | OpenAI | **API charges** | A login in `auth.json` in the Skel home |
 
 Local servers with the Responses API and DeepSeek have been tested the most. The built-in `openai` provider
@@ -33,7 +34,7 @@ Skel tells your own servers and hosted services apart by their address:
   the API key.
 
 Any other address is refused. You can choose the provider's name, except for `openai`, `chatgpt`,
-`claude_code`, `ollama` and `lmstudio`, which are reserved. For Ollama, use a name such as `local`. A
+`claude_code`, `antigravity`, `ollama` and `lmstudio`, which are reserved. For Ollama, use a name such as `local`. A
 [project's settings](sandbox.md#project-settings) can't change the provider, its address, the model or the
 context window.
 
@@ -146,6 +147,16 @@ that doesn't know the field may refuse every request. Skel itself refuses `model
 Requests go through `HTTPS_PROXY` if it is set. Skel refuses redirects. Only DeepSeek has been tested with a
 real key. Nobody has tried another company's API, or any hosted service over Chat Completions.
 
+**Claude through OpenRouter.** OpenRouter [caches Claude's
+prompts](https://openrouter.ai/docs/guides/best-practices/prompt-caching) only if a request asks for it. So Skel
+sends `cache_control` to `openrouter.ai` if the model's ID starts with `anthropic/`, with either API. No other
+service or model gets this field. Reading from the cache costs a tenth of the input price, and writing to it a
+quarter more than input. A [spending limit](exec.md#limits) counts both. So far this has only been tested with a
+stand-in. To see whether it works, run
+[`scripts/check_openrouter_cache.py`](../../scripts/check_openrouter_cache.py) with your key in
+`HOSTED_RESPONSES_API_KEY`. It sends two small requests, which can cost at most $0.10 together. With `--dry-run`
+it sends nothing.
+
 Profiles from before 27 December 2026 may call the provider `hosted_responses` or `hosted_chat`, with the
 variable `HOSTED_RESPONSES_API_KEY` or `HOSTED_CHAT_API_KEY`. They still work. Don't rename the provider or
 the variable in them, because their saved sessions can only be resumed under the same names.
@@ -231,6 +242,7 @@ you stopped.
 | The server says how long to wait, with `Retry-After` or `retry-after-ms` | Waits that long, up to five minutes. If it asks for more, the turn ends and the error says when to try again |
 | A 429, a 5xx or an overload, without a time or with one that has passed | Waits about 1, 2, 4, 8, 16 and then 30 seconds. Four retries take about 15 seconds in all |
 | The connection fails, breaks or times out | Tries again after 0.2 seconds, then waits twice as long each time |
+| Your own server is [silent for too long](#silence) before it answers | Ends the turn |
 | The request is refused with 400, 401, 402, 403, 404 or 422 | Ends the turn |
 | Your quota, plan, spending limit or balance is used up | Ends the turn, whatever the status |
 
@@ -241,16 +253,28 @@ To allow more retries, raise both `request_max_retries` and `stream_max_retries`
 smaller one counts, up to 100. With 6 for both, Skel waits about a minute in all. It never retries with a
 ChatGPT or Claude plan.
 
-With the Responses API, Skel can retry until the whole answer has arrived. With Chat Completions it can't once
-the server has started to respond: if the connection then breaks or goes silent, the turn ends. The one
-exception is a rate limit or an overload that the server reports before any output.
+**An unattended run is more patient,** because nobody is there to try again later. After a 429, a 503, a 529 or
+an overload, [`skel exec`](exec.md#unattended-runs) retries up to eight times, which takes about two minutes. It
+never comes back sooner than the server asks. If the server asks for less than the times in the table, Skel
+waits as long as they say. If you set either number of retries, that holds instead.
 
-**If the server goes silent**, Skel waits five minutes for a response to start, and as long again between any
-two pieces of it. `stream_idle_timeout_ms` in the provider's table changes that time. A long answer is never
-cut off for being long. Keep-alive messages count as a sign of life: DeepSeek [sends
-them](https://api-docs.deepseek.com/quick_start/rate_limit) for up to ten minutes while a request waits in its
-queue. But if nothing else arrives for six times the limit, 30 minutes by default, the turn ends with
+**If an answer breaks off,** Skel asks for it again. It uses an answer only once all of it has arrived, so
+nothing has run and nothing is saved. What you saw of it goes, and the model writes it anew. You may pay for the
+lost part too. With Chat Completions, Skel does this at most three times for one answer, and it doesn't retry if
+the server reports an error after its first output.
+
+<a id="silence"></a>**If the server goes silent**, Skel waits five minutes for a response to start, or 30 if the
+server is your own, and five between any two pieces of it. `stream_idle_timeout_ms` in the provider's table
+changes both times. A long answer is never cut off for being long. Keep-alive messages count as a sign of life:
+DeepSeek [sends them](https://api-docs.deepseek.com/quick_start/rate_limit) for up to ten minutes while a request
+waits in its queue. But if nothing else arrives for six times the limit, 30 minutes by default, the turn ends with
 `no event for 1800s, only keep-alive bytes`, and Skel doesn't retry.
+
+**Your own server** has more time to start because many say nothing while they read a long conversation. The
+interface shows how long nothing has come. After 30 minutes the turn ends, and Skel doesn't send the conversation
+again by itself: the server would start over. If yours needs longer, set `stream_idle_timeout_ms` to a higher
+number, such as `3600000` for an hour, and resume the session. If the connection closes, the wait ends at once. A
+server that [reports its progress](#what-your-own-server-is-sent) has five minutes from one report to the next.
 
 ## Run commands on another machine
 
@@ -283,8 +307,9 @@ machine for both parts, and keeps the project's files from the Skel that runs th
 
 ## Chat Completions
 
-Support for Chat Completions is experimental. Repairs with local models have passed. No hosted service has
-been tried. To change between the two APIs, start a new session. Skel doesn't switch by itself.
+Support for Chat Completions is experimental. Repairs with local models have passed, and [one small
+session](status.md#tested-with-real-models) with DeepSeek V4.1 Flash through OpenRouter. To change
+between the two APIs, start a new session. Skel doesn't switch by itself.
 
 **What Skel sends.** Each request goes to `/chat/completions` under the base URL, with the whole conversation
 as text and the tools as functions. `apply_patch` is a function that takes one string, `patch`. Skel doesn't
@@ -294,20 +319,23 @@ that, [turn it off](context.md#token-counts-on-chat-servers).
 **Images.** `read` can open a picture if the [model accepts them](#models-that-skel-knows). Many servers take
 only text as a tool's result, so the picture follows in a message with the role `user`, marked as put there by
 Skel. A request carries at most 16 MiB of pictures. Beyond that Skel leaves out the oldest, with a note in
-their place. This has been tested with stand-ins only.
+their place. One picture has been read this way by a hosted model.
 
 **Reasoning effort.** If the profile sets `model_reasoning_effort`, Skel sends it as `reasoning_effort` with
 every request, summaries included. Without the setting it sends none, and `/effort` offers nothing to choose.
 
 **What the server has to do.** It streams a single answer as `text/event-stream`, finishes it with `stop` or
 `tool_calls`, and sends `[DONE]`. Every tool call has its own ID, an index, a name, and arguments that form a
-JSON object. Fields that Skel doesn't know are ignored. Token counts can come at any point, and the last
-report counts. If its numbers don't add up, Skel uses the larger total and compacts a little earlier.
+JSON object. If they don't and Skel can't [mend them](#slips-in-arguments), the turn ends. Fields that Skel
+doesn't know are ignored. Token counts can come at any point, and the last report counts. If its numbers don't
+add up, Skel uses the larger total and compacts a little earlier. It finds the cached tokens under
+`prompt_tokens_details.cached_tokens`, or else `prompt_cache_hit_tokens`, `cached_tokens` or
+`cache_read_input_tokens`.
 
 **Thinking.** Skel shows and saves thoughts that arrive as `reasoning_content` or `reasoning`. It sends each
 one back with its answer, under the same name, also after you resume. DeepSeek [refuses requests with
 tools](https://api-docs.deepseek.com/guides/thinking_mode) that leave them out. This has been tested with
-stand-ins and with Qwen3-4B on a local llama.cpp, but never with a hosted service. Thoughts that arrive after
+stand-ins, with Qwen3-4B on a local llama.cpp, and once through OpenRouter. Thoughts that arrive after
 the answer's text has started are dropped. Sessions from before 31 December 2026 don't record the name, so
 their older thoughts aren't sent back. You can turn thinking off only on your own server, with
 [`thinking = false`](#sampling).
@@ -315,11 +343,13 @@ their older thoughts aren't sent back. You can turn thinking off only on your ow
 **When a response is damaged,** the turn ends with `Incomplete response returned` and the reason, and none of
 its calls run. This happens if:
 
-- the stream ends without `[DONE]`, or a part of it can't be read
+- the stream ends after its finish reason but without `[DONE]`, or a part of it can't be read. If it breaks
+  off earlier, Skel [retries](#when-a-server-is-busy)
 - it holds more than one choice, a whole `message`, a refusal, an old-style `function_call`, or a role other
   than `assistant`
-- the finish reason doesn't fit, such as `stop` without any text or with a call still open, `tool_calls`
-  without a call, or one that Skel doesn't know
+- the finish reason doesn't fit, such as `stop` with a call still open, `tool_calls` without a call, or one
+  that Skel doesn't know
+- the answer is [empty](#empty-answers) for the second time in a row
 - a call has no index, ID, name or arguments, two calls share an ID, or the calls aren't numbered from 0
   without gaps
 - anything follows the finish reason, or the response's ID changes
@@ -357,8 +387,12 @@ row](sessions.md#when-a-model-repeats-itself) the turn ends. Over Chat Completio
 would otherwise ignore counts as invalid too. Missing files, denied permissions and failed commands don't stop
 the other calls.
 
-With `--ephemeral` there is no such check. Over the Responses API the valid calls then run even if another one
-is wrong. Over Chat Completions a wrong call ends the turn before any call runs.
+**Failed patches.** If a patch doesn't fit or is refused, Skel doesn't run the calls after it in the same
+response, because a check would then test the old files. The model is told so and can send them again.
+
+With `--ephemeral` there are no such checks, and the calls after a failed patch run too. Over the Responses API
+the valid calls run even if another one is wrong. Over Chat Completions a wrong call ends the turn before any
+call runs.
 
 **Order.** Skel saves the calls before it starts the first one. It runs them one after another, except that
 calls that can't change anything, such as `read`, can run together, up to eight at a time. Results are kept in
@@ -383,9 +417,10 @@ them. Hosted services get none of this.
   file or web page could use that to pose as you or as Skel. So Skel sends `< |im_end|>`, and takes the space
   out again in answers, commands and patches. Your files don't change. It knows the markers of common models,
   not all of them.
-- **Details of your project.** Over the Responses API, a server on *this* machine also receives an ID of your
-  Skel installation, and the project's path, Git remote addresses and current commit. Servers on your network
-  and hosted services don't. Keep it in mind if your local server passes requests on.
+- **An ID of your Skel installation.** Over the Responses API, a server on *this* machine also receives one.
+  Servers on your network and hosted services don't. Keep it in mind if your local server passes requests on.
+  Your project's Git remote addresses and current commit go only to OpenAI, with the provider `openai` and with
+  a ChatGPT plan.
 
 Skel also handles some common mistakes of small models:
 
@@ -395,8 +430,17 @@ Skel also handles some common mistakes of small models:
 - **Tool calls written as text.** Skel never runs them. The first time in a turn it warns you, tells the model
   and asks it again. If this keeps happening, the server may not know how the model calls tools. This applies
   to every provider.
+- <a id="empty-answers"></a>**Empty answers.** If the model stops without a word or a tool call, or only
+  thinks, Skel warns you, tells the model and asks it once more. If the next answer is empty too, the turn ends.
+  The tokens of both count. This applies to every provider except the ChatGPT and Claude plans.
 - **`<think>` tags.** If an answer starts with thoughts between these tags, Skel shows them as thoughts. This
   also applies to hosted services.
+- <a id="slips-in-arguments"></a>**Slips in a call's arguments.** Skel mends arguments that are no JSON object
+  if they can mean only one thing: a line break or a tab stands in a string as it is, the backslash of an
+  expression such as `\d`, `\.` or `\1` isn't doubled, or the whole object was sent as a string. You are asked
+  about the mended call, and that is what runs, is saved and goes back to the model. Anything in doubt stays as
+  it came. `C:\Work\temp` is a folder to the model but has a tab for JSON, and `\x03` can be four characters or
+  Ctrl+C, so Skel doesn't guess. This also applies to hosted services, but not to `openai` or the plans.
 
 ### Sampling
 
@@ -472,7 +516,9 @@ review the diff.
 
 | What | Limit | Beyond it |
 | --- | --- | --- |
-| Silence | 5 minutes, or `stream_idle_timeout_ms` | [Retried, or the turn ends](#when-a-server-is-busy) |
+| Connecting to the server | 15 seconds | [Retried](#when-a-server-is-busy) |
+| Silence | 5 minutes, or `stream_idle_timeout_ms` | [Retried, or the turn ends](#silence) |
+| Silence of your own server before it answers | 30 minutes, or `stream_idle_timeout_ms` | [The turn ends](#silence) |
 | Text of one response | 64 MiB, and 65,535 other events | The turn ends |
 | Chat Completions: the stream of one response | 64 MiB including its JSON, about 240,000 tokens. One event: 1 MiB | The turn ends |
 | Chat Completions: tool calls in one response | 64 calls, 2 MiB of arguments in total | The turn ends |
@@ -480,5 +526,5 @@ review the diff.
 | Repetition in a thought | 32 KB in one exact cycle, or one character 1,024 times | The turn ends |
 | Repetition in an answer or a tool call | 256 KB in one exact cycle, or one character 32,768 times | The turn ends |
 
-Skel doesn't retry a response that went over one of these, except after silence. Spaces and line breaks don't
-count as a repeated character.
+Skel doesn't retry a response that went over one of the others. Spaces and line breaks don't count as a
+repeated character.

@@ -1,7 +1,8 @@
 """Report what a Skel build costs: graph drift, size, build times, startup and idle memory.
 
-Nothing here fails on a number. It prints a Markdown report, which CI adds to
-the run summary, and returns 1 only when a step could not be measured.
+It prints a Markdown report, which CI adds to the run summary. A build that is
+measured with its `--archive` is one to release, and has LIMITS: over one of
+them this returns 1. No other number fails, and no other build has a limit.
 
     python3 scripts/report_skel_build.py --build          # time the release build
     python3 scripts/report_skel_build.py --rebuild --binary codex-rs/target/release/skel
@@ -31,6 +32,13 @@ MEMBERS = ROOT / "docs/skel/skel-members.tsv"
 # The file whose change stands for a one-line edit to Skel itself.
 TOUCHED = ROOT / "skel/cli/src/main.rs"
 RUNS = 5
+# The most that a build to release may take, in MiB, and what it took on 1 January 2027. Time has no
+# limit, since it depends on the machine. Raise one only for a change that is worth it, and say which.
+LIMITS = {
+    # Target: {what: (limit, measured)}. Memory is the median while a session waits on the model.
+    "x86_64-unknown-linux-musl": {"binary": (130, 107.6), "memory": (80, 50.0)},
+    "aarch64-apple-darwin": {"binary": (105, 86.7), "memory": (70, 42.2)},
+}
 # How long the session waits on the model before its memory is read.
 SETTLE = 2.0
 
@@ -179,6 +187,22 @@ def runtime(binary):
     }
 
 
+def over_limits(report):
+    """What a build to release takes too much of, in words."""
+    took = {
+        "binary": report["binary_bytes"] / 2**20,
+        "memory": report["runtime"]["idle_rss_mib"],
+    }
+    names = {"binary": "The binary", "memory": "Memory while waiting on the model"}
+    limits = LIMITS.get(report["graph"]["target"], {})
+    return [
+        f"{names[what]} is {took[what]:.1f} MiB, over the limit of {limit} MiB. "
+        f"It was {measured} MiB when the limit was set"
+        for what, (limit, measured) in limits.items()
+        if took[what] > limit
+    ]
+
+
 def mib(size):
     return f"{size / 2**20:.1f} MiB"
 
@@ -279,6 +303,10 @@ def main():
         print(
             f"::warning::Skel's package list drifted by {count} lines", file=sys.stderr
         )
+    if args.binary and args.archive and (over := over_limits(report)):
+        print("\n" + "\n".join(over))
+        mark = "::error::" if os.environ.get("GITHUB_ACTIONS") else ""
+        sys.exit(f"{mark}{'. '.join(over)}. The limits are in {Path(__file__).name}")
 
 
 if __name__ == "__main__":

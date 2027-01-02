@@ -13,25 +13,55 @@ use tokio::sync::mpsc;
 
 type Events = mpsc::Sender<std::result::Result<ResponseEvent, ApiError>>;
 
-fn rejected() -> ApiError {
-    ApiError::InvalidRequest {
-        message: "Claude Code returned an invalid or duplicate proposal".into(),
+/// A subprocess that answers, by the names that a person knows it by.
+#[derive(Clone, Copy)]
+pub(super) struct Program {
+    pub(super) name: &'static str,
+    /// What of the person's pays for it.
+    pub(super) plan: &'static str,
+    transport: &'static str,
+}
+
+impl Program {
+    /// The one that answers on `route`, if it is not a server.
+    pub(super) fn of(route: codex_model_provider_info::ValidatedRoute) -> Option<Self> {
+        use codex_model_provider_info::ValidatedRoute;
+        match route {
+            ValidatedRoute::ClaudeCode => Some(Self {
+                name: "Claude Code",
+                plan: "a Claude plan",
+                transport: "claude_code_session",
+            }),
+            ValidatedRoute::Antigravity => Some(Self {
+                name: "Antigravity",
+                plan: "an Antigravity plan",
+                transport: "antigravity_acp",
+            }),
+            _ => None,
+        }
+    }
+
+    fn rejected(self) -> ApiError {
+        ApiError::InvalidRequest {
+            message: format!("{} returned an invalid or duplicate proposal", self.name),
+        }
     }
 }
 
 pub(super) fn encode(
+    program: Program,
     request: &ChatRequest,
     effort: Option<&ReasoningEffortConfig>,
     budget: Option<usize>,
 ) -> Result<Vec<u8>> {
     let input = serde_json::to_vec(&json!({
-        "transport":"claude_code_session",
+        "transport": program.transport,
         "model": request.model,
         "effort": effort.map(ToString::to_string),
         "messages": request.messages,
         "tools": request.tools
     }))
-    .map_err(|_| invalid("cannot encode the Claude Code request"))?;
+    .map_err(|_| invalid(&format!("cannot encode the {} request", program.name)))?;
     // The model's own window is the only limit. A fixed 256 KiB stood here from when
     // a process answered once and was given a window of 65,536 tokens.
     if input.len() > budget.unwrap_or(usize::MAX) {
@@ -43,9 +73,10 @@ pub(super) fn encode(
         {
             return Err(CodexErr::ContextWindowExceeded);
         }
-        return Err(CodexErr::InvalidRequest(
-            "Claude Code request exceeds the context limit".into(),
-        ));
+        return Err(CodexErr::InvalidRequest(format!(
+            "{} request exceeds the context limit",
+            program.name
+        )));
     }
     Ok(input)
 }
@@ -67,7 +98,7 @@ fn message(group: &str, text: String) -> ResponseItem {
     }
 }
 
-/// What the model thought before it wrote. Claude Code keeps its own copy for
+/// What the model thought before it wrote. The program keeps its own copy for
 /// the model, so this one has nothing a model could take back.
 fn thought(group: &str, text: String) -> ResponseItem {
     ResponseItem::Reasoning {
@@ -81,6 +112,7 @@ fn thought(group: &str, text: String) -> ResponseItem {
 
 /// Check the whole step before any of its calls can run.
 fn check(
+    program: Program,
     step: ModelProposal,
     shown: &str,
     earlier: &BTreeSet<String>,
@@ -103,17 +135,17 @@ fn check(
             .iter()
             .all(|call| valid(&call.id) && ids.insert(call.id.clone()))
     {
-        return Err(rejected());
+        return Err(program.rejected());
     }
     let calls = step
         .calls
         .into_iter()
         .map(|call| ChatCall::new(call.id, call.name, call.arguments.to_string()))
         .collect::<Vec<_>>();
-    // Claude Code corrects a wrong call itself, so one that gets here ends the turn.
+    // The adapters have a wrong call corrected, so one that gets here ends the turn.
     let mut items = check_offered(catalog, &calls)
         .and_then(|()| batch_items(calls, group))
-        .map_err(|_| rejected())?;
+        .map_err(|_| program.rejected())?;
     if !shown.is_empty() {
         items.insert(0, message(group, shown.to_owned()));
     }
@@ -121,21 +153,25 @@ fn check(
 }
 
 async fn run(
+    program: Program,
     mut steps: ModelProposalStream,
     earlier: BTreeSet<String>,
     catalog: Catalog,
     tx: &Events,
 ) -> std::result::Result<(), ApiError> {
-    let send = async |event| tx.send(Ok(event)).await.map_err(|_| rejected());
+    let send = async |event| {
+        let sent = tx.send(Ok(event)).await;
+        sent.map_err(|_| program.rejected())
+    };
     let group = uuid::Uuid::new_v4().to_string();
-    let response_id = format!("claude_session_{group}");
+    let response_id = format!("{}_{group}", program.transport);
     let mut shown = String::new();
     // The thought in progress. One item holds what came before the text. A
     // thought after that is neither shown nor kept: the text is Core's open item.
     let mut thinks: Option<String> = None;
     let mut created = false;
     let step = loop {
-        let event = steps.next().await.ok_or_else(rejected)?;
+        let event = steps.next().await.ok_or_else(|| program.rejected())?;
         let event = event.map_err(|error| match error {
             // As for a request that is too large to send: Core shortens and retries.
             ModelProposalError::TooLong => ApiError::ContextWindowExceeded,
@@ -184,7 +220,7 @@ async fn run(
     };
     let token_usage = step.usage.clone();
     let rate_limits = step.rate_limits.clone();
-    let items = check(step, &shown, &earlier, &catalog, &group)?;
+    let items = check(program, step, &shown, &earlier, &catalog, &group)?;
     if let Some(text) = thinks.take() {
         send(ResponseEvent::OutputItemDone(thought(&group, text))).await?;
     }
@@ -209,6 +245,7 @@ async fn run(
 }
 
 pub(super) fn events(
+    program: Program,
     steps: ModelProposalStream,
     request: &ChatRequest,
     catalog: Catalog,
@@ -226,7 +263,7 @@ pub(super) fn events(
         tokio::select! {
             // Dropping the steps stops the subprocess.
             () = tx.closed() => {}
-            result = run(steps, earlier, catalog, &tx) => if let Err(error) = result {
+            result = run(program, steps, earlier, catalog, &tx) => if let Err(error) = result {
                 let _ = tx.send(Err(error)).await;
             }
         }

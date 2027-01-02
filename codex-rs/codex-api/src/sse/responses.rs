@@ -1,5 +1,8 @@
 use super::ReplyLoop;
+use super::Silence;
 use super::Wait;
+use super::finish_body;
+use super::is_chunked;
 use super::output_check::OutputCheck;
 use super::responses_error::parse_error_event;
 use super::responses_error::parse_failed_response;
@@ -25,7 +28,6 @@ use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::TurnModerationMetadataEvent;
 use eventsource_stream::Eventsource;
 use futures::StreamExt;
-use http::header::TRANSFER_ENCODING;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -33,10 +35,10 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
+#[cfg(test)]
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
-use tokio::time::timeout;
 use tokio::time::timeout_at;
 use tracing::debug;
 use tracing::trace;
@@ -46,11 +48,9 @@ const X_CODEX_TURN_STATE_HEADER: &str = "x-codex-turn-state";
 const OPENAI_MODEL_HEADER: &str = "openai-model";
 const TRUSTED_ACCESS_FOR_CYBER_VERIFICATION: &str = "trusted_access_for_cyber";
 
-const FINAL_CHUNK_TIMEOUT: Duration = Duration::from_millis(100);
-
 pub fn spawn_response_stream(
     stream_response: StreamResponse,
-    idle_timeout: Duration,
+    silence: impl Into<Silence>,
     telemetry: Option<Arc<dyn SseTelemetry>>,
     turn_state: Option<Arc<OnceLock<String>>>,
     strict_output: bool,
@@ -75,10 +75,8 @@ pub fn spawn_response_stream(
         .map(str::to_string);
     let safety_buffering_treatment =
         treatment_from_headers(&stream_response.headers).unwrap_or_default();
-    let chunked = stream_response
-        .headers
-        .get(TRANSFER_ENCODING)
-        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"chunked"));
+    let chunked = is_chunked(&stream_response.headers);
+    let silence = silence.into();
     if let Some(turn_state) = turn_state.as_ref()
         && let Some(header_value) = stream_response
             .headers
@@ -106,7 +104,7 @@ pub fn spawn_response_stream(
         process_sse_with_treatment(
             stream_response.bytes,
             tx_event,
-            idle_timeout,
+            silence,
             telemetry,
             safety_buffering_treatment,
             OutputCheck::new(strict_output),
@@ -462,6 +460,7 @@ pub(super) fn incomplete_error(response: Option<&Value>, reason: &str) -> ApiErr
         .and_then(|usage| serde_json::from_value::<ResponseCompletedUsage>(usage.clone()).ok())
         .map(Into::into);
     ApiError::ResponseIncomplete(Box::new(ResponseIncompleteError {
+        kind: Default::default(),
         partial_output: response
             .and_then(|r| r.get("output")?.as_array())
             .into_iter()
@@ -653,7 +652,7 @@ pub async fn process_sse(
     process_sse_with_treatment(
         stream,
         tx_event,
-        idle_timeout,
+        idle_timeout.into(),
         telemetry,
         SafetyBufferingTreatment::default(),
         OutputCheck::default(),
@@ -665,7 +664,7 @@ pub async fn process_sse(
 async fn process_sse_with_treatment(
     mut body: ByteStream,
     tx_event: mpsc::Sender<Result<ResponseEvent, ApiError>>,
-    idle_timeout: Duration,
+    mut silence: Silence,
     telemetry: Option<Arc<dyn SseTelemetry>>,
     safety_buffering_treatment: SafetyBufferingTreatment,
     mut output_check: OutputCheck,
@@ -689,7 +688,7 @@ async fn process_sse_with_treatment(
         // Every pass of this loop follows an event or the start of the stream.
         let wait = || {
             let bytes_at = *bytes_at.lock().unwrap_or_else(PoisonError::into_inner);
-            Wait::new(idle_timeout, start, start.max(bytes_at))
+            Wait::new(silence, start, start.max(bytes_at))
         };
         let response = loop {
             let response = tokio::select! {
@@ -725,11 +724,12 @@ async fn process_sse_with_treatment(
                 return;
             }
             Err(_) => {
-                let error = match wait().quiet() {
+                let wait = wait();
+                let error = wait.unbegun().unwrap_or_else(|| match wait.quiet() {
                     // The server answers but does not start. Another request would wait as long.
                     Some(reason) => incomplete_error(/*response*/ None, &reason),
                     None => ApiError::Stream("idle timeout waiting for SSE".into()),
-                };
+                });
                 let _ = tx_event.send(Err(error)).await;
                 return;
             }
@@ -756,6 +756,9 @@ async fn process_sse_with_treatment(
             let _ = tx_event.send(Err(error)).await;
             return;
         }
+        if event.prompt_progress().is_some() {
+            silence.begun();
+        }
         let safety_buffering = event.safety_buffering(&safety_buffering_treatment);
         let metadata_events = event.metadata_events(safety_buffering);
 
@@ -779,6 +782,10 @@ async fn process_sse_with_treatment(
 
         match output_check.process(event) {
             Ok(Some(event)) => {
+                // Some servers announce a response before they read the prompt.
+                if !matches!(event, ResponseEvent::Created { .. }) {
+                    silence.begun();
+                }
                 let is_completed = matches!(event, ResponseEvent::Completed { .. });
                 if tx_event.send(Ok(event)).await.is_err() {
                     return;
@@ -798,20 +805,7 @@ async fn process_sse_with_treatment(
     drop(tx_event);
     drop(stream);
     if chunked {
-        // The event channel is closed. Let HTTP/1.1 consume a late terminator
-        // and return the socket to the pool. The parser may already have buffered
-        // bytes after completion. Only count additional body chunks here, stopping
-        // at the first chunk that takes us past the size of a [DONE] marker.
-        let _ = timeout(FINAL_CHUNK_TIMEOUT, async {
-            let mut remaining = b"data: [DONE]\r\n\r\n".len();
-            while let Some(Ok(chunk)) = body.next().await {
-                if chunk.is_empty() || chunk.len() > remaining {
-                    break;
-                }
-                remaining -= chunk.len();
-            }
-        })
-        .await;
+        finish_body(&mut body).await;
     }
 }
 

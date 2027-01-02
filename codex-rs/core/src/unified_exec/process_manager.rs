@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::oneshot::Completion;
 use super::process::OutputDrainPolicy;
+use super::stdin_approval::held_by_read_only;
 
 use crate::codex_thread::BackgroundTerminalInfo;
 use crate::exec_env::CODEX_PERMISSION_PROFILE_ENV_VAR;
@@ -113,7 +114,7 @@ const BACKGROUND_GROUP_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// How often a poll of a retained group checks whether the group has ended.
 const BACKGROUND_GROUP_EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_STDIN_APPROVAL_BYTES: usize = 8_000;
-const INTERRUPT: &str = "\u{3}";
+pub(super) const INTERRUPT: &str = "\u{3}";
 
 /// Test-only override for deterministic unified exec process IDs.
 ///
@@ -277,6 +278,8 @@ struct PreparedProcessHandles {
     tool_cwd: Option<PathUri>,
     process_id: i32,
     tty: bool,
+    /// [`ProcessEntry::is_held`], right before the input would be written.
+    held: bool,
 }
 
 pub(super) enum ExecMode<'a, 'b> {
@@ -323,7 +326,11 @@ fn unregister_network_approval_for_entry(entry: &ProcessEntry) {
 async fn finish_network_approval_after_process_exit_for_entry(
     entry: &ProcessEntry,
 ) -> Result<(), String> {
-    finish_deferred_network_approval_after_process_exit(entry.network_approval.clone()).await
+    finish_deferred_network_approval_after_process_exit(
+        entry.network_approval.clone(),
+        entry.process.left_nothing(),
+    )
+    .await
 }
 
 fn finish_network_approval(deferred: Option<DeferredNetworkApproval>) -> Result<(), String> {
@@ -368,13 +375,14 @@ async fn wait_for_late_network_denial(network_cancelled: &CancellationToken) -> 
 
 async fn finish_deferred_network_approval_after_process_exit(
     deferred: Option<DeferredNetworkApproval>,
+    left_nothing: bool,
 ) -> Result<(), String> {
     if let Some(approval) = &deferred {
         let network_cancelled = approval.cancellation_token();
         // Finishing below unregisters the call before we report the outcome.
         tokio::select! {
             biased;
-            _ = approval.remote_decisions_drained() => {}
+            _ = approval.decisions_drained(left_nothing) => {}
             _ = wait_for_late_network_denial(&network_cancelled) => {}
         }
     }
@@ -752,9 +760,11 @@ impl UnifiedExecProcessManager {
             if resumable && context.cancellation_token.is_cancelled() && process.exit_reported() {
                 // Only replay remains. Release the shared proxy after the normal
                 // denial grace period, even if remote output is still open.
-                let _ =
-                    finish_deferred_network_approval_after_process_exit(deferred_network_approval)
-                        .await;
+                let _ = finish_deferred_network_approval_after_process_exit(
+                    deferred_network_approval,
+                    process.left_nothing(),
+                )
+                .await;
                 return Err(UnifiedExecError::Cancelled);
             }
             if let Some(publishing) = publishing {
@@ -782,6 +792,7 @@ impl UnifiedExecProcessManager {
         } else {
             (None, delivery)
         };
+        let mut message = PersonsMessage::to_turn_of(context);
         let mut collected_output = if let Some(completion) = completion.as_mut() {
             let output = Self::collect_one_shot_output(
                 &process,
@@ -795,10 +806,11 @@ impl UnifiedExecProcessManager {
         } else if let Some(output) = tokio::select! {
             biased;
             _ = context.cancellation_token.cancelled() => None,
-            output = Self::collect_output_until_deadline(
+            output = Self::collect_output_until(
                 process.output_handles(),
                 delivery,
                 deadline,
+                &mut message,
             ) => Some(output),
         } {
             output
@@ -886,6 +898,7 @@ impl UnifiedExecProcessManager {
                         }
                         if let Err(message) = finish_deferred_network_approval_after_process_exit(
                             deferred_network_approval.take(),
+                            process.left_nothing(),
                         )
                         .await
                         {
@@ -914,6 +927,7 @@ impl UnifiedExecProcessManager {
                     }
                     if let Err(message) = finish_deferred_network_approval_after_process_exit(
                         deferred_network_approval.take(),
+                        process.left_nothing(),
                     )
                     .await
                     {
@@ -961,6 +975,7 @@ impl UnifiedExecProcessManager {
             }
             let finish_result = finish_deferred_network_approval_after_process_exit(
                 deferred_network_approval.take(),
+                process.left_nothing(),
             )
             .await;
             if let Err(message) = finish_result {
@@ -1198,7 +1213,7 @@ impl UnifiedExecProcessManager {
             tool_cwd,
             process_id,
             tty,
-            ..
+            held,
         } = self
             .prepare_process_handles(process_id, locked_process)
             .await?;
@@ -1224,11 +1239,15 @@ impl UnifiedExecProcessManager {
         let remote_exited =
             process.has_exited() && output.drain_policy == OutputDrainPolicy::WaitForOutputClosure;
         if has_input && !remote_exited {
-            if request.input == INTERRUPT && process.background_retained() {
+            if request.input == INTERRUPT && (held || process.background_retained()) {
                 // Background jobs ignore SIGINT. Stopping a retained group sends
                 // TERM, waits briefly, then kills it, and ends the session.
-                process.terminate_gracefully().await;
+                // A held command is ended the same way: it could take the interrupt as input.
+                process.stop_confirmed().await?;
                 self.release_process(process_id, locked_process).await;
+            } else if held {
+                // The session became read-only while an approval waited.
+                return Err(held_by_read_only());
             } else if !tty {
                 if request.input == INTERRUPT {
                     process.interrupt().await?;
@@ -1259,12 +1278,15 @@ impl UnifiedExecProcessManager {
         let start = Instant::now();
         let mut deadline = start + Duration::from_millis(yield_time_ms);
         let mut pause_state = pause_state;
+        let mut message = PersonsMessage::to_turn_of(context);
         if process.background_retained() {
+            let pause_state = pause_state.as_mut();
             deadline =
-                Self::wait_for_background_group(&process, pause_state.as_mut(), deadline).await;
+                Self::wait_for_background_group(&process, pause_state, deadline, &mut message)
+                    .await;
         }
         let mut collected_output =
-            Self::collect_output_until_deadline(&output, pause_state, deadline).await;
+            Self::collect_output_until(&output, pause_state, deadline, &mut message).await;
         let wall_time = Instant::now().saturating_duration_since(start);
 
         let kept_from = network_approval.clone();
@@ -1303,8 +1325,11 @@ impl UnifiedExecProcessManager {
                 network_approval,
             } => {
                 if first_report
-                    && let Err(message) =
-                        finish_deferred_network_approval_after_process_exit(network_approval).await
+                    && let Err(message) = finish_deferred_network_approval_after_process_exit(
+                        network_approval,
+                        process.left_nothing(),
+                    )
+                    .await
                 {
                     self.release_process(process_id, locked_process).await;
                     return Err(fail_process_with_message(process.as_ref(), message));
@@ -1472,6 +1497,7 @@ impl UnifiedExecProcessManager {
                 .then(|| entry.cwd.clone()),
             process_id: entry.process_id,
             tty: entry.tty,
+            held: entry.is_held(),
         })
     }
 
@@ -1723,6 +1749,11 @@ impl UnifiedExecProcessManager {
             windows_sandbox,
             tty,
             stdin_open: tty,
+            // Nothing tells the two apart after this, and Skel's model reads them as one text.
+            one_output: tool_ctx.is_some_and(|ctx| {
+                let config = &ctx.step_context.turn.config;
+                config.features.enabled(Feature::SkelTools)
+            }),
             inherited_fds: codex_utils_pty::ChildFds::Attached(request.attachments()),
             linger: keep_background.then_some(codex_sandboxing::Linger {
                 leader_exe: leader_exe.as_deref(),
@@ -1815,6 +1846,11 @@ impl UnifiedExecProcessManager {
                     }
                     _ => UnifiedExecError::create_process(format!("{err:?}")),
                 },
+                ToolError::Rejected(reason)
+                    if (context.step_context.turn.config.features).enabled(Feature::SkelTools) =>
+                {
+                    UnifiedExecError::Refused(reason)
+                }
                 other => UnifiedExecError::create_process(format!("{other:?}")),
             });
         if result.is_err() {
@@ -1829,6 +1865,17 @@ impl UnifiedExecProcessManager {
         result
     }
 
+    pub(super) async fn collect_output_until_deadline<const MAX_BYTES: usize>(
+        output: &OutputHandles<MAX_BYTES>,
+        pause_state: Option<watch::Receiver<bool>>,
+        deadline: Instant,
+    ) -> HeadTailBuffer<MAX_BYTES> {
+        let mut no_message = PersonsMessage::default();
+        Self::collect_output_until(output, pause_state, deadline, &mut no_message).await
+    }
+
+    /// Collects output until the command has ended, or the deadline has passed, which `message` can bring
+    /// forward.
     #[tracing::instrument(
         name = "unified_exec.collect_output",
         level = "info",
@@ -1840,10 +1887,11 @@ impl UnifiedExecProcessManager {
             output_closed = tracing::field::Empty,
         )
     )]
-    pub(super) async fn collect_output_until_deadline<const MAX_BYTES: usize>(
+    async fn collect_output_until<const MAX_BYTES: usize>(
         output: &OutputHandles<MAX_BYTES>,
         mut pause_state: Option<watch::Receiver<bool>>,
         mut deadline: Instant,
+        message: &mut PersonsMessage,
     ) -> HeadTailBuffer<MAX_BYTES> {
         enum StopReason {
             OutputClosed,
@@ -1868,6 +1916,7 @@ impl UnifiedExecProcessManager {
                     *post_exit += paused_for;
                 }
             }
+            deadline = message.cut(deadline);
             // Subscribe before draining. If closure races the drain, wake and
             // drain again so the last chunk cannot land between an empty read and exit.
             let notified = output_notify.notified();
@@ -1904,6 +1953,7 @@ impl UnifiedExecProcessManager {
                     _ = notified => {}
                     _ = cancellation_token.cancelled() => {}
                     _ = tokio::time::sleep(remaining) => break StopReason::Deadline,
+                    () = message.came() => {}
                     _ = Self::wait_for_pause_change(pause_state.as_ref()) => {}
                 }
                 continue;
@@ -1973,11 +2023,12 @@ impl UnifiedExecProcessManager {
 
     /// A retained group's shell has exited, so collecting its output would
     /// return within 50 ms. Wait out the poll window instead, or until the
-    /// group ends. Return the deadline moved by any pause.
+    /// group ends. Return the deadline moved by any pause, and by `message`.
     async fn wait_for_background_group(
         process: &UnifiedExecProcess,
         mut pause_state: Option<&mut watch::Receiver<bool>>,
         mut deadline: Instant,
+        message: &mut PersonsMessage,
     ) -> Instant {
         // A lingering launcher says when nothing is left, so check at once.
         let mut launcher_settled = std::pin::pin!(process.launcher_settled());
@@ -1986,12 +2037,14 @@ impl UnifiedExecProcessManager {
             if let Some(receiver) = pause_state.as_deref_mut() {
                 deadline += Self::wait_while_paused(receiver).await;
             }
+            deadline = message.cut(deadline);
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() || !process.background_retained() {
                 return deadline;
             }
             tokio::select! {
                 _ = tokio::time::sleep(remaining.min(BACKGROUND_GROUP_EXIT_CHECK_INTERVAL)) => {}
+                () = message.came() => {}
                 _ = Self::wait_for_pause_change(pause_state.as_deref()) => {}
                 _ = &mut launcher_settled, if !launcher_settled_seen => {
                     launcher_settled_seen = true;
@@ -2251,6 +2304,7 @@ impl UnifiedExecProcessManager {
                 process_id: entry.process_id.to_string(),
                 command: entry.hook_command.clone(),
                 cwd: entry.cwd.clone(),
+                read_only: entry.permissions.is_read_only(),
             })
             .collect()
     }
@@ -2335,6 +2389,43 @@ impl PruneTier {
             Self::Background
         } else {
             Self::Live
+        }
+    }
+}
+
+/// A message that the person writes to the running turn. The model reads it once the call is back, so it
+/// shortens what is left of the wait for a command to the shortest wait there is. A command that is about
+/// to end does so, and any other goes on by itself. Skel only.
+#[derive(Default)]
+struct PersonsMessage {
+    came: CancellationToken,
+    wait_until: Option<Instant>,
+}
+
+impl PersonsMessage {
+    fn to_turn_of(context: &UnifiedExecContext) -> Self {
+        let came = context.step_context.preempt.clone();
+        Self {
+            came: came
+                .filter(|_| skel_tools_enabled(context))
+                .unwrap_or_default(),
+            wait_until: None,
+        }
+    }
+
+    fn cut(&mut self, deadline: Instant) -> Instant {
+        if !self.came.is_cancelled() {
+            return deadline;
+        }
+        let shortest = || Instant::now() + Duration::from_millis(MIN_YIELD_TIME_MS);
+        deadline.min(*self.wait_until.get_or_insert_with(shortest))
+    }
+
+    /// Returns once, so that [`Self::cut`] is asked again.
+    async fn came(&self) {
+        match self.wait_until {
+            Some(_) => std::future::pending().await,
+            None => self.came.cancelled().await,
         }
     }
 }

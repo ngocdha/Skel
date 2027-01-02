@@ -87,9 +87,12 @@ impl ResponsesTransportCache {
         Some(tx)
     }
 
+    /// A client for `endpoint`: the one before it, if everything about it is the same and its last
+    /// request was answered in full.
     pub(super) async fn for_request(
         &mut self,
         setup: &CurrentClientSetup,
+        endpoint: &str,
     ) -> Result<(ReqwestTransport, TransportPreparation)> {
         let key = TransportKey {
             connection: ResponsesConnectionKey::new(&setup.api_provider, setup.auth_revision),
@@ -113,7 +116,7 @@ impl ResponsesTransportCache {
                 self.0 = previous;
                 return Ok((transport, TransportPreparation::Immediate));
             }
-            let transport = setup.http_transport("/responses")?;
+            let transport = setup.http_transport(endpoint)?;
             self.0 = Some(Box::new(CachedTransport {
                 key,
                 client: CachedClient::Device(transport.clone(), headers),
@@ -144,15 +147,17 @@ impl ResponsesTransportCache {
         // Proxy discovery may outlive cancellation. Keep it off the runtime
         // without holding the shared client-build permit across unrelated turns.
         let factory = key.factory.clone();
-        let url = setup.api_provider.url_for_path("/responses");
+        let url = setup.api_provider.url_for_path(endpoint);
         let settings = settings.map(Arc::new);
         let build_settings = settings.clone();
+        let connect_timeout = setup.connect_timeout;
         let client = tokio::task::spawn_blocking(move || {
             create_client_for_route_with_settings(
                 &factory,
                 &url,
                 ClientRouteClass::Api,
                 key.redirects,
+                connect_timeout,
                 build_settings,
             )
         })
