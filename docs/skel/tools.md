@@ -176,9 +176,10 @@ read. Of the Rust, Python and Markdown files in this repository, 2% are longer.
 
 ## Skel's prompt
 
-[Skel's prompt](../../skel/cli/src/prompt.md) is about 480 words long and replaces the one that the model's
+[Skel's prompt](../../skel/cli/src/prompt.md) is about 440 words long and replaces the one that the model's
 catalog entry has. It names four tools: `exec_command`, `wait_command`, `read` and `apply_patch`. In an
-unattended run it adds that nobody will answer questions.
+unattended run it adds that nobody will answer questions. If common programs such as `python3` or `rg` are not on
+this machine, it names them, unless commands run on another one.
 
 With it comes Skel's own text on [when to ask for your
 approval](../../codex-rs/prompts/templates/permissions/approval_policy/skel_on_request.md). It has the same
@@ -208,3 +209,6 @@ great many, the last are only counted.
 Skel reads two patches in one text as one patch. It ignores a `@@` with no line under it if the file has
 another change. Whatever could mean two things is refused, such as words between two patches, or two that
 change the same file.
+
+A new file whose lines all lack the `+` is written as it stands, and a blank line may always lack it. If only some
+lines have one, or a line begins with `***` and could be another change, the patch is refused.

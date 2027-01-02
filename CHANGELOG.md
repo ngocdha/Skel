@@ -1,5 +1,15 @@
 # Skel changelog
 
+## Unreleased
+
+- **A new file is written also if the model forgot the `+` before its lines**, if it forgot all of them or only those of blank
+  lines. Until now the patch was refused, with an error that did not say why, and the model sent the whole file again.
+- **The model is told at the start which common programs are missing**, such as `python3` or `rg`. It used to find out from a
+  command that failed.
+- **Skel's prompt tells the model that it is done when what you asked for is done and verified**, and to mention other problems
+  rather than take them on. Beyond that it leaves more to the model: a throwaway script may come from the shell, `cat` is fine,
+  and rules on preferring the task's facts, fixing the cause and sending calls together are gone or only say what happens.
+
 ## [v0.1.0](https://github.com/ngocdha/Skel/tree/v0.1.0)
 
 - **Ctrl+O opens at once after you resize the window**, also in a session with a lot of output. Skel drew every finished

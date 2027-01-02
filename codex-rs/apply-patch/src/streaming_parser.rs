@@ -33,6 +33,8 @@ struct StreamingParserState {
     mode: StreamingParserMode,
     hunks: Vec<Hunk>,
     environment_id: Option<String>,
+    /// A new file without `+` came last. Another patch after it could be its text.
+    plain: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -40,12 +42,25 @@ enum StreamingParserMode {
     #[default]
     NotStarted,
     StartedPatch,
-    AddFile,
+    AddFile {
+        written: Written,
+    },
     DeleteFile,
     UpdateFile {
         hunk_line_number: usize,
     },
     EndedPatch,
+}
+
+/// How the lines of a new file are written. Some models forget the `+` before them. Where none has one,
+/// what it means is plain.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Written {
+    /// Only blank lines so far.
+    #[default]
+    Unknown,
+    WithPlus,
+    Plain,
 }
 
 impl StreamingPatchParser {
@@ -119,7 +134,9 @@ impl StreamingPatchParser {
                 path: PathBuf::from(path),
                 contents: String::new(),
             });
-            self.state.mode = StreamingParserMode::AddFile;
+            self.state.mode = StreamingParserMode::AddFile {
+                written: Written::default(),
+            };
             return Ok(true);
         }
         if let Some(path) = trimmed.strip_prefix(DELETE_FILE_MARKER) {
@@ -204,23 +221,42 @@ impl StreamingPatchParser {
                     line_number: self.line_number,
                 })
             }
-            StreamingParserMode::AddFile => {
+            StreamingParserMode::AddFile { written } => {
+                let refused = |line_number| {
+                    Err(InvalidHunkError {
+                        message: format!(
+                            "'{trimmed}': start every line of a new file with '+', blank ones too"
+                        ),
+                        line_number,
+                    })
+                };
+                // In a file without `+` this could be its text, and must not delete or change another.
+                if written == Written::Plain
+                    && trimmed.starts_with("*** ")
+                    && trimmed != END_PATCH_MARKER
+                {
+                    return refused(self.line_number);
+                }
                 if self.handle_hunk_headers_and_end_patch(trimmed)? {
                     return Ok(());
                 }
-                if let Some(line_to_add) = line.strip_prefix('+')
-                    && let Some(AddFile { contents, .. }) = self.state.hunks.last_mut()
-                {
-                    contents.push_str(line_to_add);
+                let (written, text) = match (line.strip_prefix('+'), written) {
+                    (Some(text), Written::Unknown | Written::WithPlus) => (Written::WithPlus, text),
+                    (None, Written::Unknown | Written::WithPlus) if trimmed.is_empty() => {
+                        (written, "")
+                    }
+                    (None, Written::Unknown | Written::Plain) => (Written::Plain, line),
+                    (Some(_), Written::Plain) | (None, Written::WithPlus) => {
+                        return refused(self.line_number);
+                    }
+                };
+                if let Some(AddFile { contents, .. }) = self.state.hunks.last_mut() {
+                    contents.push_str(text);
                     contents.push('\n');
-                    return Ok(());
                 }
-                Err(InvalidHunkError {
-                    message: format!(
-                        "'{trimmed}' is not a valid hunk header. Valid hunk headers: '*** Add File: {{path}}', '*** Delete File: {{path}}', '*** Update File: {{path}}'"
-                    ),
-                    line_number: self.line_number,
-                })
+                self.state.plain = written == Written::Plain;
+                self.state.mode = StreamingParserMode::AddFile { written };
+                Ok(())
             }
             StreamingParserMode::DeleteFile => {
                 if self.handle_hunk_headers_and_end_patch(trimmed)? {
@@ -388,6 +424,11 @@ impl StreamingPatchParser {
                 }
                 if self.state.environment_id.is_some() {
                     return Err(InvalidPatchError(ENVIRONMENT_ALONE.to_string()));
+                }
+                if self.state.plain {
+                    return Err(InvalidPatchError(
+                        "a patch can follow a new file only if every line of the file starts with '+', blank ones too".to_string(),
+                    ));
                 }
                 // All of its changes are made, or none, like those of one patch.
                 self.state.mode = StreamingParserMode::StartedPatch;
@@ -903,6 +944,86 @@ mod tests {
         );
     }
 
+    fn wrapped(changes: &str) -> Result<Vec<Hunk>, ParseError> {
+        parsed(&format!("*** Begin Patch\n{changes}*** End Patch"))
+    }
+
+    /// A new file says what it means if no line has a `+`, or if only blank ones lack it.
+    #[test]
+    fn a_new_file_may_lack_the_plus() {
+        let added = |contents: &str| {
+            Ok(vec![AddFile {
+                path: PathBuf::from("a.scm"),
+                contents: contents.to_string(),
+            }])
+        };
+        for (body, contents) in [
+            ("; one\n\n(two)\n  three\n", "; one\n\n(two)\n  three\n"),
+            ("\n; one\n", "\n; one\n"),
+            ("+one\n\n+two\n", "one\n\ntwo\n"),
+            ("\n+one\n", "\none\n"),
+            // The sign of a line with a `+` of its own.
+            ("+one\n++two\n", "one\n+two\n"),
+            ("-one\n@@\n", "-one\n@@\n"),
+        ] {
+            assert_eq!(
+                wrapped(&format!("*** Add File: a.scm\n{body}")),
+                added(contents),
+                "{body}"
+            );
+        }
+    }
+
+    /// What could mean two things is refused, above all where text could become another change.
+    #[test]
+    fn a_new_file_with_some_plus_signs_or_a_header_in_its_text_is_refused() {
+        for (body, line, line_number) in [
+            ("+one\ntwo\n", "two", 4),
+            ("one\n+two\n", "+two", 4),
+            ("one\n*** Delete File: b\n", "*** Delete File: b", 4),
+            (
+                "one\n  *** Update File: b\n@@\n-x\n",
+                "*** Update File: b",
+                4,
+            ),
+            ("one\n*** Add File: b\ntwo\n", "*** Add File: b", 4),
+            ("one\n*** Move to: b\n", "*** Move to: b", 4),
+        ] {
+            assert_eq!(
+                wrapped(&format!("*** Add File: a\n{body}")),
+                Err(InvalidHunkError {
+                    message: format!(
+                        "'{line}': start every line of a new file with '+', blank ones too"
+                    ),
+                    line_number,
+                }),
+                "{body}"
+            );
+        }
+        let other = "*** End Patch\n*** Begin Patch\n*** Delete File: b\n";
+        assert!(matches!(
+            wrapped(&format!("*** Add File: a\none\n{other}")),
+            Err(InvalidPatchError(_))
+        ));
+        assert_eq!(
+            wrapped(&format!("*** Add File: a\n+one\n{other}")).map(|hunks| hunks.len()),
+            Ok(2)
+        );
+        // With its signs, the same text is a file, and a header after it is one.
+        assert_eq!(
+            wrapped("*** Add File: a\n+*** Delete File: c\n*** Delete File: b\n"),
+            Ok(vec![
+                AddFile {
+                    path: PathBuf::from("a"),
+                    contents: "*** Delete File: c\n".to_string(),
+                },
+                DeleteFile {
+                    path: PathBuf::from("b"),
+                },
+            ])
+        );
+    }
+
     #[test]
     fn test_streaming_patch_parser_returns_errors() {
         let mut parser = StreamingPatchParser::default();
@@ -921,16 +1042,6 @@ mod tests {
                 message: "'bad' is not a valid hunk header. Valid hunk headers: '*** Add File: {path}', '*** Delete File: {path}', '*** Update File: {path}'"
                     .to_string(),
                 line_number: 2,
-            })
-        );
-
-        let mut parser = StreamingPatchParser::default();
-        assert_eq!(
-            parser.push_delta("*** Begin Patch\n*** Add File: file.txt\nbad\n"),
-            Err(InvalidHunkError {
-                message: "'bad' is not a valid hunk header. Valid hunk headers: '*** Add File: {path}', '*** Delete File: {path}', '*** Update File: {path}'"
-                    .to_string(),
-                line_number: 3,
             })
         );
 

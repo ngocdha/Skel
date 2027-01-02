@@ -195,7 +195,7 @@ impl ToolExecutor for ReadTool {
             return Self::legacy_spec();
         }
         let mut description = format!(
-            "Read a UTF-8 text file as lines, each prefixed with its number and a tab. Use this instead of cat, sed, head or tail to view files. A page holds up to {} bytes and ends with the offset to continue from, or [End of file].",
+            "Read a UTF-8 text file as lines, each prefixed with its number and a tab. A page holds up to {} bytes and ends with the offset to continue from, or [End of file].",
             self.page
         );
         if self.images {
@@ -880,7 +880,6 @@ mod tests {
         let ToolSpec::Function(on) = tool.spec() else {
             panic!("expected a function tool");
         };
-        assert!(on.description.contains("instead of cat, sed"));
         assert!(on.description.contains("A page holds up to 100000 bytes"));
         assert!(!on.description.contains("image"));
         let ToolSpec::Function(images) = ReadTool {
