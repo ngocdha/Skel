@@ -1762,6 +1762,9 @@ async fn start(
         .await?
         .with_default_only();
     let away = prepared.default_environment_is_remote();
+    if !away {
+        prompt::tell_missing(&mut config);
+    }
     // Its path, which a sandbox can be told to show.
     let exe = std::env::current_exe().ok();
     #[cfg(target_os = "macos")]
