@@ -176,7 +176,7 @@ read. Of the Rust, Python and Markdown files in this repository, 2% are longer.
 
 ## Skel's prompt
 
-[Skel's prompt](../../skel/cli/src/prompt.md) is about 440 words long and replaces the one that the model's
+[Skel's prompt](../../skel/cli/src/prompt.md) is about 380 words long and replaces the one that the model's
 catalog entry has. It names four tools: `exec_command`, `wait_command`, `read` and `apply_patch`. In an
 unattended run it adds that nobody will answer questions. If common programs such as `python3` or `rg` are not on
 this machine, it names them, unless commands run on another one.

@@ -6,9 +6,10 @@
   lines. Until now the patch was refused, with an error that did not say why, and the model sent the whole file again.
 - **The model is told at the start which common programs are missing**, such as `python3` or `rg`. It used to find out from a
   command that failed.
-- **Skel's prompt tells the model that it is done when what you asked for is done and verified**, and to mention other problems
-  rather than take them on. Beyond that it leaves more to the model: a throwaway script may come from the shell, `cat` is fine,
-  and rules on preferring the task's facts, fixing the cause and sending calls together are gone or only say what happens.
+- **Skel's prompt is rewritten and shorter.** It tells the model to stop once what you asked for is done and verified, and to
+  report unrelated problems instead of fixing them. `apply_patch` is preferred for your files and no longer the only way to
+  edit, `cat` is fine, and moving a file with a patch is explained. In an unattended run the model makes reasonable assumptions
+  and names them in its report.
 
 ## [v0.1.0](https://github.com/ngocdha/Skel/tree/v0.1.0)
 
