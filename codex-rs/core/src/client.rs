@@ -786,13 +786,17 @@ impl ModelClient {
     }
 
     /// What a request to this provider asks of the server beside the answer. Another company's is
-    /// asked nothing, or to cache the prompts of a `model` where it does that only on request.
+    /// asked nothing, but for OpenRouter: to keep a session at one host, which ones to choose from, and to
+    /// cache the prompts of a `model` where it does that only on request.
     fn server_options(&self, model: &str) -> codex_api::ServerOptions {
         let provider = self.state.provider.info();
         if !provider.is_self_hosted() {
             let cached = provider.caches_on_request(model);
+            let router = provider.is_hosted_custom() && provider.is_openrouter();
             return codex_api::ServerOptions {
                 cache_control: cached.then_some(codex_api::CacheControl::Ephemeral),
+                provider: self.server_options.provider.clone().filter(|_| router),
+                session_id: router.then(|| self.state.thread_id.to_string()),
                 ..Default::default()
             };
         }
@@ -1370,6 +1374,7 @@ impl ModelClient {
             request_country: Default::default(),
             server: codex_api::ServerOptions {
                 temperature: None,
+                session_id: None,
                 ..self.server_options(&model_info.slug)
             },
         };

@@ -1,5 +1,17 @@
 # Skel changelog
 
+## Unreleased
+
+- **Choose who runs the model on OpenRouter.** In a profile, `only` and `ignore` under
+  [`[skel.openrouter]`](docs/skel/routes.md#choose-hosts-on-openrouter) name the companies that it may use. Some cache a
+  conversation much better than others, which changes what a session costs.
+- **OpenRouter is sent the session's ID over Chat Completions too**, so that it can keep a session with one company and
+  its cache.
+- **`skel exec --json` tells the tokens of each request** in a new record, `request.finished`. Until now they came only
+  with the last record, so a run that was killed told nothing.
+- **Skel knows Kimi K3.2 Flash** and its window of 1,048,576 tokens. It took it for a model with 272,000.
+- Core edit: `client.rs`. Edits beside Core: `codex-api`, `config`, `model-provider-info` and `models-manager`.
+
 ## [v0.1.0](https://github.com/ngocdha/Skel/tree/v0.1.0)
 
 - **Ctrl+O opens at once after you resize the window**, also in a session with a lot of output. Skel drew every finished

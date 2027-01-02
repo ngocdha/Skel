@@ -1,6 +1,6 @@
 //! Fields of llama.cpp and the servers that follow it, on either wire. Hosted services refuse
-//! what they do not know, so a request to one has none of these, but for the field that OpenRouter
-//! wants for Claude.
+//! what they do not know, so a request to one has none of these, but for the last three, which only
+//! OpenRouter gets.
 use serde::Serialize;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -28,6 +28,24 @@ pub struct ServerOptions {
     /// Only for OpenRouter and Claude.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_control: Option<CacheControl>,
+    /// Which of the companies that run a model OpenRouter may choose from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<HostChoice>,
+    /// Keeps the requests of a session at one of them, whose cache has the session's start. For Chat: over
+    /// Responses, OpenRouter goes by `prompt_cache_key`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// OpenRouter's names of companies, such as `moonshotai`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct HostChoice {
+    /// No other.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<String>,
+    /// None of these.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignore: Vec<String>,
 }
 
 /// How the host keeps the whole prompt for the next request.

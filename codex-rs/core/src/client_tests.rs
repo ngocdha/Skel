@@ -1208,6 +1208,87 @@ fn only_claude_through_openrouter_is_asked_to_cache_a_prompt() -> anyhow::Result
     Ok(())
 }
 
+/// OpenRouter passes a request on to one of several companies. It is told which ones, and what session
+/// this is, so that the next request finds the cache. Nobody else is.
+#[test]
+fn only_openrouter_is_told_the_session_and_which_hosts_to_choose_from() -> anyhow::Result<()> {
+    let choice = codex_api::HostChoice {
+        only: vec!["moonshotai".into()],
+        ignore: Vec::new(),
+    };
+    for (route, url, told) in [
+        (
+            ValidatedRoute::HostedChat,
+            "https://openrouter.ai/api/v1",
+            true,
+        ),
+        (
+            ValidatedRoute::CustomResponses,
+            "https://openrouter.ai/api/v1",
+            true,
+        ),
+        (
+            ValidatedRoute::HostedChat,
+            "https://api.example.com/v1",
+            false,
+        ),
+        (
+            ValidatedRoute::CustomResponses,
+            "https://openrouter.ai.example.com/v1",
+            false,
+        ),
+    ] {
+        let responses = route == ValidatedRoute::CustomResponses;
+        let mut provider = create_oss_provider_with_base_url(url, WireApi::Responses);
+        provider
+            .capabilities
+            .get_or_insert_default()
+            .validated_route = Some(route);
+        let mut client =
+            test_model_client(SessionSource::Cli).with_server_options(codex_api::ServerOptions {
+                provider: Some(choice.clone()),
+                ..Default::default()
+            });
+        Arc::get_mut(&mut client.state).unwrap().provider =
+            create_model_provider(provider, /*auth_manager*/ None);
+        let id = client.state.thread_id.to_string();
+        let hosts = json!({"only": ["moonshotai"]});
+        let expected = match told {
+            true => json!({"provider": hosts, "session_id": id}),
+            false => json!({}),
+        };
+        assert_eq!(
+            serde_json::to_value(client.server_options("m"))?,
+            expected,
+            "{url}"
+        );
+        if !responses {
+            continue;
+        }
+        let metadata = test_responses_metadata_for_client(
+            &client,
+            /*turn_id*/ None,
+            format!("{id}:0"),
+            /*parent_thread_id*/ None,
+            TestCodexResponsesRequestKind::Turn,
+        );
+        let body = serde_json::to_value(client.build_responses_request(
+            &Prompt::default(),
+            &test_model_info(),
+            /*effort*/ None,
+            codex_protocol::config_types::ReasoningSummary::None,
+            /*service_tier*/ None,
+            &metadata,
+            /*include_internal*/ false,
+        )?)?;
+        assert_eq!(body.get("provider"), told.then_some(&hosts), "{url}");
+        // `prompt_cache_key` has it here.
+        assert_eq!(body.get("session_id"), None, "{url}");
+        assert!(body["prompt_cache_key"].is_string(), "{url}");
+    }
+    Ok(())
+}
+
 #[test]
 fn websocket_incremental_reuse_tracks_raw_result_metadata() -> anyhow::Result<()> {
     let provider = ModelProviderInfo {

@@ -153,6 +153,27 @@ stand-in. To see whether it works, run
 `HOSTED_RESPONSES_API_KEY`. It sends two small requests, which can cost at most $0.10 together. With `--dry-run`
 it sends nothing.
 
+<a id="choose-hosts-on-openrouter"></a>
+
+**Choose who runs the model on OpenRouter.** OpenRouter passes each request on to one of the companies that run
+the model. They can differ in speed, in what they keep of your data, and in how well they cache. In your profile
+you can say which ones it may use, by the names that it gives them:
+
+```toml
+[skel.openrouter]
+only = ["moonshotai", "fireworks"]   # no others
+# ignore = ["modal"]                 # or: any but these
+```
+
+If none of them is available, the request fails. This works only with a `base_url` at `openrouter.ai`, and a
+project can't set it.
+
+Over Chat Completions, Skel also sends OpenRouter the session's ID, so that it can keep the session with one
+company, which then has the conversation in its cache. Over the Responses API, `prompt_cache_key` does that. In 30
+runs with Kimi K3.2 Flash, before Skel sent the ID, 57% of the requests that moved to another company found less in
+the cache than the one before. Of those that stayed, it was none at Moonshot AI, 6% at Fireworks and 34% at Modal.
+What the ID changes has not been measured.
+
 Profiles from before 27 December 2026 may call the provider `hosted_responses` or `hosted_chat`, with the
 variable `HOSTED_RESPONSES_API_KEY` or `HOSTED_CHAT_API_KEY`. They still work. Don't rename the provider or
 the variable in them, because their saved sessions can only be resumed under the same names.
@@ -482,7 +503,7 @@ model is thinking. The [Qwen record](device-qwen.md#responses-temperature-probes
 
 ## Models that Skel knows
 
-Skel has a built-in list of 100 models: their context windows, whether they accept images, and for some their
+Skel has a built-in list of 101 models: their context windows, whether they accept images, and for some their
 reasoning efforts. It covers OpenAI's GPT models, every model on the [Harness
 Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard) as of 23 December 2026, and the
 most used models on [OpenRouter](https://openrouter.ai/rankings). An entry says what a model can take, not
