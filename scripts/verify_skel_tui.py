@@ -2441,7 +2441,8 @@ def before_read_only(start):
     turned_on("write twice")
     require("  sleep 65\r\n" not in s.text, "a command that can change nothing is asked about")
     s.key("1")
-    s.until(re.compile(r"✓ Run [^✓]*watcher\.py · "), "1 running", "Wrote twice.", OVER)
+    # It ends well by itself. The bash of macOS stays its parent, and is what the stop ends there.
+    s.until(re.compile(r"✓ Run [^✓]*watcher\.py · |□ Run [^□]*watcher\.py"), "1 running", "Wrote twice.", OVER)
     stopped(own)
     require(made.read_text() == expected, f"read-only changed a file: {made.read_text()!r}")
     s.leave()
