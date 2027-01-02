@@ -1,10 +1,8 @@
 # The desktop window
 
-Part of [Skel's guide](README.md).
+Part of [Skel Documentation](README.md) · Next: [Sessions](sessions.md)
 
-`skel-desktop` shows Skel sessions in a window, on Linux and macOS. It only draws. The work is done by
-`skel --window`, which it starts for each open session and for short jobs such as listing sessions or signing
-in. The [design decisions](decisions.md#desktop-window) explain why there are two programs.
+`skel-desktop` is Skel's native GUI for Linux and macOS. It is purely a frontend—it draws your sessions, diffs, approvals, and worktrees while delegating all model requests, sandboxing, and tool execution to `skel --window` child processes. See [Design Decisions — Desktop Window](decisions.md#desktop-window) for why the window and engine are separate programs, and [`desktop/README.md`](../../desktop/README.md) if you are building or hacking on the app.
 
 ## Install
 
@@ -105,10 +103,10 @@ On a Mac, use Command where the table says Ctrl (⌘N, ⌘⇧R), except with Tab
 | Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+W | On the right side: next tab, previous tab, close the tab |
 | ↑ ↓, `[` `]`, `v`, Enter | In the changes: line, file, viewed, comment. Shift with the arrows selects several lines |
 | ↑ ↓, Space, Enter | In the list of changed files: file, viewed, show it |
-| F2, Delete | In the list of sessions: rename, delete |
+| `←` `→`, F2, Delete, Menu | In the list of sessions: fold/unfold a project, rename, delete, or open the session menu |
 | Ctrl+[, Ctrl+] | Go to your previous or next message, as do Ctrl+Page Up and Ctrl+Page Down |
 | Ctrl+/ | Comment on the last answer, or on what you selected in one |
-| Ctrl+F, Ctrl+G | Find in the session, next match |
+| Ctrl+F, Ctrl+G, Ctrl+Shift+G | Find in the session, next match, previous match |
 | Ctrl+O | Show all steps and thoughts, or fold them |
 | Ctrl+Shift+R | Turn [read-only](exec.md#read-only) on or off, between turns. If commands still run that can change files or use the network, you are asked whether to stop them |
 | Ctrl+L, Ctrl+Q | Go to the message box, quit |
@@ -120,8 +118,43 @@ You can change most of the shortcuts in the settings. `?` on its own in the mess
 
 After an `@` the window lists matching files. The arrows select one, Tab or Enter inserts its path, and Esc
 closes the list. You can add lines, as in `@parse#2-4`. A `/` at the start lists the commands that can do
-something right now, such as `/compact` or `/effort`, and your [skills](skills.md): choosing one writes a
-message that tells the model to use it. A command never goes to the model, and neither does a mistyped one.
+something right now (such as `/compact`, `/effort`, `/changes`, `/commit`, `/read-only`, `/model`, `/ps`,
+`/bookmark`, `/aside`, `/export`) and your [skills](skills.md): choosing a skill writes a message telling the
+model to use it. Unlike the terminal interface, desktop `/` commands take **no arguments** (for example,
+`/effort` opens the effort picker rather than taking `/effort low`). A command never goes to the model, and
+neither does a mistyped one.
+
+#### Desktop slash commands
+
+| Command | Alias | What it does |
+| --- | --- | --- |
+| `/new` | `/clear` | Start a new session |
+| `/next` | | Jump to the next session that needs your attention |
+| `/model` | | Choose a model for a new session |
+| `/effort` | | Choose the reasoning effort for the next turn |
+| `/read-only` | | Turn read-only mode on or off |
+| `/changes` | `/diff` | Show changed files in the right pane |
+| `/commit` | | Open the commit form for changed files |
+| `/files` | | Browse project files in the right pane |
+| `/output` | | Show command output in the right pane |
+| `/ps` | | List background commands in the overview |
+| `/wide` | | Expand the right pane to full width (and back) |
+| `/editor` | | Open the file on the right in its default app |
+| `/open` | | Expand or fold all steps and thoughts |
+| `/copy` | | Copy the last answer |
+| `/bookmark` | | Add or remove a bookmark on the current message or last answer (empty `Ctrl+K` lists bookmarks) |
+| `/find` | | Search inside the current session |
+| `/follow` | | Follow the bottom of the session as it streams |
+| `/aside` | | Open an ephemeral read-only forked side chat |
+| `/status` | | Show session status, usage, and permissions |
+| `/compact` | | Summarize older conversation to free context |
+| `/rewind`, `/again` | | Rewind to an earlier turn or re-send |
+| `/rename` | | Rename the current session |
+| `/export` | | Export the conversation as Markdown |
+| `/settings` | `/config` | Open Settings (including **Settings → About** for version, engine path, and Skel home) |
+| `/help` | `/keys` | Show keyboard shortcuts |
+| `/leave` | | Close this session (saved so you can resume later) |
+| `/quit` | `/exit` | Close the desktop window |
 
 While Skel is writing an answer, Enter queues your message until the answer is finished. The settings can have
 it sent at once instead, which cuts the answer off, and Ctrl+Enter does whichever Enter does not. Queued
@@ -148,7 +181,16 @@ services the names come from the [catalog](routes.md#models-that-skel-knows) bui
 asked. A server on this machine or your network is asked what it has. If a model isn't listed, write its ID.
 
 A session keeps its model, also after you resume it, so in an open session the button starts a new session
-with another one. You can change the reasoning effort for the next turn at any time. Your last choice is
+with another one. When you pick a model different from the profile's default, Skel automatically adapts the
+new session to that model:
+
+- If the profile specifies `model_context_window`, Skel re-resolves the window for the picked model (from a
+  live self-hosted server probe or Skel's bundled catalog) and refuses to start if the picked model's window
+  is unknown.
+- If the profile's `model_reasoning_effort` is not supported by the picked model, Skel replaces it with the
+  model's default reasoning effort (or its middle supported level).
+
+You can change the reasoning effort for the next turn at any time. Your last choice is
 remembered for each profile.
 
 ### Worktrees
@@ -279,7 +321,7 @@ while the system asks for your permission.
 - **Size.** The window follows your system's text size (on GNOME, `text-scaling-factor`). The keys add 80 to
   200 percent to that, and stop where fewer than 320 by 380 points would be left, so that an approval stays in
   view.
-- **Style.** Besides light and dark there are two styles. In the default one, a faint light circles the
+- **Style.** The theme defaults to **System** (following your OS), with **Light** and **Dark** overrides, and two styles. In the default one, a faint light circles the
   message box while Skel works. It stops when an approval waits, and holds still if your system asks for less
   motion. The minimal style has no light, and uses colour only for what is done, waiting or failed.
 - **Contrast.** If your system asks for more contrast (Increase Contrast on a Mac, High Contrast in GNOME),
@@ -293,7 +335,7 @@ while the system asks for your permission.
   read that back, but no screen reader has been tried. On macOS it uses the system's own interface, which
   nobody has checked.
 
-The settings also change the shortcuts, the font for code and the width of the text.
+The settings also change the shortcuts, whether steps start **Folded** or **Shown** by default (`Settings → General`), the font for code, and the width of the text. **Settings → About** shows the version, engine binary path, and Skel home folder.
 
 ## Changes
 
@@ -347,7 +389,7 @@ says so where it matters. Skel doesn't push, but shows you the command.
 
 | Where | What |
 | --- | --- |
-| `~/.config/skel-desktop.json` | Theme, sizes, the last folder and profile, your choices and stars, the other settings, and the panels you switched off |
+| `$XDG_CONFIG_HOME/skel-desktop.json` (or `~/.config/skel-desktop.json`) | Theme, sizes, step folding, the last folder and profile, your choices and stars, the other settings, and the panels you switched off |
 | `~/.config/skel-desktop-prompts.json` | Saved prompts |
 | `~/.local/state/skel-desktop-drafts.json` | The 24 newest drafts |
 | `~/.local/state/skel-desktop-seen.json` | Which files you marked as viewed, as digests without names or text |

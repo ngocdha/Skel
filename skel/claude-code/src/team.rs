@@ -1,3 +1,10 @@
+//! Login, subscription-plan, and managed-plugin verification for Claude Code.
+//!
+//! Launches `claude` with locked-down `SETTINGS` (disabling hooks, auto-memory, fast mode,
+//! fallback models, and built-in plugins), verifies that the signed-in account uses a Claude
+//! subscription plan rather than an API key, fingerprints the seat without storing PII, and
+//! checks usage-credit status before turns.
+
 use std::env;
 #[cfg(unix)]
 use std::io::Read;

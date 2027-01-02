@@ -1,3 +1,5 @@
+//! Unit tests for split-pane divider dragging, keyboard resizing, and window-width persistence (`beside.rs`).
+
 use rune::Mods;
 use rune::runtime::ElementInfo;
 use skel_events::Change;

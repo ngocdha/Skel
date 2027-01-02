@@ -1,3 +1,5 @@
+//! Unit tests for hash-pinned extension approval records, change detection, and revocation (`extensions/approvals.rs`).
+
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::fs::symlink;

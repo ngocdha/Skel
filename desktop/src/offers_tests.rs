@@ -1,3 +1,5 @@
+//! Unit tests for desktop `@file` mentions, `/` command completion, and `Ctrl+K` command palette (`offers.rs`).
+
 use super::super::tests::*;
 use super::*;
 use skel_events::Event;

@@ -1,3 +1,5 @@
+//! Unit tests for detecting stored API keys in config files and overly permissive file modes (`hygiene.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use super::*;

@@ -1,3 +1,5 @@
+//! Unit tests for desktop message queuing, steering, draft restoration, and turn cancellation (`talk.rs`).
+
 use skel_events::Ask;
 use skel_events::Edit;
 use skel_events::Subject;

@@ -1,6 +1,6 @@
 # Build, test, package and install
 
-Part of [Skel's guide](README.md).
+Part of [Skel Documentation](README.md) · Next: [Setup (`skel init` & `skel doctor`)](setup.md)
 
 Run these commands from the repository root. They change into `codex-rs` or `skel` themselves, because that is
 where rustup finds the pinned toolchain and Cargo finds the [workspace

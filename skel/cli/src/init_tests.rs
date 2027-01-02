@@ -1,3 +1,5 @@
+//! Unit tests for `skel init` server discovery, loaded-model priority, and profile generation (`init.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use skel_events::window::NewProfile;

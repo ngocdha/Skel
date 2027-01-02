@@ -1,3 +1,5 @@
+//! Unit tests for `@file` fuzzy matching, path ranking, folder completion, and `#line` ranges (`files.rs`).
+
 use std::sync::mpsc;
 use std::time::Duration;
 

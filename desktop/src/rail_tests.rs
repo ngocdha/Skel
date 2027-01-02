@@ -1,3 +1,5 @@
+//! Unit tests for the session navigation rail, message bookmarks, and auto-follow behavior (`rail.rs`).
+
 use skel_events::End;
 use skel_events::Event;
 use skel_events::Piece;

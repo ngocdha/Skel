@@ -1,9 +1,8 @@
 # Context and checkpoints
 
-Part of [Skel's guide](README.md).
+Part of [Skel Documentation](README.md) · Next: [Extensions](extensions.md)
 
-A model can hold only so much text at once: its context window. When a session gets close to that, Skel
-compacts it. The older conversation is replaced with a summary, and the session continues. By default:
+Every language model has a finite **context window**—the total amount of conversation, file contents, and command output it can see at once. When a session approaches that limit, Skel compacts older turns into a structured summary so work can continue seamlessly. By default:
 
 - Skel compacts when the session reaches 90% of the window. With a local server, or one on your network, and a
   window under 40,960 tokens it does so [earlier](#change-when-skel-compacts).
@@ -24,6 +23,24 @@ change these settings in a profile:
 | `stream_usage` for a provider | `false` if a Chat server [refuses to report token usage](#token-counts-on-chat-servers) |
 
 ## Change when Skel compacts
+
+```mermaid
+flowchart LR
+    Work["Normal turn"] --> Meter["Context meter updated after each step"]
+    Meter -->|"Below 85%"| Work
+    Meter -->|"85% of threshold"| Cue["Model asked to call checkpoint(summary)"]
+    Cue -->|"Model calls checkpoint"| Compacted["Summary replaces older history"]
+    Cue -->|"Keeps working to 100% of threshold"| Auto["Automatic compaction"]
+    Auto --> S1["1. Model writes summary"]
+    S1 -->|"Still too large or invalid"| S2["2. Older tool results masked"]
+    S2 -->|"Still too large"| S3["3. Longest recent results middle-cut"]
+    S3 -->|"Still over 90%"| S4["4. Summary shortened (min 1 KiB)"]
+    S1 -->|"Fits"| Compacted
+    S2 -->|"Fits"| Compacted
+    S3 -->|"Fits"| Compacted
+    S4 -->|"Fits"| Compacted
+    Compacted --> Work
+```
 
 The **compaction threshold** is the number of tokens at which Skel compacts. It is 90% of the window. On a
 local server or one on your network whose window the profile states, it is also at least 4,096 tokens below

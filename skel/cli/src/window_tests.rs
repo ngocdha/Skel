@@ -1,3 +1,5 @@
+//! Unit tests for `skel --window` protocol dispatch, request validation, and engine isolation (`window.rs`).
+
 use clap::Parser;
 
 use super::*;

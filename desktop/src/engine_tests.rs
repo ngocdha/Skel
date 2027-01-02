@@ -1,3 +1,5 @@
+//! Unit tests for `skel --window` binary discovery, handshake, JSONL framing, and clean shutdown (`engine.rs`).
+
 use std::os::unix::fs::PermissionsExt;
 
 use skel_events::window::Home;

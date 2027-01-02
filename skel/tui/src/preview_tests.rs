@@ -1,3 +1,5 @@
+//! Unit tests for live thinking/answer previews, silence notices, and diagram layout caching (`preview.rs`).
+
 use super::*;
 use crate::style::Depth;
 use crate::style::Paint;

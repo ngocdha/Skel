@@ -1,3 +1,5 @@
+//! Unit tests for inline and block TeX math detection and fallback rendering (`markdown/math.rs`).
+
 use super::*;
 use crate::markdown::growing;
 use crate::markdown::last_block;

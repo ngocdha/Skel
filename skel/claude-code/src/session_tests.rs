@@ -1,3 +1,8 @@
+//! Subprocess integration tests for the Claude Code session bridge (`session.rs`).
+//!
+//! Drives a scripted `claude` stand-in to verify stdio JSONL framing, tool-call routing,
+//! wrong-argument self-correction retries, included-plan billing checks, and process respawn.
+
 use super::*;
 use crate::flow::blocks;
 use crate::protocol::MODEL;

@@ -1,3 +1,5 @@
+//! Unit tests for `skel doctor` profile, server, context-window, and key-hygiene checks (`doctor.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use super::*;

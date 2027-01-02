@@ -1,3 +1,5 @@
+//! Unit tests for applying worktree changes back to the main checkout (`worktree/back.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::sync::Arc;

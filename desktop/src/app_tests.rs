@@ -1,3 +1,5 @@
+//! Unit tests for desktop window state, approval-card guards, keyboard focus, and composer interactions (`app.rs`).
+
 use std::path::Path;
 use std::sync::mpsc;
 

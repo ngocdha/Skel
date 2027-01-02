@@ -1,11 +1,8 @@
 # MCP servers
 
-Part of [Skel's guide](README.md).
+Part of [Skel Documentation](README.md) · Next: [Local Services](local-services.md)
 
-An MCP server is a program that gives the model more tools, such as those of an issue tracker or a database.
-Skel starts servers on this machine, and only those that you approved as [extensions](extensions.md). A server
-runs in the sandbox and without network access, unless you allow more. The model gets only the tools that you
-list, and Skel asks you before each call. Until you add a server, the requests to the model stay as they are.
+An MCP server is a local program that exposes extra tools to the model, such as an issue tracker or database query tool. MCP servers are supported on Unix systems (Linux and macOS). Skel starts only servers that you have reviewed and approved as [extensions](extensions.md). Each server runs inside the OS sandbox with no network access unless you explicitly grant more. The model sees only the tools you allowlist in `extension.toml`, and Skel asks for your approval before each call. Until you add a server, requests to the model stay unchanged.
 
 ## Add one
 
@@ -82,9 +79,12 @@ folder, approved or not, commands [can't see the variable](sandbox.md#secrets) a
 
 ### Tools that Skel leaves out
 
-Skel doesn't offer a tool whose description and arguments take more than 8,000 bytes, or whose arguments your
-provider can't handle. All MCP tools together may take 64,000 bytes of a request, or a tenth of the context
-window if that is less. The session names each tool that is left out.
+Skel doesn't offer a tool whose description and arguments take more than 8,000 bytes, whose arguments your
+provider can't handle, or whose plain name duplicates a tool already exposed by an earlier MCP server. All MCP
+tools together may take 64,000 bytes of a request, or a tenth of the context window if that is less. The
+session names each tool that is left out, and warns if `extension.toml` lists a `tool NAME` that the server
+doesn't expose or if `mcp_unattended` names a `server/tool` not listed in any starting server's
+`extension.toml`.
 
 ### Import from Claude Code or Codex
 
@@ -105,14 +105,15 @@ Skel can also read a project's [`CLAUDE.md`](sandbox.md#project-instructions).
 
 ## Skel asks before each call
 
-The approval names the server and the tool and shows everything that is sent. You can say yes just this once,
-or for any use of this tool until the session ends. The plain prompt offers only the first. The longer yes
-ends early if the server started again and the tool's description or arguments are different. Nothing else
-answers for you: no `approval_policy`, no automatic reviewer, and no claim by the server that a tool only
-reads.
+The approval names the server and the tool, shows everything that is sent, and notes `runs: outside the sandbox`
+for `unsandboxed` servers. You can say yes just this once, or for any use of this tool until the session ends.
+The plain prompt offers only the first. The longer yes ends early if the server started again and the tool's
+description or arguments are different. Nothing else answers for you: no `approval_policy`, no automatic
+reviewer, and no claim by the server that a tool only reads.
 
-**When nobody can be asked,** as in `skel exec` or with `approval_policy = "never"`, the model gets only the
-tools that your own settings name, and uses them without a question:
+**When nobody can be asked**—in `skel exec`, with `approval_policy = "never"`, or with a granular
+`approval_policy` that disables rule approvals or MCP elicitations—the model gets only the tools that your own
+settings name, and uses them without a question:
 
 ```toml
 # In a profile or in ~/.skel/config.toml. A project can't set it.

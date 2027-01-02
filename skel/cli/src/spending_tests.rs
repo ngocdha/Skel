@@ -1,3 +1,5 @@
+//! Unit tests for daily per-model token and spend aggregation (`spending.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use serde_json::json;

@@ -1,3 +1,5 @@
+//! Unit tests for per-folder prompt history persistence, size trimming, and damaged-line recovery (`recall.rs`).
+
 use super::*;
 
 fn recall(home: &Path, folder: &str) -> Recall {

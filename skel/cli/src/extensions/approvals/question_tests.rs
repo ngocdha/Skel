@@ -1,3 +1,5 @@
+//! Unit tests for extension approval prompts, risk ordering, and safe single-key answer guards (`extensions/approvals/question.rs`).
+
 use std::path::Path;
 
 use skel_events::Ask;

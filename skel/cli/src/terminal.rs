@@ -1,3 +1,10 @@
+//! Plain-prompt and unattended (`skel exec` / `--json`) terminal runner.
+//!
+//! Drives a single turn or line-by-line interactive session without full-screen redrawing,
+//! emits versioned JSONL records and turn counters, handles approval prompts with typed-ahead
+//! stdin flushing (`tcflush`), and returns steering refusals when unattended runs deny an
+//! approval.
+
 use std::fmt;
 use std::fmt::Display;
 use std::io::IsTerminal;

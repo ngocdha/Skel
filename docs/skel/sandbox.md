@@ -1,12 +1,21 @@
 # Sandbox and secrets
 
-Part of [Skel's guide](README.md).
+Part of [Skel Documentation](README.md) · Next: [Tools and Prompt](tools.md)
 
-Skel runs the model's commands in a sandbox: bubblewrap on Linux, Seatbelt on macOS. This page explains what
-commands can change, reach and read, and what isn't protected. The settings go into a
-[profile](README.md#profiles), or into `config.toml` for all profiles.
+Skel runs every command inside an OS sandbox—**bubblewrap** on Linux and **Seatbelt** on macOS—so a prompt-injected file or command output cannot silently exfiltrate your credentials or damage files outside your project. This page explains what commands can change, reach, and read, what a project config can change, and what stays unprotected.
+
+Settings shown here go into a [profile](README.md#profiles) (`~/.skel/NAME.config.toml`) or into `~/.skel/config.toml` to apply across all profiles.
 
 ## What commands can do
+
+### Sandbox modes at a glance
+
+| Mode | Writes allowed | Network | Hidden logins & secrets | Approvals (`on-request`) |
+| --- | --- | --- | --- | --- |
+| `read-only` (or `--read-only`) | None | None | Hidden | None (all writes/network refused) |
+| `workspace-write` *(default)* | Project folder + `/tmp` / `$TMPDIR` (`.git`, `.codex`, `.agents`, `.aws` read-only) | None | Hidden | Asks before leaving sandbox or editing outside project |
+| `workspace-write` + `network_access = true` | Project folder + `/tmp` / `$TMPDIR` | Allowed (can restrict with `[skel] sites`) | Hidden (Unix sockets also blocked by default) | Asks before leaving sandbox or editing outside project |
+| `danger-full-access` | Anywhere you can write | Full network | Secret env vars still stripped; login files readable | Asks unless `approval_policy = "never"` |
 
 `skel init` writes `sandbox_mode = "workspace-write"` and `approval_policy = "on-request"`. With these
 settings, commands
@@ -29,11 +38,8 @@ also asks before the model changes a file elsewhere, and before `rm -f` or `rm -
 
 <a id="forced-deletes"></a>
 
-In a container that you throw away, where Skel runs with `sandbox_mode = "danger-full-access"` and
-`approval_policy = "never"`, `allow_forced_rm = true` under `[skel]` lets commands use `rm -f` and `rm -rf` in
-any form. **Never set it on a machine with files that you need**: nothing then stops the model from deleting
-all of them. Skel refuses to start if you set it with other permissions, and a project can't set it. A rule
-that forbids `rm` still counts.
+> [!WARNING]
+> In a throwaway container where Skel runs with `sandbox_mode = "danger-full-access"` and `approval_policy = "never"`, `allow_forced_rm = true` under `[skel]` lets commands use `rm -f` and `rm -rf` in any form. **Never set this on a machine with files you care about**—nothing stops the model from deleting them. Skel refuses to start if `allow_forced_rm` is set with any other permissions, and a project config cannot enable it. A command rule that forbids `rm` still applies.
 
 To change the limits:
 
@@ -85,9 +91,10 @@ you use `SKEL_HOME`, an existing `~/.skel` is protected too.
 it does about any other file outside your folder, with "No" selected. Read the path before you say yes.
 
 Commands can't read these in the Skel home: `.env` and every other name that starts with `.env`, `auth.json`,
-`chatgpt-auth`, `.credentials.json`, `secrets`, `environments.toml`, extension approvals, and your sessions
-with their logs, prompts and databases. They can read most other files there, including `skel-output`, which
-has the long output of every running session, and your settings. So never write a key into a settings file.
+`chatgpt-auth`, `.credentials.json`, `secrets`, `environments.toml`, `memories`, `antigravity`, `detached`,
+`brought` (worktree apply state), extension approvals, and your sessions with their logs, prompts and
+databases. They can read most other files there, including `skel-output`, which has the long output of every
+running session, and your settings. So never write a key into a settings file.
 
 You can link settings from another folder, such as a repository with your dotfiles. Commands can't change the
 linked files either, even in a session that works in that repository. If a command could get around this, Skel
@@ -136,9 +143,9 @@ Skel hides the usual places of secrets from commands:
 - **Login files** in your home folder: `.ssh`, `.aws`, `.netrc`, `.kube`, `.azure`, `.pypirc`,
   `.git-credentials`, `.password-store`, `.docker/config.json`, `.gnupg/private-keys-v1.d`,
   `.local/share/keyrings`, `.config/git/credentials`, `.config/gh/hosts.yml`, `.config/gcloud`, Claude
-  Code's `.claude/.credentials.json` and `.claude.json`, and the login files of Google's `gemini` and `agy` in
-  `.gemini`. Commands and MCP servers in the sandbox can't read
-  them.
+  Code's `.claude/.credentials.json` and `.claude.json` (plus the same files under `CLAUDE_CONFIG_DIR` if
+  set to an absolute path), and the login files of Google's `gemini` and `agy` in `.gemini`. Commands and MCP
+  servers in the sandbox can't read them.
 - **The keyring of the Linux kernel.**
 
 So `aws` or `git push` finds no login in the sandbox. Outside it, a command can read the files, but still
@@ -231,7 +238,7 @@ command gets its own `localhost`. On macOS, commands can't open local ports at a
 
 A listed site that accepts uploads can get your code. `sites` doesn't apply to commands outside the sandbox,
 or to MCP servers with the permission `network`. Without network access or without a sandbox it has no effect,
-and Skel warns you. If `[features.network_proxy]` lists `domains` too, Skel doesn't start. If you change the
+and Skel warns you. If `[permissions.network]` lists `domains` too, Skel doesn't start. If you change the
 list, a [resumed session](README.md#what-has-to-match) uses the new one, but Skel refuses to resume it without
 any.
 
@@ -284,7 +291,7 @@ It then ignores all of the project's settings, even a stricter sandbox, except t
 - `model_reasoning_effort`, `model_reasoning_summary`, `model_verbosity`, `personality`, `service_tier`
 - `instructions`, `developer_instructions`, `compact_prompt`, `project_doc_max_bytes`,
   `project_doc_fallback_filenames`
-- `tool_output_token_limit`, up to [your own limit](tools.md#how-much-output-a-call-gives)
+- `tool_output_token_limit`, up to [your own limit](tools.md#how-much-output-a-call-gives) (or `10,000` tokens if your own settings omit it)
 
 A project that does none of this can make the sandbox stricter: it can set `sandbox_mode = "read-only"`, turn
 network access off, or add a sandbox where your profile has none. Smaller steps, such as removing one writable
@@ -292,7 +299,9 @@ folder, don't count.
 
 Projects can never set `[skel]`, `model_instructions_file`, `experimental_compact_prompt_file` or `log_dir`.
 Skel would open the last three outside the sandbox. If the project's `config.toml` is invalid, chooses another
-model or provider, or asks for something that Skel doesn't support, Skel doesn't start.
+model or provider, changes `model_context_window`, `model_catalog_json`, `model_auto_compact_token_limit`,
+`model_auto_compact_token_limit_scope`, `openai_base_url`, `chatgpt_base_url`, or `responses.temperature`, or
+asks for something that Skel doesn't support, Skel doesn't start.
 
 Before 27 December 2026 Skel refused to start instead of leaving settings out. If a script relied on that,
 make its profile as strict as you can.

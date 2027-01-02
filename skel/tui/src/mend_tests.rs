@@ -1,3 +1,5 @@
+//! Unit tests for streaming Markdown mending of open emphasis, code fences, and tables (`mend.rs`).
+
 use super::*;
 
 #[test]

@@ -1,3 +1,5 @@
+//! Unit tests for tracking external files referenced by MCP server `run` lines (`extensions/named.rs`).
+
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::fs::symlink;

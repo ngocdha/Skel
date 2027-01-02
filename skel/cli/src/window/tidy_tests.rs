@@ -1,3 +1,5 @@
+//! Unit tests for desktop session rename, pin, archive, unarchive, and delete operations (`window/tidy.rs`).
+
 #![allow(clippy::unwrap_used)]
 
 use std::path::PathBuf;

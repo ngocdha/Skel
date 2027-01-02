@@ -1,3 +1,5 @@
+//! Unit tests for reconstructing recorded patch diffs during session export (`export/recorded.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::process::Command;

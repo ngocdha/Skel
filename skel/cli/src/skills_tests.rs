@@ -1,3 +1,9 @@
+//! Unit tests for progressive-disclosure skills (`skills.rs`).
+//!
+//! Verifies `<external_skills>` catalog budgeting and escaping, `read_skill` byte-offset
+//! pagination from in-memory snapshots, live revocation, compaction/resume delta notices,
+//! and multi-file unpacked folder accessibility hints.
+
 use codex_protocol::protocol::WorldStateItem;
 use serde_json::json;
 use skel_events::Ask;

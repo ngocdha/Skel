@@ -1,9 +1,8 @@
 # Sessions
 
-Part of [Skel's guide](README.md).
+Part of [Skel Documentation](README.md) · Next: [Scripts and `skel exec`](exec.md)
 
-Skel saves every session as it runs, so you can [resume it](README.md#resume-a-session). This page covers what
-else you can do with a session, and what to do after a crash.
+Skel saves every session continuously as it runs, so you can [resume it](README.md#resume-a-session) at any time or recover cleanly after a crash. This guide covers desktop/terminal notifications, isolated Git worktrees, detachable background sessions, `--ssh` remote sessions, pruning/exporting, and crash recovery.
 
 <a id="get-called-back"></a>
 ## Notifications

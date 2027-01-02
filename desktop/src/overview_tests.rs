@@ -1,3 +1,5 @@
+//! Unit tests for the desktop session overview, background command controls, and permission summaries (`overview.rs`).
+
 use skel_events::Event;
 use skel_events::Finish;
 use skel_events::Parts;

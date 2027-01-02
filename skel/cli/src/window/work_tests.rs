@@ -1,3 +1,5 @@
+//! Unit tests for desktop session approval queuing and baseline-commit diff comparisons (`window/work.rs`).
+
 use skel_events::window::Compared;
 
 use super::*;

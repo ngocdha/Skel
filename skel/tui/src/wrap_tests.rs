@@ -1,3 +1,5 @@
+//! Unit tests for display-width-aware word wrapping and ANSI style preservation (`wrap.rs`).
+
 use crate::text::Line;
 use crate::text::Span;
 

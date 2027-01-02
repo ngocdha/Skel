@@ -1,3 +1,5 @@
+//! Unit tests for finding and safely pruning unused Skel worktrees and merged branches (`worktree/spare.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use super::super::tests::Repository;

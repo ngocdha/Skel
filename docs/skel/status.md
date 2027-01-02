@@ -1,6 +1,6 @@
 # Where Skel stands
 
-Part of [Skel's guide](README.md).
+Part of [Skel Documentation](README.md) · Next: [Architecture and Model Harness](architecture.md)
 
 Skel is a development preview. This page says what has been tested with real models, on
 which systems, and what hasn't. The [plan](../skel-plan.md) says what comes next: an entry for the Harness

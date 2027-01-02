@@ -1,3 +1,5 @@
+//! Unit tests for `--ssh` host validation, shell quoting, and remote session command construction (`ssh.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::os::unix::process::ExitStatusExt;

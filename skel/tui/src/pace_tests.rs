@@ -1,3 +1,5 @@
+//! Unit tests for word-boundary and UTF-8-safe streaming output pacing (`pace.rs`).
+
 use super::*;
 
 #[test]

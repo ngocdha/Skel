@@ -1,11 +1,8 @@
 # Model providers
 
-Part of [Skel's guide](README.md).
+Part of [Skel Documentation](README.md) · Next: [Sandbox and Secrets](sandbox.md)
 
-A provider is the server or service that runs the model. Your [profile](README.md#profiles) names one. With
-every request, Skel sends it the whole conversation: your messages, the model's answers, and the files and
-command output that the model has read. Your instructions, the folder's path, the date and your time zone go
-along too. So the provider decides who gets to see your code and what a session costs.
+A **provider** is the local server, LAN machine, hosted API, or subscription plan that runs your model. Your [profile](README.md#profiles) selects one. With every request, Skel sends the conversation, your instructions, the folder path, the date/time zone, and any files or command output the model read—so your choice of provider determines both **privacy** and **cost**.
 
 ## Choose a provider
 
@@ -78,9 +75,8 @@ In tests, one small model sometimes edited files when it was only asked to look.
 
 ## A server on your network
 
-**Over plain HTTP, anyone on that network can read the conversation, the code in it and your API key.** Skel
-warns you each time a session starts, but `skel init` and `skel doctor` don't mention it. Use plain HTTP only
-on a network that you trust.
+> [!WARNING]
+> **Over plain HTTP, anyone on that network can read the conversation, the code in it, and your API key.** Skel warns you each time a session starts, but `skel init` and `skel doctor` do not mention it. Use plain HTTP only on a network you trust.
 
 For a model on another machine of yours, such as a GPU box, give its IP address and port:
 
@@ -250,8 +246,9 @@ A message that only says "quota" can mean a limit per minute, so Skel retries it
 `insufficient_quota` ends the turn, even though Alibaba Cloud also uses it for a limit per minute.
 
 To allow more retries, raise both `request_max_retries` and `stream_max_retries` in the provider's table. The
-smaller one counts, up to 100. With 6 for both, Skel waits about a minute in all. It never retries with a
-ChatGPT or Claude plan.
+smaller one counts, up to 100. With 6 for both, Skel waits about a minute in all. Skel itself sets both retry
+counts to `0` on ChatGPT, Claude, and Google AI (Antigravity) subscription plans so it never silently burns
+your plan quota (with Antigravity, `agy` still manages its own internal retries).
 
 **An unattended run is more patient,** because nobody is there to try again later. After a 429, a 503, a 529 or
 an overload, [`skel exec`](exec.md#unattended-runs) retries up to eight times, which takes about two minutes. It
@@ -395,7 +392,8 @@ the valid calls run even if another one is wrong. Over Chat Completions a wrong 
 call runs.
 
 **Order.** Skel saves the calls before it starts the first one. It runs them one after another, except that
-calls that can't change anything, such as `read`, can run together, up to eight at a time. Results are kept in
+in read-only profiles, calls that can't change anything—such as `read`—can run in parallel (up to eight at a
+time). In writable profiles, `read` waits for preceding commands so it always sees their edits. Results are kept in
 the order of the calls. Text between two calls keeps its place, also after you resume. Compacting keeps the
 latest calls and their results, but not the text between them.
 
@@ -498,8 +496,8 @@ that anyone has tried it with Skel.
   name for it. The windows are those that most hosts publish on [models.dev](https://models.dev).
 - **Images.** If a listed model accepts them, `read` can open them for hosted services. For your own server, or
   a model that isn't listed, set `images = true` under `[skel]` in the profile, because Skel can't tell whether
-  that build supports them. `images = false` turns them off, for example if a host refuses them. Claude plans
-  get no images.
+  that build supports them. `images = false` turns them off, for example if a host refuses them. Claude and
+  Google AI (Antigravity) plans get no images.
 
 To use your own catalog, name its file as `model_catalog_json`. It has to contain a prompt for every model in
 it. If you turn off [Skel's prompt](tools.md#skels-prompt), the models in the built-in list get the same

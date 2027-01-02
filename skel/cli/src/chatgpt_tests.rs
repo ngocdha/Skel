@@ -1,3 +1,5 @@
+//! Unit tests for ChatGPT OAuth/SIWC login, token validation, account registration, and logout (`chatgpt.rs`).
+
 use super::*;
 use anyhow::anyhow;
 use aws_lc_rs::rand::SystemRandom;

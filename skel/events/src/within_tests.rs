@@ -1,3 +1,5 @@
+//! Unit tests for bounded child-process execution, deadlines, stdin delivery, and forced termination (`within.rs`).
+
 use std::process::Command;
 use std::time::Duration;
 

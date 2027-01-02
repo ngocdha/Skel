@@ -1,3 +1,5 @@
+//! Unit tests for `skel sessions` listing, phrase search (`--find`), and terminal-escape sanitization (`sessions.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::path::PathBuf;

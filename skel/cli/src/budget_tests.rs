@@ -1,3 +1,8 @@
+//! Unit tests for request, token, and micro-dollar spend ceilings (`budget.rs`).
+//!
+//! Verifies per-run `--max-requests` counting, cumulative `--max-tokens` / `--max-spend`
+//! carry-over across resumes, `1.25×` cache-write pricing, and incomplete-response accounting.
+
 use codex_protocol::error::ResponseIncompleteError;
 use futures::stream;
 
