@@ -1,3 +1,5 @@
+//! Unit tests for TUI session state transitions, turn lifecycle, steering, queuing, and approvals (`app.rs`).
+
 use std::path::PathBuf;
 
 use crossterm::event::KeyCode;

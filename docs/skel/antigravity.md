@@ -1,8 +1,8 @@
 # Use your Google AI plan
 
-Part of [Skel's guide](README.md).
+Part of [Skel Documentation](README.md) · Next: [Unsloth Studio](studio.md)
 
-With a Google AI plan, Skel can use Gemini's models without an API key. It does this through `agy`, the
+With a Google AI plan, Skel can use Gemini's models without an API key on Unix systems (Linux and macOS). It does this through `agy`, the
 command-line program of Google's Antigravity, which signs in and talks to Google. The prompt, the tools, the
 sandbox, approvals and saved sessions stay Skel's.
 
@@ -78,12 +78,21 @@ agent without built-in tools, its tools as an MCP server, and credits off. So `a
 hooks, plugins, skills and servers, nor the project's. When the session ends, the folder goes, and with it `agy`'s
 copy of the conversation. If Skel is killed, the next session removes it. Only the question about the quota runs with your own settings.
 
-Each call waits in `agy` until Skel has checked it, asked you if it has to, and run it in the sandbox. If `agy`
-begins to use a tool that isn't Skel's, Skel ends the turn and the process. Three harmless ones are left, for
-tasks and resources, of which there are none.
+Each call waits in `agy` until Skel has checked it, asked you if it has to, and run it in the sandbox. If a
+call has invalid arguments or a patch that can't be parsed, Skel tells the model why and lets it retry in-step
+(stopping the turn after three wrong answers in a row). If `agy` begins to use a tool that isn't Skel's, Skel
+ends the turn and the process. Three harmless ones are left, for tasks and resources, of which there are none.
+If Google asks you to verify your account, run `agy` directly once to complete verification.
 
-Unlike with [Claude Code](claude-code.md#how-it-works), the loop is Antigravity's own: it decides when to ask the
-model again and retries by itself. Skel makes a conversation shorter at 360,000 tokens, before `agy` would.
+Unlike with [Claude Code](claude-code.md#how-it-works), the loop is Antigravity's own: `agy` decides when to ask the
+model again and handles its own retries (Skel itself sets its own automatic retries to `0` so it never silently burns quota).
+
+| Model | Context window | Skel compacts at |
+| --- | --- | --- |
+| Known models (`gemini-4-neon`, `gemini-4-carbon`, `gemini-helium`, `gemini-4-hydrogen`) | 400,000 tokens | 360,000 |
+| Any other `gemini-*` model that Skel doesn't know | 160,000 tokens | 144,000 |
+
+Skel compacts before `agy`'s own ~512k auto-compaction kicks in, so Skel keeps control of the summary and session history.
 
 A `/word` in your message stays text. `agy` would run it as a command, so Skel puts an invisible mark after the
 slash, which the model doesn't get.
@@ -104,9 +113,12 @@ On 2 January 2027, with `agy` 1.6.7 on Linux, a personal login and Gemini Hydrog
 Nobody has tried it on macOS, on larger work, with another model, without a keyring or at the end of the quota. In
 the window, only the list of services was compiled and tested, and no session was opened.
 
-The rest is tested against a stand-in for `agy`, which asks no model:
+The rest is tested against a stand-in for `agy`, which asks no model. Because `--features claude-fixtures`
+builds a binary that cannot launch the real `agy` CLI, copy it aside or rebuild without the feature afterwards:
 
 ```sh
 (cd codex-rs && cargo build --locked -p skel --features claude-fixtures)
-python3 scripts/verify_skel_antigravity.py --binary codex-rs/target/debug/skel
+cp codex-rs/target/debug/skel codex-rs/target/debug/skel-fixture
+python3 scripts/verify_skel_antigravity.py --binary codex-rs/target/debug/skel-fixture
+(cd codex-rs && cargo build --locked -p skel)
 ```

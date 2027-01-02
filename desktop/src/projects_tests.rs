@@ -1,3 +1,5 @@
+//! Unit tests for project grouping, worktree nesting, symlink handling, and path disambiguation (`projects.rs`).
+
 use rune::A11yAuditOptions;
 use skel_events::Event;
 use skel_events::Session;

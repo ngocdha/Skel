@@ -1,3 +1,5 @@
+//! Shared canvas, geometry, box-drawing, text-width, and cycle-check primitives for Mermaid diagrams.
+
 pub(super) mod budget;
 pub(super) mod canvas;
 pub(super) mod drawing;

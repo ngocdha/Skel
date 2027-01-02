@@ -1,3 +1,9 @@
+//! Wire protocol definitions, model metadata, and JSON validation for Claude Code.
+//!
+//! Pins the supported Claude Code version (`VERSION`), validates full model names and reasoning
+//! efforts, computes effective context windows (reserving 24k tokens and capping 200k/unknown
+//! models to 176k), and provides duplicate-key-rejecting JSON parsing (`unique_json`).
+
 use crate::team::Policy;
 use anyhow::Result;
 use anyhow::bail;

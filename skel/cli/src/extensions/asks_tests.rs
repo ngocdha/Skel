@@ -1,3 +1,5 @@
+//! Unit tests for in-session extension approval ordering (skills before MCP) and decline handling (`extensions/asks.rs`).
+
 use std::os::unix::fs::PermissionsExt as _;
 
 use skel_events::Ask;

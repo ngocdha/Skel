@@ -1,3 +1,9 @@
+//! Subprocess spawning, polling, and process-group termination for the Claude Code CLI.
+//!
+//! Runs short-lived auth/status probes and long-lived stdio sessions with bounded timeouts,
+//! cancellation support, and clean process-group teardown (`killpg`) so no child process
+//! outlives Skel.
+
 use std::io::Read;
 use std::io::Seek;
 use std::io::Write;

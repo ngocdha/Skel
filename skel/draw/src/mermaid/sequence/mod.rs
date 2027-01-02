@@ -1,3 +1,5 @@
+//! Mermaid sequence diagram AST, parser, participant placement, and text-canvas renderer.
+
 pub mod drawing;
 pub mod parser;
 pub mod placement;

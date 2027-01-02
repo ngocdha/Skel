@@ -2,7 +2,7 @@
 
 # Use your Claude plan
 
-Part of [Skel's guide](README.md).
+Part of [Skel Documentation](README.md) · Next: [Google AI Plan (Antigravity)](antigravity.md)
 
 With a Claude plan, Skel can use Claude's models without an API key. It does this through Claude Code,
 Anthropic's own program, which signs in and talks to Anthropic. The prompt, the tools, the sandbox, approvals
@@ -169,7 +169,7 @@ by itself.
 | Model | Context window | Skel compacts at |
 | --- | --- | --- |
 | Haiku 5.5, Sonnet 5 to 5.6, Opus 4.8 to 5.6, Fable 5.2 | 976,000 tokens | 878,400 |
-| Haiku 4.5, Sonnet 4.6, and every model that Skel doesn't know | 176,000 tokens | 158,400 |
+| Haiku 4.5, any `claude-sonnet-4*` model, and every model that Skel doesn't know | 176,000 tokens | 158,400 |
 
 That is what Claude Code 2.1.355 accepts: the model's window, less 24,000 tokens for the answer. It was
 measured with Haiku 5.5 and Sonnet 5.6, against a stand-in for the API. The other large ones were tried only
@@ -203,9 +203,12 @@ it. The new process gets the saved conversation as text and has no prompt cache,
 takes longer and uses more of your plan. Skel tells Claude Code not to save the conversation itself.
 
 **Limits.** Each check before a start may take 10 seconds. During an answer, Claude Code may be silent for two
-minutes, and otherwise for 30 seconds. One answer may have up to 64 calls and 1 MiB of text.
+minutes, and otherwise for 30 seconds. One answer may have up to 64 calls and 1 MiB of text, and tool results
+are capped at 500,000 characters (`tool_output_token_limit <= 100,000`) so Claude Code doesn't offload them to a
+file Skel's tools can't serve.
 
 **What ends a turn.** You see text as it is written, but Skel checks the whole answer before it runs a call.
+Skel sets its own automatic retries to `0` on Claude plans so it never silently burns your five-hour or weekly quota.
 It ends the turn, and the process, if an answer is cut off or comes from another model, or if Claude Code
 retries a request, compacts the conversation or runs a hook by itself. The message says why, and what you can
 do. If you sign in to another account meanwhile, Skel notices when it starts the next process.

@@ -1,3 +1,5 @@
+//! Unit tests for desktop model picker state, starring, and per-profile effort memory (`models.rs`).
+
 use super::super::tests::*;
 use super::*;
 use skel_events::window::Profile;

@@ -1,3 +1,5 @@
+//! Unit tests for diff enumeration, subfolder paths, binary/large-file skipping, and Git review state (`worktree/review.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::collections::BTreeMap;

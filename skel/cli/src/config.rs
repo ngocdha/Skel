@@ -1,3 +1,12 @@
+//! Profile loading, policy enforcement, and security containment for Skel sessions.
+//!
+//! Layers `~/.skel/config.toml`, named profiles (`NAME.config.toml`), and strictly contained
+//! project `.codex/config.toml` overrides. Enforces Skel's feature allowlist (`OPTIONAL`),
+//! disables unused Codex surfaces (apps, plugins, hooks, host skill discovery, web search,
+//! multi-agent), strips secret environment variables and login paths from sandboxed commands,
+//! protects `~/.skel` and symlinked dotfiles, validates local/LAN/hosted provider addresses,
+//! computes local answer-headroom compaction limits, and adapts picked models on new sessions.
+
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Component;

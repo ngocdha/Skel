@@ -1,3 +1,9 @@
+//! Unit tests for KV-cache-preserving read-only mode (`read_only.rs`).
+//!
+//! Verifies startup `--read-only` tool omission, mid-session read-only toggling without
+//! changing the declared tool prefix, write/MCP/permission refusals, and `<read_only_mode>`
+//! developer notices.
+
 use codex_core::config::ConfigBuilder;
 use codex_core_api::AbsolutePathBuf;
 use codex_protocol::permissions::FileSystemAccessMode;

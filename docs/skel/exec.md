@@ -1,6 +1,8 @@
 # Scripts and the plain prompt
 
-Part of [Skel's guide](README.md).
+Part of [Skel Documentation](README.md) · Next: [Context and Checkpoints](context.md)
+
+Use `skel exec` (or piped stdin) to run Skel non-interactively in scripts and CI, `--read-only` to guarantee no files or external state change, hard ceilings (`--max-requests`, `--max-tokens`, `--max-spend`) to cap unattended runs, or `--plain` for screen readers and minimal terminals.
 
 ## Unattended runs
 
@@ -64,8 +66,10 @@ says why.
 A run that was denied something still prints the model's answer, so check the exit code and not just the
 output. The terminal interface doesn't use these codes: it exits with 0 when you leave.
 
-`skel stop`, `skel sessions`, `skel init` and `skel doctor` exit with 2 for arguments they can't take, and
-with 1 when they couldn't do what you asked. Until 28 December 2026 a refused run exited with 1.
+`skel stop`, `skel sessions`, `skel init`, `skel doctor`, `skel extensions`, `skel exec-server`, and
+`skel login`/`logout` exit with 2 for arguments they can't take, and with 1 when they couldn't do what you
+asked (`skel extensions approve` also exits with 3 if you decline or run without a terminal). Until 28 December
+2026 a refused run exited with 1.
 
 ## Read-only
 
@@ -165,8 +169,9 @@ for. Skel keeps at most 64 commands and stops an older one to make space for the
 - If Skel is killed or crashes, its commands are stopped too. On Linux the kernel does this. On macOS a small
   shell waits beside each command that has no terminal, which you see in `ps` as `/bin/sh -c read -r over …`.
 
-To check a run's results after Skel exits, use `--background detached`, which leaves the servers running. It
-works only in unattended runs. Some things are stopped all the same:
+To check a run's results after Skel exits, use `--background detached` (the default is `--background session`,
+which stops background servers when Skel exits). `--background detached` works only in unattended runs. Some
+things are stopped all the same:
 
 - commands that are still running, and servers stopped with `wait_command`
 - every server in the Linux sandbox, because the sandbox ends with Skel

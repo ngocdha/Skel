@@ -1,3 +1,5 @@
+//! Unit tests for desktop turn timeline ordering, streaming preview replacement, and tool-step folding (`feed.rs`).
+
 use opencode_kit::model::ToolStatus;
 
 use skel_events::Retry;

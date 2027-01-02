@@ -1,3 +1,5 @@
+//! Unit tests for desktop Settings tabs, keyboard navigation, and immediate preference updates (`view/settings.rs`).
+
 use rune::Key;
 
 use crate::app::Dialog;

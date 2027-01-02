@@ -1,3 +1,5 @@
+//! Unit tests for sandboxed MCP server command validation, writable-path rejection, and env isolation (`mcp/serve.rs`).
+
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemSandboxEntry;
 

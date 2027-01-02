@@ -1,3 +1,5 @@
+//! Unit tests for per-turn file edit undo and conflict detection (`worktree/undo.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::os::unix::fs::PermissionsExt as _;

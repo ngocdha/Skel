@@ -102,6 +102,24 @@ write to the Git index. They allow only that folder, because by default a comman
 temporary folders, where Linux puts the test project. Each first proves that a write inside the folder works,
 and judges by exit status and files, since the error text differs between systems.
 
+## Formal model checking (Stateright)
+
+Because interactive sessions involve subtle interleavings—user steering, queued messages, approvals, stops, compactions, streaming previews, crashes, and subprocess pipes—Skel exhaustively model-checks three critical state machines using [Stateright](https://docs.rs/stateright):
+
+| Model | Source | What it checks |
+| --- | --- | --- |
+| **Tool journal** | [`codex-rs/history/tests/journal_model.rs`](../../codex-rs/history/tests/journal_model.rs) | Crash-consistency and cut-off command detection across rollouts and resumes |
+| **Terminal session & bridge** | [`skel/cli/src/tui/model.rs`](../../skel/cli/src/tui/model.rs) | Every bounded interleaving of keys, queued/steering messages, approvals, stops, background commands, previews, and detach/reattach against the real `skel-tui` headless state and `Bridge` |
+| **Claude Code bridge** | [`skel/claude-code/src/flow_model.rs`](../../skel/claude-code/src/flow_model.rs) | Every bounded interleaving of Claude Code stdio events, tool calls, wrong-argument retries, steering, stops, and included-plan billing checks against the real `Flow` |
+
+All three run automatically as part of `python3 scripts/test_skel.py --crates` (and CI fails if any of them is missing or ignored). To run them directly:
+
+```sh
+(cd codex-rs && cargo test --locked -p skel tui::model)
+(cd codex-rs && cargo test --locked -p codex-claude-code flow_model)
+(cd codex-rs && cargo test --locked -p codex-history --test journal_model)
+```
+
 ## Do skills help?
 
 Nobody has measured it with Skel yet. It takes your key and costs money, so nothing here does it for you. You

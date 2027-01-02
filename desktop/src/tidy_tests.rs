@@ -1,3 +1,5 @@
+//! Unit tests for desktop session renaming, search matching, archiving, and delete confirmation (`tidy.rs`).
+
 use skel_events::Event;
 
 use super::super::tests::*;

@@ -1,3 +1,5 @@
+//! Unit tests for atomic worktree file swapping, symlink refusal, and rollback safety (`worktree/swap.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::os::unix::fs::PermissionsExt as _;

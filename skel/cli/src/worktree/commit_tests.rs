@@ -1,3 +1,5 @@
+//! Unit tests for selective file commits, staleness checks, and hook-free commits from worktrees (`worktree/commit.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::os::unix::fs::PermissionsExt as _;

@@ -2,7 +2,7 @@
 
 # Use your ChatGPT plan
 
-Part of [Skel's guide](README.md).
+Part of [Skel Documentation](README.md) · Next: [Claude Plan (Claude Code)](claude-code.md)
 
 With a ChatGPT plan, Skel can use OpenAI's models without an API key. You sign in with your browser, through
 OpenAI's [sign-in for open-source apps](https://developers.openai.com/siwc/token-sharing-open-source/sign-in),
@@ -53,8 +53,8 @@ Skel runs, stop and check again.
    ```
 
    Choose the account and the workspace in your browser, and allow Skel to use your ChatGPT plan. You have ten
-   minutes. The browser has to run on the same machine, because it returns to a temporary address there. Don't
-   share the links of this sign-in.
+   minutes. `login` must be run in an interactive terminal (not from a script), and the browser has to run on
+   the same machine, because it returns to a temporary address there. Don't share the links of this sign-in.
 
 2. **Check that the plan can be used:**
 
@@ -101,7 +101,8 @@ skel exec --profile chatgpt --verified-chatgpt-account default "Read counter.py 
 skel resume --profile chatgpt --verified-chatgpt-account default THREAD_ID
 ```
 
-Skel recognizes a ChatGPT profile by `model_provider = "chatgpt"`. You can have several, each with its own
+Skel recognizes a ChatGPT profile by `model_provider = "chatgpt"`. Leave `[model_providers.chatgpt]` untouched
+(Skel rejects modified URLs, keys, or auth settings there). You can have several profiles, each with its own
 model, and one login serves them all. Each of them needs the option on every start. So does every terminal
 that opens a [background session](sessions.md#leave-a-session-running), and an older Skel can't open one,
 because it doesn't pass the option on.
@@ -134,8 +135,9 @@ These commands all start with `skel --profile chatgpt`:
 | `login verify` | Asks OpenAI for the account's models, as above |
 | `logout` | Removes the login from this machine, and asks OpenAI to end it |
 
-`login status`, `login verify` and `logout` take `--account LABEL` too. Without it, they apply to the account
-in use.
+`login status`, `login verify` and `logout` take `--account LABEL` too (1–48 ASCII letters, digits, `-`, or `_`).
+Without it, they apply to the account in use. `--consent` can only be used with `login` for an existing account
+label (it is rejected with `status`, `verify`, or a brand-new label).
 
 - You can be signed in without having allowed Skel to use the plan. Then no session starts.
 - To switch accounts, sign in again with the other label. Sessions that are running with the first one then
@@ -146,9 +148,10 @@ in use.
   sign in again.
 
 Your logins are in `chatgpt-auth/siwc.json` in the Skel home, with a random ID for this Skel home and the
-labels of your accounts. A login contains your name and email address. Only you can read the file. Don't copy
-it to another machine. After `logout`, the ID and the label [stay for the next
-sign-in](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions).
+labels of your accounts. A login contains your name and email address. Only you can read the file—Skel refuses
+to run if `chatgpt-auth/` is a symlink or wider than `0700`, or if `siwc.json` / `siwc.lock` is a symlink,
+hard-linked, or wider than `0600`. Don't copy it to another machine. After `logout`, the ID and the label [stay
+for the next sign-in](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions).
 
 Only one Skel at a time can use this file. While a sign-in waits for your browser, other commands and new
 sessions fail at once, and a running session that needs the login waits up to 40 seconds before it fails.
@@ -166,7 +169,7 @@ requests. Look at **Settings → Usage** in ChatGPT before you continue.
 
 A login holds a token that runs out, and Skel renews it when less than 15 minutes are left. It checks this at
 the start, and then before a request if the last check was more than five minutes ago. For this, a session
-runs `skel --profile chatgpt session-token`, a hidden command that prints the token. If OpenAI rejects the
+runs `skel --profile chatgpt session-token`, a hidden command that prints the token (with a 90-second timeout). If OpenAI rejects the
 token, Skel runs the command once more and repeats the request once. If that fails too, the turn ends. If
 OpenAI cancelled the token early, Skel can't replace it, and you have to sign in again.
 

@@ -1,3 +1,5 @@
+//! Unit tests for unread-activity markers and jump-to-new buttons (`news.rs`).
+
 use skel_events::End;
 use skel_events::Event;
 

@@ -1,3 +1,5 @@
+//! Unit tests for `skel extensions` listing and kind disambiguation (`extensions.rs`).
+
 use super::*;
 
 const SKILL: &str = "---\ndescription: Notes\n---\nTake notes.\n";

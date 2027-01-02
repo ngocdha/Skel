@@ -1,3 +1,5 @@
+//! Unit tests for `[skel] sites` hostname allowlist validation (`network.rs`).
+
 use super::checked;
 
 #[test]

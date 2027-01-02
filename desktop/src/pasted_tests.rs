@@ -1,3 +1,5 @@
+//! Unit tests for desktop pasted PNG/JPEG image staging and long-text chip folding (`pasted.rs`).
+
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::fs::symlink;
 

@@ -1,3 +1,5 @@
+//! Unit tests for terminal window titles, focus-aware notifications, and alert debouncing (`attention.rs`).
+
 use super::*;
 
 use std::time::Duration;

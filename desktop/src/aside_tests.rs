@@ -1,3 +1,5 @@
+//! Unit tests for background-session concurrency, approval prioritization, and per-session drafts (`aside.rs`).
+
 use std::sync::mpsc;
 
 use super::super::tests::*;

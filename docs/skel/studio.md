@@ -1,6 +1,6 @@
 # Use Unsloth Studio
 
-Part of [Skel's guide](README.md).
+Part of [Skel Documentation](README.md) · Next: [Model Providers](routes.md)
 
 [Unsloth Studio](https://github.com/unslothai/unsloth/discussions/5285) runs a model on your own machine and
 offers it through the Responses API. You need neither another server nor Studio's launcher for Codex. Skel

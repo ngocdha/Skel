@@ -1,3 +1,5 @@
+//! Unit tests for desktop panel extension approval, loading, and live revocation (`panels.rs`).
+
 use skel_events::Ask;
 use skel_events::Request;
 use tempfile::TempDir;

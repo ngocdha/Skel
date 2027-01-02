@@ -1,8 +1,8 @@
 # Extensions
 
-Part of [Skel's guide](README.md).
+Part of [Skel Documentation](README.md) · Next: [Skills](skills.md)
 
-An extension adds something to Skel. There are three kinds:
+An extension adds capabilities to Skel—either instructions for the model, external tools, or a live status panel in the desktop window. Extensions are supported on Unix systems (Linux and macOS). There are three kinds:
 
 | Kind | What it adds | What it can do |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ description = "Issues from our tracker"
 may = ["run ./server --stdio", "variable TRACKER_TOKEN", "tool issue_find"]
 ```
 
-`description` is a single line of up to 200 characters, and `may` takes up to 40 permissions. A server needs
+`description` is a single line of up to 200 characters, and `may` takes up to 40 permissions (each permission value up to 200 characters; `tool NAME` up to 128 characters). A server needs
 `run` and can ask for [several others](mcp.md#permissions). A panel can only ask for `session`, to see the
 tokens, requests and money that its session used, and your limits. A skill can't ask for any. Skel refuses an
 extension with anything else in this file.
@@ -45,18 +45,21 @@ If the extension comes with a program, make that file executable before you appr
 ## Approve it
 
 ```sh
-skel extensions                        # list them, and say which need your approval
+skel extensions                        # list them, and say which need your approval (same as `skel extensions list`)
 skel extensions approve mcp/tracker    # show one, then ask
 skel extensions show mcp/tracker       # show it without asking
-skel extensions revoke mcp/tracker     # take the approval back
+skel extensions revoke mcp/tracker     # take the approval back (works even if the folder was already deleted)
+skel extensions import [FILE]          # import MCP server entries from Claude Code, Codex, or a JSON file
 ```
 
 You can leave out the kind if no other extension has the same name.
 
-`approve` asks on your terminal and accepts only `yes`. No option answers for you. After any other answer,
-without a terminal, or in a command that a session runs, it approves nothing and exits with 3. This only
+`approve` reads directly from `/dev/tty` (discarding any typed-ahead or pasted input) and accepts only `yes`. No option answers for you. After any other answer,
+without a terminal, on a non-Unix platform, or in a command that a session runs, it approves nothing and exits with 3. This only
 prevents mistakes, since a program can open a terminal of its own and type into it. What stops a session's
 commands is the sandbox, where they can't write an approval.
+
+`revoke` also works if the extension's folder has already been deleted (removing its lingering approval record), and exits with 0 if the extension was not approved.
 
 You see all files of a new extension and what it may do. If you approved an earlier version, you see what is
 different. Once an extension is approved as it is, `show` only says so. You find its permissions in its

@@ -1,10 +1,8 @@
 # Skills
 
-Part of [Skel's guide](README.md).
+Part of [Skel Documentation](README.md) · Next: [MCP Servers](mcp.md)
 
-A skill is a folder that tells the model how to do one kind of task. It contains instructions in a file
-`SKILL.md`, and any texts and scripts that they refer to. The format is that of
-[agentskills.io](https://agentskills.io/specification).
+A skill is a folder containing focused task instructions (`SKILL.md`) and any supporting text files or scripts, following the [agentskills.io](https://agentskills.io/specification) format. Skel injects only each skill's name and short description into the initial prompt and lets the model load the full files on demand with `read_skill`.
 
 Skel runs nothing from a skill by itself, and a skill can't have permissions. But the model may do what a
 skill says. If it runs one of the scripts, that is a command like any other, with the sandbox and your
@@ -54,8 +52,9 @@ approvals. Skills are off until you turn them on, and you approve each one as an
    ```
 
 When a session starts, Skel says how many skills are on and which need your approval. The terminal interface
-and the window also [ask you](extensions.md#in-a-session) about those. After a yes the skill is on at once, or
-from the next session on if the model has already been sent something.
+and the window also [ask you](extensions.md#in-a-session) about those. After a yes the skill is on at once—or
+from the next session on if the model has already been sent something or the session already holds the maximum
+of 64 skills.
 
 The name is that of the folder. It can have up to 64 characters from `a-z` and `0-9`, with single hyphens
 between them, and it can't be `read` or `checkpoint`, because Skel has tools of that name. In the header,
@@ -67,10 +66,13 @@ between them, and it can't be `read` or `checkpoint`, because Skel has tools of 
 - **A list** of names and descriptions, marked as text that isn't from you. The model gets it at the start,
   and again if older conversation was compacted or the skills changed. The list has room for 64 skills in 8
   KB. Of more than 64, Skel takes the first by name. It cuts a description at 1,024 bytes, or earlier if the
-  list would get too long.
-- **The tool `read_skill`**, which reads `SKILL.md` or another text file of the skill, and nothing else. It
-  reads the approved copy, which the session keeps in memory. Invisible characters appear as numbers, as they
-  did when you approved the skill, except where an emoji or a script such as Arabic or Hindi needs them.
+  list would get too long. Invisible and unprintable characters are stripped from descriptions (and a skill
+  whose description consists solely of invisible characters is refused).
+- **The tool `read_skill`**, which takes `skill` (required), `file` (optional, defaults to `SKILL.md`), and a
+  1-based byte `offset` (optional; `0` is rejected). It reads UTF-8 text files from the approved copy kept in
+  memory (refusing binary or NUL-containing files) and nothing else. Invisible characters appear as `\u{...}`
+  escapes, as they did when you approved the skill, except where an emoji or a script such as Arabic or Hindi
+  needs them.
 - **The other files, for commands,** in a folder under `~/.skel/extension-files`. Sandboxed commands can't
   write there. A command outside the sandbox can, so Skel restores the files when a session starts and
   whenever the model reads `SKILL.md`.

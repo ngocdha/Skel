@@ -1,3 +1,5 @@
+//! Unit tests for scrollback emission and in-place live-area redrawing (`screen.rs`).
+
 use std::io;
 use std::io::Write;
 

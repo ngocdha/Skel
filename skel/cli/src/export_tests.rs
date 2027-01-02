@@ -1,3 +1,5 @@
+//! Unit tests for `skel sessions export` CLI parsing, diff reconstruction, and JSONL trace output (`export.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::process::Command;

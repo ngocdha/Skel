@@ -1,3 +1,5 @@
+//! Unit tests for `skel sessions prune`, fork-dependency retention, and symlink safety (`prune.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::os::unix::fs::DirBuilderExt;

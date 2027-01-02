@@ -1,3 +1,5 @@
+//! Unit tests for TUI message composer editing, newline shortcuts, paste markers, and clipboard handling (`composer.rs`).
+
 use crate::text::Line;
 use crate::text::Span;
 use crossterm::event::KeyCode;

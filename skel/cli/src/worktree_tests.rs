@@ -1,3 +1,5 @@
+//! Unit tests for Git worktree creation, branch name validation, and remote branch tracking (`worktree.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use super::*;

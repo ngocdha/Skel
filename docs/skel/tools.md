@@ -1,8 +1,8 @@
 # Features and tools
 
-Part of [Skel's guide](README.md).
+Part of [Skel Documentation](README.md) · Next: [Context and Checkpoints](context.md)
 
-By default the model gets five tools, a short prompt and a view of how full its context is:
+Skel gives the model a small, unambiguous toolset so it spends fewer tokens on tool descriptions and makes fewer tool-call mistakes. By default the model gets five tools, a ~480-word system prompt, and a live reading of how full its context window is:
 
 | Tool | What it does |
 | --- | --- |
@@ -12,9 +12,12 @@ By default the model gets five tools, a short prompt and a view of how full its 
 | `apply_patch` | Adds, changes, moves or deletes files |
 | `checkpoint` | Replaces older conversation with [the model's own summary](context.md#model-chosen-checkpoints) |
 
-It can get more only from you: `read_skill` if you use [skills](skills.md), `request_permissions` if a profile
-turns on the feature `request_permissions_tool` and you can be asked, and the tools of [MCP
-servers](mcp.md) that you approved, as `mcp__SERVER__TOOL`. Neither a model catalog nor a server can add to
+It can get more only from you:
+- **`read_skill`** — registered when `[skel] skills = true`, `features.skel_tools = true`, and the session has at least one approved [skill](skills.md).
+- **`request_permissions`** — registered when a profile enables `features.request_permissions_tool = true`, the session is attended (not `skel exec`), and read-only mode is off.
+- **Approved [MCP server](mcp.md) tools** — exposed as `mcp__SERVER__TOOL` (omitted or refused in read-only mode).
+
+Neither a model catalog nor a server can add to
 [this list](../../skel/cli/src/tools.rs). In [read-only mode](exec.md#read-only) the model can't use
 `apply_patch`, `request_permissions` or any MCP tool.
 

@@ -1,3 +1,5 @@
+//! Unit tests for terminal frame coalescing and backpressure under fast model/command output (`ui.rs`).
+
 use std::sync::mpsc::Receiver;
 
 use crossterm::event::KeyCode;

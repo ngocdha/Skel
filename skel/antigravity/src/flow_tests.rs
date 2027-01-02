@@ -1,3 +1,9 @@
+//! Unit tests for the Antigravity (`agy`) wire-protocol flow (`flow.rs`).
+//!
+//! Verifies `/word` slash-command escaping (`as_written`), 10 KiB tool output truncation,
+//! 55-character tool-name filtering, `toolSummary` stripping, foreign-tool rejection, and
+//! in-step argument self-correction retries.
+
 use super::*;
 use pretty_assertions::assert_eq;
 

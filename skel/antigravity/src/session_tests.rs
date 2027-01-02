@@ -1,3 +1,8 @@
+//! Subprocess integration tests for the Antigravity (`agy`) session lifecycle (`session.rs`).
+//!
+//! Drives a scripted `agy` stand-in to verify isolated temp-home creation, `useG1Credits: false`,
+//! Unix-socket tool bridging, and clean process teardown.
+
 use super::*;
 use codex_claude_code::session::Message;
 use pretty_assertions::assert_eq;

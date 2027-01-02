@@ -1,3 +1,5 @@
+//! Unit tests for approved MCP server allowlisting and unattended permissions (`mcp.rs`).
+
 use super::*;
 
 fn server(tools: &[&str], kept: &[&str]) -> Server {

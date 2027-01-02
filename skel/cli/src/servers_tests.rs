@@ -1,3 +1,5 @@
+//! Unit tests for zero-token model and context-window probing against llama.cpp, Ollama, and LM Studio (`servers.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use super::*;

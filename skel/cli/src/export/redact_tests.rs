@@ -1,3 +1,5 @@
+//! Unit tests for redacting API keys, paths, and user names from exported session traces (`export/redact.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use serde_json::json;

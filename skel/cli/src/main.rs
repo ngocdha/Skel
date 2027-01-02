@@ -1,3 +1,9 @@
+//! Entry point for the `skel` CLI binary.
+//!
+//! Coordinates CLI subcommands (`exec`, `resume`, `sessions`, `init`, `doctor`, `extensions`,
+//! `stop`, `--window`, `--host`, `--ssh`), session setup, profile/route validation, tool
+//! registration, crash-recovery checks, and interactive (TUI / plain) or unattended execution.
+
 mod alert;
 #[cfg(unix)]
 mod antigravity;

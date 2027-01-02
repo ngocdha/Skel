@@ -1,3 +1,5 @@
+//! Unit tests for desktop session history turn markers and UTF-8-safe excerpt truncation (`window/past.rs`).
+
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use serde_json::Value;

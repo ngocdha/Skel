@@ -10,8 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="docs/skel/README.md">Guide</a> ·
-  <a href="docs/skel/desktop.md">Desktop window</a> ·
+  <a href="docs/skel/README.md">Documentation</a> ·
+  <a href="docs/skel/architecture.md">Architecture</a> ·
+  <a href="docs/skel/desktop.md">Desktop App</a> ·
   <a href="docs/skel/status.md">Status</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
@@ -23,28 +24,24 @@
   </picture>
 </p>
 
-Skel is a small coding agent for your terminal. It reads files, runs commands and edits code, using a model on
-your own machine or DeepSeek with your own API key. With a local model, Skel itself sends your code to that
-model's server and nowhere else.
+Skel is a focused, sandboxed coding agent for your terminal and desktop. It reads files, runs commands, and edits code using a model running on your own machine, a server on your local network, or a hosted provider such as DeepSeek, OpenAI, Claude, or Google AI. When you use a local model, Skel sends your code only to that server and nowhere else.
 
-It is built on the Rust engine of OpenAI Codex and keeps its sandbox, approvals and patch checks. The prompt
-is only about 480 words long, and the model gets five tools by default.
+Built on the Rust engine of OpenAI Codex, Skel keeps Codex's OS sandbox, approval system, and patch validation while stripping away unnecessary complexity: the default system prompt is about 480 words long, and the model gets five clean tools by default (`exec_command`, `wait_command`, `read`, `apply_patch`, and `checkpoint`).
 
-Unless your settings say otherwise, commands run in a [sandbox](#security), and Skel asks before it runs one
-outside. Sessions are saved as you go, so you can resume after a crash. If the crash cut off a command, Skel
-first asks you to check what it did.
+Unless your profile explicitly allows more, every command runs inside an OS [sandbox](#security), and Skel asks for your approval before anything runs outside it. Sessions are saved continuously so you can resume after a crash—and if a crash interrupted a command, Skel stops and asks you to verify what happened before continuing.
 
-> **Development preview.** Parts of Skel have never run with a real model. [Status](#status) says what has
-> been tested.
+> [!NOTE]
+> **Development preview.** Parts of Skel have only been tested offline against scripted stand-ins and have never run with a real model. See [Status](#status) and [Where Skel stands](docs/skel/status.md) for what has been verified live.
+
+---
 
 ## Try it
 
-Download [Skel](docs/skel/release.md#install-a-release) or the [desktop app](docs/skel/desktop.md#install) for
-Linux x86-64 or a Mac with Apple silicon. On Linux, Skel also needs `bubblewrap`.
+### 1. Install or build Skel
 
-To build Skel instead, you need Git, [rustup](https://rustup.rs), a C toolchain and, on Linux, `bubblewrap`. The
-[prerequisites](docs/skel/release.md#prerequisites) name the packages. The build takes about 9 GB of memory
-and puts `skel` in `~/.cargo/bin`:
+Download a prebuilt release of [`skel`](docs/skel/release.md#install-a-release) or the [desktop app](docs/skel/desktop.md#install) for Linux x86-64 or macOS (Apple silicon). On Linux, Skel also requires `bubblewrap`.
+
+To build from source instead, you need Git, [rustup](https://rustup.rs), a C toolchain, and (on Linux) `bubblewrap`. See [prerequisites](docs/skel/release.md#prerequisites) for exact system packages. The build uses about 9 GB of memory and installs `skel` into `~/.cargo/bin`:
 
 ```sh
 git clone https://github.com/ngocdha/Skel
@@ -52,57 +49,75 @@ cd Skel/skel
 cargo install --locked --path cli
 ```
 
-Skel also needs a model. To use a local one, start a server that speaks the Responses API, such as llama.cpp's
-`llama-server`, with a context of at least 8,192 tokens and preferably 32,768. Then let Skel write a profile
-for the model it has loaded:
+### 2. Connect a model
+
+To use a **local model**, start any server that speaks the Responses API (such as llama.cpp's `llama-server`) with a context window of at least 8,192 tokens—32,768 or more is strongly recommended. Then let Skel detect the running server and write a profile for you:
 
 ```sh
 skel init
 ```
 
-Go to the folder you want to work in and start Skel:
+To use a **hosted provider** instead (such as DeepSeek, OpenRouter, or a Claude/ChatGPT/Google AI plan), see [Model providers](docs/skel/routes.md).
+
+### 3. Start a session
+
+Move into your project directory and launch Skel:
 
 ```sh
+cd ~/my-project
 skel --profile local
 ```
 
-With this profile, Skel can edit files in that folder, and in temporary folders, without asking. Commands have
-no network access. Skel asks before it runs a command outside the sandbox or edits a file elsewhere.
+With the default `local` profile:
+- Commands can edit files only in your project folder and temporary directories (`/tmp`, `$TMPDIR`).
+- Commands have **no network access**.
+- Skel asks for your approval before running a command outside the sandbox or editing files outside your project.
 
-You can also give it a single task, continue the last session in the folder, or check your
-[setup](docs/skel/setup.md), which uses no tokens:
+### Common commands
+
+You can also run a single unattended task, resume the most recent session in the current folder, or run diagnostics (which spend zero tokens):
 
 ```sh
-skel exec --profile local "Run the tests"
-skel resume
-skel doctor
+skel exec --profile local "Run the tests"         # Single unattended task (answer on stdout)
+skel exec --profile local --json "Run the tests"  # Machine-readable JSON lines on stdout
+skel resume                                       # Resume the last session in this folder
+skel doctor                                       # Validate profiles, keys, and sandbox
 ```
 
-`skel exec` prints the answer, or [JSON lines](docs/skel/exec.md#unattended-runs) if you add `--json`. It
-never asks you anything, and refuses whatever would need your approval.
+`skel exec` never prompts for input and automatically refuses any action that would require approval. See [Scripts and the plain prompt](docs/skel/exec.md) for exit codes, budgets, and JSON schemas.
 
-To use DeepSeek instead, which costs money, see [Use DeepSeek](docs/skel/routes.md#use-deepseek). The
-[guide](docs/skel/README.md) covers keys, permissions, background sessions and SSH. Profiles and sessions are
-kept in `~/.skel`, or wherever `SKEL_HOME` points. A stock Codex and its sessions are left alone.
+All profiles, keys, and saved sessions live in `~/.skel` (or wherever `SKEL_HOME` points), leaving any stock Codex installation completely untouched.
+
+---
+
+## Documentation
+
+Skel's documentation is organized as a GitHub guide. Start with the [Full Documentation Hub](docs/skel/README.md) or jump straight to a topic:
+
+| Section | Guides |
+| --- | --- |
+| **Get Started** | [Install & Build](docs/skel/release.md) · [Setup (`init` & `doctor`)](docs/skel/setup.md) · [Skel Guide](docs/skel/README.md) · [Status](docs/skel/status.md) |
+| **Configure** | [Settings Reference](docs/config.md) · [Model Providers](docs/skel/routes.md) · [Sandbox & Secrets](docs/skel/sandbox.md) · [Tools & Prompt](docs/skel/tools.md) · [Context & Checkpoints](docs/skel/context.md) |
+| **Use** | [Terminal Interface](docs/skel/README.md#use-the-terminal-interface) · [CLI Reference](docs/skel/cli.md) · [Desktop App](docs/skel/desktop.md) · [Sessions, Worktrees & SSH](docs/skel/sessions.md) · [Scripts & `skel exec`](docs/skel/exec.md) |
+| **Providers** | [Local & Network Servers](docs/skel/routes.md#local-server) · [DeepSeek](docs/skel/routes.md#use-deepseek) · [Unsloth Studio](docs/skel/studio.md) · [ChatGPT](docs/skel/chatgpt.md) · [Claude Code](docs/skel/claude-code.md) · [Antigravity](docs/skel/antigravity.md) |
+| **Extend** | [Extensions Model](docs/skel/extensions.md) · [Skills](docs/skel/skills.md) · [MCP Servers](docs/skel/mcp.md) · [Local Services](docs/skel/local-services.md) |
+| **Develop** | [Architecture & Harness](docs/skel/architecture.md) · [Contributing](docs/contributing.md) · [Testing & Verification](docs/skel/testing.md) · [Design Decisions](docs/skel/decisions.md) · [Upstream Policy](docs/skel/upstream.md) |
+
+---
 
 ## Security
 
-A file or a web page can talk a model into doing harm, and Skel can't reliably tell when that happens. So it
-limits what a command can do. Unless you allow more, a command
+A malicious file, test log, or web page can trick a language model into running harmful commands, and no agent can reliably detect prompt injection every time. Skel therefore enforces strict OS-level boundaries on what commands can do. By default, a command:
 
-- changes files only in your project and in temporary folders
-- has no network access
-- can't read Skel's keys and sessions or common login files such as `~/.ssh`, and doesn't get variables such
-  as `GH_TOKEN`
+- **Can only write** inside your project folder and temporary directories (with `.git`, `.codex`, `.agents`, and `.aws` kept read-only).
+- **Has no network access**—not even to `localhost`.
+- **Cannot read** Skel's own keys and sessions, common login directories such as `~/.ssh`, `~/.aws`, and `~/.kube`, or secret environment variables such as `GH_TOKEN`.
 
-If you turn on the network, you can limit it to the [sites you name](docs/skel/sandbox.md#sites), and let
-`git` and `gh` [use your GitHub login](docs/skel/sandbox.md#use-your-github-login) without seeing it. The
-second is experimental. A project can't give its commands more access, and an [MCP server, skill or
-panel](docs/skel/extensions.md) loads only in the version that you approved.
+When you do enable network access, you can restrict it to an explicit allowlist of [sites](docs/skel/sandbox.md#sites) and optionally let `git` and `gh` [use your GitHub login](docs/skel/sandbox.md#use-your-github-login) through a blind proxy without ever exposing the token to commands (experimental). Project configs (`.codex/config.toml`) can never widen permissions, and every [MCP server, skill, or desktop panel](docs/skel/extensions.md) loads only in the exact version you reviewed and approved.
 
-[Tests attack most of these limits](docs/skel/sandbox.md#how-this-is-tested) in the real sandbox. No one
-outside the project has audited them, and [some things stay unprotected](docs/skel/sandbox.md): commands can
-read most of your other files, and one that runs outside the sandbox can do whatever you can.
+[Automated tests attack most of these boundaries](docs/skel/sandbox.md#how-this-is-tested) inside the real OS sandbox. That said, no independent third-party audit has been performed, and [some things remain unprotected](docs/skel/sandbox.md): sandboxed commands can still read most non-hidden files on your machine, and any command you approve to run outside the sandbox has your full user permissions.
+
+---
 
 ## Desktop window
 
@@ -113,47 +128,44 @@ read most of your other files, and one that runs outside the sandbox can do what
   </picture>
 </p>
 
-On Linux and macOS, [`skel-desktop`](docs/skel/desktop.md) shows the same sessions in a window. `skel` still
-does the work. Both pictures on this page show the real programs, with a scripted stand-in for the model.
+On Linux and macOS, [`skel-desktop`](docs/skel/desktop.md) presents the same sessions, diffs, approvals, and worktrees in a native window. `skel-desktop` is purely a frontend—`skel` still performs all model requests, sandboxing, and tool execution. Both animations above were recorded from the real programs using a scripted stand-in for the model.
+
+---
 
 ## Status
 
-| | Tested | Not tested |
+| Area | Tested live | Not yet tested live |
 | --- | --- | --- |
-| Local models | [Qwen3.5-4B](docs/skel/device-qwen.md) on llama.cpp: repairs and resumes on macOS. Qwen3-4B on llama.cpp: a one-line repair on Linux | Ollama, LM Studio, vLLM |
-| DeepSeek | [Repairs and resumes](docs/skel/deepseek-verification.md#verify-deepseek-responses) on macOS and Linux | Other companies' Responses APIs |
-| Claude and ChatGPT plans | A few repairs each. Both are experimental | ChatGPT on Linux, the current Claude connection on macOS |
-| Chat Completions | Repairs with local models on macOS and Linux, and one with DeepSeek through OpenRouter on Linux | Other hosted models |
-| Systems | macOS on Apple silicon, Linux on x86-64 | Windows, ARM Linux with a live model |
-| Desktop window | Linux with Wayland, macOS on Apple silicon | X11, Windows, screen readers |
+| **Local models** | [Qwen3.5-4B](docs/skel/device-qwen.md) on llama.cpp (repairs and resumes on macOS); Qwen3-4B on llama.cpp (one-line repair on Linux) | Ollama, LM Studio, vLLM |
+| **DeepSeek** | [Repairs and resumes](docs/skel/deepseek-verification.md#verify-deepseek-responses) on macOS and Linux | Other hosted Responses APIs |
+| **Claude & ChatGPT plans** | Small repairs each (both experimental) | ChatGPT on Linux; current Claude bridge on macOS |
+| **Google AI (Antigravity)** | Small repair, resume, and hook isolation on Linux (experimental) | macOS, larger tasks, quota exhaustion |
+| **Chat Completions** | Repairs with local models on macOS and Linux; one repair with DeepSeek via OpenRouter on Linux | Other hosted Chat Completions services |
+| **Platforms** | macOS (Apple silicon), Linux (x86-64) | Windows, ARM Linux with a live model |
+| **Desktop window** | Linux (Wayland), macOS (Apple silicon) | X11, Windows, screen readers |
 
-These were small tasks, mostly one-line fixes, and many ran on earlier builds. Skel has not been compared with
-other agents, so nothing here says that it is faster or cheaper. One small local model sometimes edited files
-when asked only to read them: add [`--read-only`](docs/skel/exec.md#read-only) when nothing should change. See
-[Where Skel stands](docs/skel/status.md) for the details and the [plan](docs/skel-plan.md) for what comes
-next.
+These live checks were small tasks (mostly one-line fixes), and many ran on earlier builds. Skel has not been benchmarked head-to-head against other coding agents, so no speed or cost claims are made here. Small local models occasionally try to edit files even when asked only to inspect them—pass [`--read-only`](docs/skel/exec.md#read-only) whenever nothing should be modified. See [Where Skel stands](docs/skel/status.md) for the complete verification log and the [plan](docs/skel-plan.md) for upcoming work.
+
+---
 
 ## Repository layout
 
-| Folder | What it holds |
+| Folder | Contents |
 | --- | --- |
-| [`skel`](skel) | Skel itself: the program, its terminal interface and its other crates |
-| [`desktop`](desktop) | The desktop window |
-| [`codex-rs`](codex-rs) | The engine, from OpenAI Codex |
+| [`skel/`](skel/README.md) | Skel's own Rust crates: CLI, terminal interface, event protocol, diagram renderer, and Claude Code / Antigravity bridges |
+| [`desktop/`](desktop/README.md) | The native desktop window (`skel-desktop`), in its own Cargo workspace |
+| [`codex-rs/`](codex-rs) | The modified OpenAI Codex Rust engine |
+| [`docs/`](docs/skel/README.md) | User guides, configuration reference, architecture docs, and verification records |
+| [`scripts/`](scripts/README.md) | Offline verification fixtures, live qualification scripts, and packaging tools |
 
-To work on Skel, start with [Contributing](docs/contributing.md) and [Build, test, package and
-install](docs/skel/release.md). The [design decisions](docs/skel/decisions.md) give the reasons behind it. To
-report a vulnerability, see the [security policy](SECURITY.md).
+To contribute to Skel, start with [Contributing](docs/contributing.md), [Architecture and Model Harness](docs/skel/architecture.md), and [Build, test, package and install](docs/skel/release.md). Read [Design decisions](docs/skel/decisions.md) for the reasoning behind Skel's trade-offs. To report a security vulnerability, see [SECURITY.md](SECURITY.md).
+
+---
 
 ## License
 
-Skel's own additions and modifications are licensed under the [MIT License](LICENSE-MIT). Code from OpenAI Codex
-remains under the [Apache License 2.0](LICENSE). A file containing both is subject to both licenses. If you pass
-Skel on, include both license texts and the [NOTICE](NOTICE).
+Skel's own additions and modifications are licensed under the [MIT License](LICENSE-MIT). Code from OpenAI Codex remains under the [Apache License 2.0](LICENSE). Any file containing both is subject to both licenses. If you redistribute Skel, include both license texts and the [NOTICE](NOTICE) file.
 
 ## Origins
 
-Skel is an independent project derived from [OpenAI Codex](https://github.com/openai/codex) at revision
-`e783d554bf`. The [upstream README](docs/CODEX-README.md), [Apache 2.0 license](LICENSE) and [notices](NOTICE)
-are preserved. Skel does not follow upstream's features, and takes only [selected security
-fixes](docs/skel/upstream.md).
+Skel is an independent project derived from [OpenAI Codex](https://github.com/openai/codex) at revision `e783d554bf`. The [upstream README](docs/CODEX-README.md), [Apache 2.0 license](LICENSE), and [notices](NOTICE) are preserved. Skel does not track upstream Codex features and pulls only [selected security fixes](docs/skel/upstream.md).
