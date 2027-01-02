@@ -507,6 +507,10 @@ impl Terminal {
         loop {
             let msg = thread.next_event().await.context("read thread event")?.msg;
             counters.observe(&msg);
+            // At once, so that a run that is killed has told what it used.
+            if let EventMsg::RawResponseCompleted(e) = &msg {
+                self.emit("request.finished", Counters::usage(e))?;
+            }
             if matches!(msg, EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_)) {
                 *running = false;
             }

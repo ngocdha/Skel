@@ -5454,6 +5454,27 @@
         }
       ]
     },
+    "SkelOpenRouter": {
+      "additionalProperties": false,
+      "description": "Which of the companies that run a model OpenRouter may send your requests to, by the names that it gives them, such as `moonshotai`.",
+      "properties": {
+        "ignore": {
+          "description": "Any but these.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "only": {
+          "description": "Only these.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "SkelPrice": {
       "additionalProperties": false,
       "description": "What a model costs, in US dollars for a million tokens. Skel knows no prices of its own, so a ceiling on spending counts with these.",
@@ -5644,6 +5665,14 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "openrouter": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/SkelOpenRouter"
+            }
+          ],
+          "description": "Which companies OpenRouter may send your requests to."
         },
         "price": {
           "allOf": [

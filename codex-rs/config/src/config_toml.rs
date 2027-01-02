@@ -781,6 +781,18 @@ pub struct SkelSampling {
     pub thinking: Option<bool>,
 }
 
+/// Which of the companies that run a model OpenRouter may send your requests to, by the names that it
+/// gives them, such as `moonshotai`.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(deny_unknown_fields)]
+pub struct SkelOpenRouter {
+    /// Only these.
+    pub only: Option<Vec<String>>,
+    /// Any but these.
+    pub ignore: Option<Vec<String>>,
+}
+
 /// A service that you are signed in to.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -827,6 +839,8 @@ pub struct SkelToml {
     pub mcp_unattended: Option<Vec<String>>,
     /// How a server of your own picks the words of an answer.
     pub sampling: Option<SkelSampling>,
+    /// Which companies OpenRouter may send your requests to.
+    pub openrouter: Option<SkelOpenRouter>,
     /// What commands may see that is kept from them otherwise, since it can hold a secret:
     /// variables by name, such as `GH_TOKEN`, and files or folders by path, such as `~/.aws`.
     pub commands_may_see: Option<Vec<String>>,

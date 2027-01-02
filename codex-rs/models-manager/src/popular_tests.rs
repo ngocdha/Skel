@@ -60,6 +60,10 @@ fn every_popular_model_loads_with_a_reason_and_usable_limits() {
 
 #[test]
 fn popular_models_match_whole_names_and_router_variants() {
+    assert_eq!(
+        limits("moonshotai/kimi-k3.2-flash"),
+        Some((Some(1_048_576), Some(1_048_576), true))
+    );
     let listed = limits("openai/gpt-oss-120b");
     assert!(listed.is_some());
     assert_eq!(limits("openai/gpt-oss-120b:free"), listed);

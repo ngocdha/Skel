@@ -24,6 +24,7 @@ use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::ExecCommandSource;
 use codex_protocol::protocol::FileChange;
 use codex_protocol::protocol::PatchApplyStatus;
+use codex_protocol::protocol::RawResponseCompletedEvent;
 use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::TruncationPolicy;
 use codex_utils_audio::estimate_tool_audio_tokens_without_cache;
@@ -95,6 +96,16 @@ impl Tokens {
         self.output += usage.output_tokens;
         self.reasoning += usage.reasoning_output_tokens;
         self.total += usage.total_tokens;
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "input": self.input,
+            "cached_input": self.cached_input,
+            "output": self.output,
+            "reasoning": self.reasoning,
+            "total": self.total,
+        })
     }
 }
 
@@ -248,6 +259,16 @@ impl Counters {
             }),
             ..Self::default()
         }
+    }
+
+    /// What one answer of the model used, for the record of its request. Null if it did not say.
+    pub fn usage(e: &RawResponseCompletedEvent) -> Value {
+        let mut own = Tokens::default();
+        let tokens = e.token_usage.as_ref().map(|usage| {
+            own.add(usage);
+            own.to_json()
+        });
+        json!({"tokens": tokens})
     }
 
     pub fn observe(&mut self, msg: &EventMsg) {
@@ -523,7 +544,6 @@ impl Counters {
         let mut calls: BTreeMap<&str, u64> = TOOLS.into_iter().map(|name| (name, 0)).collect();
         calls.insert("other", 0);
         calls.extend(self.calls.iter().map(|(name, count)| (*name, *count)));
-        let t = &self.tokens;
         let f = &self.failed_patches;
         json!({
             "tool_calls": calls,
@@ -531,13 +551,7 @@ impl Counters {
             "reads_after_patch": self.reads_after_patch,
             "model_requests": self.model_requests,
             "reconnects": self.reconnects,
-            "tokens": {
-                "input": t.input,
-                "cached_input": t.cached_input,
-                "output": t.output,
-                "reasoning": t.reasoning,
-                "total": t.total,
-            },
+            "tokens": self.tokens.to_json(),
             "prompt_tokens_upper_bound": self.first_request_input,
             "compactions": self.compactions,
             "fallback": {
@@ -1019,6 +1033,25 @@ mod tests {
             counters.to_json("turn.completed")["prompt_tokens_upper_bound"],
             Value::Null
         );
+    }
+
+    #[test]
+    fn each_request_tells_what_it_used_or_that_nobody_said() {
+        let usage = |msg: &EventMsg| match msg {
+            EventMsg::RawResponseCompleted(e) => Counters::usage(e),
+            _ => panic!("not a finished request"),
+        };
+        let first = response(900, 10);
+        let told = usage(&first);
+        assert_eq!(told["tokens"]["input"], 900);
+        // With one request, both records say the same.
+        assert_eq!(
+            told["tokens"],
+            feed(&[first]).to_json("turn.completed")["tokens"]
+        );
+        let silent = event(json!({"type":"raw_response_completed","response_id":"r",
+            "token_usage":null,"usage_metadata":null}));
+        assert_eq!(usage(&silent), json!({"tokens": null}));
     }
 
     #[test]

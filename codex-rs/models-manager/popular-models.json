@@ -97,6 +97,17 @@
     "images": true
   },
   {
+    "name": "Kimi K3.2 Flash",
+    "reason": "No. 11 on OpenRouter, 3.78T tokens in the week to 2027-01-01",
+    "names": [
+      "moonshotai/kimi-k3.2-flash",
+      "kimi-k3.2-flash"
+    ],
+    "window": 1048576,
+    "max_window": 1048576,
+    "images": true
+  },
+  {
     "name": "GLM 5.4",
     "reason": "No. 11 on OpenRouter, 3.39T tokens in the week to 2026-12-22",
     "names": [

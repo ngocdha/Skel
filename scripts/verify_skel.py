@@ -1044,6 +1044,7 @@ def reconnect(cli, server, cwd, env):
             "turn.started",
             "request.retrying",
             "request.retrying",
+            "request.finished",
             "message",
             "turn.completed",
         ]

@@ -166,6 +166,10 @@ async fn a_value_that_a_session_refuses_fails() {
             "[responses]\ntemperature = 0.5\n[skel.sampling]\ntemperature = 0.5",
             "in both [skel.sampling] and [responses]",
         ),
+        (
+            "[skel.openrouter]\nonly = ['modal']",
+            "works only with a base_url at openrouter.ai",
+        ),
         ("[skel]\nmax_spend = 2.0", "needs the model's price"),
         ("[skel]\nmax_requests = 0", "a limit of 0"),
         ("[skel]\nsites = ['*']", "would allow every site"),

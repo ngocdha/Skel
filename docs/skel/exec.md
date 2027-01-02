@@ -42,6 +42,7 @@ Every line has `version` 1, a `type` and a `data` object.
 | `tool.started`, `tool.finished` | A call to an [MCP server](mcp.md): `server`, `tool` and `arguments`, then a `status` of `completed` or `failed` |
 | `approval.denied` | `kind` and `call_id` |
 | `request.retrying` | A request failed and will be sent again after `wait_ms` milliseconds, as retry `attempt` of at most `limit` |
+| `request.finished` | `tokens`, what one answered request used, as in the [counters](#counters), or null if the server didn't say |
 | `message` | `text`, the model's final answer |
 | `turn.completed`, `turn.failed`, `turn.denied`, `turn.cancelled`, `turn.limited` | The last record. It holds the [counters](#counters) and, if a limit or a price is set, `used` |
 

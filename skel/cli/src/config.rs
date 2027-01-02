@@ -28,6 +28,7 @@ use codex_config::ProfileV2Name;
 use codex_config::TomlValue;
 use codex_config::config_toml::ConfigToml;
 use codex_config::config_toml::ResponseProcessMode;
+use codex_config::config_toml::SkelOpenRouter;
 use codex_config::config_toml::SkelPrice;
 use codex_config::config_toml::SkelSampling;
 use codex_config::config_toml::SkelTheme;
@@ -1661,6 +1662,7 @@ pub async fn load_with(
     }
     config.startup_warnings.extend(shared_key);
     sample(&mut config)?;
+    choose_hosts(&mut config)?;
     config.model_images = own_settings(&config)?.images;
     shows(config.model_images, &config.model_provider_id)?;
     config.allow_forced_rm = own_settings(&config)?.allow_forced_rm.unwrap_or(false);
@@ -1909,8 +1911,7 @@ fn sampling(
         chat_template_kwargs: own
             .thinking
             .map(|enable_thinking| codex_api::TemplateOptions { enable_thinking }),
-        return_progress: false,
-        cache_control: None,
+        ..Default::default()
     };
     if wire != WireApi::Responses {
         return Ok((options, temperature));
@@ -1921,6 +1922,54 @@ fn sampling(
         "the temperature is set in both [skel.sampling] and [responses]. Remove one of them"
     );
     Ok((options, temperature.or(own)))
+}
+
+/// Takes `[skel.openrouter]` of the user's own files into the requests.
+fn choose_hosts(config: &mut Config) -> anyhow::Result<()> {
+    if let Some(own) = own_settings(config)?.openrouter {
+        let router = config.model_provider.is_openrouter();
+        config.server_options.provider = Some(hosts(own, router)?);
+    }
+    Ok(())
+}
+
+/// The companies that `own` names for OpenRouter, which is asked only if the profile is for it.
+fn hosts(own: SkelOpenRouter, router: bool) -> anyhow::Result<codex_api::HostChoice> {
+    ensure!(
+        router,
+        "[skel.openrouter] works only with a base_url at openrouter.ai. Remove it from this profile"
+    );
+    let named = |key: &str, names: Option<Vec<String>>| {
+        let Some(names) = names else {
+            return Ok(Vec::new());
+        };
+        ensure!(
+            !names.is_empty(),
+            "skel.openrouter.{key} names nobody. Add a name, or remove it"
+        );
+        for name in &names {
+            let fits = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_./".contains(c);
+            ensure!(
+                !name.is_empty() && name.chars().all(fits),
+                "skel.openrouter.{key}: {name:?} is not a name that OpenRouter gives a provider, such as \"moonshotai\""
+            );
+        }
+        Ok(names)
+    };
+    let choice = codex_api::HostChoice {
+        only: named("only", own.only)?,
+        ignore: named("ignore", own.ignore)?,
+    };
+    ensure!(
+        choice != codex_api::HostChoice::default(),
+        "[skel.openrouter] is empty. Set only or ignore, or remove it"
+    );
+    if let Some(both) = choice.only.iter().find(|name| choice.ignore.contains(name)) {
+        bail!(
+            "[skel.openrouter] names {both:?} in both only and ignore. Remove it from one of them"
+        );
+    }
+    Ok(choice)
 }
 
 /// What the person should know if their own server runs the model with another context than the
@@ -2365,6 +2414,10 @@ fn check_values(
     if let Some(sampled) = &own.sampling {
         let wire = own_provider(settings).map_or(WireApi::Responses, |own| own.wire_api);
         sampling(sampled, self_hosted, wire, temperature)?;
+    }
+    if let Some(own) = &own.openrouter {
+        let router = own_provider(settings).is_some_and(ModelProviderInfo::is_openrouter);
+        hosts(own.clone(), router)?;
     }
     shows(
         own.images,
@@ -3674,6 +3727,57 @@ stream_max_retries = 4
             ),
         ] {
             let error = format!("{:#}", load(text).await.unwrap_err());
+            assert!(error.contains(why), "{error}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_profile_chooses_hosts_for_openrouter_alone() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let cwd = tempfile::tempdir()?;
+        let load = async |url: &str, more: &str| {
+            let text = format!(
+                "model = 'm'\nmodel_provider = 'far'\nmodel_context_window = 32768\n\
+                 [model_providers.far]\nname = 'far'\nenv_key = 'PATH'\nbase_url = '{url}'\n\
+                 wire_api = 'chat'\n{more}"
+            );
+            std::fs::write(home.join("p.config.toml"), text)?;
+            let cwd = Some(cwd.path().to_path_buf());
+            let paths = Arg0DispatchPaths::default();
+            Box::pin(load(home.clone(), "p".parse()?, paths, true, cwd)).await
+        };
+        let router = "https://openrouter.ai/api/v1";
+        assert_eq!(load(router, "").await?.server_options.provider, None);
+        let own =
+            "[skel.openrouter]\nonly = ['moonshotai', 'fireworks']\nignore = ['modal/mxfp4']\n";
+        assert_eq!(
+            load(router, own).await?.server_options.provider,
+            Some(codex_api::HostChoice {
+                only: vec!["moonshotai".into(), "fireworks".into()],
+                ignore: vec!["modal/mxfp4".into()],
+            })
+        );
+        for (url, more, why) in [
+            (
+                "https://openrouter.ai.example.com/v1",
+                "only = ['modal']",
+                "works only with a base_url at openrouter.ai",
+            ),
+            (router, "", "is empty"),
+            (router, "only = []", "skel.openrouter.only names nobody"),
+            (router, "ignore = ['Modal AI']", "is not a name"),
+            (router, "only = ['']", "is not a name"),
+            (
+                router,
+                "only = ['modal']\nignore = ['modal']",
+                "in both only and ignore",
+            ),
+            (router, "order = ['modal']", "order"),
+        ] {
+            let more = format!("[skel.openrouter]\n{more}\n");
+            let error = format!("{:#}", load(url, &more).await.unwrap_err());
             assert!(error.contains(why), "{error}");
         }
         Ok(())

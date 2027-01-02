@@ -343,11 +343,14 @@ impl ModelProviderInfo {
     /// for Claude, and one field at the top of a request is enough on either wire. Other hosts are never
     /// sent it, as many refuse a field that they do not know.
     pub fn caches_on_request(&self, model: &str) -> bool {
+        self.is_hosted_custom() && self.is_openrouter() && model.starts_with("anthropic/")
+    }
+
+    /// Whether the address is OpenRouter's, which passes a request on to one of several companies.
+    pub fn is_openrouter(&self) -> bool {
         let url = self.base_url.as_deref().and_then(|url| url.parse().ok());
         let host = url.as_ref().and_then(http::Uri::host);
-        self.is_hosted_custom()
-            && model.starts_with("anthropic/")
-            && host.is_some_and(|host| host.eq_ignore_ascii_case("openrouter.ai"))
+        host.is_some_and(|host| host.eq_ignore_ascii_case("openrouter.ai"))
     }
 
     /// A ChatGPT, Claude or Antigravity plan, where Skel sends no request a second time.
